@@ -1,0 +1,64 @@
+# Shogun Flow
+
+A local control plane for coding agents: issues marked ready become pull requests, and every question an agent has lands in one inbox. Repo `shogun-flow`, app name "Shogun Flow". Its look comes from email-flow's DESIGN.md; read this project's DESIGN.md before any UI work.
+
+Status: design agreed, no code yet.
+
+## Shape
+
+One npm package, run as `npx shogun-flow` inside a git repository. A daemon (Hono + SQLite) serves the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. State lives in `.shogun/` in the repository, which is gitignored.
+
+The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind four interfaces:
+
+| Interface | What it answers | First | Later |
+| --- | --- | --- | --- |
+| Tracker | where work comes from, where status goes | GitHub Issues through the `gh` CLI | Linear, Jira |
+| Agent | who does the work, how it reports | Claude Code, through its hooks | Codex, others |
+| Workspace | where a run happens | one git worktree per issue | container, remote machine |
+| Notifier | how the owner is reached | the board's inbox | Telegram, Slack |
+
+The core never names a tracker, an agent or a vendor. Every run and every inbox card carries its project from the start, so several repositories under one daemon is an addition, not a rewrite.
+
+## Onboarding
+
+The first run must work with no file written by hand:
+
+1. Check what is needed (`git`, `gh` logged in, `tmux`, the agent's CLI) and say exactly what to install or run when something is missing.
+2. Set the repository up: create the `ready` label, write `shogun.config.json`, add `.shogun/` to `.gitignore`.
+3. Ask how agents may act (see Permissions). There is no default.
+4. Open the board in dry-run mode: it shows which issues it would start and starts nothing until the owner goes live.
+
+`shogun-flow doctor` runs the checks again at any time.
+
+## Configuration
+
+Three layers, each optional:
+
+1. Defaults that work with no file.
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the trigger label, how many agents at once, which roles run, the agent and its model, the permission mode.
+3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
+
+Secrets come from the environment, never from the config file. A setting changed on the board is written back to the config file, so the two never disagree.
+
+## Permissions
+
+Setup asks which mode agents run in and explains the trade:
+
+- Prompts off: agents act on their own inside their worktree, behind a guard that refuses dangerous commands. This is the mode the product is built for.
+- Prompts on: every permission request becomes an inbox card.
+
+## Rules
+
+- Bind to 127.0.0.1 only, keep the same-origin and JSON-only guard on the API, and never add an endpoint that runs arbitrary commands.
+- Everything that changes the world writes an event, so the activity feed is complete.
+- Prefer hook payloads and worktree state to reading the screen.
+- The inbox is the only place the owner answers anything.
+- No personal info in code, docs, commits or images: no real names other than the LICENSE copyright, no real email addresses, company names or production URLs. Screenshots and tests use fictional sample data (example.com, `acme/widgets`).
+- Sentence case, no hype. Add files to git by path, never `git add .`.
+
+## Phases
+
+1. One repository: dispatch, watch, inbox, a green PR handed to the owner. No auto-merge.
+2. Trust: the cap and a resource guard, crash resume, red CI sent back to the builder, touches per merged PR on the home view.
+3. Roles and the pipeline: reviewer and CI fixer, opt-in auto-merge, phone notifications for urgent cards.
+4. Beyond one repository: several projects, planning, more trackers and agents, optional spend and vendor plugins.

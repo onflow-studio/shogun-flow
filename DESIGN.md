@@ -1,0 +1,70 @@
+# Design System: shogun-flow
+
+Character: a war room at night. Black, monospaced, sharp, lit by one light running from cyan to periwinkle. The army works in the dark; the board stays still until something needs the shogun, and then exactly one thing is lit in magenta.
+
+Tokens come from email-flow's DESIGN.md, only the ones this board uses. They live in `src/web/index.css`. No value outside this file without adding it here first.
+
+## Color
+
+Dark only.
+
+- `--bg` #030507: the page
+- `--surface` #0A0F12: panes, cards, rows
+- `--status` #000000: the status line and the terminal
+- `--surface-raised` #11202A: hover and focused rows, popovers
+- `--surface-top` #172A36: modals, the command palette
+- `--header` #061319 and `--header-border` #123040: the header bar
+- `--border` #132631: hairlines between panes and rows
+- `--text` #E6FBFF: primary text
+- `--text-muted` #7FB2C2: metadata, secondary lines
+- `--text-dim` #3F6674: disabled, placeholders, finished runs
+- `--accent` #00E1FF: where you are: focus, the primary action, a run that is working
+- `--accent-dim` #004A5A: accent at rest: badges, the selected row
+- `--signal` #FF2BD6: this needs you: an open inbox card, the inbox count, a run waiting on an answer. Never focus, never a button
+- `--info` #8C9EFF: what an agent says or suggests, a recommended choice, the far end of the light
+- `--warning` #FFB000: red CI, a stalled run, a cap reached, dry-run mode
+- `--danger` #FF4D4D: stop, discard, a failed run, anything that cannot be undone
+- `--success` #00E1FF: same as accent. Merged, done
+
+Role identity is a hue, shown as an 8px square before the role name and never as text: #39FF9E, #EDE95C, #C792EA, #A6E22E, #F5A97F, #FF9CC2, #D8C8A0, #A9B8C2, in the order roles are defined.
+
+## Typography
+
+- Family: `JetBrains Mono` for everything, bundled. Fallback `ui-monospace, SFMono-Regular, Menlo, monospace`.
+- Scale: 11 / 12 / 13 / 15 / 20. Rows and body at 13. Timestamps and badges at 11. Rail labels at 15. 20 only for the title of the open card or run.
+- Weights: 400 regular, 500 for what is live or unanswered, 600 for the open title. No 700.
+- Tabular numbers everywhere.
+- Case: lowercase everywhere. The rail's items are in sentence case (`Inbox`, `Runs`, `Roles`, `Settings`) because they are places, not commands.
+
+## Spacing
+
+- Base unit 4px; scale 4 / 8 / 12 / 16 / 24 / 32.
+- Dense. Rows are 32px on desktop, 44px on touch. 4 or 8 within a group, 16 between groups, pane padding 12.
+
+## Shape and light
+
+- Radii: 2px on rows, badges, inputs. 4px on popovers and the palette. Status dots are circles. Nothing larger.
+- Separation is hairlines, no shadows. Elevation is a lighter surface plus a border.
+- The light (the `--accent` to `--info` gradient) is used for: the rail's right edge, the open view's 2px bar, the header mark, and the progress of a working run. Nothing else. No gradients on buttons, badges or text.
+- Focus: a 2px `--accent` bar on the row's left edge and `--surface-raised`. The left edge belongs only to focus.
+- Motion: 80ms for hover and focus, 150ms for panes and the palette, easing `cubic-bezier(0.2, 0, 0, 1)`. A new inbox card glows `--signal` and fades over 1200ms. Honor `prefers-reduced-motion`.
+
+## Layout
+
+- A 44px header, a 200px rail on the left, the view, and a 32px status line across the bottom. The rail collapses to icons below 1100px. Phone: one pane at a time.
+- Rail, top to bottom: Inbox (with its count in `--signal` when not zero), Runs, Roles; Settings at the bottom.
+- Inbox is the only place anything is answered. Everywhere else a thing that needs you is a link to its card.
+- Status line: at left the mode (`dry run` in `--warning`, `live` in `--accent`) and how many agents are working out of the cap; at right the active keyboard hint.
+
+## Components
+
+- Header mark: `>_ shogun-flow`, `>_` in `--accent`.
+- Inbox card: the question in `--text`, who asks (role square, role, issue) in `--text-muted`, then the choices as lettered buttons (`a`, `b`, `c`) with the letter in the shortcut segment. The agent's recommended choice carries an `--info` mark. Pressing the letter answers.
+- Run row: one line in fixed columns: status dot, issue number, title, role square and role, elapsed time, PR. Dot: `--accent` working, `--signal` waiting on you, `--warning` stalled, `--danger` failed, `--text-dim` ring done.
+- Run panel: the live terminal on `--status`, framed by a hairline, with reply and stop below it.
+- Buttons, keycaps, toasts and the command palette follow email-flow's DESIGN.md.
+- Empty inbox: `0 need you` and `the army is working`, or `nothing running` when it is not.
+
+## Voice
+
+Terse operator, lowercase. `3 working · 1 needs you`, `waiting on ci`, `merged 4m ago`. Errors say what failed and what to do: `gh is not logged in. run gh auth login, then retry`. The shogun and ninja image belongs to the name and the README; the interface itself says `agents`, `runs` and `roles`, so nobody has to learn a vocabulary to use it.
