@@ -1,0 +1,23 @@
+{
+  "tracker": {
+    "kind": "github",
+    "readyLabel": "ready",
+    "workingLabel": "shogun:working",
+    "reviewLabel": "shogun:review",
+    "comment": true
+  },
+  "agent": {
+    "kind": "claude",
+    "model": null,
+    "permissions": "auto"
+  },
+  "workspace": {
+    "kind": "worktree",
+    "baseBranch": null
+  },
+  "dispatch": {
+    "maxAgents": 3,
+    "intervalSec": 60
+  },
+  "port": 4700
+}
