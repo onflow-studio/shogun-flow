@@ -33,9 +33,9 @@ describe("planDispatch", () => {
   it("holds every new start while the load is high, and says why", () => {
     const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2)], live: [2], machine: { loadPerCore: 2.1, freeMemory: 0.5 } });
     expect(plan.start).toEqual([]);
-    expect(plan.held).toBe("held: load 2.1 per core (limit 1.5)");
+    expect(plan.held).toBe("held: load 2.1 per core (limit 2)");
     expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([
-      [1, "held: load 2.1 per core (limit 1.5)"],
+      [1, "held: load 2.1 per core (limit 2)"],
       [2, "already has a run"],
     ]);
     expect(plan.free).toBe(2);
@@ -142,7 +142,7 @@ describe("adapters and config", () => {
   });
 
   it("defaults the machine limits and checks what is set", () => {
-    expect(MACHINE_LIMITS).toEqual({ maxLoadPerCore: 1.5, minFreeMemory: 0.1 });
+    expect(MACHINE_LIMITS).toEqual({ maxLoadPerCore: 2, minFreeMemory: 0.1 });
     expect(ConfigSchema.parse({}).dispatch).toMatchObject(MACHINE_LIMITS);
     expect(ConfigSchema.parse({ dispatch: { maxLoadPerCore: 2.5 } }).dispatch).toMatchObject({ maxLoadPerCore: 2.5, minFreeMemory: 0.1, maxAgents: 3 });
     expect(ConfigSchema.safeParse({ dispatch: { maxLoadPerCore: 0 } }).success).toBe(false);

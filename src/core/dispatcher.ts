@@ -17,7 +17,7 @@ export interface MachineLimits {
   minFreeMemory: number;
 }
 
-export const MACHINE_LIMITS: MachineLimits = { maxLoadPerCore: 1.5, minFreeMemory: 0.1 };
+export const MACHINE_LIMITS: MachineLimits = { maxLoadPerCore: 2, minFreeMemory: 0.1 };
 
 export interface DispatchInput {
   mode: Mode;

@@ -63,7 +63,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "tracker": { "readyLabel": "ready", "comment": true },
   "agent": { "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
-  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 1.5, "minFreeMemory": 0.1 },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
   "port": 4700
 }
 ```
