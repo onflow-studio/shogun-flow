@@ -4,7 +4,7 @@ import { refusal } from "../bin/shogun-guard.mjs";
 import { toolSummary } from "../src/adapters/claude.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { ConfigSchema } from "../src/config.ts";
-import { planDispatch } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, findPr, screenChoices } from "../src/core/outcome.ts";
 import { fillPrompt, parseRole } from "../src/core/roles.ts";
 import type { Issue } from "../src/core/types.ts";
@@ -28,6 +28,37 @@ describe("planDispatch", () => {
 
   it("starts nothing when live runs exceed a lowered cap", () => {
     expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [7, 8] }).start).toEqual([]);
+  });
+
+  it("holds every new start while the load is high, and says why", () => {
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2)], live: [2], machine: { loadPerCore: 2.1, freeMemory: 0.5 } });
+    expect(plan.start).toEqual([]);
+    expect(plan.held).toBe("held: load 2.1 per core (limit 1.5)");
+    expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([
+      [1, "held: load 2.1 per core (limit 1.5)"],
+      [2, "already has a run"],
+    ]);
+    expect(plan.free).toBe(2);
+  });
+
+  it("holds while memory is short", () => {
+    const plan = planDispatch({ mode: "dry", cap: 3, ready: [issue(1)], live: [], machine: { loadPerCore: 0.4, freeMemory: 0.06 } });
+    expect(plan.start).toEqual([]);
+    expect(plan.waiting[0]!.reason).toBe("held: 6% memory free (limit 10%)");
+  });
+
+  it("holds nothing while the machine has room, or when it was not measured", () => {
+    const quiet = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: [], machine: { loadPerCore: 1.5, freeMemory: 0.1 } });
+    expect(quiet.held).toBeNull();
+    expect(quiet.start.map((i) => i.number)).toEqual([1, 2]);
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [] }).held).toBeNull();
+  });
+
+  it("takes its limits from the configuration", () => {
+    const machine = { loadPerCore: 2.1, freeMemory: 0.15 };
+    expect(heldReason(machine, { maxLoadPerCore: 3, minFreeMemory: 0.1 })).toBeNull();
+    expect(heldReason(machine, { maxLoadPerCore: 3, minFreeMemory: 0.2 })).toBe("held: 15% memory free (limit 20%)");
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [], machine, limits: { maxLoadPerCore: 3, minFreeMemory: 0.1 } }).start.map((i) => i.number)).toEqual([1]);
   });
 });
 
@@ -108,6 +139,14 @@ describe("adapters and config", () => {
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
+  });
+
+  it("defaults the machine limits and checks what is set", () => {
+    expect(MACHINE_LIMITS).toEqual({ maxLoadPerCore: 1.5, minFreeMemory: 0.1 });
+    expect(ConfigSchema.parse({}).dispatch).toMatchObject(MACHINE_LIMITS);
+    expect(ConfigSchema.parse({ dispatch: { maxLoadPerCore: 2.5 } }).dispatch).toMatchObject({ maxLoadPerCore: 2.5, minFreeMemory: 0.1, maxAgents: 3 });
+    expect(ConfigSchema.safeParse({ dispatch: { maxLoadPerCore: 0 } }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ dispatch: { minFreeMemory: 1.5 } }).success).toBe(false);
   });
 
   it("parses a role and fills its prompt", () => {
