@@ -56,7 +56,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   const agent = new ClaudeAgent();
   const tracker = new GithubTracker(
     repo,
-    () => ({ ready: config.tracker.readyLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel }),
+    () => ({ ready: config.tracker.readyLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
     () => config.tracker.comment,
   );
   const info = await tracker.repoInfo();
@@ -87,7 +87,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     sessions,
     notifiers: ntfy.notifier ? [ntfy.notifier] : [],
     roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
-    settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review }),
+    settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, merge: config.merge }),
     hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
     guardCommand: `${node} ${shq(GUARD_BIN)}`,
     env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: paths.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),
@@ -153,7 +153,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   });
   app.onError((e, c) => c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400));
 
-  const settingsView = () => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment });
+  const settingsView = () => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
 
   app.get("/api/state", (c) => {
     const live = db.liveRuns();
@@ -263,18 +263,21 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
 
   app.post("/api/settings", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(20), readyLabel: z.string().min(1).max(50), model: z.string().max(100).nullable(), permissions: z.enum(["auto", "ask"]), comment: z.boolean() })
+      .object({ maxAgents: z.number().int().min(1).max(20), readyLabel: z.string().min(1).max(50), model: z.string().max(100).nullable(), permissions: z.enum(["auto", "ask"]), comment: z.boolean(), autoMerge: z.boolean(), mergeMethod: z.enum(["squash", "merge", "rebase"]) })
       .partial()
       .parse(await c.req.json());
     if (body.maxAgents !== undefined) config.dispatch.maxAgents = body.maxAgents;
     if (body.model !== undefined) config.agent.model = body.model?.trim() || null;
     if (body.permissions !== undefined) config.agent.permissions = body.permissions;
     if (body.comment !== undefined) config.tracker.comment = body.comment;
+    if (body.autoMerge !== undefined) config.merge.auto = body.autoMerge;
+    if (body.mergeMethod !== undefined) config.merge.method = body.mergeMethod;
     const relabelled = body.readyLabel !== undefined && body.readyLabel !== config.tracker.readyLabel;
     if (body.readyLabel !== undefined) config.tracker.readyLabel = body.readyLabel;
     saveConfig(repo, config);
     db.addEvent(project, null, "owner", "settings", Object.entries(body).map(([k, v]) => `${k}=${String(v)}`).join(" "));
-    if (relabelled) await tracker.setup();
+    // Turning auto-merge on makes sure the hold label exists to be put on a pull request.
+    if (relabelled || body.autoMerge) await tracker.setup();
     void dispatch();
     changed();
     return c.json({ settings: settingsView() });

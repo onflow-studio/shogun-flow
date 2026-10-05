@@ -13,7 +13,7 @@ Status: early. It runs from source; it is not on npm yet.
 3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; after that the pull request comes to you whatever the review says, with the findings on the card.
-6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours.
+6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -67,6 +67,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
   "roles": { "review": true },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
+  "merge": { "auto": false, "method": "squash" },
   "port": 4700
 }
 ```
@@ -88,6 +89,18 @@ SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
 The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file. Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. Set `notify.ntfy.server` to use your own ntfy server, or `notify.ntfy.enabled` to `false` to turn it off for the repository.
+
+### Auto-merge
+
+Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it on in the board's settings) and Shogun Flow merges a pull request itself, with `merge.method` (`squash`, `merge` or `rebase`), once all of this holds:
+
+- it comes from a run (its branch starts with `shogun/`);
+- the reviewer ended on `REVIEW OK`, so `roles.review` must be on;
+- its checks are green (a pull request with no checks is left to you);
+- it merges cleanly;
+- it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself.
+
+The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. The card in your inbox then says the pull request was merged. When something keeps it from merging, or the merge fails, the pull request is handed to you as usual and the card says why.
 
 ## The board
 

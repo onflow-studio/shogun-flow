@@ -5,9 +5,9 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
-import { branchFor, classifyMessage, classifyReview, firstLine, screenChoices, screenExcerpt, type Review } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyReview, firstLine, RUN_BRANCH, screenChoices, screenExcerpt, type Review } from "./outcome.ts";
 import { fillPrompt, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -22,8 +22,11 @@ export interface RunDeps {
   sessions: Sessions;
   notifiers: Notifier[];
   roles(): Role[];
-  /** `review`: whether a reviewer reads a green pull request before it is handed over. */
-  settings(): { permissions: Permissions; model: string | null; review: boolean };
+  /**
+   * `review`: whether a reviewer reads a green pull request before it is handed over.
+   * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
+   */
+  settings(): { permissions: Permissions; model: string | null; review: boolean; merge: { auto: boolean; method: MergeMethod } };
   hookCommand(event: string): string;
   guardCommand: string;
   env(runId: string): Record<string, string>;
@@ -53,6 +56,18 @@ const MAX_RESUMES = 2;
 const RESUME_LOST_MS = 30_000;
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
+
+/**
+ * Why a pull request the reviewer passed is left to the owner; null when it may be merged. One
+ * the tracker cannot yet say merges cleanly is tried: the tracker refuses the merge if it does not.
+ */
+export function keptForOwner(pr: PrState): string | null {
+  if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
+  if (pr.held) return "it carries the hold label";
+  if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
+  if (pr.mergeable === false) return "it conflicts with its base branch";
+  return null;
+}
 
 export class RunManager {
   private lastTool = new Map<string, string>();
@@ -369,8 +384,35 @@ export class RunManager {
         this.event(run, "shogun", "review.warn", `no builder started on the review's findings: ${(e as Error).message}`);
       }
     }
-    const url = (await this.d.tracker.pr(pr).catch(() => null))?.url ?? "";
-    return this.finishReady(run, pr, url, review.kind === "ok" ? "reviewed, nothing must change" : `the reviewer asks for changes: ${review.reason}`);
+    const state = await this.d.tracker.pr(pr).catch(() => null);
+    const url = state?.url ?? "";
+    if (review.kind !== "ok") return this.finishReady(run, pr, url, `the reviewer asks for changes: ${review.reason}`);
+    const why = "reviewed, nothing must change";
+    const { merge } = this.d.settings();
+    if (!merge.auto || !state || state.state !== "open") return this.finishReady(run, pr, url, why);
+    const kept = keptForOwner(state);
+    if (kept) {
+      this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
+      return this.finishReady(run, pr, url, `${why}; not merged on its own: ${kept}`);
+    }
+    try {
+      await this.d.tracker.merge(pr, merge.method);
+    } catch (e) {
+      const reason = (e as Error).message;
+      this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
+      return this.finishReady(run, pr, url, `${why}; merging it failed: ${reason}`);
+    }
+    return this.finishMerged(run, pr, url, merge.method, why);
+  }
+
+  /** The daemon merged the pull request: the card tells the owner, it does not ask for a review. */
+  private async finishMerged(run: Run, pr: number, url: string, method: MergeMethod, why: string): Promise<void> {
+    this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
+    await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
+    await this.openCard(run, "report", `#${run.issue} ${run.title}: pull request #${pr} was merged, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
+    this.cleanup(run);
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {

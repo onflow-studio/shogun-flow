@@ -12,6 +12,8 @@ export const ConfigSchema = z.object({
       readyLabel: z.string().min(1).default("ready"),
       workingLabel: z.string().min(1).default("shogun:working"),
       reviewLabel: z.string().min(1).default("shogun:review"),
+      /** A pull request carrying it is never merged by the daemon. */
+      holdLabel: z.string().min(1).default("shogun:hold"),
       /** Whether a run's start and end are also written as comments on the issue. */
       comment: z.boolean().default(true),
     })
@@ -56,6 +58,13 @@ export const ConfigSchema = z.object({
           server: z.url({ protocol: /^https?$/ }).default("https://ntfy.sh"),
         })
         .prefault({}),
+    })
+    .prefault({}),
+  merge: z
+    .object({
+      /** Whether the daemon merges a reviewed, green pull request itself. Off unless the owner turns it on. */
+      auto: z.boolean().default(false),
+      method: z.enum(["squash", "merge", "rebase"]).default("squash"),
     })
     .prefault({}),
   port: z.number().int().min(1024).max(65535).default(4700),

@@ -7,6 +7,8 @@ const MODES = [
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
+const METHODS = ["squash", "merge", "rebase"] as const;
+
 function Line({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-3 py-2">
@@ -76,6 +78,22 @@ export function Settings({ state, onError }: { state: State; onError(e: string):
         </Line>
         <div className="px-3 py-2 text-11 text-dim">
           saved to <span className="verbatim text-muted">shogun.config.json</span>. commit it to share this setup. base branch: <span className="verbatim text-muted">{state.baseBranch}</span>
+        </div>
+      </Section>
+
+      <Section title="merging">
+        <Line label="merge on its own" hint="off = every pull request waits for you">
+          <Button onClick={() => save({ autoMerge: !s.autoMerge })}>{s.autoMerge ? "on" : "off"}</Button>
+        </Line>
+        <Line label="method">
+          {METHODS.map((m) => (
+            <Button key={m} variant={s.mergeMethod === m ? "secondary" : "ghost"} aria-pressed={s.mergeMethod === m} onClick={() => save({ mergeMethod: m })}>
+              {m}
+            </Button>
+          ))}
+        </Line>
+        <div className="max-w-[90ch] px-3 py-2 text-11 text-dim">
+          when on, shogun-flow merges a pull request from a run once the reviewer said <span className="verbatim text-muted">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim text-muted">{s.holdLabel}</span> on a pull request keeps it for you. agents never merge.
         </div>
       </Section>
 

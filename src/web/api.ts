@@ -11,6 +11,9 @@ export interface Settings {
   model: string | null;
   permissions: "auto" | "ask" | null;
   comment: boolean;
+  holdLabel: string;
+  autoMerge: boolean;
+  mergeMethod: "squash" | "merge" | "rebase";
 }
 
 export interface State {
