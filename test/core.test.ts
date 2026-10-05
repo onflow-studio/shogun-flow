@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, shipped as written
 import { refusal } from "../bin/shogun-guard.mjs";
-import { toolSummary } from "../src/adapters/claude.ts";
+import { ClaudeAgent, toolSummary } from "../src/adapters/claude.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
@@ -164,6 +164,18 @@ describe("adapters and config", () => {
     expect(toolSummary("Bash", { command: "npm   test\n--watch" })).toBe("Bash: npm test --watch");
     expect(toolSummary("Edit", { file_path: "src/a.ts" })).toBe("Edit: src/a.ts");
     expect(toolSummary("TodoWrite", {})).toBe("TodoWrite");
+  });
+
+  it("keeps the prompt the last argument of a read-only session", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard", readOnly: true });
+    expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
+  });
+
+  it("tells a working Claude Code screen from one waiting for input", () => {
+    const agent = new ClaudeAgent();
+    expect(agent.busy("⏺ Running the tests\n· Manifesting… (44s · ↓ 2.7k tokens)\n────\n❯ \n")).toBe(true);
+    expect(agent.busy("✻ Thinking… (3m 2s · esc to interrupt)\n")).toBe(true);
+    expect(agent.busy("────\n❯ Try \"create a util logging.py that...\"\n────\n  ⏵⏵ bypass permissions on\n")).toBe(false);
   });
 
   it("defaults everything but how agents may act", () => {

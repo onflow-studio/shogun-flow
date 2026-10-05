@@ -8,7 +8,7 @@ import { shq } from "./exec.ts";
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
 
 /** The tools that change files, taken from a session that only reads. */
-const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const FILE_TOOLS = ["Edit", "Write", "NotebookEdit"];
 
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
@@ -52,7 +52,14 @@ export class ClaudeAgent implements Agent {
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
       },
     };
-    const flags = [`--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`, ...(req.model ? [`--model ${shq(req.model)}`] : []), `--name ${shq(req.name)}`, `--settings ${shq(`${req.runDir}/settings.json`)}`, ...(req.readOnly ? [`--disallowedTools ${shq(FILE_TOOLS.join(","))}`] : [])];
+    const flags = [
+      `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
+      ...(req.model ? [`--model ${shq(req.model)}`] : []),
+      `--name ${shq(req.name)}`,
+      `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
+      ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
+    ];
     const script = [
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
@@ -102,6 +109,11 @@ export class ClaudeAgent implements Agent {
 
   selectKeys(index: number): string[] {
     return [...Array<string>(index).fill("Down"), "Enter"];
+  }
+
+  /** Claude Code shows a spinner line (`· Thinking… (12s`) or "esc to interrupt" while it works. */
+  busy(screen: string): boolean {
+    return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s+\(\d+[smh]/m.test(screen);
   }
 
   cancelKeys(): string[] {

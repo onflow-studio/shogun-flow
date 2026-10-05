@@ -111,6 +111,8 @@ export interface Agent {
   selectKeys(index: number): string[];
   /** Keys that close such a list without choosing. */
   cancelKeys(): string[];
+  /** Whether the screen shows the agent working, as opposed to waiting for input. */
+  busy(screen: string): boolean;
 }
 
 /** Where sessions live, so they outlive the daemon. */

@@ -272,6 +272,23 @@ describe("a run", () => {
     expect(sessions.alive.has(run!.session)).toBe(true);
   });
 
+  it("asks the owner when a working session sits waiting for input", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    sessions.screen = "────\n❯ \n────\n";
+    db.updateRun(run.id, { last_event_at: Date.now() - 100_000 });
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    db.updateRun(run.id, { last_event_at: Date.now() - 200_000 });
+    sessions.screen = "· Thinking… (3m 20s)\n────\n❯ \n";
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    sessions.screen = "────\n❯ \n────\n";
+    await runs.monitor();
+    expect(db.openCards()).toMatchObject([{ kind: "idle", question: "the session is waiting for input" }]);
+    expect(status(run.id)).toBe("idle");
+  });
+
   it("stops on request and ignores hooks afterwards", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.stop(run.id);
@@ -305,7 +322,7 @@ describe("a review", () => {
     expect(workspace.log).toEqual(["prepare 7 review", "release 7"]);
     expect(JSON.parse(settings(reviewer!.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
     expect(launchScript(reviewer!.id)).toContain("SHOGUN_READ_ONLY='1'");
-    expect(launchScript(reviewer!.id)).toContain("--disallowedTools 'Edit,Write,");
+    expect(launchScript(reviewer!.id)).toContain("--disallowedTools='Edit,Write,");
     expect(settings(builder.id)).not.toContain("deny");
     expect(launchScript(builder.id)).not.toContain("SHOGUN_READ_ONLY");
     // Nothing is handed over yet, and the issue was claimed once.

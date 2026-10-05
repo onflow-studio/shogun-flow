@@ -43,6 +43,8 @@ const IDLE_CARD_MS = 60_000;
 /** A session that has reported nothing for this long is checked for a prompt on its screen. */
 const START_QUIET_MS = 20_000;
 const WORK_QUIET_MS = 90_000;
+/** A working session this quiet that is not busy on its screen waits for input nobody gives it. */
+const INPUT_QUIET_MS = 180_000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
 const MAX_NUDGES = 2;
 /** Times a run whose session died gets a new one before it fails. */
@@ -531,6 +533,9 @@ export class RunManager {
         if (choices.length) {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
+        } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.d.agent.busy(screen)) {
+          this.setStatus(run, "idle");
+          await this.openCard(run, "idle", "the session is waiting for input", { detail: screenExcerpt(screen) });
         }
       }
     }
