@@ -101,11 +101,15 @@ async function serve(repo: string, config: Config, open: boolean): Promise<void>
     return;
   }
   const daemon = await startDaemon(repo, config);
+  const mode =
+    daemon.mode === "live"
+      ? `it is live: issues labelled \`${config.tracker.readyLabel}\` start as places free up.`
+      : `it starts as a dry run: it shows which issues it would start and starts nothing.
+label an issue \`${config.tracker.readyLabel}\`, look at the plan, then go live from the board.`;
   console.log(`
 the board is at ${daemon.url}
 
-it starts as a dry run: it shows which issues it would start and starts nothing.
-label an issue \`${config.tracker.readyLabel}\`, look at the plan, then go live from the board.
+${mode}
 agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
 `);
   if (open) openBrowser(daemon.url);

@@ -26,6 +26,8 @@ const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".j
 
 export interface Daemon {
   url: string;
+  /** "live" once the owner went live; a new repository starts as a dry run. */
+  mode: Mode;
   stop(): Promise<void>;
 }
 
@@ -282,6 +284,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
 
   return {
     url: `http://127.0.0.1:${port}`,
+    mode: mode(),
     stop: async () => {
       for (const t of timers) clearInterval(t);
       rmSync(paths.daemon, { force: true });
