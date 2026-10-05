@@ -27,6 +27,8 @@ export interface DispatchInput {
   ready: Issue[];
   /** Issue numbers that already have a live run. */
   live: number[];
+  /** Starts still preparing their workspace elsewhere: each holds a place. */
+  starting?: number;
   /** Left out, nothing is held. */
   machine?: Machine;
   limits?: MachineLimits;
@@ -55,7 +57,7 @@ export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIM
 /** Decides which ready issues take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
-  let free = Math.max(0, input.cap - live.size);
+  let free = Math.max(0, input.cap - live.size - (input.starting ?? 0));
   const held = input.machine ? heldReason(input.machine, input.limits) : null;
   const plan: DispatchPlan = { mode: input.mode, start: [], waiting: [], free, held };
   for (const issue of input.ready) {

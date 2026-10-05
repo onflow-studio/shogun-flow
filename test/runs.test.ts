@@ -53,6 +53,9 @@ class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
   prepare = async (n: number, _branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review`), tmpdir());
+  /** The commit a checkout is at. */
+  at: string | null = "1f3a9c0";
+  head = async () => this.at;
   release = async (n: number, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
 }
 
@@ -166,7 +169,8 @@ describe("a run", () => {
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
     const [card] = db.openCards();
-    expect(card).toMatchObject({ kind: "blocked" });
+    // The inbox and the phone show the run's issue next to the card: the question does not repeat it.
+    expect(card).toMatchObject({ kind: "blocked", question: "checks are red on pull request #41, after 2 attempts to fix it" });
     expect(card!.choices.map((c) => c.label)).toEqual(["try again", "stop the run"]);
     tracker.checks = "green";
     await runs.answer(card!.id, { option: 0 });
@@ -250,6 +254,7 @@ describe("a run", () => {
     ]);
     await die();
     expect(db.getRun(run.id)).toMatchObject({ status: "failed", resumes: 2, outcome: "the session ended (exit 1), after 2 resumes" });
+    expect(db.openCards()).toMatchObject([{ kind: "failed", question: "the session ended (exit 1), after 2 resumes" }]);
   });
 
   it("resumes the conversation again when the resumed session lived a while", async () => {
@@ -327,6 +332,87 @@ describe("a run", () => {
     expect(sessions.alive.size).toBe(0);
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
     expect(status(run.id)).toBe("stopped");
+  });
+});
+
+describe("a network error", () => {
+  let online: boolean;
+  const API_ERROR = "API Error: Can't reach the API server";
+  beforeEach(() => {
+    online = true;
+    deps.agent.reachable = async () => online;
+  });
+  const carryOns = () => sessions.sent.filter((t) => t.includes("Carry on where you left off"));
+
+  it("carries on once the API answers again, without a card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    online = false;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: API_ERROR });
+    expect(status(run.id)).toBe("idle");
+    db.updateRun(run.id, { last_event_at: Date.now() - 120_000 });
+    await runs.monitor();
+    expect(carryOns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    online = true;
+    await runs.monitor();
+    expect(carryOns()).toHaveLength(1);
+    expect(status(run.id)).toBe("working");
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(run.id).map((e) => e.type)).toEqual(expect.arrayContaining(["api.error", "carry.on"]));
+  });
+
+  it("brings the same error a second time to the inbox", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: API_ERROR });
+    await runs.monitor();
+    await runs.onHook(run.id, "Stop", { last_assistant_message: API_ERROR });
+    expect(carryOns()).toHaveLength(1);
+    expect(db.openCards()).toMatchObject([{ kind: "idle", question: `the session stopped again on: ${API_ERROR}` }]);
+  });
+
+  it("carries on again after a turn that ended well", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: API_ERROR });
+    await runs.monitor();
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Wrote the endpoint, now the tests." });
+    await runs.onHook(run.id, "UserPromptSubmit", { prompt: "go on" });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: API_ERROR });
+    await runs.monitor();
+    expect(carryOns()).toHaveLength(2);
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("reads the error off a quiet screen when no turn ended", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    sessions.screen = `> run the tests\n  ⎿  ${API_ERROR}\n\n> `;
+    db.updateRun(run.id, { last_event_at: Date.now() - 200_000 });
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(status(run.id)).toBe("idle");
+    await runs.monitor();
+    expect(carryOns()).toHaveLength(1);
+  });
+});
+
+describe("a start", () => {
+  it("holds a place while its workspace is prepared", async () => {
+    let done!: () => void;
+    const prepared = new Promise<void>((r) => (done = r));
+    workspace.prepare = async () => (await prepared, tmpdir());
+    const starting = runs.start(ISSUE, "dispatcher");
+    expect(runs.startsInProgress()).toBe(1);
+    done();
+    await starting;
+    expect(runs.startsInProgress()).toBe(0);
+  });
+
+  it("gives its place back when the workspace fails", async () => {
+    workspace.prepare = async () => {
+      throw new Error("git worktree add: no space left");
+    };
+    await expect(runs.start(ISSUE, "dispatcher")).rejects.toThrow("no space left");
+    expect(runs.startsInProgress()).toBe(0);
   });
 });
 
@@ -515,6 +601,28 @@ describe("auto-merge", () => {
     const cards = db.openCards();
     expect(cards).toHaveLength(1);
     expect(cards[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it changed after the review");
+  });
+
+  it("pins the commit the reviewer's checkout was at, not the one the tracker reports", async () => {
+    // The review worktree could not fetch, so it sits on an older commit than the pull request's head.
+    workspace.at = "0c4d2e1";
+    const run = await reviewed();
+    expect(run.head).toBe("0c4d2e1");
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review");
+  });
+
+  it("does not merge when the reviewer's commit is not known", async () => {
+    workspace.at = null;
+    const run = await reviewed();
+    expect(merges()).toEqual([]);
+    expect(db.openCards()[0]!.question).toContain("not merged on its own: the commit that was reviewed is not known");
+  });
+
+  it("says why it did not merge a pull request that is no longer open", async () => {
+    const run = await reviewed("REVIEW OK", () => (tracker.state = "closed"));
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it is closed");
   });
 
   it("does not merge when the tracker does not answer, and the feed says why", async () => {
@@ -765,7 +873,7 @@ describe("a ci-fixer", () => {
     const [card, ...more] = db.openCards();
     expect(more).toEqual([]);
     expect(card).toMatchObject({ kind: "blocked", run_id: fixer!.id });
-    expect(card!.question).toContain("pull request #41 has failing checks, and a ci-fixer already ran on it today");
+    expect(card!.question).toBe("pull request #41 has failing checks, and a ci-fixer already ran on it today");
     runs.dismiss(card!.id);
     await runs.monitor();
     expect(db.openCards()).toEqual([]);
@@ -834,6 +942,22 @@ describe("a ci-fixer", () => {
     await runs.stop(db.liveRuns()[0]!.id);
     await runs.monitor();
     expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 8, pr: 42 }]);
+  });
+
+  it("does not start when a dispatch takes the last place while the tracker answers", async () => {
+    await ready();
+    tracker.checks = "red";
+    let dispatched = false;
+    deps.mayStart = () => !dispatched;
+    const issue = tracker.issue;
+    tracker.issue = async (n: number) => {
+      dispatched = true;
+      return issue(n);
+    };
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toEqual([]);
   });
 
   it("whose session does not start leaves one card with the reason, not a second one", async () => {

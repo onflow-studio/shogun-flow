@@ -68,6 +68,8 @@ const MAX_NUDGES = 2;
 const MAX_RESUMES = 2;
 /** A session resumed from a conversation that dies this soon never found it: the next one starts fresh. */
 const RESUME_LOST_MS = 30_000;
+/** Sent once to a session that stopped on an API error, when the API answers again. */
+const CARRY_ON = "The connection to the API is back. Carry on where you left off.";
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
@@ -99,6 +101,10 @@ export class RunManager {
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
   private fixing = new Set<number>();
+  /** Runs stopped on an API error: told to carry on once when the API answers, a card if the same error stops them again. */
+  private apiErrors = new Map<string, { error: string; carriedOn: boolean }>();
+  /** Starts preparing their workspace, not yet saved as live runs. */
+  private preparing = 0;
   private followedAt = 0;
 
   constructor(private d: RunDeps) {}
@@ -110,14 +116,28 @@ export class RunManager {
     return this.launch(issue, BUILDER, via);
   }
 
-  /** Starts a run in a role. `after` is set when it follows another run on the same pull request; `head` is the commit a reviewer reads. */
-  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string; head?: string }): Promise<Run> {
+  /** Starts that have not yet become live runs: they hold a place under the cap all the same. */
+  startsInProgress(): number {
+    return this.preparing;
+  }
+
+  /** Starts a run in a role. `after` is set when it follows another run on the same pull request. */
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string }): Promise<Run> {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
     const id = randomBytes(4).toString("hex");
     const branch = after?.branch ?? branchFor(issue.number, issue.title);
-    const workdir = await this.d.workspace.prepare(issue.number, branch, roleName === REVIEWER);
+    this.preparing++;
+    let workdir: string;
+    // The commit a reviewer reads is the one its checkout is at, whatever the tracker says the head is.
+    let head: string | null = null;
+    try {
+      workdir = await this.d.workspace.prepare(issue.number, branch, roleName === REVIEWER);
+      if (roleName === REVIEWER) head = await this.d.workspace.head(workdir).catch(() => null);
+    } finally {
+      this.preparing--;
+    }
     const runDir = join(this.d.dataDir, "runs", id);
     mkdirSync(runDir, { recursive: true });
 
@@ -152,7 +172,7 @@ export class RunManager {
       cleaned_at: null,
       merged_at: null,
       pr_closed_at: null,
-      head: after?.head ?? null,
+      head,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -316,6 +336,8 @@ export class RunManager {
     run.last_message = message.slice(-4000);
     const outcome = classifyMessage(message);
     const review = run.role === REVIEWER ? classifyReview(message) : null;
+    const apiError = !review && outcome.kind === "none" ? this.d.agent.apiError(message) : null;
+    if (!apiError) this.apiErrors.delete(run.id);
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     if (review) {
       await this.reviewed(run, review);
@@ -324,6 +346,8 @@ export class RunManager {
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: message.slice(-1500) });
+    } else if (apiError) {
+      await this.stoppedOnApiError(run, apiError, message.slice(-1500));
     } else {
       // A turn can end while background work goes on: the monitor opens the card if it stays quiet.
       this.setStatus(run, "idle");
@@ -350,12 +374,40 @@ export class RunManager {
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
   }
 
+  /**
+   * A network outage is not the owner's to answer: the monitor tells the session to carry on once
+   * the API answers again. The same error after that is a card.
+   */
+  private async stoppedOnApiError(run: Run, error: string, detail: string): Promise<void> {
+    const seen = this.apiErrors.get(run.id);
+    this.setStatus(run, "idle");
+    this.idleSince.set(run.id, Date.now());
+    if (seen?.carriedOn && seen.error === error) {
+      this.apiErrors.delete(run.id);
+      await this.openCard(run, "idle", `the session stopped again on: ${error}`, { detail });
+      return;
+    }
+    this.apiErrors.set(run.id, { error, carriedOn: false });
+    this.event(run, "agent", "api.error", `${error} · it carries on once the API answers`);
+  }
+
+  /** Tells a session stopped on an API error to carry on, once the API answers. */
+  private async carryOn(run: Run): Promise<void> {
+    const seen = this.apiErrors.get(run.id)!;
+    if (!(await this.d.agent.reachable())) return;
+    seen.carriedOn = true;
+    await this.d.sessions.sendText(run.session, CARRY_ON);
+    this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
+    this.idleSince.delete(run.id);
+    this.setStatus(run, "working");
+  }
+
   private async nudge(run: Run, text: string, why: string): Promise<void> {
     const n = (this.nudges.get(run.id) ?? 0) + 1;
     this.nudges.set(run.id, n);
     if (n > MAX_NUDGES) {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", `#${run.issue}: ${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message?.slice(-1500) ?? null, choices: [{ label: "try again" }, { label: "stop the run" }] });
+      await this.openCard(run, "blocked", `${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message?.slice(-1500) ?? null, choices: [{ label: "try again" }, { label: "stop the run" }] });
       return;
     }
     this.event(run, "shogun", "nudge", why);
@@ -373,7 +425,7 @@ export class RunManager {
     if (this.reviewing.has(run.id)) return;
     this.reviewing.add(run.id);
     try {
-      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number, head: pr.head });
+      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number });
       this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to review (${why}) · run ${reviewer.id}`);
     } catch (e) {
       this.event(run, "shogun", "review.skipped", `the review did not start: ${(e as Error).message}`);
@@ -418,7 +470,10 @@ export class RunManager {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: the tracker did not answer`);
       return this.finishReady(run, pr, url, `${why}; not merged on its own: the tracker did not answer`);
     }
-    if (state.state !== "open") return this.finishReady(run, pr, url, why);
+    if (state.state !== "open") {
+      this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: it is ${state.state}`);
+      return this.finishReady(run, pr, url, why);
+    }
     const kept = keptForOwner(state, run.head);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
@@ -456,13 +511,13 @@ export class RunManager {
     this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run failed");
     await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`).catch(() => {});
-    await this.openCard(run, "failed", `#${run.issue} ${run.title}: ${reason}`, { detail: detail ?? null, choices: [{ label: "retry" }, { label: "leave it" }] });
+    await this.openCard(run, "failed", reason, { detail: detail ?? null, choices: [{ label: "retry" }, { label: "leave it" }] });
     this.cleanup(run);
   }
 
   /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
-    for (const m of [this.lastTool, this.idleSince, this.nudges]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
     if (this.cleanupDelay() === 0) void this.tidy(run);
   }
 
@@ -555,7 +610,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `#${run.issue} stopped`);
     await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
-    for (const m of [this.lastTool, this.idleSince, this.nudges]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
     await this.tidy(run);
   }
 
@@ -619,13 +674,16 @@ export class RunManager {
     if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;
     const tell = async (why: string) => {
       this.event(run, "shogun", type, `pull request #${pr.number} ${what}, ${why}`);
-      await this.openCard(run, "blocked", `#${run.issue} ${run.title}: pull request #${pr.number} ${what}, ${why}`, { detail: pr.url });
+      await this.openCard(run, "blocked", `pull request #${pr.number} ${what}, ${why}`, { detail: pr.url });
     };
     if (last) return tell("and a ci-fixer already ran on it today");
     this.fixing.add(pr.number);
     try {
       const note = `Right now pull request #${pr.number} ${what}.`;
-      const fixer = await this.launch(await this.issueOf(run), CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
+      const issue = await this.issueOf(run);
+      // A dispatch may have taken the place while the tracker answered; `launch` holds it from its first line.
+      if (!this.d.mayStart()) return;
+      const fixer = await this.launch(issue, CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
       this.event(run, "shogun", "fix.start", `pull request #${pr.number} ${what} · run ${fixer.id}`);
     } catch (e) {
       await tell(`and no ci-fixer started: ${(e as Error).message}`);
@@ -662,6 +720,8 @@ export class RunManager {
       }
       if (run.status === "checking" && run.pr) {
         await this.verify(run, run.pr);
+      } else if (run.status === "idle" && !open.length && this.apiErrors.get(run.id)?.carriedOn === false) {
+        await this.carryOn(run);
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
         const text = run.last_message ?? "";
         await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: text.slice(-1500) || null });
@@ -672,8 +732,13 @@ export class RunManager {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.d.agent.busy(screen)) {
-          this.setStatus(run, "idle");
-          await this.openCard(run, "idle", WAITING_FOR_INPUT, { detail: screenExcerpt(screen) });
+          const error = this.d.agent.apiError(screenExcerpt(screen));
+          if (error) {
+            await this.stoppedOnApiError(run, error, screenExcerpt(screen));
+          } else {
+            this.setStatus(run, "idle");
+            await this.openCard(run, "idle", WAITING_FOR_INPUT, { detail: screenExcerpt(screen) });
+          }
         }
       }
     }
@@ -714,7 +779,7 @@ export class RunManager {
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
     this.d.changed();
     // Not awaited: a slow or failed send never holds the run or the hook that reported.
-    for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${kind} card was not sent: ${(e as Error).message}`.slice(0, 300)));
+    for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
     return card;
   }
 

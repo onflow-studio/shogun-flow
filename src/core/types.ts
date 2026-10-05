@@ -61,6 +61,8 @@ export interface Workspace {
    * checkout of its own, at the branch's pushed tip, apart from the one the branch is worked on in.
    */
   prepare(issue: number, branch: string, readOnly?: boolean): Promise<string>;
+  /** The commit a checkout is at; null when it cannot be told. */
+  head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
   release(issue: number, readOnly?: boolean): Promise<string>;
 }
@@ -127,6 +129,10 @@ export interface Agent {
   cancelKeys(): string[];
   /** Whether the screen shows the agent working, as opposed to waiting for input. */
   busy(screen: string): boolean;
+  /** The error a turn stopped on when the agent could not reach its model's API (a message or a screen); null otherwise. */
+  apiError(text: string): string | null;
+  /** Whether the agent's API answers again from this machine. */
+  reachable(): Promise<boolean>;
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -183,7 +189,7 @@ export interface Run {
   merged_at: number | null;
   /** When the run's pull request was closed without merging. */
   pr_closed_at: number | null;
-  /** The pull request's head commit when a reviewer's run started: the commit it read. */
+  /** The commit a reviewer's checkout was at when its run started: the commit it read. */
   head: string | null;
 }
 

@@ -144,7 +144,13 @@ export async function main(args: string[]): Promise<void> {
   if (command === "doctor") {
     const checks = await runChecks(process.cwd(), new ClaudeAgent().bin);
     const repo = await repoRoot(process.cwd());
-    if (repo) checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, process.env).check);
+    if (repo) {
+      try {
+        checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, process.env).check);
+      } catch (e) {
+        checks.push({ name: "config", ok: false, detail: (e as Error).message, fix: "fix shogun.config.json, or delete it and run shogun-flow init" });
+      }
+    }
     console.log("");
     printChecks(checks);
     console.log("");

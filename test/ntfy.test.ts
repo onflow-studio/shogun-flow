@@ -90,7 +90,7 @@ describe("a run with a notifier", () => {
   function manager(send: typeof fetch) {
     const db = new Db(":memory:");
     const tracker = { kind: "fake", claim: async () => {}, release: async () => {}, handOver: async () => {}, pr: async () => null, prForBranch: async () => null } as unknown as Tracker;
-    const workspace: Workspace = { kind: "fake", prepare: async () => tmpdir(), release: async () => "removed" };
+    const workspace: Workspace = { kind: "fake", prepare: async () => tmpdir(), head: async () => null, release: async () => "removed" };
     const sessions = { start: async () => {}, list: async () => new Map(), capture: async () => "", sendText: async () => {}, sendKeys: async () => {}, kill: async () => {}, attachCommand: () => "" } as Sessions;
     const runs = new RunManager({
       db,
@@ -129,5 +129,12 @@ describe("a run with a notifier", () => {
     expect(db.openCards()).toMatchObject([{ kind: "blocked" }]);
     await vi.waitFor(() => expect(db.runEvents(started.id).filter((e) => e.type === "notify.warn")).toMatchObject([{ actor: "ntfy", summary: "the blocked card was not sent: fetch failed" }]));
     expect(db.getRun(started.id)!.status).toBe("idle");
+  });
+
+  it("says what the send failed on when it is not an Error", async () => {
+    const { db, runs } = manager((async () => Promise.reject("offline")) as typeof fetch);
+    const started = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(started.id, "Stop", { last_assistant_message: "BLOCKED: the tests need a database" });
+    await vi.waitFor(() => expect(db.runEvents(started.id).filter((e) => e.type === "notify.warn")).toMatchObject([{ summary: "the blocked card was not sent: offline" }]));
   });
 });

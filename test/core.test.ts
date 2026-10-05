@@ -40,6 +40,12 @@ describe("planDispatch", () => {
     ]);
   });
 
+  it("counts starts still preparing as taken places", () => {
+    const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: [9], starting: 1 });
+    expect(plan.start).toEqual([]);
+    expect(plan.free).toBe(0);
+  });
+
   it("plans the same in a dry run", () => {
     expect(planDispatch({ mode: "dry", cap: 2, ready: [issue(1), issue(2), issue(3)], live: [] }).start.map((i) => i.number)).toEqual([1, 2]);
   });

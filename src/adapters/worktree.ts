@@ -49,6 +49,11 @@ export class WorktreeWorkspace implements Workspace {
     return dir;
   }
 
+  async head(dir: string): Promise<string | null> {
+    const r = await exec("git", ["rev-parse", "HEAD"], dir);
+    return r.code === 0 ? r.stdout.trim() || null : null;
+  }
+
   async release(issue: number, readOnly = false): Promise<string> {
     const dir = this.dirOf(issue, readOnly);
     if (!existsSync(dir)) return "no worktree";
