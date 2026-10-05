@@ -58,7 +58,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 
 ## Components
 
-- Header mark: `>_ shogun-flow`, `>_` in `--accent`.
+- Header mark: the ninja, then `shogun-flow`. The ninja is a hood in the light with the `>_` as its eye slit (`>` in `--text`, `_` in `--accent`, blinking like a cursor) and a headband knot with two tails off the side. `Ninja` in `ui.tsx`; the favicon is the same drawing. Shared with the onflow.studio site.
 - Inbox card: the question in `--text`, who asks (role square, role, issue) in `--text-muted`, then the choices as lettered buttons (`a`, `b`, `c`) with the letter in the shortcut segment. The agent's recommended choice carries an `--info` mark. Pressing the letter answers.
 - Run row: one line in fixed columns: status dot, issue number, title, role square and role, elapsed time, PR. Dot: `--accent` working, `--signal` waiting on you, `--warning` stalled, `--danger` failed, `--text-dim` ring done.
 - Run panel: the live terminal on `--status`, framed by a hairline, with reply and stop below it.

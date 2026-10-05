@@ -4,6 +4,30 @@ import type { Run } from "./api.ts";
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
 const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
 
+/** The mark: a ninja hood whose eye slit is the >_, the knot's tails flying off the side (DESIGN.md). */
+export function Ninja({ className = "size-5" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 64 64" className={className}>
+      <defs>
+        <linearGradient id="ninja-light" x1="0" y1="0" x2="64" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="var(--color-accent)" />
+          <stop offset="1" stopColor="var(--color-info)" />
+        </linearGradient>
+        <mask id="ninja-slit">
+          <rect width="64" height="64" fill="#fff" />
+          <rect x="13" y="24.5" width="38" height="13" rx="6.5" fill="#000" />
+        </mask>
+      </defs>
+      <g fill="url(#ninja-light)">
+        <path d="M32 7 C46.5 7 55 16.5 55 30 L55 46 C55 53.5 49.5 58 42 58 L22 58 C14.5 58 9 53.5 9 46 L9 30 C9 16.5 17.5 7 32 7 Z" mask="url(#ninja-slit)" />
+        <path d="M50.6 19.5 A3.4 3.4 0 1 0 57.4 19.5 A3.4 3.4 0 1 0 50.6 19.5 Z M55.5 16.8 C59.5 14.5 61.5 10.5 63.5 6 C63 11.5 60.5 16.5 57 19.8 Z M56.8 21 C60.5 22 62.5 25.5 63.5 31 C60.5 27.8 58.5 25.2 55.6 23.6 Z" />
+      </g>
+      <path d="M20 27.5 L25.5 31 L20 34.5" fill="none" stroke="var(--color-text)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+      <rect className="cursor" x="30" y="32.2" width="10" height="3.4" rx="0.6" fill="var(--color-accent)" />
+    </svg>
+  );
+}
+
 export function RoleSquare({ index }: { index: number }) {
   return <span className="inline-block size-2 flex-none" style={{ background: HUES[Math.max(0, index) % HUES.length] }} />;
 }

@@ -4,7 +4,7 @@ import { Inbox } from "./Inbox.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { Settings } from "./Settings.tsx";
-import { Button, Empty, typing } from "./ui.tsx";
+import { Button, Empty, Ninja, typing } from "./ui.tsx";
 
 type View = "inbox" | "runs" | "roles" | "settings";
 const ICONS: Record<View, string> = {
@@ -95,10 +95,8 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-11 flex-none items-center gap-3 border-b border-header-border bg-header px-3">
-        <a href="#/inbox" className="font-medium no-underline">
-          <span className="text-accent">
-            &gt;<span className="cursor">_</span>
-          </span>{" "}
+        <a href="#/inbox" className="flex items-center gap-2 font-medium no-underline">
+          <Ninja />
           shogun-flow
         </a>
         <span className="text-dim">/</span>
