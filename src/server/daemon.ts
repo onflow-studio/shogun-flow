@@ -88,6 +88,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     notifiers: ntfy.notifier ? [ntfy.notifier] : [],
     roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
     settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
+    mayStart: () => mode() === "live",
     hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
     guardCommand: `${node} ${shq(GUARD_BIN)}`,
     env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: paths.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),

@@ -29,6 +29,8 @@ export interface RunDeps {
    * `ciFixer`: whether a ci-fixer takes a handed-over pull request that turns red or stops merging.
    */
   settings(): { permissions: Permissions; model: string | null; review: boolean; ciFixer: boolean; merge: { auto: boolean; method: MergeMethod } };
+  /** False in a dry run: the monitor then starts no run of its own. */
+  mayStart(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
   env(runId: string): Record<string, string>;
@@ -47,6 +49,8 @@ const REVIEWER = "reviewer";
 const CI_FIXER = "ci-fixer";
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
 const FIX_EVERY_MS = 86_400_000;
+/** How the outcome of a run whose session never started begins. */
+const NOT_STARTED = "the session did not start";
 /** A turn that ended without an outcome becomes a card once the session has stayed quiet this long. */
 const IDLE_CARD_MS = 60_000;
 /** A session that has reported nothing for this long is checked for a prompt on its screen. */
@@ -156,7 +160,7 @@ export class RunManager {
       await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
       this.launching.delete(id);
-      const reason = `the session did not start: ${(e as Error).message}`;
+      const reason = `${NOT_STARTED}: ${(e as Error).message}`;
       // The run before it decides what happens to the pull request, so this one ends without a card.
       if (after) {
         this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
@@ -592,17 +596,19 @@ export class RunManager {
   /**
    * A handed-over pull request whose checks fail or that no longer merges goes to a ci-fixer, once
    * a day at most: red again within the day is a card, so a check that is broken on the base
-   * branch never starts runs in a loop.
+   * branch never starts runs in a loop. A dry run starts none and says nothing: the pull request is
+   * looked at again once the owner goes live.
    */
   private async mend(run: Run, pr: PrState): Promise<void> {
     const red = pr.checks === "red";
     const conflicting = pr.mergeable === false;
-    if (!this.d.settings().ciFixer || (!red && !conflicting)) return;
+    if (!this.d.mayStart() || !this.d.settings().ciFixer || (!red && !conflicting)) return;
     if (this.fixing.has(pr.number) || this.d.db.liveRuns().some((r) => r.issue === run.issue)) return;
     const base = this.d.baseBranch;
     const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
     const since = Date.now() - FIX_EVERY_MS;
-    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => r.role === CI_FIXER && r.started_at >= since);
+    // A ci-fixer whose session never started did not run: its card already says why.
+    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => r.role === CI_FIXER && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
     // Told once per ci-fixer run, and once a day when none could start.
     const type = last ? "pr.red" : "fix.skipped";
     if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;

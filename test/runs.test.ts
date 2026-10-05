@@ -77,6 +77,7 @@ let runs: RunManager;
 let review: boolean;
 let merge: { auto: boolean; method: MergeMethod };
 let ciFixer: boolean;
+let live: boolean;
 
 beforeEach(() => {
   db = new Db(":memory:");
@@ -86,6 +87,7 @@ beforeEach(() => {
   review = false;
   merge = { auto: false, method: "squash" };
   ciFixer = true;
+  live = true;
   deps = {
     db,
     project: "acme/widgets",
@@ -102,6 +104,7 @@ beforeEach(() => {
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
     ],
     settings: () => ({ permissions: "auto", model: null, review, ciFixer, merge }),
+    mayStart: () => live,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     env: (id) => ({ SHOGUN_RUN_ID: id }),
@@ -798,6 +801,35 @@ describe("a ci-fixer", () => {
     await runs.monitor();
     expect(db.liveRuns()).toEqual([]);
     expect(db.openCards()).toEqual([]);
+  });
+
+  it("does not start in a dry run, and starts once the owner goes live", async () => {
+    await ready();
+    live = false;
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toEqual([]);
+    live = true;
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", pr: 41 }]);
+  });
+
+  it("whose session does not start leaves one card with the reason, not a second one", async () => {
+    const builder = await ready();
+    sessions.start = async () => {
+      throw new Error("tmux is not running");
+    };
+    tracker.checks = "red";
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    const [card, ...more] = db.openCards();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ kind: "blocked", run_id: builder.id });
+    expect(card!.question).toContain("pull request #41 has failing checks, and no ci-fixer started: tmux is not running");
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toMatchObject([{ status: "failed" }]);
   });
 });
 
