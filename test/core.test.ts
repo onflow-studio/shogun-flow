@@ -52,6 +52,16 @@ describe("screen and names", () => {
     expect(screenChoices(screen).map((c) => c.label)).toEqual(["Yes", "Yes, and don't ask again for npm test", "No, and tell Claude what to do differently (esc)"]);
   });
 
+  it("reads an unnumbered menu, such as the folder trust dialog", () => {
+    const screen = [" Accessing workspace:", " /home/sam/acme/widgets/.shogun/worktrees/issue-1", " Claude Code'll be able to read, edit, and execute files here.", " Security guide", " ❯ No, exit", "   Yes, I trust this folder", " Enter to confirm · Esc to cancel", ...Array<string>(33).fill("")].join("\n");
+    expect(screenChoices(screen).map((c) => c.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+  });
+
+  it("does not take the empty input box for a menu", () => {
+    expect(screenChoices(["─".repeat(40), "❯ ", "─".repeat(40), "  ? for shortcuts", ""].join("\n"))).toEqual([]);
+    expect(screenChoices(["─".repeat(40), "❯ Try \"fix the tests\"", "─".repeat(40), "  ⏵⏵ bypass permissions on", ""].join("\n"))).toEqual([]);
+  });
+
   it("does not take a numbered list in prose for a prompt", () => {
     expect(screenChoices("Plan:\n1. read the code\n2. change it\n")).toEqual([]);
   });

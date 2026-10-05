@@ -22,9 +22,16 @@ export function firstLine(text: string, max = 200): string {
   return (text.split("\n").find((l) => l.trim()) ?? "").trim().slice(0, max);
 }
 
-/** The numbered list at the bottom of a screen, when the session is held on one (`❯ 1. Yes`). */
+/** The menu at the bottom of a screen, when the session is held on one: a numbered list
+ * (`❯ 1. Yes`), or an unnumbered one whose cursor is on its first item (`❯ No, exit`). */
 export function screenChoices(screen: string): Choice[] {
   const lines = screen.split("\n").map((l) => l.replace(/[│|]/g, " ").trimEnd());
+  // A full-screen dialog sits at the top of a tall pane: the blank rows under it are not the screen's end.
+  while (lines.length && !lines.at(-1)) lines.pop();
+  return numberedChoices(lines) ?? menuChoices(lines);
+}
+
+function numberedChoices(lines: string[]): Choice[] | null {
   const choices: Choice[] = [];
   let sawCursor = false;
   for (let i = lines.length - 1; i >= 0 && lines.length - i <= 25; i--) {
@@ -37,7 +44,23 @@ export function screenChoices(screen: string): Choice[] {
     choices.unshift({ label: m[3]!.trim() });
     if (m[2] === "1") break;
   }
-  return sawCursor && choices.length >= 2 ? choices : [];
+  return sawCursor && choices.length >= 2 ? choices : null;
+}
+
+/** The items of an unnumbered menu start in the cursor line's text column, one per line, below it. */
+function menuChoices(lines: string[]): Choice[] {
+  for (let i = lines.length - 1; i >= 0 && lines.length - i <= 25; i--) {
+    const m = lines[i]!.match(/^(\s*❯\s+)(\S.*)$/);
+    if (!m) continue;
+    const choices: Choice[] = [{ label: m[2]!.trim() }];
+    for (const line of lines.slice(i + 1)) {
+      const item = line.match(/^(\s*)(\S.*)$/);
+      if (!item || item[1]!.length !== m[1]!.length) break;
+      choices.push({ label: item[2]!.trim() });
+    }
+    return choices.length >= 2 ? choices : [];
+  }
+  return [];
 }
 
 /** The lines of a screen worth showing on a card. */
