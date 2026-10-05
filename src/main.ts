@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { ClaudeAgent } from "./adapters/claude.ts";
 import { GithubTracker } from "./adapters/github.ts";
+import { ntfySetup } from "./adapters/ntfy.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { PKG_ROOT } from "./paths.ts";
@@ -142,6 +143,8 @@ export async function main(args: string[]): Promise<void> {
 
   if (command === "doctor") {
     const checks = await runChecks(process.cwd(), new ClaudeAgent().bin);
+    const repo = await repoRoot(process.cwd());
+    if (repo) checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, process.env).check);
     console.log("");
     printChecks(checks);
     console.log("");

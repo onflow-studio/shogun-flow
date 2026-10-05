@@ -66,6 +66,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
   "roles": { "review": true },
+  "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
   "port": 4700
 }
 ```
@@ -78,6 +79,16 @@ A role is a markdown file: a few lines of frontmatter and the prompt a session s
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 
+### Phone notifications
+
+Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. Install the ntfy app, subscribe to a topic with a name nobody could guess, and start Shogun Flow with that name in the environment:
+
+```
+SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
+```
+
+The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file. Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. Set `notify.ntfy.server` to use your own ntfy server, or `notify.ntfy.enabled` to `false` to turn it off for the repository.
+
 ## The board
 
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), what needs you, and the latest finished runs.
@@ -87,7 +98,7 @@ The reviewer changes no code: it works in a worktree of its own, its session has
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code), the workspace (a git worktree) and the notifier (the board). See [CLAUDE.md](CLAUDE.md) for the plan.
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
 
 ```
 pnpm dev          # run from source

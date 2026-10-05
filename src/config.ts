@@ -47,6 +47,17 @@ export const ConfigSchema = z.object({
       review: z.boolean().default(true),
     })
     .prefault({}),
+  notify: z
+    .object({
+      /** Phone notifications for cards that block a run. The topic is a secret: it comes from SHOGUN_NTFY_TOPIC, never from this file. */
+      ntfy: z
+        .object({
+          enabled: z.boolean().default(true),
+          server: z.url({ protocol: /^https?$/ }).default("https://ntfy.sh"),
+        })
+        .prefault({}),
+    })
+    .prefault({}),
   port: z.number().int().min(1024).max(65535).default(4700),
 });
 

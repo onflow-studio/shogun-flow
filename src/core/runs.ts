@@ -568,7 +568,8 @@ export class RunManager {
     const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra });
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
     this.d.changed();
-    for (const n of this.d.notifiers) await n.cardOpened(card, run).catch(() => {});
+    // Not awaited: a slow or failed send never holds the run or the hook that reported.
+    for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${kind} card was not sent: ${(e as Error).message}`.slice(0, 300)));
     return card;
   }
 
