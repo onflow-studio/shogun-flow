@@ -1,10 +1,13 @@
 // The commands: `shogun-flow` (set up on first use, then serve the board), `init`, `start`, `doctor`.
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { ClaudeAgent } from "./adapters/claude.ts";
 import { GithubTracker } from "./adapters/github.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
+import { PKG_ROOT } from "./paths.ts";
 import { runningDaemon, startDaemon } from "./server/daemon.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -19,6 +22,7 @@ options
   --permissions auto|ask   how agents may act, instead of being asked during setup
   --port <n>               the board's port (default 4700)
   --no-open                do not open the browser
+  -v, --version            print the version
 `;
 
 const PERMISSIONS_HELP = `
@@ -36,6 +40,11 @@ how may agents act? there is no default: this is yours to choose.
 
 you can change this later in the board's settings.
 `;
+
+/** The version in the package's own package.json. */
+export function version(): string {
+  return (JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as { version: string }).version;
+}
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -128,6 +137,7 @@ function openBrowser(url: string): void {
 export async function main(args: string[]): Promise<void> {
   const command = args[0] && !args[0].startsWith("-") ? args[0] : "";
   const open = !args.includes("--no-open");
+  if (args.includes("--version") || args.includes("-v")) return void console.log(version());
   if (args.includes("--help") || args.includes("-h") || command === "help") return void console.log(HELP);
 
   if (command === "doctor") {
