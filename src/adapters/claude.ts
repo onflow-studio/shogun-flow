@@ -141,4 +141,21 @@ export class ClaudeAgent implements Agent {
   cancelKeys(): string[] {
     return ["Escape"];
   }
+
+  /** Claude Code ends a turn it could not finish on a line such as `API Error: Can't reach the API server`. */
+  apiError(text: string): string | null {
+    const m = [...text.matchAll(/^\W*(API Error\b.*)$/gm)].at(-1);
+    return m ? m[1]!.trim().slice(0, 200) : null;
+  }
+
+  /** Any answer from the API's host counts. Through Bedrock or Vertex there is no one host to ask, so it is taken as back. */
+  async reachable(): Promise<boolean> {
+    if (process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX) return true;
+    try {
+      await fetch(process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com", { method: "HEAD", signal: AbortSignal.timeout(5_000) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }

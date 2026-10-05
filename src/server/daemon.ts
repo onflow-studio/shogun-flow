@@ -88,8 +88,9 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     notifiers: ntfy.notifier ? [ntfy.notifier] : [],
     roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
     settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
-    // A run the monitor starts is a new start like the dispatcher's: same mode, same cap, same machine guard.
-    mayStart: () => mode() === "live" && new Set(db.liveRuns().map((r) => r.issue)).size < config.dispatch.maxAgents && heldReason(gauge.last(), limits()) === null,
+    // A run the monitor starts is a new start like the dispatcher's: same mode, same cap, same machine
+    // guard. It waits while a dispatch runs, and a start still preparing its workspace holds a place.
+    mayStart: (): boolean => !dispatching && mode() === "live" && new Set(db.liveRuns().map((r) => r.issue)).size + runs.startsInProgress() < config.dispatch.maxAgents && heldReason(gauge.last(), limits()) === null,
     hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
     guardCommand: `${node} ${shq(GUARD_BIN)}`,
     env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: paths.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),
@@ -109,7 +110,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     dispatching = true;
     try {
       const ready = await tracker.ready();
-      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), machine: await gauge.refresh(), limits: limits() });
+      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), starting: runs.startsInProgress(), machine: await gauge.refresh(), limits: limits() });
       plan = { ...next, at: Date.now(), error: null };
       // Only new starts are held: nothing here touches a session that already runs.
       const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
@@ -272,6 +273,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     if (body.model !== undefined) config.agent.model = body.model?.trim() || null;
     if (body.permissions !== undefined) config.agent.permissions = body.permissions;
     if (body.comment !== undefined) config.tracker.comment = body.comment;
+    const autoMergeOn = body.autoMerge === true && !config.merge.auto;
     if (body.autoMerge !== undefined) config.merge.auto = body.autoMerge;
     if (body.mergeMethod !== undefined) config.merge.method = body.mergeMethod;
     const relabelled = body.readyLabel !== undefined && body.readyLabel !== config.tracker.readyLabel;
@@ -279,7 +281,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     saveConfig(repo, config);
     db.addEvent(project, null, "owner", "settings", Object.entries(body).map(([k, v]) => `${k}=${String(v)}`).join(" "));
     // Turning auto-merge on makes sure the hold label exists to be put on a pull request.
-    if (relabelled || body.autoMerge) await tracker.setup();
+    if (relabelled || autoMergeOn) await tracker.setup();
     void dispatch();
     changed();
     return c.json({ settings: settingsView() });
