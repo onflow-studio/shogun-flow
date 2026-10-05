@@ -44,6 +44,8 @@ const WORK_QUIET_MS = 90_000;
 const MAX_NUDGES = 2;
 /** Times a run whose session died gets a new one before it fails. */
 const MAX_RESUMES = 2;
+/** A session resumed from a conversation that dies this soon never found it: the next one starts fresh. */
+const RESUME_LOST_MS = 30_000;
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
@@ -94,6 +96,7 @@ export class RunManager {
       session: `sf-${id}`,
       session_id: null,
       resumes: 0,
+      resumed_at: null,
       last_message: null,
       outcome: null,
       started_at: now,
@@ -147,15 +150,19 @@ export class RunManager {
   private async resume(run: Run, why: string): Promise<void> {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const n = run.resumes + 1;
+    const now = Date.now();
+    const lost = run.session_id !== null && run.resumed_at !== null && now - run.resumed_at < RESUME_LOST_MS;
+    const sessionId = lost ? null : run.session_id;
+    const how = sessionId ? `conversation ${sessionId}` : lost ? `fresh start, conversation ${run.session_id} did not resume` : "fresh start, no conversation to resume";
     this.resuming.add(run.id);
-    this.d.db.updateRun(run.id, { resumes: n, last_event_at: Date.now() });
-    this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${run.session_id ? `conversation ${run.session_id}` : "fresh start, no conversation to resume"}`);
+    this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
+    this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
     for (const m of [this.lastTool, this.idleSince]) m.delete(run.id);
     try {
       const promptFile = join(runDir, "resume.txt");
       writeFileSync(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
-      const script = this.launchScript(run, promptFile, { sessionId: run.session_id });
+      const script = this.launchScript(run, promptFile, { sessionId });
       await this.d.sessions.kill(run.session);
       await this.d.sessions.start(run.session, run.workdir, script);
     } catch (e) {

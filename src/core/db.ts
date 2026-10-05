@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS runs (
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, resumes INTEGER NOT NULL DEFAULT 0, last_message TEXT, outcome TEXT,
   started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER,
-  merged_at INTEGER, pr_closed_at INTEGER
+  merged_at INTEGER, pr_closed_at INTEGER, resumed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, ts INTEGER NOT NULL,
@@ -42,7 +42,7 @@ export class Db {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec(SCHEMA);
     const columns = (this.db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name);
-    for (const column of ["cleaned_at", "merged_at", "pr_closed_at"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
+    for (const column of ["cleaned_at", "merged_at", "pr_closed_at", "resumed_at"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
   }
 
