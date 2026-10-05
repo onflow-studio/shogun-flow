@@ -28,7 +28,7 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues take the free places under the cap |
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`), the choices on a screen, branch names |
 | `src/core/roles.ts`, `roles/*.md` | Roles: frontmatter and prompt; the content hash is the version |
-| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings |
+| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts |
 | `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals), `worktree.ts`, `tmux.ts` |
 | `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |

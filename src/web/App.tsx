@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, post, useBoard, type Role } from "./api.ts";
+import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { Settings } from "./Settings.tsx";
 import { Button, Empty, Ninja, typing } from "./ui.tsx";
 
-type View = "inbox" | "runs" | "roles" | "settings";
+type View = "home" | "inbox" | "runs" | "roles" | "settings";
 const ICONS: Record<View, string> = {
+  home: "M3 16V9l3 3 4-6 3 4 4-5v11z",
   inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
   runs: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
   roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
@@ -19,6 +21,7 @@ const Icon = ({ view }: { view: View }) => (
   </svg>
 );
 const VIEWS: Array<{ view: View; label: string; key: string }> = [
+  { view: "home", label: "Home", key: "h" },
   { view: "inbox", label: "Inbox", key: "i" },
   { view: "runs", label: "Runs", key: "r" },
   { view: "roles", label: "Roles", key: "o" },
@@ -27,7 +30,7 @@ const VIEWS: Array<{ view: View; label: string; key: string }> = [
 function useRoute(): { view: View; id: string | null } {
   const read = () => {
     const [, view, id] = location.hash.split("/");
-    return { view: (["inbox", "runs", "roles", "settings"].includes(view ?? "") ? view : "inbox") as View, id: id ?? null };
+    return { view: (["home", "inbox", "runs", "roles", "settings"].includes(view ?? "") ? view : "home") as View, id: id ?? null };
   };
   const [route, setRoute] = useState(read);
   useEffect(() => {
@@ -95,7 +98,7 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-11 flex-none items-center gap-3 border-b border-header-border bg-header px-3">
-        <a href="#/inbox" className="flex items-center gap-2 font-medium no-underline">
+        <a href="#/home" className="flex items-center gap-2 font-medium no-underline">
           <Ninja />
           shogun-flow
         </a>
@@ -143,6 +146,7 @@ export function App() {
         </nav>
 
         <main className="min-w-0 flex-1 overflow-auto">
+          {view === "home" && <Home state={state} />}
           {view === "inbox" && <Inbox state={state} roleIndex={roleIndex} onError={onError} />}
           {view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
@@ -162,7 +166,7 @@ export function App() {
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
         <span className="flex-1" />
-        <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}g i inbox · g r runs · g o roles · g s settings</span>
+        <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}g h home · g i inbox · g r runs · g o roles · g s settings</span>
       </footer>
     </div>
   );

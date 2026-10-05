@@ -1,14 +1,15 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type Run } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type TouchStats } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, project TEXT NOT NULL, issue INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, resumes INTEGER NOT NULL DEFAULT 0, last_message TEXT, outcome TEXT,
-  started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER
+  started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER,
+  merged_at INTEGER, pr_closed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, ts INTEGER NOT NULL,
@@ -25,6 +26,9 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 type Row = Record<string, unknown>;
 
+/** A touch: the owner stepped in on a run. Acknowledging the hand-over report is not one. */
+const TOUCH = "e.actor = 'owner' AND e.type IN ('answer', 'card.dismissed', 'reply', 'keys', 'run.stop') AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')";
+
 function card(r: Row): Card {
   return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[] };
 }
@@ -38,7 +42,7 @@ export class Db {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec(SCHEMA);
     const columns = (this.db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name);
-    if (!columns.includes("cleaned_at")) this.db.exec("ALTER TABLE runs ADD COLUMN cleaned_at INTEGER");
+    for (const column of ["cleaned_at", "merged_at", "pr_closed_at"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
   }
 
@@ -63,8 +67,35 @@ export class Db {
     return this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) ORDER BY started_at`).all(...LIVE) as unknown as Run[];
   }
 
-  recentRuns(limit = 30): Run[] {
-    return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) ORDER BY ended_at DESC LIMIT ?`).all(...LIVE, limit) as unknown as Run[];
+  recentRuns(limit = 30): FinishedRun[] {
+    return this.db
+      .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) ORDER BY r.ended_at DESC LIMIT ?`)
+      .all(...LIVE, limit) as unknown as FinishedRun[];
+  }
+
+  /** Runs that ended on a ready pull request which is neither merged nor closed yet. */
+  followedRuns(): Run[] {
+    return this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL ORDER BY ended_at").all() as unknown as Run[];
+  }
+
+  /**
+   * Pull requests merged since `since` and the owner's touches on them. A pull request's touches
+   * are those on its run and on the earlier runs of the same issue that led to it (a retry is a new run).
+   */
+  touchStats(days: number, now = Date.now()): TouchStats {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(*) AS merged, COALESCE(SUM(t), 0) AS touches FROM (
+           SELECT (SELECT COUNT(*) FROM events e JOIN runs p ON p.id = e.run_id
+                   WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
+                     AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr) AND ${TOUCH}) AS t
+           FROM runs r
+           WHERE r.merged_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
+         )`,
+      )
+      .get(now - days * 86_400_000) as { merged: number; touches: number };
+    return { days, merged: r.merged, touches: r.touches };
   }
 
   /** Finished runs whose session and workspace have not been let go yet. */

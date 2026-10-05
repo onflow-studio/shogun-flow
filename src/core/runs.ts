@@ -30,6 +30,8 @@ export interface RunDeps {
   changed(): void;
   /** How long a finished run's session stays readable before it is cleaned up. */
   cleanupDelayMs?: number;
+  /** How often a handed-over pull request is asked about until it is merged or closed. */
+  followEveryMs?: number;
 }
 
 const BUILDER = "builder";
@@ -54,6 +56,7 @@ export class RunManager {
 
   /** Runs saved but whose session is not started yet: the monitor must not take them for dead. */
   private launching = new Set<string>();
+  private followedAt = 0;
 
   constructor(private d: RunDeps) {}
 
@@ -97,6 +100,8 @@ export class RunManager {
       ended_at: null,
       last_event_at: now,
       cleaned_at: null,
+      merged_at: null,
+      pr_closed_at: null,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -400,7 +405,22 @@ export class RunManager {
 
   // ---- the monitor ----
 
-  /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished. */
+  /** A handed-over pull request is followed until it is merged or closed; then the tracker is not asked again. */
+  private async follow(run: Run): Promise<void> {
+    const pr = await this.d.tracker.pr(run.pr!).catch(() => null);
+    if (!pr || pr.state === "open") return;
+    const now = Date.now();
+    if (pr.state === "merged") {
+      this.d.db.updateRun(run.id, { merged_at: pr.mergedAt ?? now });
+      this.event(run, "tracker", "pr.merged", `pull request #${pr.number} merged`);
+    } else {
+      this.d.db.updateRun(run.id, { pr_closed_at: now });
+      this.event(run, "tracker", "pr.closed", `pull request #${pr.number} closed without merging`);
+    }
+    this.d.changed();
+  }
+
+  /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged. */
   async monitor(): Promise<void> {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
@@ -430,6 +450,10 @@ export class RunManager {
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         }
       }
+    }
+    if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
+      this.followedAt = now;
+      for (const run of this.d.db.followedRuns()) await this.follow(run);
     }
   }
 

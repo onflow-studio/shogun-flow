@@ -117,9 +117,9 @@ export class GithubTracker implements Tracker {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,statusCheckRollup"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup"], this.repo);
     if (r.code !== 0) return null;
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; statusCheckRollup: RollupItem[] | null };
-    return { number: pr.number, url: pr.url, state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open", checks: rollup(pr.statusCheckRollup ?? []) };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null };
+    return { number: pr.number, url: pr.url, state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open", checks: rollup(pr.statusCheckRollup ?? []), mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null };
   }
 }

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
-import type { Card, EventRow, Run } from "../core/types.ts";
+import type { Card, EventRow, FinishedRun, Run, TouchStats } from "../core/types.ts";
 
-export type { Card, EventRow, Mode, Role, Run };
+export type { Card, EventRow, FinishedRun, Mode, Role, Run, TouchStats };
 
 export interface Settings {
   maxAgents: number;
@@ -21,7 +21,8 @@ export interface State {
   machine: Machine & { limits: MachineLimits };
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
   runs: Run[];
-  recent: Run[];
+  recent: FinishedRun[];
+  touches: TouchStats[];
   cards: Array<Card & { run: Run | null }>;
 }
 

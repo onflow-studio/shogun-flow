@@ -14,6 +14,9 @@ class FakeTracker implements Tracker {
   kind = "fake";
   log: string[] = [];
   checks: Checks = "green";
+  state: PrState["state"] = "open";
+  mergedAt: number | null = null;
+  asked = 0;
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
@@ -22,7 +25,10 @@ class FakeTracker implements Tracker {
   handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: number) => void this.log.push(`release ${n}`);
   prForBranch = async () => null;
-  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks } : null);
+  pr = async (number: number): Promise<PrState | null> => {
+    this.asked++;
+    return number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: this.state, checks: this.checks, mergedAt: this.mergedAt } : null;
+  };
 }
 
 class FakeWorkspace implements Workspace {
@@ -74,6 +80,7 @@ beforeEach(() => {
     env: (id) => ({ SHOGUN_RUN_ID: id }),
     changed: () => {},
     cleanupDelayMs: 0,
+    followEveryMs: 0,
   };
   runs = new RunManager(deps);
 });
@@ -267,5 +274,111 @@ describe("a finished run", () => {
     await runs.answer(card!.id, { text: "go on" });
     expect(status(run.id)).toBe("done");
     expect(sessions.sent).toEqual([]);
+  });
+});
+
+describe("a handed-over pull request", () => {
+  const ready = async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    return run;
+  };
+
+  it("is followed until it merges, and then left alone", async () => {
+    const run = await ready();
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ merged_at: null, pr_closed_at: null });
+    tracker.state = "merged";
+    tracker.mergedAt = Date.now() - 5_000;
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ merged_at: tracker.mergedAt, pr_closed_at: null });
+    expect(db.runEvents(run.id).map((e) => e.type)).toContain("pr.merged");
+    const asked = tracker.asked;
+    await runs.monitor();
+    expect(tracker.asked).toBe(asked);
+  });
+
+  it("is left alone once it is closed without merging", async () => {
+    const run = await ready();
+    tracker.state = "closed";
+    await runs.monitor();
+    expect(db.getRun(run.id)!.merged_at).toBeNull();
+    expect(db.getRun(run.id)!.pr_closed_at).toBeTypeOf("number");
+    const asked = tracker.asked;
+    await runs.monitor();
+    expect(tracker.asked).toBe(asked);
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 0, touches: 0 });
+  });
+
+  it("is asked about only every few minutes", async () => {
+    const slow = new RunManager({ ...deps, followEveryMs: 60_000 });
+    await ready();
+    await slow.monitor();
+    const asked = tracker.asked;
+    await slow.monitor();
+    expect(tracker.asked).toBe(asked);
+  });
+
+  it("is not followed when the run ended without one", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.stop(run.id);
+    await runs.monitor();
+    expect(tracker.asked).toBe(0);
+  });
+});
+
+describe("touches", () => {
+  it("count what the owner did on a run, not the agent, the dispatcher or the report's acknowledgement", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which path?", options: [{ label: "/health" }, { label: "/healthz" }] }] } });
+    await runs.answer(db.openCards()[0]!.id, { option: 0 });
+    await runs.reply(run.id, "keep it small");
+    await runs.keys(run.id, ["Enter"]);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: need a decision" });
+    runs.dismiss(db.openCards()[0]!.id);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    expect(db.recentRuns()).toMatchObject([{ id: run.id, touches: 4 }]);
+  });
+
+  it("are zero for a run nobody stepped in on", async () => {
+    const run = await runs.start(ISSUE, "owner");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.recentRuns()).toMatchObject([{ id: run.id, touches: 0 }]);
+  });
+
+  it("per merged pull request include the stop and the retry that led to it", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    for (let i = 0; i < 3; i++) {
+      sessions.alive.set(first.session, { dead: true, exitStatus: 1 });
+      await runs.monitor();
+    }
+    await runs.answer(db.openCards()[0]!.id, { option: 0 });
+    const second = db.liveRuns()[0]!;
+    await runs.reply(second.id, "use the existing router");
+    await runs.onHook(second.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 0, touches: 0 });
+
+    tracker.state = "merged";
+    await runs.monitor();
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 2 });
+    expect(db.recentRuns().map((r) => [r.id, r.touches])).toEqual(expect.arrayContaining([[first.id, 1], [second.id, 1]]));
+  });
+
+  it("per merged pull request cover only the window asked for", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.reply(run.id, "one");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    tracker.state = "merged";
+    tracker.mergedAt = Date.now() - 10 * 86_400_000;
+    await runs.monitor();
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 0, touches: 0 });
+    expect(db.touchStats(30)).toEqual({ days: 30, merged: 1, touches: 1 });
+  });
+
+  it("count a stop", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.stop(run.id);
+    expect(db.recentRuns()).toMatchObject([{ id: run.id, touches: 1 }]);
   });
 });
