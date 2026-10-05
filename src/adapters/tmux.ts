@@ -29,8 +29,12 @@ export class Tmux implements Sessions {
     }
   }
 
+  /** No server on the socket means no sessions; any other failure throws, so it is never read as every session gone. */
   async list(): Promise<Map<string, { dead: boolean; exitStatus: number | null }>> {
-    const out = await this.t(["list-panes", "-a", "-F", "#{session_name}\t#{pane_dead}\t#{pane_dead_status}"]).catch(() => "");
+    const out = await this.t(["list-panes", "-a", "-F", "#{session_name}\t#{pane_dead}\t#{pane_dead_status}"]).catch((e: { stderr?: string }) => {
+      if (/no server running|error connecting to/i.test(e.stderr ?? "")) return "";
+      throw e;
+    });
     const m = new Map<string, { dead: boolean; exitStatus: number | null }>();
     for (const line of out.split("\n").filter(Boolean)) {
       const [name, dead, status] = line.split("\t");

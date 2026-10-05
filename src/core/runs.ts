@@ -46,6 +46,9 @@ export class RunManager {
   private idleSince = new Map<string, number>();
   private nudges = new Map<string, number>();
 
+  /** Runs saved but whose session is not started yet: the monitor must not take them for dead. */
+  private launching = new Set<string>();
+
   constructor(private d: RunDeps) {}
 
   // ---- start ----
@@ -106,14 +109,17 @@ export class RunManager {
       cleaned_at: null,
     };
     db.insertRun(run);
+    this.launching.add(id);
     this.event(run, via, "run.start", `#${issue.number} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
     await this.d.tracker.claim(issue.number, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
     try {
       await this.d.sessions.start(run.session, workdir, script);
     } catch (e) {
+      this.launching.delete(id);
       await this.fail(run, `the session did not start: ${(e as Error).message}`);
       throw e;
     }
+    this.launching.delete(id);
     this.d.changed();
     return run;
   }
@@ -363,6 +369,7 @@ export class RunManager {
     const now = Date.now();
     for (const run of this.d.db.uncleanedRuns()) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     for (const run of this.d.db.liveRuns()) {
+      if (this.launching.has(run.id)) continue;
       const session = sessions.get(run.session);
       if (!session || session.dead) {
         const screen = session ? screenExcerpt(await this.d.sessions.capture(run.session, 40)) : "";

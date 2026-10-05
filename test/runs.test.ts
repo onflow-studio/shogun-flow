@@ -18,7 +18,7 @@ class FakeTracker implements Tracker {
   setup = async () => [];
   ready = async () => [ISSUE];
   issue = async (n: number) => (n === ISSUE.number ? ISSUE : null);
-  claim = async (n: number) => void this.log.push(`claim ${n}`);
+  claim: (n: number) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
   handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: number) => void this.log.push(`release ${n}`);
   prForBranch = async () => null;
@@ -167,6 +167,19 @@ describe("a run", () => {
     const [card] = db.openCards();
     await runs.answer(card!.id, { option: 0 });
     expect(db.liveRuns().map((r) => r.issue)).toEqual([7]);
+  });
+
+  it("is not taken for dead while its session is still being started", async () => {
+    let claimed = () => {};
+    tracker.claim = (n: number) => new Promise<void>((done) => (claimed = () => (tracker.log.push(`claim ${n}`), done())));
+    const starting = runs.start(ISSUE, "dispatcher");
+    await new Promise((r) => setTimeout(r, 0));
+    const [run] = db.liveRuns();
+    await runs.monitor();
+    expect(status(run!.id)).toBe("starting");
+    claimed();
+    await starting;
+    expect(sessions.alive.has(run!.session)).toBe(true);
   });
 
   it("stops on request and ignores hooks afterwards", async () => {
