@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import type { DispatchPlan, Mode } from "../core/dispatcher.ts";
+import type { Role } from "../core/roles.ts";
+import type { Card, EventRow, Run } from "../core/types.ts";
+
+export type { Card, EventRow, Mode, Role, Run };
+
+export interface Settings {
+  maxAgents: number;
+  readyLabel: string;
+  model: string | null;
+  permissions: "auto" | "ask" | null;
+  comment: boolean;
+}
+
+export interface State {
+  project: string;
+  baseBranch: string;
+  mode: Mode;
+  settings: Settings;
+  plan: (DispatchPlan & { at: number; error: string | null }) | null;
+  runs: Run[];
+  recent: Run[];
+  cards: Array<Card & { run: Run | null }>;
+}
+
+export interface RunDetail {
+  run: Run;
+  events: EventRow[];
+  cards: Card[];
+  screen: string;
+  attach: string;
+}
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+  fix?: string;
+}
+
+export async function get<T>(path: string): Promise<T> {
+  const r = await fetch(path);
+  const body = (await r.json()) as T & { error?: string };
+  if (!r.ok) throw new Error(body.error ?? r.statusText);
+  return body;
+}
+
+export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const out = (await r.json().catch(() => ({}))) as T & { error?: string };
+  if (!r.ok) throw new Error(out.error ?? r.statusText);
+  return out;
+}
+
+/** The board's state, refetched whenever the daemon says something changed. `tick` moves with it. */
+export function useBoard(): { state: State | null; offline: boolean; tick: number } {
+  const [state, setState] = useState<State | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      get<State>("/api/state")
+        .then((s) => {
+          if (!alive) return;
+          setState(s);
+          setOffline(false);
+          setTick((t) => t + 1);
+        })
+        .catch(() => alive && setOffline(true));
+    const source = new EventSource("/api/events");
+    source.addEventListener("changed", load);
+    source.onerror = () => setOffline(true);
+    source.onopen = () => setOffline(false);
+    return () => {
+      alive = false;
+      source.close();
+    };
+  }, []);
+  return { state, offline, tick };
+}
+
+export function ago(ts: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ts) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+/** A clock that re-renders every `ms`, so elapsed times move. */
+export function useNow(ms = 1000): number {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}

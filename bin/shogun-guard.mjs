@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
+// the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const RULES = [
+  [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision"],
+  [/\bgh\s+(repo\s+(delete|edit|rename|archive)|secret|variable|release\s+(create|delete)|auth\s+token|ssh-key|gpg-key)\b/, "that gh command changes the repository or reads credentials"],
+  [/\bgit\s+push\b[^|;&]*\s(--force|-f)(\s|$)/, "force-pushing is refused; use --force-with-lease on your own branch"],
+  [/\bsudo\b/, "sudo is refused"],
+  [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*["']?(\/|~|\$HOME|\.\.)(["'\s/]|$)/, "that rm reaches outside the worktree"],
+  [/(~|\$HOME|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused"],
+  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/, "piping a download into a shell is refused"],
+  [/\bgit\s+(worktree\s+remove|branch\s+-D|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run"],
+];
+
+/** Why a command is refused, or null when it may run. */
+export function refusal(command, baseBranch = "") {
+  for (const [re, why] of RULES) if (re.test(command)) return why;
+  const base = baseBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (base && new RegExp(`\\bgit\\s+push\\b[^|;&]*[\\s:]${base}(\\s|$)`).test(command)) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
+  return null;
+}
+
+const direct = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (direct) {
+  let why = null;
+  try {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    why = refusal(String(payload?.tool_input?.command ?? ""), process.env.SHOGUN_BASE_BRANCH);
+  } catch {
+    /* an unreadable payload is not a reason to stop the agent */
+  }
+  if (why) {
+    console.error(`shogun-flow refused this command: ${why}.`);
+    process.exit(2);
+  }
+  process.exit(0);
+}

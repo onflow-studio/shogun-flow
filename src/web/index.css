@@ -1,0 +1,328 @@
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+@import "tailwindcss";
+
+/* Tokens: DESIGN.md. No value here that is not written there first. */
+@theme {
+  --color-bg: #030507;
+  --color-surface: #0a0f12;
+  --color-status: #000000;
+  --color-raised: #11202a;
+  --color-top: #172a36;
+  --color-header: #061319;
+  --color-header-border: #123040;
+  --color-border: #132631;
+  --color-text: #e6fbff;
+  --color-muted: #7fb2c2;
+  --color-dim: #3f6674;
+  --color-accent: #00e1ff;
+  --color-accent-dim: #004a5a;
+  --color-signal: #ff2bd6;
+  --color-info: #8c9eff;
+  --color-warning: #ffb000;
+  --color-danger: #ff4d4d;
+
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-11: 11px;
+  --text-12: 12px;
+  --text-13: 13px;
+  --text-15: 15px;
+  --text-20: 20px;
+  --radius-row: 2px;
+  --radius-pop: 4px;
+  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root {
+  --light: linear-gradient(180deg, var(--color-accent), var(--color-info));
+  --light-x: linear-gradient(90deg, var(--color-accent), var(--color-info));
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  text-transform: lowercase;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* What people and agents wrote keeps its own case. */
+.verbatim,
+pre,
+input,
+textarea {
+  text-transform: none;
+}
+
+* {
+  transition-timing-function: var(--ease-snap);
+}
+
+::selection {
+  background: var(--color-accent-dim);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+}
+
+@layer base {
+  a {
+    color: var(--color-text);
+    text-decoration: underline;
+    text-decoration-color: var(--color-dim);
+    text-underline-offset: 3px;
+  }
+  a:hover {
+    text-decoration-color: var(--color-accent);
+  }
+}
+
+@layer components {
+/* ---- rail ---- */
+.rail {
+  position: relative;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-surface)), var(--color-bg));
+}
+.rail::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 1px;
+  background: linear-gradient(180deg, var(--color-accent), var(--color-info) 45%, var(--color-border));
+}
+.rail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  width: 100%;
+  padding: 0 12px;
+  font-size: 15px;
+  text-transform: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 80ms;
+}
+.rail-row svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--color-muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.rail-row:hover {
+  background: var(--color-raised);
+}
+.rail-row:hover svg {
+  color: var(--color-info);
+}
+.rail-row[aria-current="page"] svg {
+  color: var(--color-accent);
+}
+.rail-row[aria-current="page"] {
+  background: var(--color-accent-dim);
+  font-weight: 500;
+}
+.rail-row[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--light);
+}
+
+/* ---- rows ---- */
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  transition: background-color 80ms;
+}
+.row:hover {
+  background: color-mix(in srgb, var(--color-raised) 50%, transparent);
+}
+.focusable {
+  position: relative;
+}
+.focused {
+  background: var(--color-raised);
+}
+.focused::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--color-accent);
+}
+
+/* ---- buttons ---- */
+.btn {
+  display: inline-flex;
+  align-items: stretch;
+  height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+  font-size: 13px;
+  color: var(--color-text);
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color 80ms,
+    border-color 80ms,
+    color 80ms;
+}
+.btn > .label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-width: 0;
+}
+.btn > .key {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--color-muted);
+  background: var(--color-raised);
+  border-left: 1px solid var(--color-border);
+}
+.btn:hover > .label {
+  background: var(--color-raised);
+}
+.btn:hover > .key {
+  background: var(--color-top);
+  color: var(--color-text);
+}
+.btn:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+}
+.btn:disabled {
+  color: var(--color-dim);
+  cursor: default;
+  pointer-events: none;
+}
+.btn-primary {
+  border-color: var(--color-accent);
+}
+.btn-primary > .label {
+  background: var(--color-accent);
+  color: var(--color-bg);
+  font-weight: 500;
+}
+.btn-primary:hover > .label {
+  background: color-mix(in srgb, var(--color-accent) 88%, var(--color-text));
+}
+.btn-ghost {
+  border-color: transparent;
+  color: var(--color-muted);
+}
+.btn-ghost:hover {
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+.btn-ghost:hover > .label {
+  background: transparent;
+}
+.btn-danger:hover,
+.btn-danger:focus-visible {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.field {
+  height: 32px;
+  padding: 0 8px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+  color: var(--color-text);
+  font: inherit;
+  min-width: 0;
+}
+.field::placeholder {
+  color: var(--color-dim);
+  text-transform: lowercase;
+}
+.field:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.label-caps {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  color: var(--color-dim);
+}
+
+.screen {
+  background: var(--color-status);
+  border: 1px solid var(--color-border);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre;
+  overflow: auto;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+}
+
+/* A new card glows in the signal colour and fades: a trace, not a move. */
+@keyframes afterglow {
+  from {
+    background-color: color-mix(in srgb, var(--color-signal) 22%, var(--color-surface));
+  }
+}
+.arrive {
+  animation: afterglow 1200ms var(--ease-snap);
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+.cursor {
+  animation: blink 1.2s steps(1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0ms !important;
+    animation: none !important;
+  }
+}

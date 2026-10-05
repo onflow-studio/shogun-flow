@@ -2,11 +2,11 @@
 
 A local control plane for coding agents: issues marked ready become pull requests, and every question an agent has lands in one inbox. Repo `shogun-flow`, app name "Shogun Flow". Its look comes from email-flow's DESIGN.md; read this project's DESIGN.md before any UI work.
 
-Status: design agreed, no code yet.
+Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees, the inbox). Not on npm yet.
 
 ## Shape
 
-One npm package, run as `npx shogun-flow` inside a git repository. A daemon (Hono + SQLite) serves the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. State lives in `.shogun/` in the repository, which is gitignored.
+One npm package, run as `npx shogun-flow` inside a git repository. A daemon (Hono + SQLite) serves the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. State lives in `.shogun/` in the repository; its own `.gitignore` keeps everything in it local except `roles/`.
 
 The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind four interfaces:
 
@@ -19,12 +19,30 @@ The core owns what is the same for everyone: the run lifecycle, the dispatcher, 
 
 The core never names a tracker, an agent or a vendor. Every run and every inbox card carries its project from the start, so several repositories under one daemon is an addition, not a rewrite.
 
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/core/types.ts` | The four interfaces (Tracker, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
+| `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the hand-over |
+| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues take the free places under the cap |
+| `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`), the choices on a screen, branch names |
+| `src/core/roles.ts`, `roles/*.md` | Roles: frontmatter and prompt; the content hash is the version |
+| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings |
+| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals), `worktree.ts`, `tmux.ts` |
+| `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
+| `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
+| `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |
+| `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md) |
+
+After a change: `pnpm typecheck && pnpm test`, and `pnpm build` before running `dist/cli.js`. The dispatch mode (dry run or live) is local state in the database, never in the committed config, so cloning a repository never starts agents.
+
 ## Onboarding
 
 The first run must work with no file written by hand:
 
 1. Check what is needed (`git`, `gh` logged in, `tmux`, the agent's CLI) and say exactly what to install or run when something is missing.
-2. Set the repository up: create the `ready` label, write `shogun.config.json`, add `.shogun/` to `.gitignore`.
+2. Set the repository up: create the labels, write `shogun.config.json`, make `.shogun/`.
 3. Ask how agents may act (see Permissions). There is no default.
 4. Open the board in dry-run mode: it shows which issues it would start and starts nothing until the owner goes live.
 

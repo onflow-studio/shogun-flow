@@ -1,0 +1,185 @@
+// The four interfaces the core works through. The core never names a tracker, an agent or a
+// vendor: everything that differs between setups sits behind one of these.
+
+export interface Issue {
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  labels: string[];
+}
+
+export type Checks = "green" | "red" | "pending" | "none";
+
+export interface PrState {
+  number: number;
+  url: string;
+  state: "open" | "merged" | "closed";
+  checks: Checks;
+}
+
+/** Where work comes from and where its status goes. */
+export interface Tracker {
+  readonly kind: string;
+  repoInfo(): Promise<{ slug: string; baseBranch: string }>;
+  /** Makes what the tracker needs (labels); returns what it created. */
+  setup(): Promise<string[]>;
+  /** Issues marked ready, oldest first. */
+  ready(): Promise<Issue[]>;
+  issue(number: number): Promise<Issue | null>;
+  /** A run took the issue: it leaves the ready queue. */
+  claim(issue: number, note: string): Promise<void>;
+  /** The run ended on a pull request for the owner to review. */
+  handOver(issue: number, pr: number, note: string): Promise<void>;
+  /** The run ended without one; the issue does not go back to ready on its own. */
+  release(issue: number, note: string): Promise<void>;
+  prForBranch(branch: string): Promise<number | null>;
+  pr(number: number): Promise<PrState | null>;
+}
+
+/** Where a run happens. */
+export interface Workspace {
+  readonly kind: string;
+  /** The run's checkout on its branch, made on first use and reused after. */
+  prepare(issue: number, branch: string): Promise<string>;
+  /** Drops the checkout once the run is over; one holding uncommitted work stays. */
+  release(issue: number): Promise<string>;
+}
+
+export interface AskQuestion {
+  question: string;
+  header?: string;
+  multiSelect?: boolean;
+  options: Array<{ label: string; description?: string }>;
+}
+
+/** What an agent reports, in the core's terms. */
+export type AgentSignal =
+  | { kind: "started"; sessionId: string | null }
+  | { kind: "prompt"; text: string }
+  | { kind: "ask"; questions: AskQuestion[] }
+  | { kind: "ask-answered" }
+  | { kind: "tool"; summary: string }
+  | { kind: "permission"; message: string }
+  | { kind: "progress"; stage: string }
+  | { kind: "pr"; number: number }
+  | { kind: "turn-end"; message: string }
+  | { kind: "ended"; reason: string };
+
+export type Permissions = "auto" | "ask";
+
+export interface LaunchRequest {
+  runId: string;
+  /** The session's display name. */
+  name: string;
+  runDir: string;
+  workdir: string;
+  promptFile: string;
+  permissions: Permissions;
+  model: string | null;
+  env: Record<string, string>;
+  /** The shell command that forwards one of the agent's events to the daemon. */
+  hookCommand(event: string): string;
+  /** The shell command that vets a shell command before the agent runs it. */
+  guardCommand: string;
+}
+
+/** Who does the work and how it reports. */
+export interface Agent {
+  readonly kind: string;
+  /** The CLI the agent needs on PATH. */
+  readonly bin: string;
+  /** Files to write into the run's directory and the script that starts the session. */
+  launch(req: LaunchRequest): { files: Record<string, string>; script: string };
+  /** Turns one of the agent's own events into signals. */
+  signals(event: string, payload: Record<string, unknown>): AgentSignal[];
+  /** Keys that pick option `index` in a list the agent shows on screen. */
+  selectKeys(index: number): string[];
+  /** Keys that close such a list without choosing. */
+  cancelKeys(): string[];
+}
+
+/** Where sessions live, so they outlive the daemon. */
+export interface Sessions {
+  start(name: string, cwd: string, script: string): Promise<void>;
+  list(): Promise<Map<string, { dead: boolean; exitStatus: number | null }>>;
+  capture(name: string, lines?: number): Promise<string>;
+  sendText(name: string, text: string): Promise<void>;
+  sendKeys(name: string, keys: string[]): Promise<void>;
+  kill(name: string): Promise<void>;
+  attachCommand(name: string): string;
+}
+
+export type RunStatus =
+  | "starting"
+  | "working"
+  | "waiting" // a card is open and the session is held on it
+  | "idle" // the turn ended without an outcome
+  | "checking" // a pull request is open, its checks are running
+  | "done"
+  | "failed"
+  | "stopped";
+
+export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
+
+export interface Run {
+  id: string;
+  project: string;
+  issue: number;
+  title: string;
+  url: string;
+  role: string;
+  role_version: string;
+  agent: string;
+  status: RunStatus;
+  stage: string | null;
+  pr: number | null;
+  branch: string;
+  workdir: string;
+  session: string;
+  session_id: string | null;
+  last_message: string | null;
+  outcome: string | null;
+  started_at: number;
+  ended_at: number | null;
+  last_event_at: number;
+}
+
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "failed";
+
+export interface Choice {
+  label: string;
+  description?: string;
+}
+
+export interface Card {
+  id: number;
+  project: string;
+  run_id: string;
+  ts: number;
+  kind: CardKind;
+  question: string;
+  detail: string | null;
+  choices: Choice[];
+  /** Index of the choice the agent recommends. */
+  recommended: number | null;
+  status: "open" | "answered" | "dismissed";
+  answer: string | null;
+  answered_at: number | null;
+}
+
+export interface EventRow {
+  id: number;
+  project: string;
+  run_id: string | null;
+  ts: number;
+  actor: string;
+  type: string;
+  summary: string;
+}
+
+/** How the owner is reached beyond the board. */
+export interface Notifier {
+  readonly kind: string;
+  cardOpened(card: Card, run: Run): Promise<void>;
+}

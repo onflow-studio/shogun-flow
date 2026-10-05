@@ -1,0 +1,184 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { Db } from "../src/core/db.ts";
+import { parseRole } from "../src/core/roles.ts";
+import { RunManager } from "../src/core/runs.ts";
+import type { Checks, Issue, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+
+const ISSUE: Issue = { number: 7, title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
+
+class FakeTracker implements Tracker {
+  kind = "fake";
+  log: string[] = [];
+  checks: Checks = "green";
+  repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
+  setup = async () => [];
+  ready = async () => [ISSUE];
+  issue = async (n: number) => (n === ISSUE.number ? ISSUE : null);
+  claim = async (n: number) => void this.log.push(`claim ${n}`);
+  handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
+  release = async (n: number) => void this.log.push(`release ${n}`);
+  prForBranch = async () => null;
+  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks } : null);
+}
+
+class FakeSessions implements Sessions {
+  alive = new Map<string, { dead: boolean; exitStatus: number | null }>();
+  sent: string[] = [];
+  screen = "";
+  start = async (name: string) => void this.alive.set(name, { dead: false, exitStatus: null });
+  list = async () => this.alive;
+  capture = async () => this.screen;
+  sendText = async (_: string, text: string) => void this.sent.push(`text:${text}`);
+  sendKeys = async (_: string, keys: string[]) => void this.sent.push(`keys:${keys.join(",")}`);
+  kill = async (name: string) => void this.alive.delete(name);
+  attachCommand = (name: string) => `attach ${name}`;
+}
+
+const workspace: Workspace = { kind: "fake", prepare: async () => tmpdir(), release: async () => "removed" };
+
+let db: Db;
+let tracker: FakeTracker;
+let sessions: FakeSessions;
+let runs: RunManager;
+
+beforeEach(() => {
+  db = new Db(":memory:");
+  tracker = new FakeTracker();
+  sessions = new FakeSessions();
+  runs = new RunManager({
+    db,
+    project: "acme/widgets",
+    baseBranch: "main",
+    dataDir: mkdtempSync(join(tmpdir(), "shogun-test-")),
+    tracker,
+    workspace,
+    agent: new ClaudeAgent(),
+    sessions,
+    notifiers: [],
+    roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in")],
+    settings: () => ({ permissions: "auto", model: null }),
+    hookCommand: (e) => `hook ${e}`,
+    guardCommand: "guard",
+    env: (id) => ({ SHOGUN_RUN_ID: id }),
+    changed: () => {},
+    cleanupDelayMs: 0,
+  });
+});
+
+const status = (id: string) => db.getRun(id)!.status;
+
+describe("a run", () => {
+  it("starts, claims the issue and goes to work when the session reports in", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(run).toMatchObject({ status: "starting", branch: "shogun/7-add-a-health-endpoint", session: `sf-${run.id}` });
+    expect(tracker.log).toEqual(["claim 7"]);
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "working", session_id: "abc" });
+    await expect(runs.start(ISSUE, "owner")).rejects.toThrow("already has a run");
+  });
+
+  it("brings a question to the inbox and types the answer", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which path?", options: [{ label: "/health (Recommended)" }, { label: "/healthz" }] }] } });
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "ask", question: "Which path?", recommended: 0 });
+    expect(status(run.id)).toBe("waiting");
+    await runs.answer(card!.id, { option: 1 });
+    expect(sessions.sent).toEqual(["keys:Down,Enter"]);
+    expect(db.openCards()).toEqual([]);
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("ends on a green pull request handed to the owner", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Opened the pull request.\n\nREADY PR 41" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "report" });
+    expect(card!.question).toContain("pull request #41 is ready");
+    await runs.answer(card!.id, {});
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("waits for pending checks and sends red ones back, then asks the owner", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.checks = "pending";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("checking");
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(status(run.id)).toBe("working");
+    expect(sessions.sent.at(-1)).toContain("Checks are failing on pull request #41");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "blocked" });
+    expect(card!.choices.map((c) => c.label)).toEqual(["try again", "stop the run"]);
+    tracker.checks = "green";
+    await runs.answer(card!.id, { option: 0 });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("done");
+  });
+
+  it("turns a permission request into a card with the screen's choices", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "npm test" } });
+    sessions.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+    await runs.onHook(run.id, "Notification", { message: "Claude needs your permission to use Bash" });
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "permission", question: "allow: Bash: npm test" });
+    expect(card!.choices.map((c) => c.label)).toEqual(["Yes", "No"]);
+    // Answered in the terminal instead: the next tool call closes the card.
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "git status" } });
+    expect(db.openCards()).toEqual([]);
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("reports a blocked run and passes the owner's reply on", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which framework" });
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "blocked", question: "the issue does not say which framework" });
+    await runs.answer(card!.id, { text: "use the one already in package.json" });
+    expect(sessions.sent).toEqual(["text:use the one already in package.json"]);
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("fails a run whose session died, and retries from the card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "failed", outcome: "the session ended (exit 1)" });
+    expect(tracker.log).toEqual(["claim 7", "release 7"]);
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { option: 0 });
+    expect(db.liveRuns().map((r) => r.issue)).toEqual([7]);
+  });
+
+  it("stops on request and ignores hooks afterwards", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.stop(run.id);
+    expect(status(run.id)).toBe("stopped");
+    expect(sessions.alive.size).toBe(0);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("stopped");
+  });
+});
+
+describe("a finished run", () => {
+  it("stays finished when a late answer arrives", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: need a decision" });
+    const [card] = db.openCards();
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("done");
+    await runs.answer(card!.id, { text: "go on" });
+    expect(status(run.id)).toBe("done");
+    expect(sessions.sent).toEqual([]);
+  });
+});

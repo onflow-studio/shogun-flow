@@ -1,0 +1,55 @@
+// What shogun-flow needs before it can run, each with the exact thing to do when it is missing.
+import { exec } from "./adapters/exec.ts";
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+  /** What to do when it is not ok. */
+  fix?: string;
+}
+
+const first = (s: string) => s.trim().split("\n")[0] ?? "";
+
+export async function repoRoot(cwd: string): Promise<string | null> {
+  const r = await exec("git", ["rev-parse", "--show-toplevel"], cwd);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+export async function runChecks(cwd: string, agentBin: string): Promise<Check[]> {
+  const checks: Check[] = [];
+  const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
+  const nodeOk = major > 22 || (major === 22 && minor >= 13);
+  checks.push({ name: "node", ok: nodeOk, detail: `v${process.versions.node}`, ...(nodeOk ? {} : { fix: "install Node 22.13 or newer" }) });
+
+  const root = await repoRoot(cwd);
+  checks.push(root ? { name: "git repository", ok: true, detail: root } : { name: "git repository", ok: false, detail: "this folder is not inside a git repository", fix: "run shogun-flow inside the repository it should work on" });
+
+  const gh = await exec("gh", ["--version"]);
+  checks.push(gh.code === 0 ? { name: "gh", ok: true, detail: first(gh.stdout) } : { name: "gh", ok: false, detail: "the GitHub CLI is not installed", fix: "install it: https://cli.github.com (macOS: brew install gh)" });
+  if (gh.code === 0) {
+    const auth = await exec("gh", ["auth", "status"]);
+    checks.push(auth.code === 0 ? { name: "gh login", ok: true, detail: "logged in" } : { name: "gh login", ok: false, detail: "gh is not logged in", fix: "run: gh auth login" });
+    if (auth.code === 0 && root) {
+      const repo = await exec("gh", ["repo", "view", "--json", "nameWithOwner,hasIssuesEnabled"], root);
+      const info = repo.code === 0 ? (JSON.parse(repo.stdout) as { nameWithOwner: string; hasIssuesEnabled: boolean }) : null;
+      if (!info) checks.push({ name: "github repository", ok: false, detail: "this repository has no GitHub remote gh can see", fix: "push it to GitHub first: gh repo create --source . --push" });
+      else if (!info.hasIssuesEnabled) checks.push({ name: "github repository", ok: false, detail: `${info.nameWithOwner} has issues turned off`, fix: "turn issues on in the repository's settings" });
+      else checks.push({ name: "github repository", ok: true, detail: info.nameWithOwner });
+    }
+  }
+
+  const tmux = await exec("tmux", ["-V"]);
+  checks.push(tmux.code === 0 ? { name: "tmux", ok: true, detail: first(tmux.stdout) } : { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux, Debian: apt install tmux)" });
+
+  const agent = await exec(agentBin, ["--version"]);
+  checks.push(agent.code === 0 ? { name: agentBin, ok: true, detail: first(agent.stdout) } : { name: agentBin, ok: false, detail: `${agentBin} is not installed`, fix: "install Claude Code: https://claude.com/claude-code, then run it once to log in" });
+  return checks;
+}
+
+export function printChecks(checks: Check[]): void {
+  for (const c of checks) {
+    console.log(`  ${c.ok ? "ok  " : "fail"}  ${c.name.padEnd(18)} ${c.detail}`);
+    if (!c.ok && c.fix) console.log(`        ${"".padEnd(18)} ${c.fix}`);
+  }
+}

@@ -1,0 +1,74 @@
+// Sessions live in tmux on a socket of their own, so they outlive the daemon and can be
+// attached from any terminal.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { Sessions } from "../core/types.ts";
+
+const pexec = promisify(execFile);
+/** Longer text is pasted, not typed: typed key by key it reaches an agent in bursts it can mangle. */
+const LONG_TEXT = 400;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class Tmux implements Sessions {
+  constructor(readonly socket: string) {}
+
+  private async t(args: string[]): Promise<string> {
+    const { stdout } = await pexec("tmux", ["-L", this.socket, ...args], { timeout: 10_000 });
+    return stdout;
+  }
+
+  /** Starts `script` detached; the pane stays after exit so its last screen can be read. */
+  async start(name: string, cwd: string, script: string): Promise<void> {
+    await this.t(["new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", cwd, "bash", script]);
+    for (const [option, value] of [
+      ["remain-on-exit", "on"],
+      ["history-limit", "20000"],
+      ["status", "off"],
+    ] as const) {
+      await this.t(["set-option", "-t", name, option, value]).catch(() => {});
+    }
+  }
+
+  async list(): Promise<Map<string, { dead: boolean; exitStatus: number | null }>> {
+    const out = await this.t(["list-panes", "-a", "-F", "#{session_name}\t#{pane_dead}\t#{pane_dead_status}"]).catch(() => "");
+    const m = new Map<string, { dead: boolean; exitStatus: number | null }>();
+    for (const line of out.split("\n").filter(Boolean)) {
+      const [name, dead, status] = line.split("\t");
+      m.set(name!, { dead: dead === "1", exitStatus: status ? Number(status) : null });
+    }
+    return m;
+  }
+
+  async capture(name: string, lines = 40): Promise<string> {
+    return this.t(["capture-pane", "-p", "-J", "-t", name, "-S", `-${lines}`]).catch(() => "");
+  }
+
+  async sendText(name: string, text: string): Promise<void> {
+    if (text.length <= LONG_TEXT) {
+      await this.t(["send-keys", "-t", name, "-l", text]);
+    } else {
+      const buffer = `sf-${process.pid}-${Date.now().toString(36)}`;
+      await this.t(["set-buffer", "-b", buffer, "--", text]);
+      await this.t(["paste-buffer", "-p", "-d", "-b", buffer, "-t", name]);
+    }
+    // A paste is shown collapsed once the input has taken it all: give it time before submitting.
+    await wait(text.length <= LONG_TEXT ? 150 : 600);
+    await this.t(["send-keys", "-t", name, "Enter"]);
+  }
+
+  /** tmux key names: Enter, Escape, Up, Down, 1, C-c … */
+  async sendKeys(name: string, keys: string[]): Promise<void> {
+    for (const k of keys) {
+      await this.t(["send-keys", "-t", name, k]);
+      await wait(120);
+    }
+  }
+
+  async kill(name: string): Promise<void> {
+    await this.t(["kill-session", "-t", name]).catch(() => {});
+  }
+
+  attachCommand(name: string): string {
+    return `tmux -L ${this.socket} attach -t ${name}`;
+  }
+}

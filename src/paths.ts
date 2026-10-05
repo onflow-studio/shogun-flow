@@ -1,0 +1,23 @@
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The package's root: this file sits one level below it, in `src/` and in `dist/` alike. */
+export const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+export const BUILT_IN_ROLES = join(PKG_ROOT, "roles");
+export const WEB_DIR = join(PKG_ROOT, "dist", "web");
+export const HOOK_BIN = join(PKG_ROOT, "bin", "shogun-hook.mjs");
+export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");
+
+/** What shogun-flow keeps inside a repository. */
+export function repoPaths(repo: string) {
+  const data = join(repo, ".shogun");
+  return {
+    config: join(repo, "shogun.config.json"),
+    data,
+    db: join(data, "shogun.db"),
+    daemon: join(data, "daemon.json"),
+    roles: join(data, "roles"),
+    worktrees: join(data, "worktrees"),
+    gitignore: join(data, ".gitignore"),
+  };
+}

@@ -1,0 +1,103 @@
+// Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
+import { existsSync, readFileSync } from "node:fs";
+import { findPr } from "../core/outcome.ts";
+import type { Agent, AgentSignal, AskQuestion, LaunchRequest } from "../core/types.ts";
+import { shq } from "./exec.ts";
+
+const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+
+/** One line saying what a tool call is about to do. */
+export function toolSummary(tool: string, input: Record<string, unknown>): string {
+  const first = (...keys: string[]) => keys.map((k) => input[k]).find((v) => typeof v === "string") as string | undefined;
+  const detail = tool === "Bash" ? first("command") : first("file_path", "path", "url", "pattern", "description");
+  return detail ? `${tool}: ${detail.replace(/\s+/g, " ").slice(0, 300)}` : tool;
+}
+
+/** The last thing the assistant said, read from the session's transcript when the hook does not carry it. */
+export function lastAssistantText(path: unknown): string {
+  if (typeof path !== "string" || !existsSync(path)) return "";
+  const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 400; i--) {
+    try {
+      const e = JSON.parse(lines[i]!) as { type?: string; message?: { content?: unknown } };
+      if (e.type !== "assistant") continue;
+      const c = e.message?.content;
+      const text = Array.isArray(c) ? c.filter((x: { type?: string }) => x.type === "text").map((x: { text?: string }) => x.text ?? "").join("\n") : typeof c === "string" ? c : "";
+      if (text.trim()) return text;
+    } catch {
+      /* a partial line */
+    }
+  }
+  return "";
+}
+
+export class ClaudeAgent implements Agent {
+  readonly kind = "claude";
+  readonly bin = "claude";
+
+  launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
+    const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
+    const settings = {
+      hooks: {
+        ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
+        // With prompts on, every tool is noted so a permission card can say what is being asked.
+        PreToolUse: [hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"), { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }],
+        PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
+      },
+    };
+    const flags = [`--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`, ...(req.model ? [`--model ${shq(req.model)}`] : []), `--name ${shq(req.name)}`, `--settings ${shq(`${req.runDir}/settings.json`)}`];
+    const script = [
+      "#!/bin/bash",
+      `# shogun-flow run ${req.runId}`,
+      `export ${Object.entries(req.env)
+        .map(([k, v]) => `${k}=${shq(v)}`)
+        .join(" ")}`,
+      `cd ${shq(req.workdir)}`,
+      `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
+      "",
+    ].join("\n");
+    return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };
+  }
+
+  signals(event: string, p: Record<string, unknown>): AgentSignal[] {
+    const input = (p.tool_input ?? {}) as Record<string, unknown>;
+    switch (event) {
+      case "SessionStart":
+        return [{ kind: "started", sessionId: typeof p.session_id === "string" ? p.session_id : null }];
+      case "UserPromptSubmit":
+        return [{ kind: "prompt", text: String(p.prompt ?? "") }];
+      case "PreToolUse":
+        if (p.tool_name === "AskUserQuestion") return [{ kind: "ask", questions: (input.questions ?? []) as AskQuestion[] }];
+        return [{ kind: "tool", summary: toolSummary(String(p.tool_name ?? "tool"), input) }];
+      case "PostToolUse": {
+        if (p.tool_name === "AskUserQuestion") return [{ kind: "ask-answered" }];
+        if (p.tool_name === "TodoWrite") {
+          const todos = (input.todos ?? []) as Array<{ content: string; status: string }>;
+          const active = todos.find((t) => t.status === "in_progress");
+          return [{ kind: "progress", stage: `${todos.filter((t) => t.status === "completed").length}/${todos.length}${active ? ` · ${active.content}` : ""}` }];
+        }
+        if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(String(input.command ?? ""))) {
+          const pr = findPr(JSON.stringify(p.tool_response ?? ""));
+          return pr ? [{ kind: "pr", number: pr }] : [];
+        }
+        return [];
+      }
+      case "Notification":
+        return /permission/i.test(String(p.message ?? "")) ? [{ kind: "permission", message: String(p.message) }] : [];
+      case "Stop":
+        return [{ kind: "turn-end", message: (typeof p.last_assistant_message === "string" && p.last_assistant_message) || lastAssistantText(p.transcript_path) }];
+      case "SessionEnd":
+        return [{ kind: "ended", reason: String(p.reason ?? "") }];
+      default:
+        return [];
+    }
+  }
+
+  selectKeys(index: number): string[] {
+    return [...Array<string>(index).fill("Down"), "Enter"];
+  }
+
+  cancelKeys(): string[] {
+    return ["Escape"];
+  }
+}

@@ -4,7 +4,89 @@ Command an army of coding agents from one inbox.
 
 Shogun Flow turns ready issues into pull requests. It starts one coding agent per issue, each in its own git worktree, watches them work, and brings every question they have to a single inbox. You are the shogun: you give the orders and answer what only you can answer. The ninjas do the rest.
 
-Status: early. Nothing to install yet.
+Status: early. It runs from source; it is not on npm yet.
+
+## What it does
+
+1. You label a GitHub issue `ready`.
+2. Shogun Flow starts a Claude Code session on it, in a worktree and on a branch of its own.
+3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
+4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
+5. The run ends on a green pull request, handed to you. Reviewing and merging stay yours.
+
+Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
+
+## What you need
+
+- Node 22.13 or newer, `git`, `tmux`
+- [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). There is no token to create: Shogun Flow acts as whoever `gh` is logged in as.
+- [Claude Code](https://claude.com/claude-code), logged in
+- A repository on GitHub with issues turned on
+
+## Start
+
+```
+git clone https://github.com/onflow-studio/shogun-flow
+cd shogun-flow && pnpm install && pnpm build && pnpm link --global
+```
+
+Then, inside the repository you want it to work on:
+
+```
+shogun-flow
+```
+
+The first time it:
+
+1. checks what it needs and tells you exactly what is missing;
+2. asks how agents may act (see below): there is no default;
+3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
+4. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
+
+`shogun-flow doctor` runs the checks again at any time.
+
+## How agents may act
+
+You choose during setup, and can change it in the board's settings.
+
+- **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
+- **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
+
+The board listens on `127.0.0.1` only.
+
+## Configuration
+
+Everything works with no file. To change something, edit `shogun.config.json` (or use the board's settings, which write to the same file) and commit it so your team shares the setup.
+
+```json
+{
+  "tracker": { "readyLabel": "ready", "comment": true },
+  "agent": { "model": null, "permissions": "auto" },
+  "workspace": { "baseBranch": null },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60 },
+  "port": 4700
+}
+```
+
+### Roles
+
+A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in `builder` is in [`roles/`](roles/). To change it, copy it to `.shogun/roles/builder.md` in your repository, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+
+## The board
+
+- **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
+- **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
+- **Roles**, **Settings**.
+
+## How it is built
+
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code), the workspace (a git worktree) and the notifier (the board). See [CLAUDE.md](CLAUDE.md) for the plan.
+
+```
+pnpm dev          # run from source
+pnpm typecheck && pnpm test
+pnpm build
+```
 
 Part of [onflow.studio](https://onflow.studio): software that works your way, not the other way round. Make it yours.
 

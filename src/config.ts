@@ -1,0 +1,67 @@
+// `shogun.config.json`, committed in the repository so a team shares one setup. Every field has
+// a default except how agents may act: that one is asked, never assumed.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { z } from "zod";
+import { repoPaths } from "./paths.ts";
+
+export const ConfigSchema = z.object({
+  tracker: z
+    .object({
+      kind: z.literal("github").default("github"),
+      readyLabel: z.string().min(1).default("ready"),
+      workingLabel: z.string().min(1).default("shogun:working"),
+      reviewLabel: z.string().min(1).default("shogun:review"),
+      /** Whether a run's start and end are also written as comments on the issue. */
+      comment: z.boolean().default(true),
+    })
+    .prefault({}),
+  agent: z
+    .object({
+      kind: z.literal("claude").default("claude"),
+      model: z.string().nullable().default(null),
+      /** "auto": prompts off behind the guard. "ask": every permission request becomes a card. */
+      permissions: z.enum(["auto", "ask"]).optional(),
+    })
+    .prefault({}),
+  workspace: z
+    .object({
+      kind: z.literal("worktree").default("worktree"),
+      /** The branch runs start from and open pull requests against; unset = the repository's default. */
+      baseBranch: z.string().nullable().default(null),
+    })
+    .prefault({}),
+  dispatch: z
+    .object({
+      maxAgents: z.number().int().min(1).max(20).default(3),
+      intervalSec: z.number().int().min(15).default(60),
+    })
+    .prefault({}),
+  port: z.number().int().min(1024).max(65535).default(4700),
+});
+
+export type Config = z.infer<typeof ConfigSchema>;
+
+export function loadConfig(repo: string): { config: Config; exists: boolean } {
+  const file = repoPaths(repo).config;
+  if (!existsSync(file)) return { config: ConfigSchema.parse({}), exists: false };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`shogun.config.json is not valid JSON: ${(e as Error).message}`);
+  }
+  const parsed = ConfigSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`shogun.config.json: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  return { config: parsed.data, exists: true };
+}
+
+export function saveConfig(repo: string, config: Config): void {
+  writeFileSync(repoPaths(repo).config, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/** `.shogun/` holds local state; only the roles in it are meant to be committed. */
+export function ensureDataDir(repo: string): void {
+  const p = repoPaths(repo);
+  mkdirSync(p.data, { recursive: true });
+  if (!existsSync(p.gitignore)) writeFileSync(p.gitignore, "*\n!.gitignore\n!roles/\n!roles/**\n");
+}
