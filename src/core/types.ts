@@ -143,6 +143,8 @@ export interface Run {
   started_at: number;
   ended_at: number | null;
   last_event_at: number;
+  /** When a finished run's session and workspace were let go. */
+  cleaned_at: number | null;
 }
 
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "failed";

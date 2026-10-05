@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { RunManager } from "../src/core/runs.ts";
+import { RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { Checks, Issue, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 const ISSUE: Issue = { number: 7, title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
@@ -25,6 +25,13 @@ class FakeTracker implements Tracker {
   pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks } : null);
 }
 
+class FakeWorkspace implements Workspace {
+  kind = "fake";
+  log: string[] = [];
+  prepare = async () => tmpdir();
+  release = async (n: number) => (this.log.push(`release ${n}`), "removed");
+}
+
 class FakeSessions implements Sessions {
   alive = new Map<string, { dead: boolean; exitStatus: number | null }>();
   sent: string[] = [];
@@ -38,18 +45,19 @@ class FakeSessions implements Sessions {
   attachCommand = (name: string) => `attach ${name}`;
 }
 
-const workspace: Workspace = { kind: "fake", prepare: async () => tmpdir(), release: async () => "removed" };
-
 let db: Db;
+let workspace: FakeWorkspace;
 let tracker: FakeTracker;
 let sessions: FakeSessions;
+let deps: RunDeps;
 let runs: RunManager;
 
 beforeEach(() => {
   db = new Db(":memory:");
   tracker = new FakeTracker();
   sessions = new FakeSessions();
-  runs = new RunManager({
+  workspace = new FakeWorkspace();
+  deps = {
     db,
     project: "acme/widgets",
     baseBranch: "main",
@@ -66,7 +74,8 @@ beforeEach(() => {
     env: (id) => ({ SHOGUN_RUN_ID: id }),
     changed: () => {},
     cleanupDelayMs: 0,
-  });
+  };
+  runs = new RunManager(deps);
 });
 
 const status = (id: string) => db.getRun(id)!.status;
@@ -171,6 +180,30 @@ describe("a run", () => {
 });
 
 describe("a finished run", () => {
+  it("is let go by the monitor once its delay is over, also after a restart", async () => {
+    const make = (cleanupDelayMs: number) => new RunManager({ ...deps, cleanupDelayMs });
+    const late = make(60_000);
+    const run = await late.start(ISSUE, "dispatcher");
+    await late.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await late.monitor();
+    expect(sessions.alive.has(run.session)).toBe(true);
+    db.updateRun(run.id, { ended_at: Date.now() - 61_000 });
+    await make(60_000).monitor();
+    expect(sessions.alive.has(run.session)).toBe(false);
+    expect(workspace.log).toEqual(["release 7"]);
+    expect(db.getRun(run.id)!.cleaned_at).toBeTypeOf("number");
+  });
+
+  it("keeps the worktree a retry works in", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    db.updateRun(run.id, { status: "failed", ended_at: Date.now() });
+    await runs.start(ISSUE, "owner");
+    await runs.monitor();
+    expect(workspace.log).toEqual([]);
+    expect(db.getRun(run.id)!.cleaned_at).toBeTypeOf("number");
+  });
+
   it("stays finished when a late answer arrives", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: need a decision" });

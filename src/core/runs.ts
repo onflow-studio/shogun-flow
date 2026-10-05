@@ -103,6 +103,7 @@ export class RunManager {
       started_at: now,
       ended_at: null,
       last_event_at: now,
+      cleaned_at: null,
     };
     db.insertRun(run);
     this.event(run, via, "run.start", `#${issue.number} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
@@ -256,16 +257,24 @@ export class RunManager {
     this.cleanup(run);
   }
 
+  /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
     for (const m of [this.lastTool, this.idleSince, this.nudges]) m.delete(run.id);
-    const work = async () => {
-      await this.d.sessions.kill(run.session);
-      const note = await this.d.workspace.release(run.issue).catch((e) => `kept: ${(e as Error).message}`);
-      this.event(run, "shogun", "cleanup", note);
-    };
-    const delay = this.d.cleanupDelayMs ?? 60_000;
-    if (delay === 0) void work();
-    else setTimeout(() => void work(), delay).unref();
+    if (this.cleanupDelay() === 0) void this.tidy(run);
+  }
+
+  private cleanupDelay(): number {
+    return this.d.cleanupDelayMs ?? 60_000;
+  }
+
+  /** Kills a finished run's session and drops its workspace, unless a newer run on the issue works in it. */
+  private async tidy(run: Run): Promise<void> {
+    this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
+    await this.d.sessions.kill(run.session);
+    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue)
+      ? "kept the worktree: a newer run on the issue works in it"
+      : await this.d.workspace.release(run.issue).catch((e) => `kept: ${(e as Error).message}`);
+    this.event(run, "shogun", "cleanup", note);
   }
 
   // ---- what the owner does ----
@@ -343,9 +352,7 @@ export class RunManager {
     this.event(run, by, "run.stop", `#${run.issue} stopped`);
     await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
     for (const m of [this.lastTool, this.idleSince, this.nudges]) m.delete(run.id);
-    await this.d.sessions.kill(run.session);
-    const note = await this.d.workspace.release(run.issue).catch((e) => `kept: ${(e as Error).message}`);
-    this.event(run, "shogun", "cleanup", note);
+    await this.tidy(run);
   }
 
   // ---- the monitor ----
@@ -354,6 +361,7 @@ export class RunManager {
   async monitor(): Promise<void> {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
+    for (const run of this.d.db.uncleanedRuns()) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     for (const run of this.d.db.liveRuns()) {
       const session = sessions.get(run.session);
       if (!session || session.dead) {

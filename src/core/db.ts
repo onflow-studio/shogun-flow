@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, project TEXT NOT NULL, issue INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, last_message TEXT, outcome TEXT,
-  started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL
+  started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, ts INTEGER NOT NULL,
@@ -37,6 +37,8 @@ export class Db {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec(SCHEMA);
+    const columns = (this.db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!columns.includes("cleaned_at")) this.db.exec("ALTER TABLE runs ADD COLUMN cleaned_at INTEGER");
   }
 
   // ---- runs ----
@@ -62,6 +64,11 @@ export class Db {
 
   recentRuns(limit = 30): Run[] {
     return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) ORDER BY ended_at DESC LIMIT ?`).all(...LIVE, limit) as unknown as Run[];
+  }
+
+  /** Finished runs whose session and workspace have not been let go yet. */
+  uncleanedRuns(): Run[] {
+    return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL ORDER BY ended_at`).all(...LIVE) as unknown as Run[];
   }
 
   // ---- events ----
