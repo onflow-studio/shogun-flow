@@ -25,6 +25,16 @@ export interface NtfyMessage {
   priority: 3 | 4;
 }
 
+/**
+ * What a card says on the phone. A permission card's question carries the command it asks
+ * about, which can hold a secret written inline: only the tool's name leaves the machine.
+ */
+function question(card: Card): string {
+  if (card.kind !== "permission") return card.question;
+  const tool = card.question.replace(/^allow:\s*/, "").split(":")[0]!.trim().slice(0, 60);
+  return tool ? `a permission is waiting: ${tool}` : "a permission is waiting";
+}
+
 /** What is sent for a card, or null when the card is not one to send. Never the card's detail: that holds screens and diffs. */
 export function ntfyMessage(topic: string, card: Card, run: Run): NtfyMessage | null {
   if (!BLOCKING.includes(card.kind)) return null;
@@ -32,7 +42,7 @@ export function ntfyMessage(topic: string, card: Card, run: Run): NtfyMessage | 
   return {
     topic,
     title: `#${run.issue} ${run.title}`,
-    message: [card.question, ...(choices.length ? ["", ...choices] : [])].join("\n"),
+    message: [question(card), ...(choices.length ? ["", ...choices] : [])].join("\n"),
     priority: URGENT.includes(card.kind) ? 4 : 3,
   };
 }

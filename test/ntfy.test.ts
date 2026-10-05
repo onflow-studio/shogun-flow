@@ -48,6 +48,12 @@ describe("the ntfy notifier", () => {
     expect(ntfyMessage(TOPIC, card("blocked", { question: "the tests need a database" }), run)).toEqual({ topic: TOPIC, title: "#7 Add a health endpoint", message: "the tests need a database", priority: 4 });
   });
 
+  it("sends a permission card as its tool's name, never the command it asks about", () => {
+    const permission = card("permission", { question: "allow: Bash: curl -H 'Authorization: Bearer s3cr3t' https://api.example.com", choices: [{ label: "Yes" }, { label: "No" }] });
+    expect(ntfyMessage(TOPIC, permission, run)!.message).toBe("a permission is waiting: Bash\n\na) Yes\nb) No");
+    expect(ntfyMessage(TOPIC, card("permission", { question: "allow: " }), run)!.message).toBe("a permission is waiting");
+  });
+
   it("fails on an answer that is not ok, without naming the topic", async () => {
     const send = new NtfyNotifier("https://ntfy.sh", TOPIC, fakeHttp(429).send).cardOpened(card("ask"), run);
     await expect(send).rejects.toThrow("https://ntfy.sh answered 429");
