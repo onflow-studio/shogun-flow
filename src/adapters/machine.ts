@@ -16,3 +16,21 @@ export async function measureMachine(): Promise<Machine> {
   }
   return { loadPerCore, freeMemory };
 }
+
+export interface MachineGauge {
+  /** The last measurement. Reading it never measures. */
+  last(): Machine;
+  /** Measures now and keeps the result. Calls that overlap share one measurement. */
+  refresh(): Promise<Machine>;
+}
+
+/** Keeps the last measurement, so the machine is measured when the daemon decides, not on every read. */
+export async function machineGauge(measure: () => Promise<Machine> = measureMachine): Promise<MachineGauge> {
+  let kept = await measure();
+  let measuring: Promise<Machine> | null = null;
+  const refresh = (): Promise<Machine> =>
+    (measuring ??= measure()
+      .then((m) => (kept = m))
+      .finally(() => (measuring = null)));
+  return { last: () => kept, refresh };
+}

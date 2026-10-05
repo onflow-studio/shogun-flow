@@ -9,7 +9,7 @@ import { z } from "zod";
 import { ClaudeAgent } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { GithubTracker } from "../adapters/github.ts";
-import { measureMachine } from "../adapters/machine.ts";
+import { machineGauge } from "../adapters/machine.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { runChecks } from "../checks.ts";
@@ -21,6 +21,8 @@ import { RunManager } from "../core/runs.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, WEB_DIR } from "../paths.ts";
 
 const MONITOR_SEC = 15;
+/** How often the machine is measured between dispatches. */
+const MEASURE_SEC = 10;
 /** The tmux socket sessions live on; tests point it elsewhere. */
 const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
@@ -95,6 +97,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   let plan: (DispatchPlan & { at: number; error: string | null }) | null = null;
   let dispatching = false;
   let wasHolding = false;
+  const gauge = await machineGauge();
   const limits = () => ({ maxLoadPerCore: config.dispatch.maxLoadPerCore, minFreeMemory: config.dispatch.minFreeMemory });
 
   async function dispatch(): Promise<void> {
@@ -102,7 +105,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     dispatching = true;
     try {
       const ready = await tracker.ready();
-      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), machine: await measureMachine(), limits: limits() });
+      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), machine: await gauge.refresh(), limits: limits() });
       plan = { ...next, at: Date.now(), error: null };
       // Only new starts are held: nothing here touches a session that already runs.
       const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
@@ -125,6 +128,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   const timers = [
     setInterval(() => void dispatch(), config.dispatch.intervalSec * 1000),
     setInterval(() => void runs.monitor().catch((e) => db.addEvent(project, null, "monitor", "monitor.error", (e as Error).message)), MONITOR_SEC * 1000),
+    setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
   ];
   void dispatch();
   void runs.monitor().catch(() => {});
@@ -149,7 +153,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
 
   const settingsView = () => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment });
 
-  app.get("/api/state", async (c) => {
+  app.get("/api/state", (c) => {
     const live = db.liveRuns();
     const recent = db.recentRuns();
     const byId = new Map([...live, ...recent].map((r) => [r.id, r]));
@@ -158,7 +162,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
       baseBranch,
       mode: mode(),
       settings: settingsView(),
-      machine: { ...(await measureMachine()), limits: limits() },
+      machine: { ...gauge.last(), limits: limits() },
       plan,
       runs: live,
       recent,
