@@ -12,7 +12,8 @@ Status: early. It runs from source; it is not on npm yet.
 2. Shogun Flow starts a Claude Code session on it, in a worktree and on a branch of its own.
 3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
-5. The run ends on a green pull request, handed to you. Reviewing and merging stay yours.
+5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; after that the pull request comes to you whatever the review says, with the findings on the card.
+6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours.
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -64,6 +65,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "agent": { "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
+  "roles": { "review": true },
   "port": 4700
 }
 ```
@@ -72,7 +74,9 @@ While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-min
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in `builder` is in [`roles/`](roles/). To change it, copy it to `.shogun/roles/builder.md` in your repository, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder` and `reviewer`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+
+The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 
 ## The board
 

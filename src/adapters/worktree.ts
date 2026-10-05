@@ -18,17 +18,27 @@ export class WorktreeWorkspace implements Workspace {
     return exec("git", args, this.repo, timeoutMs);
   }
 
-  dirOf(issue: number): string {
-    return join(this.root, `issue-${issue}`);
+  dirOf(issue: number, readOnly = false): string {
+    return join(this.root, `issue-${issue}${readOnly ? "-review" : ""}`);
   }
 
-  /** Reuses the branch when it exists, locally or on origin, so a retry resumes the same work. */
-  async prepare(issue: number, branch: string): Promise<string> {
-    const dir = this.dirOf(issue);
-    if (existsSync(join(dir, ".git"))) return dir;
+  /**
+   * Reuses the branch when it exists, locally or on origin, so a retry resumes the same work. A
+   * read-only run gets a second worktree, detached at the branch's tip on origin: git allows a
+   * branch in one worktree only, and nothing in this one is kept.
+   */
+  async prepare(issue: number, branch: string, readOnly = false): Promise<string> {
+    const dir = this.dirOf(issue, readOnly);
+    if (!readOnly && existsSync(join(dir, ".git"))) return dir;
     await this.git(["fetch", "--quiet", "origin"], 120_000);
     await this.git(["worktree", "prune"]);
     const has = async (ref: string) => (await this.git(["rev-parse", "--verify", "--quiet", ref])).code === 0;
+    if (readOnly) {
+      if (existsSync(dir)) await this.git(["worktree", "remove", "--force", dir]);
+      const r = await this.git(["worktree", "add", "--detach", dir, (await has(`refs/remotes/origin/${branch}`)) ? `origin/${branch}` : branch], 120_000);
+      if (r.code !== 0) throw new Error(`git worktree add: ${r.stderr.trim().slice(0, 300)}`);
+      return dir;
+    }
     const args = (await has(`refs/heads/${branch}`))
       ? ["worktree", "add", dir, branch]
       : (await has(`refs/remotes/origin/${branch}`))
@@ -39,9 +49,13 @@ export class WorktreeWorkspace implements Workspace {
     return dir;
   }
 
-  async release(issue: number): Promise<string> {
-    const dir = this.dirOf(issue);
+  async release(issue: number, readOnly = false): Promise<string> {
+    const dir = this.dirOf(issue, readOnly);
     if (!existsSync(dir)) return "no worktree";
+    if (readOnly) {
+      const r = await this.git(["worktree", "remove", "--force", dir]);
+      return r.code === 0 ? `removed ${dir}` : `kept ${dir}: ${r.stderr.trim().slice(0, 200)}`;
+    }
     const dirty = (await exec("git", ["status", "--porcelain"], dir)).stdout.trim();
     if (dirty) return `kept ${dir}: uncommitted changes`;
     const r = await this.git(["worktree", "remove", dir]);

@@ -13,6 +13,15 @@ export function classifyMessage(text: string): Outcome {
   return { kind: "none" };
 }
 
+export type Review = { kind: "ok" } | { kind: "changes"; reason: string };
+
+/** A reviewer ends on `REVIEW OK` or `REVIEW CHANGES: <reason>`; the last one in the message wins. */
+export function classifyReview(text: string): Review | null {
+  const m = [...text.matchAll(/^\W*REVIEW (?:(OK)\b|CHANGES:\s*(.+))$/gm)].at(-1);
+  if (!m) return null;
+  return m[1] ? { kind: "ok" } : { kind: "changes", reason: m[2]!.replace(/[\s*_`]+$/, "") };
+}
+
 export function findPr(text: string): number | null {
   const m = [...text.matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/g)].at(-1);
   return m ? Number(m[1]) : null;

@@ -41,6 +41,12 @@ export const ConfigSchema = z.object({
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
     })
     .prefault({}),
+  roles: z
+    .object({
+      /** Whether a reviewer reads each green pull request before it is handed to the owner. */
+      review: z.boolean().default(true),
+    })
+    .prefault({}),
   port: z.number().int().min(1024).max(65535).default(4700),
 });
 
