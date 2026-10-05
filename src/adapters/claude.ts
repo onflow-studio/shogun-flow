@@ -4,6 +4,9 @@ import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest } from "../core/types.ts";
 import { shq } from "./exec.ts";
 
+/** What a resumed conversation is told, so it goes on instead of waiting for input. */
+const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
+
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
 /** One line saying what a tool call is about to do. */
@@ -53,7 +56,7 @@ export class ClaudeAgent implements Agent {
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `cd ${shq(req.workdir)}`,
-      `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
+      req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
     return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };

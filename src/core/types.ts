@@ -82,6 +82,12 @@ export interface LaunchRequest {
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
   guardCommand: string;
+  /**
+   * Set when the run's session died and a new one takes over. An agent that can pick its own
+   * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which
+   * then says that work is already in progress.
+   */
+  resume?: { sessionId: string | null };
 }
 
 /** Who does the work and how it reports. */
@@ -138,6 +144,8 @@ export interface Run {
   workdir: string;
   session: string;
   session_id: string | null;
+  /** Times a new session took over after the run's session died. */
+  resumes: number;
   last_message: string | null;
   outcome: string | null;
   started_at: number;

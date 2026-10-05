@@ -2,7 +2,7 @@
 // issue, follow what it reports, bring what it needs to the inbox, and end on a green pull
 // request handed to the owner.
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, firstLine, screenChoices, screenExcerpt } from "./outcome.ts";
@@ -40,11 +40,17 @@ const START_QUIET_MS = 20_000;
 const WORK_QUIET_MS = 90_000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
 const MAX_NUDGES = 2;
+/** Times a run whose session died gets a new one before it fails. */
+const MAX_RESUMES = 2;
+/** Added to the role's prompt when a new session takes a run over. */
+const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
 export class RunManager {
   private lastTool = new Map<string, string>();
   private idleSince = new Map<string, number>();
   private nudges = new Map<string, number>();
+  /** Runs whose new session is being started, so two passes of the monitor never resume one twice. */
+  private resuming = new Set<string>();
 
   constructor(private d: RunDeps) {}
 
@@ -64,23 +70,6 @@ export class RunManager {
     const settings = this.d.settings();
     const promptFile = join(runDir, "prompt.txt");
     writeFileSync(promptFile, fillPrompt(role.prompt, { number: issue.number, title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch }));
-    const launch = this.d.agent.launch({
-      runId: id,
-      name: `#${issue.number} ${issue.title}`.slice(0, 60),
-      runDir,
-      workdir,
-      promptFile,
-      permissions: settings.permissions,
-      model: role.model ?? settings.model,
-      env: this.d.env(id),
-      hookCommand: this.d.hookCommand,
-      guardCommand: this.d.guardCommand,
-    });
-    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
-    const script = join(runDir, "launch.sh");
-    writeFileSync(script, launch.script);
-    chmodSync(script, 0o755);
-
     const now = Date.now();
     const run: Run = {
       id,
@@ -98,6 +87,7 @@ export class RunManager {
       workdir,
       session: `sf-${id}`,
       session_id: null,
+      resumes: 0,
       last_message: null,
       outcome: null,
       started_at: now,
@@ -109,13 +99,60 @@ export class RunManager {
     this.event(run, via, "run.start", `#${issue.number} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
     await this.d.tracker.claim(issue.number, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
     try {
-      await this.d.sessions.start(run.session, workdir, script);
+      await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
       await this.fail(run, `the session did not start: ${(e as Error).message}`);
       throw e;
     }
     this.d.changed();
     return run;
+  }
+
+  /** Writes what the agent needs into the run's directory; returns the script that starts its session. */
+  private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
+    const runDir = join(this.d.dataDir, "runs", run.id);
+    const settings = this.d.settings();
+    const launch = this.d.agent.launch({
+      runId: run.id,
+      name: `#${run.issue} ${run.title}`.slice(0, 60),
+      runDir,
+      workdir: run.workdir,
+      promptFile,
+      permissions: settings.permissions,
+      model: this.d.roles().find((r) => r.name === run.role)?.model ?? settings.model,
+      env: this.d.env(run.id),
+      hookCommand: this.d.hookCommand,
+      guardCommand: this.d.guardCommand,
+      ...(resume ? { resume } : {}),
+    });
+    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
+    const script = join(runDir, "launch.sh");
+    writeFileSync(script, launch.script);
+    chmodSync(script, 0o755);
+    return script;
+  }
+
+  /** The run's session died: a new one takes over in the same workspace, on the same branch. */
+  private async resume(run: Run, why: string): Promise<void> {
+    const runDir = join(this.d.dataDir, "runs", run.id);
+    const n = run.resumes + 1;
+    this.resuming.add(run.id);
+    this.d.db.updateRun(run.id, { resumes: n, last_event_at: Date.now() });
+    this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${run.session_id ? `conversation ${run.session_id}` : "fresh start, no conversation to resume"}`);
+    this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
+    for (const m of [this.lastTool, this.idleSince]) m.delete(run.id);
+    try {
+      const promptFile = join(runDir, "resume.txt");
+      writeFileSync(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
+      const script = this.launchScript(run, promptFile, { sessionId: run.session_id });
+      await this.d.sessions.kill(run.session);
+      await this.d.sessions.start(run.session, run.workdir, script);
+    } catch (e) {
+      return this.fail(run, `the session did not start again: ${(e as Error).message}`);
+    } finally {
+      this.resuming.delete(run.id);
+    }
+    this.setStatus(run, "starting");
   }
 
   // ---- what the agent reports ----
@@ -357,7 +394,7 @@ export class RunManager {
 
   // ---- the monitor ----
 
-  /** What hooks cannot tell: a session that died, one held on a prompt, a turn left idle, checks that finished. */
+  /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished. */
   async monitor(): Promise<void> {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
@@ -366,7 +403,10 @@ export class RunManager {
       const session = sessions.get(run.session);
       if (!session || session.dead) {
         const screen = session ? screenExcerpt(await this.d.sessions.capture(run.session, 40)) : "";
-        await this.fail(run, session ? `the session ended${session.exitStatus === null ? "" : ` (exit ${session.exitStatus})`}` : "the session is gone", screen || undefined);
+        const why = session ? `the session ended${session.exitStatus === null ? "" : ` (exit ${session.exitStatus})`}` : "the session is gone";
+        if (this.resuming.has(run.id)) continue;
+        if (run.resumes < MAX_RESUMES) await this.resume(run, why);
+        else await this.fail(run, `${why}, after ${MAX_RESUMES} resumes`, screen || undefined);
         continue;
       }
       const open = this.d.db.openCards(run.id);

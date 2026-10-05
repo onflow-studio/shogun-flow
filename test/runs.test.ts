@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -79,6 +79,7 @@ beforeEach(() => {
 });
 
 const status = (id: string) => db.getRun(id)!.status;
+const launchScript = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "launch.sh"), "utf8");
 
 describe("a run", () => {
   it("starts, claims the issue and goes to work when the session reports in", async () => {
@@ -158,11 +159,51 @@ describe("a run", () => {
     expect(status(run.id)).toBe("working");
   });
 
-  it("fails a run whose session died, and retries from the card", async () => {
+  it("resumes a dead session from its conversation", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
     sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
     await runs.monitor();
-    expect(db.getRun(run.id)).toMatchObject({ status: "failed", outcome: "the session ended (exit 1)" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 1, session: run.session, workdir: run.workdir, branch: run.branch });
+    expect(sessions.alive.get(run.session)).toEqual({ dead: false, exitStatus: null });
+    expect(launchScript(run.id)).toContain("--resume 'abc'");
+    expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toBe("the session ended (exit 1) · resume 1 of 2 · conversation abc");
+    expect(tracker.log).toEqual(["claim 7"]);
+    expect(db.openCards()).toEqual([]);
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("resumes a session that is gone without a conversation from the role's prompt", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    sessions.alive.delete(run.session);
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 1 });
+    expect(sessions.alive.has(run.session)).toBe(true);
+    const script = launchScript(run.id);
+    expect(script).not.toContain("--resume");
+    expect(script).toContain("resume.txt");
+    const prompt = readFileSync(join(deps.dataDir, "runs", run.id, "resume.txt"), "utf8");
+    expect(prompt).toContain("Work on #7: Add a health endpoint");
+    expect(prompt).toContain("already in progress");
+    expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toContain("the session is gone · resume 1 of 2 · fresh start");
+  });
+
+  it("leaves a live session alone, as after a restart of the daemon", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await new RunManager(deps).monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 0 });
+    expect(db.runEvents(run.id).some((e) => e.type === "run.resume")).toBe(false);
+  });
+
+  it("fails a run whose session died a third time, and retries from the card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    for (let i = 0; i < 3; i++) {
+      sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+      await runs.monitor();
+    }
+    expect(db.getRun(run.id)).toMatchObject({ status: "failed", resumes: 2, outcome: "the session ended (exit 1), after 2 resumes" });
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.resume")).toHaveLength(2);
     expect(tracker.log).toEqual(["claim 7", "release 7"]);
     const [card] = db.openCards();
     await runs.answer(card!.id, { option: 0 });
