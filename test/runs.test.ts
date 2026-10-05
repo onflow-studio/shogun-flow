@@ -34,8 +34,8 @@ class FakeTracker implements Tracker {
 class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
-  prepare = async () => tmpdir();
-  release = async (n: number) => (this.log.push(`release ${n}`), "removed");
+  prepare = async (n: number, _branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review`), tmpdir());
+  release = async (n: number, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
 }
 
 class FakeSessions implements Sessions {
@@ -57,12 +57,15 @@ let tracker: FakeTracker;
 let sessions: FakeSessions;
 let deps: RunDeps;
 let runs: RunManager;
+/** Off for the tests of a single run; the review's own tests turn it on. */
+let review: boolean;
 
 beforeEach(() => {
   db = new Db(":memory:");
   tracker = new FakeTracker();
   sessions = new FakeSessions();
   workspace = new FakeWorkspace();
+  review = false;
   deps = {
     db,
     project: "acme/widgets",
@@ -73,8 +76,11 @@ beforeEach(() => {
     agent: new ClaudeAgent(),
     sessions,
     notifiers: [],
-    roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in")],
-    settings: () => ({ permissions: "auto", model: null }),
+    roles: () => [
+      parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"),
+      parseRole("reviewer.md", "---\nname: reviewer\n---\nReview pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
+    ],
+    settings: () => ({ permissions: "auto", model: null, review }),
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     env: (id) => ({ SHOGUN_RUN_ID: id }),
@@ -237,6 +243,123 @@ describe("a run", () => {
     expect(sessions.alive.size).toBe(0);
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
     expect(status(run.id)).toBe("stopped");
+  });
+});
+
+describe("a review", () => {
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  const settings = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "settings.json"), "utf8");
+  /** A builder run that ends ready on pull request 41; returns it and the run that took over. */
+  const built = async (builder?: string) => {
+    const id = builder ?? (await runs.start(ISSUE, "dispatcher")).id;
+    await runs.onHook(id, "Stop", { last_assistant_message: "READY PR 41" });
+    return { builder: db.getRun(id)!, next: db.liveRuns()[0] };
+  };
+  const says = (id: string, message: string) => runs.onHook(id, "Stop", { last_assistant_message: message });
+
+  beforeEach(() => {
+    review = true;
+  });
+
+  it("starts when a builder run ends ready, on the same pull request and without tools that change files", async () => {
+    const { builder, next: reviewer } = await built();
+    expect(builder).toMatchObject({ status: "done", outcome: "review", pr: 41 });
+    expect(reviewer).toMatchObject({ role: "reviewer", status: "starting", issue: 7, pr: 41, branch: builder.branch });
+    expect(prompt(reviewer!.id)).toBe("Review pull request #41 for #7 on shogun/7-add-a-health-endpoint");
+    expect(workspace.log).toEqual(["prepare 7 review", "release 7"]);
+    expect(JSON.parse(settings(reviewer!.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
+    expect(launchScript(reviewer!.id)).toContain("SHOGUN_READ_ONLY='1'");
+    expect(launchScript(reviewer!.id)).toContain("--disallowedTools 'Edit,Write,");
+    expect(settings(builder.id)).not.toContain("deny");
+    expect(launchScript(builder.id)).not.toContain("SHOGUN_READ_ONLY");
+    // Nothing is handed over yet, and the issue was claimed once.
+    expect(tracker.log).toEqual(["claim 7"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(builder.id).map((e) => e.type)).toContain("review.start");
+  });
+
+  it("waits for green checks before it starts", async () => {
+    tracker.checks = "pending";
+    const { builder, next } = await built();
+    expect(next).toMatchObject({ id: builder.id, status: "checking" });
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["reviewer"]);
+  });
+
+  it("that says REVIEW OK hands the pull request over, and the card says it was reviewed", async () => {
+    const reviewer = (await built()).next!;
+    await says(reviewer.id, "The change does what the issue asks.\n\nREVIEW OK");
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "report", run_id: reviewer.id });
+    expect(card!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
+    expect(card!.detail).toContain("https://github.com/acme/widgets/pull/41");
+    expect(workspace.log).toContain("release 7 review");
+  });
+
+  it("that says REVIEW CHANGES starts one more builder run, and the next review hands over whatever it says", async () => {
+    const first = await built();
+    await says(first.next!.id, "The endpoint has no test.\n\nREVIEW CHANGES: add a test for GET /health");
+    expect(db.getRun(first.next!.id)).toMatchObject({ status: "done", outcome: "changes" });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41, branch: first.builder.branch });
+    expect(prompt(builder!.id)).toContain("Work on #7: Add a health endpoint");
+    expect(prompt(builder!.id)).toContain("asks for changes: add a test for GET /health");
+    expect(prompt(builder!.id)).toContain("The endpoint has no test.");
+    expect(tracker.log).toEqual(["claim 7"]);
+    expect(db.openCards()).toEqual([]);
+
+    const second = await built(builder!.id);
+    expect(second.next).toMatchObject({ role: "reviewer", pr: 41 });
+    await says(second.next!.id, "The test is there but asserts nothing.\n\nREVIEW CHANGES: make the test assert the body");
+    expect(db.getRun(second.next!.id)).toMatchObject({ status: "done", outcome: "ready" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    const [card] = db.openCards();
+    expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body");
+    expect(card!.detail).toContain("The test is there but asserts nothing.");
+    expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+  });
+
+  it("hands over after a round of changes when the second review is happy", async () => {
+    const first = await built();
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    const second = await built(db.liveRuns()[0]!.id);
+    await says(second.next!.id, "REVIEW OK");
+    expect(db.openCards()[0]!.question).toContain("reviewed, nothing must change");
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+  });
+
+  it("turned off hands the pull request over directly", async () => {
+    review = false;
+    const { builder, next } = await built();
+    expect(next).toBeUndefined();
+    expect(builder).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, its checks are green");
+  });
+
+  it("that cannot start hands the pull request over unreviewed", async () => {
+    deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}", "built-in")];
+    const { builder } = await built();
+    expect(builder).toMatchObject({ status: "done", outcome: "ready" });
+    expect(db.openCards()[0]!.question).toContain("it was not reviewed");
+    expect(db.runEvents(builder.id).find((e) => e.type === "review.skipped")!.summary).toContain("no reviewer role");
+  });
+
+  it("counts the owner's touches on every run that led to the merged pull request", async () => {
+    const first = await built();
+    await runs.reply(first.next!.id, "look at the tests too");
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    const second = await built(db.liveRuns()[0]!.id);
+    await runs.reply(second.next!.id, "that will do");
+    await says(second.next!.id, "REVIEW OK");
+    tracker.state = "merged";
+    await runs.monitor();
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 2 });
   });
 });
 

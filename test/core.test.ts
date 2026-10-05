@@ -5,7 +5,7 @@ import { toolSummary } from "../src/adapters/claude.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, findPr, screenChoices } from "../src/core/outcome.ts";
+import { branchFor, classifyMessage, classifyReview, findPr, screenChoices } from "../src/core/outcome.ts";
 import { fillPrompt, parseRole } from "../src/core/roles.ts";
 import type { Issue } from "../src/core/types.ts";
 
@@ -77,6 +77,16 @@ describe("classifyMessage", () => {
   });
 });
 
+describe("classifyReview", () => {
+  it("reads the reviewer's verdict, the last one when there are two", () => {
+    expect(classifyReview("Nothing to change.\n\nREVIEW OK")).toEqual({ kind: "ok" });
+    expect(classifyReview("**REVIEW CHANGES: the new endpoint has no test**")).toEqual({ kind: "changes", reason: "the new endpoint has no test" });
+    expect(classifyReview("REVIEW OK\nREVIEW CHANGES: one more thing")).toEqual({ kind: "changes", reason: "one more thing" });
+    expect(classifyReview("I will end with REVIEW OK once I have read the diff")).toBeNull();
+    expect(classifyReview("READY PR 3")).toBeNull();
+  });
+});
+
 describe("screen and names", () => {
   it("reads the numbered choices a session is held on", () => {
     const screen = ["Bash command", "  npm test", "Do you want to proceed?", "❯ 1. Yes", "  2. Yes, and don't ask again for npm test", "  3. No, and tell Claude what to do differently (esc)", ""].join("\n");
@@ -111,6 +121,11 @@ describe("guard", () => {
     }
   });
 
+  it("refuses every push from a session that only reads", () => {
+    expect(refusal("git push -u origin shogun/1-x", "main", true)).toContain("only reads");
+    expect(refusal("gh pr review 4 --comment --body-file /tmp/review.md", "main", true)).toBeNull();
+  });
+
   it("lets ordinary work through", () => {
     for (const cmd of ["git push -u origin shogun/1-x", "git push --force-with-lease origin shogun/1-x", "rm -rf node_modules dist", "gh pr create --base main --title x", "gh pr checks 4 --watch", "npm test", "git commit -m 'fix: maintain order'"]) {
       expect(refusal(cmd, "main"), cmd).toBeNull();
@@ -138,6 +153,8 @@ describe("adapters and config", () => {
     expect(c.tracker.readyLabel).toBe("ready");
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
+    expect(c.roles.review).toBe(true);
+    expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
   });
 

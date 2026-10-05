@@ -67,13 +67,18 @@ export class Db {
     return this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) ORDER BY started_at`).all(...LIVE) as unknown as Run[];
   }
 
+  /** Every run on a pull request, oldest first. */
+  prRuns(project: string, pr: number): Run[] {
+    return this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as unknown as Run[];
+  }
+
   recentRuns(limit = 30): FinishedRun[] {
     return this.db
       .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) ORDER BY r.ended_at DESC LIMIT ?`)
       .all(...LIVE, limit) as unknown as FinishedRun[];
   }
 
-  /** Runs that ended on a ready pull request which is neither merged nor closed yet. */
+  /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(): Run[] {
     return this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL ORDER BY ended_at").all() as unknown as Run[];
   }

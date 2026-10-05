@@ -7,6 +7,9 @@ import { shq } from "./exec.ts";
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
 
+/** The tools that change files, taken from a session that only reads. */
+const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
 /** One line saying what a tool call is about to do. */
@@ -41,6 +44,7 @@ export class ClaudeAgent implements Agent {
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
     const settings = {
+      ...(req.readOnly ? { permissions: { deny: FILE_TOOLS } } : {}),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
@@ -48,7 +52,7 @@ export class ClaudeAgent implements Agent {
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
       },
     };
-    const flags = [`--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`, ...(req.model ? [`--model ${shq(req.model)}`] : []), `--name ${shq(req.name)}`, `--settings ${shq(`${req.runDir}/settings.json`)}`];
+    const flags = [`--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`, ...(req.model ? [`--model ${shq(req.model)}`] : []), `--name ${shq(req.name)}`, `--settings ${shq(`${req.runDir}/settings.json`)}`, ...(req.readOnly ? [`--disallowedTools ${shq(FILE_TOOLS.join(","))}`] : [])];
     const script = [
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,

@@ -19,5 +19,8 @@
     "maxAgents": 3,
     "intervalSec": 60
   },
+  "roles": {
+    "review": true
+  },
   "port": 4700
 }

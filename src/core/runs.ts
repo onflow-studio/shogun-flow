@@ -1,13 +1,13 @@
 // The run lifecycle, the same for every tracker, agent and workspace: start a session on an
 // issue, follow what it reports, bring what it needs to the inbox, and end on a green pull
-// request handed to the owner.
+// request that a reviewer has read, handed to the owner.
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
-import { branchFor, classifyMessage, firstLine, screenChoices, screenExcerpt } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyReview, firstLine, screenChoices, screenExcerpt, type Review } from "./outcome.ts";
 import { fillPrompt, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type Notifier, type Permissions, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -22,7 +22,8 @@ export interface RunDeps {
   sessions: Sessions;
   notifiers: Notifier[];
   roles(): Role[];
-  settings(): { permissions: Permissions; model: string | null };
+  /** `review`: whether a reviewer reads a green pull request before it is handed over. */
+  settings(): { permissions: Permissions; model: string | null; review: boolean };
   hookCommand(event: string): string;
   guardCommand: string;
   env(runId: string): Record<string, string>;
@@ -35,6 +36,8 @@ export interface RunDeps {
 }
 
 const BUILDER = "builder";
+/** Reads a builder's pull request before the owner does. Its session changes no code. */
+const REVIEWER = "reviewer";
 /** A turn that ended without an outcome becomes a card once the session has stayed quiet this long. */
 const IDLE_CARD_MS = 60_000;
 /** A session that has reported nothing for this long is checked for a prompt on its screen. */
@@ -56,6 +59,8 @@ export class RunManager {
 
   /** Runs saved but whose session is not started yet: the monitor must not take them for dead. */
   private launching = new Set<string>();
+  /** Runs whose reviewer is being started, so a second look at the checks never starts two. */
+  private reviewing = new Set<string>();
   private followedAt = 0;
 
   constructor(private d: RunDeps) {}
@@ -63,19 +68,25 @@ export class RunManager {
   // ---- start ----
 
   async start(issue: Issue, via: string): Promise<Run> {
+    if (this.d.db.liveRuns().some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    return this.launch(issue, BUILDER, via);
+  }
+
+  /** Starts a run in a role. `after` is set when it follows another run on the same pull request. */
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string }): Promise<Run> {
     const { db, project } = this.d;
-    if (db.liveRuns().some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
-    const role = this.d.roles().find((r) => r.name === BUILDER);
-    if (!role) throw new Error(`no ${BUILDER} role`);
+    const role = this.d.roles().find((r) => r.name === roleName);
+    if (!role) throw new Error(`no ${roleName} role`);
     const id = randomBytes(4).toString("hex");
-    const branch = branchFor(issue.number, issue.title);
-    const workdir = await this.d.workspace.prepare(issue.number, branch);
+    const branch = after?.branch ?? branchFor(issue.number, issue.title);
+    const workdir = await this.d.workspace.prepare(issue.number, branch, roleName === REVIEWER);
     const runDir = join(this.d.dataDir, "runs", id);
     mkdirSync(runDir, { recursive: true });
 
     const settings = this.d.settings();
     const promptFile = join(runDir, "prompt.txt");
-    writeFileSync(promptFile, fillPrompt(role.prompt, { number: issue.number, title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch }));
+    const prompt = fillPrompt(role.prompt, { number: issue.number, title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" });
+    writeFileSync(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
     const run: Run = {
       id,
@@ -88,7 +99,7 @@ export class RunManager {
       agent: this.d.agent.kind,
       status: "starting",
       stage: null,
-      pr: null,
+      pr: after?.pr ?? null,
       branch,
       workdir,
       session: `sf-${id}`,
@@ -106,12 +117,18 @@ export class RunManager {
     db.insertRun(run);
     this.launching.add(id);
     this.event(run, via, "run.start", `#${issue.number} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
-    await this.d.tracker.claim(issue.number, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
+    // The issue is claimed once: a run that follows another works on what is already taken.
+    if (!after) await this.d.tracker.claim(issue.number, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
     try {
       await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
       this.launching.delete(id);
-      await this.fail(run, `the session did not start: ${(e as Error).message}`);
+      const reason = `the session did not start: ${(e as Error).message}`;
+      // The run before it decides what happens to the pull request, so this one ends without a card.
+      if (after) {
+        this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
+        this.cleanup(run);
+      } else await this.fail(run, reason);
       throw e;
     }
     this.launching.delete(id);
@@ -123,6 +140,7 @@ export class RunManager {
   private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
+    const readOnly = run.role === REVIEWER;
     const launch = this.d.agent.launch({
       runId: run.id,
       name: `#${run.issue} ${run.title}`.slice(0, 60),
@@ -131,9 +149,10 @@ export class RunManager {
       promptFile,
       permissions: settings.permissions,
       model: this.d.roles().find((r) => r.name === run.role)?.model ?? settings.model,
-      env: this.d.env(run.id),
+      env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
+      readOnly,
       ...(resume ? { resume } : {}),
     });
     for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
@@ -252,8 +271,11 @@ export class RunManager {
     this.d.db.updateRun(run.id, { last_message: message.slice(-4000) });
     run.last_message = message.slice(-4000);
     const outcome = classifyMessage(message);
-    this.event(run, "agent", "turn.end", outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
-    if (outcome.kind === "ready") {
+    const review = run.role === REVIEWER ? classifyReview(message) : null;
+    this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
+    if (review) {
+      await this.reviewed(run, review);
+    } else if (outcome.kind === "ready" && run.role !== REVIEWER) {
       await this.verify(run, outcome.pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
@@ -271,7 +293,11 @@ export class RunManager {
     if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
-    if (pr.state !== "open" || pr.checks === "green" || pr.checks === "none") return this.finishReady(run, pr.number, pr.url, pr.state === "open" ? (pr.checks === "none" ? "it has no checks" : "its checks are green") : `it is ${pr.state}`);
+    if (pr.state !== "open") return this.finishReady(run, pr.number, pr.url, `it is ${pr.state}`);
+    if (pr.checks === "green" || pr.checks === "none") {
+      const why = pr.checks === "none" ? "it has no checks" : "its checks are green";
+      return this.d.settings().review ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
+    }
     if (pr.checks === "pending") return this.setStatus(run, "checking");
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
   }
@@ -287,6 +313,55 @@ export class RunManager {
     this.event(run, "shogun", "nudge", why);
     await this.d.sessions.sendText(run.session, text);
     this.setStatus(run, "working");
+  }
+
+  /** The issue a run works on, as the tracker has it now; what the run knows of it when the tracker does not answer. */
+  private async issueOf(run: Run): Promise<Issue> {
+    return (await this.d.tracker.issue(run.issue).catch(() => null)) ?? { number: run.issue, title: run.title, body: "", url: run.url, labels: [] };
+  }
+
+  /** The builder's pull request is green: a reviewer reads it before the owner. Without one, it is handed over as it is. */
+  private async review(run: Run, pr: PrState, why: string): Promise<void> {
+    if (this.reviewing.has(run.id)) return;
+    this.reviewing.add(run.id);
+    try {
+      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number });
+      this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to review (${why}) · run ${reviewer.id}`);
+    } catch (e) {
+      this.event(run, "shogun", "review.skipped", `the review did not start: ${(e as Error).message}`);
+      return this.finishReady(run, pr.number, pr.url, `${why}; it was not reviewed`);
+    } finally {
+      this.reviewing.delete(run.id);
+    }
+    this.setStatus(run, "done", { outcome: "review", pr: pr.number });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    this.cleanup(run);
+  }
+
+  /**
+   * The reviewer's verdict. Changes go back to a builder once per pull request; the review after
+   * that is handed to the owner whatever it says, so agents never loop.
+   */
+  private async reviewed(run: Run, review: Review): Promise<void> {
+    const pr = run.pr!;
+    if (review.kind === "changes" && !this.d.db.prRuns(run.project, pr).some((r) => r.role === REVIEWER && r.outcome === "changes")) {
+      const note = [
+        `A reviewer read pull request #${pr} and asks for changes: ${review.reason}`,
+        `Its findings:\n\n${run.last_message?.trim() ?? ""}`,
+        `The pull request is already open on this branch, and the full review is on it (\`gh pr view ${pr} --comments\`). Fix what the review asks, push, wait for the checks, then end with READY PR ${pr}.`,
+      ].join("\n\n");
+      try {
+        const builder = await this.launch(await this.issueOf(run), BUILDER, "shogun", { branch: run.branch, pr, note });
+        this.event(run, "shogun", "review.changes", `pull request #${pr} goes back to a builder · run ${builder.id}`);
+        this.setStatus(run, "done", { outcome: "changes" });
+        this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+        return this.cleanup(run);
+      } catch (e) {
+        this.event(run, "shogun", "review.warn", `no builder started on the review's findings: ${(e as Error).message}`);
+      }
+    }
+    const url = (await this.d.tracker.pr(pr).catch(() => null))?.url ?? "";
+    return this.finishReady(run, pr, url, review.kind === "ok" ? "reviewed, nothing must change" : `the reviewer asks for changes: ${review.reason}`);
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {
@@ -319,9 +394,10 @@ export class RunManager {
   private async tidy(run: Run): Promise<void> {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
-    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue)
+    const readOnly = run.role === REVIEWER;
+    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue && (r.role === REVIEWER) === readOnly)
       ? "kept the worktree: a newer run on the issue works in it"
-      : await this.d.workspace.release(run.issue).catch((e) => `kept: ${(e as Error).message}`);
+      : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`);
     this.event(run, "shogun", "cleanup", note);
   }
 

@@ -42,10 +42,13 @@ export interface Tracker {
 /** Where a run happens. */
 export interface Workspace {
   readonly kind: string;
-  /** The run's checkout on its branch, made on first use and reused after. */
-  prepare(issue: number, branch: string): Promise<string>;
+  /**
+   * The run's checkout on its branch, made on first use and reused after. A read-only run gets a
+   * checkout of its own, at the branch's pushed tip, apart from the one the branch is worked on in.
+   */
+  prepare(issue: number, branch: string, readOnly?: boolean): Promise<string>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
-  release(issue: number): Promise<string>;
+  release(issue: number, readOnly?: boolean): Promise<string>;
 }
 
 export interface AskQuestion {
@@ -84,6 +87,8 @@ export interface LaunchRequest {
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
   guardCommand: string;
+  /** The run reads and reports only: the session gets no tool that changes files. */
+  readOnly?: boolean;
   /**
    * Set when the run's session died and a new one takes over. An agent that can pick its own
    * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which

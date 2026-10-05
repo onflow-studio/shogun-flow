@@ -15,9 +15,10 @@ const RULES = [
   [/\bgit\s+(worktree\s+remove|branch\s+-D|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run"],
 ];
 
-/** Why a command is refused, or null when it may run. */
-export function refusal(command, baseBranch = "") {
+/** Why a command is refused, or null when it may run. A read-only session may not push at all. */
+export function refusal(command, baseBranch = "", readOnly = false) {
   for (const [re, why] of RULES) if (re.test(command)) return why;
+  if (readOnly && /\bgit\s+push\b/.test(command)) return "this session only reads: pushing is refused";
   const base = baseBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (base && new RegExp(`\\bgit\\s+push\\b[^|;&]*[\\s:]${base}(\\s|$)`).test(command)) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
   return null;
@@ -30,7 +31,7 @@ if (direct) {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    why = refusal(String(payload?.tool_input?.command ?? ""), process.env.SHOGUN_BASE_BRANCH);
+    why = refusal(String(payload?.tool_input?.command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1");
   } catch {
     /* an unreadable payload is not a reason to stop the agent */
   }
