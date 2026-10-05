@@ -20,6 +20,8 @@ export interface PrState {
   mergedAt?: number | null;
   /** The branch it comes from. */
   branch: string;
+  /** The commit at the tip of that branch. */
+  head: string;
   /** Whether it merges into its base without conflicts; null while the tracker does not know. */
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */
@@ -45,8 +47,8 @@ export interface Tracker {
   release(issue: number, note: string): Promise<void>;
   prForBranch(branch: string): Promise<number | null>;
   pr(number: number): Promise<PrState | null>;
-  /** Merges the pull request; throws with the reason when the tracker refuses. */
-  merge(pr: number, method: MergeMethod): Promise<void>;
+  /** Merges the pull request if `head` is still its head commit; throws with the reason when the tracker refuses. */
+  merge(pr: number, method: MergeMethod, head: string): Promise<void>;
   /** The run's pull request was merged: nothing is left for the owner on the issue. */
   merged(issue: number, pr: number, note: string): Promise<void>;
 }
@@ -181,6 +183,8 @@ export interface Run {
   merged_at: number | null;
   /** When the run's pull request was closed without merging. */
   pr_closed_at: number | null;
+  /** The pull request's head commit when a reviewer's run started: the commit it read. */
+  head: string | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */

@@ -119,9 +119,9 @@ export class GithubTracker implements Tracker {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,mergeable,labels"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels"], this.repo);
     if (r.code !== 0) return null;
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; mergeable: string; labels: Array<{ name: string }> | null };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null };
     return {
       number: pr.number,
       url: pr.url,
@@ -129,13 +129,14 @@ export class GithubTracker implements Tracker {
       checks: rollup(pr.statusCheckRollup ?? []),
       mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
       branch: pr.headRefName,
+      head: pr.headRefOid,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
       held: (pr.labels ?? []).some((l) => l.name === this.labels().hold),
     };
   }
 
-  async merge(pr: number, method: MergeMethod): Promise<void> {
-    await this.gh(["pr", "merge", String(pr), `--${method}`]);
+  async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
+    await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
   }
 
   async merged(issue: number, _pr: number, note: string): Promise<void> {

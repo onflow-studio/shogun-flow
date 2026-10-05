@@ -96,6 +96,7 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 
 - it comes from a run (its branch starts with `shogun/`);
 - the reviewer ended on `REVIEW OK`, so `roles.review` must be on;
+- nothing was pushed to it since the review: the merge names the commit the reviewer read;
 - its checks are green (a pull request with no checks is left to you);
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself.
