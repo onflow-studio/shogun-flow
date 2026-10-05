@@ -680,7 +680,10 @@ export class RunManager {
     this.fixing.add(pr.number);
     try {
       const note = `Right now pull request #${pr.number} ${what}.`;
-      const fixer = await this.launch(await this.issueOf(run), CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
+      const issue = await this.issueOf(run);
+      // A dispatch may have taken the place while the tracker answered; `launch` holds it from its first line.
+      if (!this.d.mayStart()) return;
+      const fixer = await this.launch(issue, CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
       this.event(run, "shogun", "fix.start", `pull request #${pr.number} ${what} · run ${fixer.id}`);
     } catch (e) {
       await tell(`and no ci-fixer started: ${(e as Error).message}`);

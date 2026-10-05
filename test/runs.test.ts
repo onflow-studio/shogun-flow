@@ -944,6 +944,22 @@ describe("a ci-fixer", () => {
     expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 8, pr: 42 }]);
   });
 
+  it("does not start when a dispatch takes the last place while the tracker answers", async () => {
+    await ready();
+    tracker.checks = "red";
+    let dispatched = false;
+    deps.mayStart = () => !dispatched;
+    const issue = tracker.issue;
+    tracker.issue = async (n: number) => {
+      dispatched = true;
+      return issue(n);
+    };
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toEqual([]);
+  });
+
   it("whose session does not start leaves one card with the reason, not a second one", async () => {
     const builder = await ready();
     sessions.start = async () => {
