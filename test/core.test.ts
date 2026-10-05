@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { refusal } from "../bin/shogun-guard.mjs";
 import { toolSummary } from "../src/adapters/claude.ts";
 import { rollup } from "../src/adapters/github.ts";
+import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, findPr, screenChoices } from "../src/core/outcome.ts";
@@ -10,6 +11,23 @@ import { fillPrompt, parseRole } from "../src/core/roles.ts";
 import type { Issue } from "../src/core/types.ts";
 
 const issue = (number: number): Issue => ({ number, title: `issue ${number}`, body: "", url: `https://github.com/acme/widgets/issues/${number}`, labels: ["ready"] });
+
+describe("machineGauge", () => {
+  it("measures once however often the measurement is read", async () => {
+    let measured = 0;
+    const gauge = await machineGauge(async () => ({ loadPerCore: ++measured, freeMemory: 0.5 }));
+    for (let i = 0; i < 5; i++) expect(gauge.last()).toEqual({ loadPerCore: 1, freeMemory: 0.5 });
+    expect(measured).toBe(1);
+  });
+
+  it("keeps a new measurement on refresh, one for calls that overlap", async () => {
+    let measured = 0;
+    const gauge = await machineGauge(async () => ({ loadPerCore: ++measured, freeMemory: 0.5 }));
+    await Promise.all([gauge.refresh(), gauge.refresh()]);
+    expect(measured).toBe(2);
+    expect(gauge.last().loadPerCore).toBe(2);
+  });
+});
 
 describe("planDispatch", () => {
   it("fills the free places oldest first and says why the rest wait", () => {
