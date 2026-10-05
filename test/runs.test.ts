@@ -486,6 +486,42 @@ describe("a handed-over pull request", () => {
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 0, touches: 0 });
   });
 
+  it("has its report card closed by shogun-flow when it merges, which is not a touch", async () => {
+    const run = await ready();
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "report", run_id: run.id });
+    tracker.state = "merged";
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "merged" });
+    expect(db.runEvents(run.id).find((e) => e.type === "card.closed")).toMatchObject({ actor: "shogun", summary: "report: pull request #41 merged" });
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
+    expect(db.recentRuns()[0]!.touches).toBe(0);
+  });
+
+  it("has its report card closed when it is closed without merging, which is not a touch either", async () => {
+    const run = await ready();
+    const [card] = db.openCards();
+    tracker.state = "closed";
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "closed" });
+    expect(db.runEvents(run.id).find((e) => e.type === "card.closed")).toMatchObject({ actor: "shogun", summary: "report: pull request #41 closed" });
+    expect(db.recentRuns()[0]!.touches).toBe(0);
+  });
+
+  it("has a report card left open from before closed on start", async () => {
+    const run = await ready();
+    const [card] = db.openCards();
+    db.updateRun(run.id, { merged_at: Date.now() });
+    const asked = tracker.asked;
+    await new RunManager(deps).monitor();
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "merged" });
+    expect(db.runEvents(run.id).filter((e) => e.type === "card.closed")).toHaveLength(1);
+    expect(tracker.asked).toBe(asked);
+    expect(db.recentRuns()[0]!.touches).toBe(0);
+  });
+
   it("is asked about only every few minutes", async () => {
     const slow = new RunManager({ ...deps, followEveryMs: 60_000 });
     await ready();

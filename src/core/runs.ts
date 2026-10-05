@@ -502,13 +502,33 @@ export class RunManager {
       this.d.db.updateRun(run.id, { pr_closed_at: now });
       this.event(run, "tracker", "pr.closed", `pull request #${pr.number} closed without merging`);
     }
+    this.closeReport(run, pr.state);
     this.d.changed();
+  }
+
+  /** A report whose pull request merged or closed needs nobody: shogun-flow answers it, so it is not a touch. */
+  private closeReport(run: Run, how: "merged" | "closed"): void {
+    for (const card of this.d.db.openCards(run.id).filter((c) => c.kind === "report")) {
+      this.d.db.closeCard(card.id, "answered", how);
+      this.event(run, "shogun", "card.closed", `report: pull request #${run.pr} ${how}`);
+      this.d.changed();
+    }
+  }
+
+  /** Reports left open on pull requests already recorded as merged or closed, from before they were closed with them. */
+  private closeSettledReports(): void {
+    for (const card of this.d.db.openCards().filter((c) => c.kind === "report")) {
+      const run = this.d.db.getRun(card.run_id);
+      if (run?.merged_at != null) this.closeReport(run, "merged");
+      else if (run?.pr_closed_at != null) this.closeReport(run, "closed");
+    }
   }
 
   /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged. */
   async monitor(): Promise<void> {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
+    if (!this.followedAt) this.closeSettledReports();
     for (const run of this.d.db.uncleanedRuns()) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     for (const run of this.d.db.liveRuns()) {
       if (this.launching.has(run.id)) continue;
