@@ -9,6 +9,8 @@ import { parseRole } from "../src/core/roles.ts";
 import { keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { Checks, Issue, MergeMethod, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
+/** A second issue, whose pull request is #42. */
+const OTHER: Issue = { number: 8, title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
 const ISSUE: Issue = { number: 7, title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
 
 class FakeTracker implements Tracker {
@@ -29,7 +31,7 @@ class FakeTracker implements Tracker {
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
-  issue = async (n: number) => (n === ISSUE.number ? ISSUE : null);
+  issue = async (n: number) => [ISSUE, OTHER].find((i) => i.number === n) ?? null;
   claim: (n: number) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
   handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: number) => void this.log.push(`release ${n}`);
@@ -37,7 +39,7 @@ class FakeTracker implements Tracker {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.head, mergeable: this.mergeable, held: this.held } : null;
+    return number === 41 || number === 42 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.head, mergeable: this.mergeable, held: this.held } : null;
   };
   merge = async (pr: number, method: MergeMethod, head: string) => {
     if (this.refuses) throw new Error(this.refuses);
@@ -76,6 +78,8 @@ let runs: RunManager;
 /** Off for the tests of a single run; the review's own tests turn it on. */
 let review: boolean;
 let merge: { auto: boolean; method: MergeMethod };
+let ciFixer: boolean;
+let live: boolean;
 
 beforeEach(() => {
   db = new Db(":memory:");
@@ -84,6 +88,8 @@ beforeEach(() => {
   workspace = new FakeWorkspace();
   review = false;
   merge = { auto: false, method: "squash" };
+  ciFixer = true;
+  live = true;
   deps = {
     db,
     project: "acme/widgets",
@@ -97,8 +103,10 @@ beforeEach(() => {
     roles: () => [
       parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"),
       parseRole("reviewer.md", "---\nname: reviewer\n---\nReview pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
+      parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
     ],
-    settings: () => ({ permissions: "auto", model: null, review, merge }),
+    settings: () => ({ permissions: "auto", model: null, review, ciFixer, merge }),
+    mayStart: () => live,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     env: (id) => ({ SHOGUN_RUN_ID: id }),
@@ -687,6 +695,161 @@ describe("a handed-over pull request", () => {
     await runs.stop(run.id);
     await runs.monitor();
     expect(tracker.asked).toBe(0);
+  });
+});
+
+describe("a ci-fixer", () => {
+  const ready = async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    return run;
+  };
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+
+  it("starts on the branch of a followed pull request whose checks turn red, and hands it over again", async () => {
+    const builder = await ready();
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    tracker.checks = "red";
+    await runs.monitor();
+    await runs.monitor();
+    const [fixer, ...others] = db.liveRuns();
+    expect(others).toEqual([]);
+    expect(fixer).toMatchObject({ role: "ci-fixer", issue: 7, pr: 41, branch: builder.branch });
+    expect(prompt(fixer!.id)).toContain("Fix pull request #41 for #7 on shogun/7-add-a-health-endpoint");
+    expect(prompt(fixer!.id)).toContain("pull request #41 has failing checks");
+    expect(launchScript(fixer!.id)).not.toContain("--disallowedTools");
+    expect(db.runEvents(builder.id).map((e) => e.type)).toContain("fix.start");
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(fixer!.id)).toBe("working");
+    expect(sessions.sent.at(-1)).toContain("Checks are failing on pull request #41");
+    tracker.checks = "green";
+    review = true;
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "Merged main and fixed the test.\n\nREADY PR 41" });
+    expect(db.getRun(fixer!.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41", "handOver 7 41"]);
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: fixer!.id }]);
+  });
+
+  it("starts when the pull request no longer merges cleanly, and is sent back while it still conflicts", async () => {
+    await ready();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    expect(prompt(fixer!.id)).toContain("pull request #41 no longer merges cleanly with main");
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(fixer!.id)).toBe("working");
+    expect(sessions.sent.at(-1)).toContain("still does not merge cleanly with main");
+    tracker.mergeable = true;
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.getRun(fixer!.id)).toMatchObject({ status: "done", outcome: "ready" });
+  });
+
+  it("runs once a day per pull request: the second red opens a card instead, once", async () => {
+    const builder = await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    const [card, ...more] = db.openCards();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ kind: "blocked", run_id: fixer!.id });
+    expect(card!.question).toContain("pull request #41 has failing checks, and a ci-fixer already ran on it today");
+    runs.dismiss(card!.id);
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toHaveLength(1);
+
+    db.updateRun(fixer!.id, { started_at: Date.now() - 25 * 3_600_000 });
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", pr: 41 }]);
+
+    tracker.state = "merged";
+    tracker.checks = "green";
+    await runs.stop(db.liveRuns()[0]!.id);
+    await runs.monitor();
+    expect(db.getRun(builder.id)!.merged_at).toBeTypeOf("number");
+    expect(db.getRun(fixer!.id)!.merged_at).toBeTypeOf("number");
+    expect(db.touchStats(7).merged).toBe(1);
+  });
+
+  it("brings its dead end to the inbox", async () => {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "BLOCKED: the lint check fails on main too" });
+    expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer!.id, question: "the lint check fails on main too" }]);
+  });
+
+  it("stays out when it is turned off, and leaves pending checks alone", async () => {
+    await ready();
+    tracker.checks = "pending";
+    await runs.monitor();
+    ciFixer = false;
+    tracker.checks = "red";
+    tracker.mergeable = false;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("does not start in a dry run, and starts once the owner goes live", async () => {
+    await ready();
+    live = false;
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toEqual([]);
+    live = true;
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", pr: 41 }]);
+  });
+
+  it("waits for a free place: two red pull requests and room for one start one ci-fixer, without a card", async () => {
+    await ready();
+    const other = await runs.start(OTHER, "dispatcher");
+    await runs.onHook(other.id, "Stop", { last_assistant_message: "READY PR 42" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    deps.mayStart = () => db.liveRuns().length < 1;
+    tracker.checks = "red";
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 7, pr: 41 }]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 42).filter((r) => r.role === "ci-fixer")).toEqual([]);
+
+    await runs.stop(db.liveRuns()[0]!.id);
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 8, pr: 42 }]);
+  });
+
+  it("whose session does not start leaves one card with the reason, not a second one", async () => {
+    const builder = await ready();
+    sessions.start = async () => {
+      throw new Error("tmux is not running");
+    };
+    tracker.checks = "red";
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    const [card, ...more] = db.openCards();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ kind: "blocked", run_id: builder.id });
+    expect(card!.question).toContain("pull request #41 has failing checks, and no ci-fixer started: tmux is not running");
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toMatchObject([{ status: "failed" }]);
   });
 });
 

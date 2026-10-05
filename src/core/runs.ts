@@ -1,6 +1,7 @@
 // The run lifecycle, the same for every tracker, agent and workspace: start a session on an
 // issue, follow what it reports, bring what it needs to the inbox, and end on a green pull
-// request that a reviewer has read, handed to the owner.
+// request that a reviewer has read, handed to the owner. A pull request that turns red while it
+// waits for the owner goes to a ci-fixer.
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,8 +26,14 @@ export interface RunDeps {
   /**
    * `review`: whether a reviewer reads a green pull request before it is handed over.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
+   * `ciFixer`: whether a ci-fixer takes a handed-over pull request that turns red or stops merging.
    */
-  settings(): { permissions: Permissions; model: string | null; review: boolean; merge: { auto: boolean; method: MergeMethod } };
+  settings(): { permissions: Permissions; model: string | null; review: boolean; ciFixer: boolean; merge: { auto: boolean; method: MergeMethod } };
+  /**
+   * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
+   * the cap, or while the machine is held. Asked before each start.
+   */
+  mayStart(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
   env(runId: string): Record<string, string>;
@@ -41,6 +48,12 @@ export interface RunDeps {
 const BUILDER = "builder";
 /** Reads a builder's pull request before the owner does. Its session changes no code. */
 const REVIEWER = "reviewer";
+/** Brings a handed-over pull request that turned red or conflicting back to green. */
+const CI_FIXER = "ci-fixer";
+/** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
+const FIX_EVERY_MS = 86_400_000;
+/** How the outcome of a run whose session never started begins. */
+const NOT_STARTED = "the session did not start";
 /** A turn that ended without an outcome becomes a card once the session has stayed quiet this long. */
 const IDLE_CARD_MS = 60_000;
 /** A session that has reported nothing for this long is checked for a prompt on its screen. */
@@ -84,6 +97,8 @@ export class RunManager {
   private launching = new Set<string>();
   /** Runs whose reviewer is being started, so a second look at the checks never starts two. */
   private reviewing = new Set<string>();
+  /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
+  private fixing = new Set<number>();
   private followedAt = 0;
 
   constructor(private d: RunDeps) {}
@@ -148,7 +163,7 @@ export class RunManager {
       await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
       this.launching.delete(id);
-      const reason = `the session did not start: ${(e as Error).message}`;
+      const reason = `${NOT_STARTED}: ${(e as Error).message}`;
       // The run before it decides what happens to the pull request, so this one ends without a card.
       if (after) {
         this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
@@ -323,9 +338,13 @@ export class RunManager {
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
     if (pr.state !== "open") return this.finishReady(run, pr.number, pr.url, `it is ${pr.state}`);
+    if (run.role === CI_FIXER && pr.mergeable === false) {
+      return this.nudge(run, `Pull request #${pr.number} still does not merge cleanly with ${this.d.baseBranch}. Merge origin/${this.d.baseBranch} into the branch, resolve the conflicts, push, wait for green, then end with READY PR ${pr.number}.`, `pull request #${pr.number} still conflicts with ${this.d.baseBranch}`);
+    }
     if (pr.checks === "green" || pr.checks === "none") {
       const why = pr.checks === "none" ? "it has no checks" : "its checks are green";
-      return this.d.settings().review ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
+      // What a ci-fixer brought back was reviewed before it was first handed over.
+      return this.d.settings().review && run.role !== CI_FIXER ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
     if (pr.checks === "pending") return this.setStatus(run, "checking");
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
@@ -542,19 +561,20 @@ export class RunManager {
 
   // ---- the monitor ----
 
-  /** A handed-over pull request is followed until it is merged or closed; then the tracker is not asked again. */
-  private async follow(run: Run): Promise<void> {
+  /**
+   * A handed-over pull request is followed until it is merged or closed; then the tracker is not
+   * asked again. `group` is every run that handed it over, oldest first: the last one speaks for it.
+   */
+  private async follow(group: Run[]): Promise<void> {
+    const run = group.at(-1)!;
     const pr = await this.d.tracker.pr(run.pr!).catch(() => null);
-    if (!pr || pr.state === "open") return;
+    if (!pr) return;
+    if (pr.state === "open") return this.mend(run, pr);
     const now = Date.now();
-    if (pr.state === "merged") {
-      this.d.db.updateRun(run.id, { merged_at: pr.mergedAt ?? now });
-      this.event(run, "tracker", "pr.merged", `pull request #${pr.number} merged`);
-    } else {
-      this.d.db.updateRun(run.id, { pr_closed_at: now });
-      this.event(run, "tracker", "pr.closed", `pull request #${pr.number} closed without merging`);
-    }
-    this.closeReport(run, pr.state);
+    for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
+    if (pr.state === "merged") this.event(run, "tracker", "pr.merged", `pull request #${pr.number} merged`);
+    else this.event(run, "tracker", "pr.closed", `pull request #${pr.number} closed without merging`);
+    for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
   }
 
@@ -576,7 +596,45 @@ export class RunManager {
     }
   }
 
-  /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged. */
+  /**
+   * A handed-over pull request whose checks fail or that no longer merges goes to a ci-fixer, once
+   * a day at most: red again within the day is a card, so a check that is broken on the base
+   * branch never starts runs in a loop. A dry run starts none and says nothing: the pull request is
+   * looked at again once the owner goes live.
+   */
+  private async mend(run: Run, pr: PrState): Promise<void> {
+    const red = pr.checks === "red";
+    const conflicting = pr.mergeable === false;
+    if (!this.d.settings().ciFixer || (!red && !conflicting)) return;
+    // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
+    if (!this.d.mayStart()) return;
+    if (this.fixing.has(pr.number) || this.d.db.liveRuns().some((r) => r.issue === run.issue)) return;
+    const base = this.d.baseBranch;
+    const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
+    const since = Date.now() - FIX_EVERY_MS;
+    // A ci-fixer whose session never started did not run: its card already says why.
+    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => r.role === CI_FIXER && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
+    // Told once per ci-fixer run, and once a day when none could start.
+    const type = last ? "pr.broken" : "fix.skipped";
+    if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;
+    const tell = async (why: string) => {
+      this.event(run, "shogun", type, `pull request #${pr.number} ${what}, ${why}`);
+      await this.openCard(run, "blocked", `#${run.issue} ${run.title}: pull request #${pr.number} ${what}, ${why}`, { detail: pr.url });
+    };
+    if (last) return tell("and a ci-fixer already ran on it today");
+    this.fixing.add(pr.number);
+    try {
+      const note = `Right now pull request #${pr.number} ${what}.`;
+      const fixer = await this.launch(await this.issueOf(run), CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
+      this.event(run, "shogun", "fix.start", `pull request #${pr.number} ${what} · run ${fixer.id}`);
+    } catch (e) {
+      await tell(`and no ci-fixer started: ${(e as Error).message}`);
+    } finally {
+      this.fixing.delete(pr.number);
+    }
+  }
+
+  /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged or turned red. */
   async monitor(): Promise<void> {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
@@ -621,7 +679,9 @@ export class RunManager {
     }
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
-      for (const run of this.d.db.followedRuns()) await this.follow(run);
+      const byPr = new Map<number, Run[]>();
+      for (const run of this.d.db.followedRuns()) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
+      for (const group of byPr.values()) await this.follow(group);
     }
   }
 

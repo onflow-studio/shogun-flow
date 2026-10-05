@@ -199,6 +199,8 @@ describe("adapters and config", () => {
     expect(c.merge).toEqual({ auto: false, method: "squash" });
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
+    expect(c.roles.ciFixer).toBe(true);
+    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false });
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
   });

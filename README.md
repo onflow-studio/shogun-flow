@@ -14,6 +14,7 @@ Status: early. It runs from source; it is not on npm yet.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; after that the pull request comes to you whatever the review says, with the findings on the card.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
+7. While the pull request waits for you, Shogun Flow keeps an eye on it. If its checks turn red or it no longer merges cleanly, a third agent, the CI fixer, brings the branch up to date, fixes what fails and hands it over again.
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -65,7 +66,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "agent": { "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
-  "roles": { "review": true },
+  "roles": { "review": true, "ciFixer": true },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
   "merge": { "auto": false, "method": "squash" },
   "port": 4700
@@ -76,9 +77,11 @@ While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-min
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder` and `reviewer`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder`, `reviewer` and `ci-fixer`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
+
+The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
 
 ### Phone notifications
 

@@ -47,6 +47,8 @@ export const ConfigSchema = z.object({
     .object({
       /** Whether a reviewer reads each green pull request before it is handed to the owner. */
       review: z.boolean().default(true),
+      /** Whether a ci-fixer takes a handed-over pull request that turns red or stops merging. */
+      ciFixer: z.boolean().default(true),
     })
     .prefault({}),
   notify: z
