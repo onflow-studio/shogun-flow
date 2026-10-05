@@ -20,6 +20,9 @@ class FakeTracker implements Tracker {
   branch = "shogun/7-add-a-health-endpoint";
   mergeable: boolean | null = true;
   held = false;
+  head = "1f3a9c0";
+  /** Set to make the tracker stop answering about pull requests. */
+  silent = false;
   /** Set to make the tracker refuse a merge. */
   refuses: string | null = null;
   asked = 0;
@@ -33,11 +36,12 @@ class FakeTracker implements Tracker {
   prForBranch = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
-    return number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, mergeable: this.mergeable, held: this.held } : null;
+    if (this.silent) throw new Error("gh: connection refused");
+    return number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.head, mergeable: this.mergeable, held: this.held } : null;
   };
-  merge = async (pr: number, method: MergeMethod) => {
+  merge = async (pr: number, method: MergeMethod, head: string) => {
     if (this.refuses) throw new Error(this.refuses);
-    this.log.push(`merge ${pr} ${method}`);
+    this.log.push(`merge ${pr} ${method} ${head}`);
     this.state = "merged";
   };
   merged = async (n: number, pr: number) => void this.log.push(`merged ${n} ${pr}`);
@@ -437,10 +441,11 @@ describe("a review", () => {
 
 describe("auto-merge", () => {
   /** A builder run on pull request 41 whose reviewer ends on `verdict`; returns the reviewer's run. */
-  const reviewed = async (verdict = "REVIEW OK") => {
+  const reviewed = async (verdict = "REVIEW OK", meanwhile?: () => void) => {
     const builder = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
     const reviewer = db.liveRuns()[0]!;
+    meanwhile?.();
     await runs.onHook(reviewer.id, "Stop", { last_assistant_message: `Read the diff.\n\n${verdict}` });
     return db.getRun(reviewer.id)!;
   };
@@ -465,8 +470,8 @@ describe("auto-merge", () => {
   it("merges when every condition holds, with the method chosen, and the card says so", async () => {
     merge.method = "rebase";
     const run = await reviewed();
-    expect(tracker.log).toEqual(["claim 7", "merge 41 rebase", "merged 7 41"]);
-    expect(run).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toEqual(["claim 7", "merge 41 rebase 1f3a9c0", "merged 7 41"]);
+    expect(run).toMatchObject({ status: "done", outcome: "ready", pr: 41, head: "1f3a9c0" });
     expect(run.merged_at).toBeTypeOf("number");
     const event = db.runEvents(run.id).find((e) => e.type === "pr.merged")!;
     expect(event).toMatchObject({ actor: "shogun" });
@@ -492,6 +497,26 @@ describe("auto-merge", () => {
     expect(db.openCards()[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it carries the hold label");
   });
 
+  it("does not merge a pull request that changed after the review", async () => {
+    const run = await reviewed("REVIEW OK", () => (tracker.head = "9b2e7d4"));
+    expect(run.head).toBe("1f3a9c0");
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(run.merged_at).toBeNull();
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review");
+    const cards = db.openCards();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it changed after the review");
+  });
+
+  it("does not merge when the tracker does not answer, and the feed says why", async () => {
+    const run = await reviewed("REVIEW OK", () => (tracker.silent = true));
+    expect(merges()).toEqual([]);
+    expect(run).toMatchObject({ status: "done", outcome: "ready", merged_at: null });
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: the tracker did not answer");
+    expect(db.openCards()[0]!.question).toContain("not merged on its own: the tracker did not answer");
+  });
+
   it("does not merge without REVIEW OK", async () => {
     await reviewed("REVIEW CHANGES: the endpoint has no test");
     const again = db.liveRuns()[0]!;
@@ -511,15 +536,17 @@ describe("auto-merge", () => {
   });
 
   it("leaves a pull request that is not green, conflicts or is not a run's to the owner", async () => {
-    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", mergeable: true, held: false };
-    expect(keptForOwner(pr)).toBeNull();
-    expect(keptForOwner({ ...pr, mergeable: null })).toBeNull();
-    expect(keptForOwner({ ...pr, checks: "red" })).toBe("its checks are red");
-    expect(keptForOwner({ ...pr, checks: "pending" })).toBe("its checks are pending");
-    expect(keptForOwner({ ...pr, checks: "none" })).toBe("it has no checks");
-    expect(keptForOwner({ ...pr, mergeable: false })).toBe("it conflicts with its base branch");
-    expect(keptForOwner({ ...pr, branch: "feature/health" })).toContain("is not a run's");
-    expect(keptForOwner({ ...pr, held: true })).toBe("it carries the hold label");
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false };
+    expect(keptForOwner(pr, "1f3a9c0")).toBeNull();
+    expect(keptForOwner({ ...pr, mergeable: null }, "1f3a9c0")).toBeNull();
+    expect(keptForOwner({ ...pr, checks: "red" }, "1f3a9c0")).toBe("its checks are red");
+    expect(keptForOwner({ ...pr, checks: "pending" }, "1f3a9c0")).toBe("its checks are pending");
+    expect(keptForOwner({ ...pr, checks: "none" }, "1f3a9c0")).toBe("it has no checks");
+    expect(keptForOwner({ ...pr, mergeable: false }, "1f3a9c0")).toBe("it conflicts with its base branch");
+    expect(keptForOwner({ ...pr, branch: "feature/health" }, "1f3a9c0")).toContain("is not a run's");
+    expect(keptForOwner({ ...pr, held: true }, "1f3a9c0")).toBe("it carries the hold label");
+    expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0")).toBe("it changed after the review");
+    expect(keptForOwner(pr, null)).toBe("the commit that was reviewed is not known");
 
     tracker.mergeable = false;
     await reviewed();

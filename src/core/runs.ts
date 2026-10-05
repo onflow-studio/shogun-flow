@@ -59,11 +59,14 @@ const RESUME_LOST_MS = 30_000;
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
 /**
- * Why a pull request the reviewer passed is left to the owner; null when it may be merged. One
- * the tracker cannot yet say merges cleanly is tried: the tracker refuses the merge if it does not.
+ * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
+ * `reviewed` is the commit the reviewer read. One the tracker cannot yet say merges cleanly is
+ * tried: the tracker refuses the merge if it does not.
  */
-export function keptForOwner(pr: PrState): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
+  if (!reviewed) return "the commit that was reviewed is not known";
+  if (pr.head !== reviewed) return "it changed after the review";
   if (pr.held) return "it carries the hold label";
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return "it conflicts with its base branch";
@@ -92,8 +95,8 @@ export class RunManager {
     return this.launch(issue, BUILDER, via);
   }
 
-  /** Starts a run in a role. `after` is set when it follows another run on the same pull request. */
-  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string }): Promise<Run> {
+  /** Starts a run in a role. `after` is set when it follows another run on the same pull request; `head` is the commit a reviewer reads. */
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string; head?: string }): Promise<Run> {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
@@ -134,6 +137,7 @@ export class RunManager {
       cleaned_at: null,
       merged_at: null,
       pr_closed_at: null,
+      head: after?.head ?? null,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -350,7 +354,7 @@ export class RunManager {
     if (this.reviewing.has(run.id)) return;
     this.reviewing.add(run.id);
     try {
-      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number });
+      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number, head: pr.head });
       this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to review (${why}) · run ${reviewer.id}`);
     } catch (e) {
       this.event(run, "shogun", "review.skipped", `the review did not start: ${(e as Error).message}`);
@@ -390,14 +394,19 @@ export class RunManager {
     if (review.kind !== "ok") return this.finishReady(run, pr, url, `the reviewer asks for changes: ${review.reason}`);
     const why = "reviewed, nothing must change";
     const { merge } = this.d.settings();
-    if (!merge.auto || !state || state.state !== "open") return this.finishReady(run, pr, url, why);
-    const kept = keptForOwner(state);
+    if (!merge.auto) return this.finishReady(run, pr, url, why);
+    if (!state) {
+      this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: the tracker did not answer`);
+      return this.finishReady(run, pr, url, `${why}; not merged on its own: the tracker did not answer`);
+    }
+    if (state.state !== "open") return this.finishReady(run, pr, url, why);
+    const kept = keptForOwner(state, run.head);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, url, `${why}; not merged on its own: ${kept}`);
     }
     try {
-      await this.d.tracker.merge(pr, merge.method);
+      await this.d.tracker.merge(pr, merge.method, run.head!);
     } catch (e) {
       const reason = (e as Error).message;
       this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
