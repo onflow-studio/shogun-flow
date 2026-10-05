@@ -31,7 +31,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 ## Typography
 
 - Family: `JetBrains Mono` for everything, bundled. Fallback `ui-monospace, SFMono-Regular, Menlo, monospace`.
-- Scale: 11 / 12 / 13 / 15 / 20. Rows and body at 13. Timestamps and badges at 11. Rail labels at 15. 20 only for the title of the open card or run.
+- Scale: 11 / 12 / 13 / 15 / 20. Rows and body at 13. Timestamps and badges at 11. Rail labels at 15. 20 only for the title of the open card or run, and for home's two numbers.
 - Weights: 400 regular, 500 for what is live or unanswered, 600 for the open title. No 700.
 - Tabular numbers everywhere.
 - Case: lowercase everywhere. The rail's items are in sentence case (`Inbox`, `Runs`, `Roles`, `Settings`) because they are places, not commands.
@@ -52,7 +52,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 ## Layout
 
 - A 44px header, a 200px rail on the left, the view, and a 32px status line across the bottom. The rail collapses to icons below 1100px. Phone: one pane at a time.
-- Rail, top to bottom: Inbox (with its count in `--signal` when not zero), Runs, Roles; Settings at the bottom.
+- Rail, top to bottom: Home, Inbox (with its count in `--signal` when not zero), Runs, Roles; Settings at the bottom. The board opens on Home.
 - Inbox is the only place anything is answered. Everywhere else a thing that needs you is a link to its card.
 - Status line: at left the mode (`dry run` in `--warning`, `live` in `--accent`) and how many agents are working out of the cap; at right the active keyboard hint.
 
@@ -63,6 +63,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 - Run row: one line in fixed columns: status dot, issue number, title, role square and role, elapsed time, PR. Dot: `--accent` working, `--signal` waiting on you, `--warning` stalled, `--danger` failed, `--text-dim` ring done.
 - Run panel: the live terminal on `--status`, framed by a hairline, with reply and stop below it.
 - Buttons, keycaps, toasts and the command palette follow email-flow's DESIGN.md.
+- Home: touches per merged pull request for the last 7 and 30 days as two panes side by side, the number at 20 with the count of merged pull requests under it in `--text-dim`; then one row for what needs you (`--signal` when not zero) that links to the inbox; then the latest finished runs, each with its pull request and touch count. Nothing is answered here. With no merged pull request yet the number is a dim `–` and one line says what will appear.
 - Empty inbox: `0 need you` and `the army is working`, or `nothing running` when it is not.
 
 ## Voice

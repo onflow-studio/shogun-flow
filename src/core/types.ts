@@ -16,6 +16,8 @@ export interface PrState {
   url: string;
   state: "open" | "merged" | "closed";
   checks: Checks;
+  /** When it merged, if the tracker says. */
+  mergedAt?: number | null;
 }
 
 /** Where work comes from and where its status goes. */
@@ -153,6 +155,20 @@ export interface Run {
   last_event_at: number;
   /** When a finished run's session and workspace were let go. */
   cleaned_at: number | null;
+  /** When the run's pull request merged. */
+  merged_at: number | null;
+  /** When the run's pull request was closed without merging. */
+  pr_closed_at: number | null;
+}
+
+/** A finished run with how often the owner stepped in on it. */
+export type FinishedRun = Run & { touches: number };
+
+/** Touches per merged pull request over the last `days`. */
+export interface TouchStats {
+  days: number;
+  merged: number;
+  touches: number;
 }
 
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "failed";
