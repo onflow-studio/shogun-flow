@@ -9,6 +9,7 @@ import { z } from "zod";
 import { ClaudeAgent } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { GithubTracker } from "../adapters/github.ts";
+import { measureMachine } from "../adapters/machine.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { runChecks } from "../checks.ts";
@@ -93,21 +94,28 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   const mode = (): Mode => (db.setting("mode") === "live" ? "live" : "dry");
   let plan: (DispatchPlan & { at: number; error: string | null }) | null = null;
   let dispatching = false;
+  let wasHolding = false;
+  const limits = () => ({ maxLoadPerCore: config.dispatch.maxLoadPerCore, minFreeMemory: config.dispatch.minFreeMemory });
 
   async function dispatch(): Promise<void> {
     if (dispatching) return;
     dispatching = true;
     try {
       const ready = await tracker.ready();
-      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue) });
+      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), machine: await measureMachine(), limits: limits() });
       plan = { ...next, at: Date.now(), error: null };
+      // Only new starts are held: nothing here touches a session that already runs.
+      const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
+      if (holding && !wasHolding) db.addEvent(project, null, "dispatcher", "dispatch.held", next.held!);
+      if (!holding && wasHolding) db.addEvent(project, null, "dispatcher", "dispatch.resumed", "the machine has room again");
+      wasHolding = holding;
       if (next.mode === "live") {
         for (const issue of next.start) {
           await runs.start(issue, "dispatcher").catch((e) => db.addEvent(project, null, "dispatcher", "start.error", `#${issue.number}: ${(e as Error).message}`));
         }
       }
     } catch (e) {
-      plan = { mode: mode(), start: [], waiting: [], free: 0, at: Date.now(), error: (e as Error).message };
+      plan = { mode: mode(), start: [], waiting: [], free: 0, held: null, at: Date.now(), error: (e as Error).message };
     } finally {
       dispatching = false;
       changed();
@@ -141,7 +149,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
 
   const settingsView = () => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment });
 
-  app.get("/api/state", (c) => {
+  app.get("/api/state", async (c) => {
     const live = db.liveRuns();
     const recent = db.recentRuns();
     const byId = new Map([...live, ...recent].map((r) => [r.id, r]));
@@ -150,6 +158,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
       baseBranch,
       mode: mode(),
       settings: settingsView(),
+      machine: { ...(await measureMachine()), limits: limits() },
       plan,
       runs: live,
       recent,

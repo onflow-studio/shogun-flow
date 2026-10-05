@@ -2,6 +2,7 @@
 // a default except how agents may act: that one is asked, never assumed.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { MACHINE_LIMITS } from "./core/dispatcher.ts";
 import { repoPaths } from "./paths.ts";
 
 export const ConfigSchema = z.object({
@@ -34,6 +35,10 @@ export const ConfigSchema = z.object({
     .object({
       maxAgents: z.number().int().min(1).max(20).default(3),
       intervalSec: z.number().int().min(15).default(60),
+      /** New starts are held while the 1-minute load average per core is above this. */
+      maxLoadPerCore: z.number().positive().default(MACHINE_LIMITS.maxLoadPerCore),
+      /** New starts are held while free memory, as a share of the total, is below this. */
+      minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
     })
     .prefault({}),
   port: z.number().int().min(1024).max(65535).default(4700),

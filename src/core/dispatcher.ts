@@ -2,6 +2,23 @@ import type { Issue } from "./types.ts";
 
 export type Mode = "dry" | "live";
 
+/** What the machine is doing right now. Measured outside, so the plan stays pure. */
+export interface Machine {
+  /** The 1-minute load average divided by the number of cores. */
+  loadPerCore: number;
+  /** Free memory as a share of the total, 0 to 1. */
+  freeMemory: number;
+}
+
+export interface MachineLimits {
+  /** New starts are held above this load per core. */
+  maxLoadPerCore: number;
+  /** New starts are held below this share of free memory, 0 to 1. */
+  minFreeMemory: number;
+}
+
+export const MACHINE_LIMITS: MachineLimits = { maxLoadPerCore: 1.5, minFreeMemory: 0.1 };
+
 export interface DispatchInput {
   mode: Mode;
   /** How many agents may work at once. */
@@ -10,6 +27,9 @@ export interface DispatchInput {
   ready: Issue[];
   /** Issue numbers that already have a live run. */
   live: number[];
+  /** Left out, nothing is held. */
+  machine?: Machine;
+  limits?: MachineLimits;
 }
 
 export interface DispatchPlan {
@@ -18,15 +38,29 @@ export interface DispatchPlan {
   start: Issue[];
   waiting: Array<{ issue: Issue; reason: string }>;
   free: number;
+  /** Why nothing new starts while the machine is busy, or null. */
+  held: string | null;
+}
+
+const short = (n: number): string => String(Number(n.toFixed(2)));
+const percent = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Why new starts are held on this machine, or null when it has room. */
+export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIMITS): string | null {
+  if (machine.loadPerCore > limits.maxLoadPerCore) return `held: load ${short(machine.loadPerCore)} per core (limit ${short(limits.maxLoadPerCore)})`;
+  if (machine.freeMemory < limits.minFreeMemory) return `held: ${percent(machine.freeMemory)} memory free (limit ${percent(limits.minFreeMemory)})`;
+  return null;
 }
 
 /** Decides which ready issues take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
   let free = Math.max(0, input.cap - live.size);
-  const plan: DispatchPlan = { mode: input.mode, start: [], waiting: [], free };
+  const held = input.machine ? heldReason(input.machine, input.limits) : null;
+  const plan: DispatchPlan = { mode: input.mode, start: [], waiting: [], free, held };
   for (const issue of input.ready) {
     if (live.has(issue.number)) plan.waiting.push({ issue, reason: "already has a run" });
+    else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {
       plan.start.push(issue);

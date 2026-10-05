@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { DispatchPlan, Mode } from "../core/dispatcher.ts";
+import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { Card, EventRow, Run } from "../core/types.ts";
 
@@ -18,6 +18,7 @@ export interface State {
   baseBranch: string;
   mode: Mode;
   settings: Settings;
+  machine: Machine & { limits: MachineLimits };
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
   runs: Run[];
   recent: Run[];

@@ -63,10 +63,12 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "tracker": { "readyLabel": "ready", "comment": true },
   "agent": { "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
-  "dispatch": { "maxAgents": 3, "intervalSec": 60 },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 1.5, "minFreeMemory": 0.1 },
   "port": 4700
 }
 ```
+
+While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
 ### Roles
 

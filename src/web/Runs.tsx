@@ -175,6 +175,9 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
   const now = useNow();
   const plan = state.plan;
   const dry = state.mode === "dry";
+  const { machine } = state;
+  const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
+  const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
   const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
 
   return (
@@ -187,9 +190,16 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
         <Section
           title={`queue · label ${state.settings.readyLabel}`}
           right={
-            <Button variant="ghost" onClick={() => post("/api/dispatch").catch((e: Error) => onError(e.message))}>
-              refresh
-            </Button>
+            <div className="flex items-center gap-3">
+              <span className="flex-none text-11 text-dim" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
+                <span className={busyLoad ? "text-warning" : ""}>load {machine.loadPerCore.toFixed(1)} per core</span>
+                {" · "}
+                <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
+              </span>
+              <Button variant="ghost" onClick={() => post("/api/dispatch").catch((e: Error) => onError(e.message))}>
+                refresh
+              </Button>
+            </div>
           }
         >
           {plan?.error ? (
@@ -202,7 +212,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
                 <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
                   {issue.title}
                 </a>
-                <span className={`flex-none text-12 ${reason === "would start now" ? "text-warning" : "text-dim"}`}>{reason}</span>
+                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
                 {dry && state.settings.permissions && (
                   <Button variant="ghost" onClick={() => post("/api/runs", { issue: issue.number }).catch((e: Error) => onError(e.message))}>
                     start this one
