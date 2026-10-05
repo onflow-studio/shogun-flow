@@ -196,6 +196,42 @@ describe("a run", () => {
     expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toContain("the session is gone · resume 1 of 2 · fresh start");
   });
 
+  it("starts fresh when the resumed conversation dies at once, and fails when the fresh start dies too", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    const die = async () => {
+      sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+      await runs.monitor();
+    };
+    await die();
+    expect(launchScript(run.id)).toContain("--resume 'abc'");
+    await die();
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 2, session_id: null, resumed_at: null });
+    expect(sessions.alive.get(run.session)).toEqual({ dead: false, exitStatus: null });
+    const script = launchScript(run.id);
+    expect(script).not.toContain("--resume");
+    expect(script).toContain("resume.txt");
+    expect(readFileSync(join(deps.dataDir, "runs", run.id, "resume.txt"), "utf8")).toContain("already in progress");
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.resume").map((e) => e.summary)).toEqual([
+      "the session ended (exit 1) · resume 2 of 2 · fresh start, conversation abc did not resume",
+      "the session ended (exit 1) · resume 1 of 2 · conversation abc",
+    ]);
+    await die();
+    expect(db.getRun(run.id)).toMatchObject({ status: "failed", resumes: 2, outcome: "the session ended (exit 1), after 2 resumes" });
+  });
+
+  it("resumes the conversation again when the resumed session lived a while", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    db.updateRun(run.id, { resumed_at: Date.now() - 31_000 });
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    expect(launchScript(run.id)).toContain("--resume 'abc'");
+    expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toBe("the session ended (exit 1) · resume 2 of 2 · conversation abc");
+  });
+
   it("leaves a live session alone, as after a restart of the daemon", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await new RunManager(deps).monitor();

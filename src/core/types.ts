@@ -87,7 +87,8 @@ export interface LaunchRequest {
   /**
    * Set when the run's session died and a new one takes over. An agent that can pick its own
    * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which
-   * then says that work is already in progress.
+   * then says that work is already in progress. `sessionId` is null when there is no conversation
+   * or the last try to pick it up died at once.
    */
   resume?: { sessionId: string | null };
 }
@@ -148,6 +149,8 @@ export interface Run {
   session_id: string | null;
   /** Times a new session took over after the run's session died. */
   resumes: number;
+  /** When a session picking the run's conversation up again was last started; null after a fresh start. */
+  resumed_at: number | null;
   last_message: string | null;
   outcome: string | null;
   started_at: number;
