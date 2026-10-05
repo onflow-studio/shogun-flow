@@ -81,6 +81,8 @@ A role is a markdown file: a few lines of frontmatter and the prompt a session s
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 
+The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+
 ### Phone notifications
 
 Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. Install the ntfy app, subscribe to a topic with a name nobody could guess, and start Shogun Flow with that name in the environment:

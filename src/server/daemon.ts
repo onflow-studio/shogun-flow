@@ -16,7 +16,7 @@ import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { runChecks } from "../checks.ts";
 import { ensureDataDir, saveConfig, type Config } from "../config.ts";
 import { Db } from "../core/db.ts";
-import { planDispatch, type DispatchPlan, type Mode } from "../core/dispatcher.ts";
+import { heldReason, planDispatch, type DispatchPlan, type Mode } from "../core/dispatcher.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, WEB_DIR } from "../paths.ts";
@@ -88,7 +88,8 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     notifiers: ntfy.notifier ? [ntfy.notifier] : [],
     roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
     settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
-    mayStart: () => mode() === "live",
+    // A run the monitor starts is a new start like the dispatcher's: same mode, same cap, same machine guard.
+    mayStart: () => mode() === "live" && new Set(db.liveRuns().map((r) => r.issue)).size < config.dispatch.maxAgents && heldReason(gauge.last(), limits()) === null,
     hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
     guardCommand: `${node} ${shq(GUARD_BIN)}`,
     env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: paths.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),

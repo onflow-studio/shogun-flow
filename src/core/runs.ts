@@ -29,7 +29,10 @@ export interface RunDeps {
    * `ciFixer`: whether a ci-fixer takes a handed-over pull request that turns red or stops merging.
    */
   settings(): { permissions: Permissions; model: string | null; review: boolean; ciFixer: boolean; merge: { auto: boolean; method: MergeMethod } };
-  /** False in a dry run: the monitor then starts no run of its own. */
+  /**
+   * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
+   * the cap, or while the machine is held. Asked before each start.
+   */
   mayStart(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
@@ -602,7 +605,9 @@ export class RunManager {
   private async mend(run: Run, pr: PrState): Promise<void> {
     const red = pr.checks === "red";
     const conflicting = pr.mergeable === false;
-    if (!this.d.mayStart() || !this.d.settings().ciFixer || (!red && !conflicting)) return;
+    if (!this.d.settings().ciFixer || (!red && !conflicting)) return;
+    // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
+    if (!this.d.mayStart()) return;
     if (this.fixing.has(pr.number) || this.d.db.liveRuns().some((r) => r.issue === run.issue)) return;
     const base = this.d.baseBranch;
     const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
@@ -610,7 +615,7 @@ export class RunManager {
     // A ci-fixer whose session never started did not run: its card already says why.
     const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => r.role === CI_FIXER && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
     // Told once per ci-fixer run, and once a day when none could start.
-    const type = last ? "pr.red" : "fix.skipped";
+    const type = last ? "pr.broken" : "fix.skipped";
     if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;
     const tell = async (why: string) => {
       this.event(run, "shogun", type, `pull request #${pr.number} ${what}, ${why}`);
