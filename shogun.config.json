@@ -20,7 +20,8 @@
     "intervalSec": 60
   },
   "roles": {
-    "review": true
+    "review": true,
+    "ciFixer": true
   },
   "merge": {
     "auto": false,

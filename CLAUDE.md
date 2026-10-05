@@ -2,7 +2,7 @@
 
 A local control plane for coding agents: issues marked ready become pull requests, and every question an agent has lands in one inbox. Repo `shogun-flow`, app name "Shogun Flow". Its look comes from email-flow's DESIGN.md; read this project's DESIGN.md before any UI work.
 
-Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees, the inbox), and from phase 3 the reviewer and opt-in auto-merge. Not on npm yet.
+Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees, the inbox), and from phase 3 the reviewer, the CI fixer and opt-in auto-merge. Not on npm yet.
 
 ## Shape
 
@@ -24,10 +24,10 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | Path | What |
 | --- | --- |
 | `src/core/types.ts` | The four interfaces (Tracker, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
-| `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`) |
+| `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place) |
 | `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues take the free places under the cap |
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`), the choices on a screen, branch names |
-| `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`): frontmatter and prompt; the content hash is the version |
+| `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`): frontmatter and prompt; the content hash is the version |
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts |
 | `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
