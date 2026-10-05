@@ -301,6 +301,11 @@ describe("a run", () => {
     await runs.monitor();
     expect(db.openCards()).toMatchObject([{ kind: "idle", question: "the session is waiting for input" }]);
     expect(status(run.id)).toBe("idle");
+    // It was only quiet: the card goes once the screen shows it at work.
+    sessions.screen = "✢ Hatching… (running Stop hook · 6m 41s)\n❯ \n";
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(status(run.id)).toBe("working");
   });
 
   it("stops on request and ignores hooks afterwards", async () => {

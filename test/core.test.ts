@@ -175,6 +175,9 @@ describe("adapters and config", () => {
     const agent = new ClaudeAgent();
     expect(agent.busy("⏺ Running the tests\n· Manifesting… (44s · ↓ 2.7k tokens)\n────\n❯ \n")).toBe(true);
     expect(agent.busy("✻ Thinking… (3m 2s · esc to interrupt)\n")).toBe(true);
+    expect(agent.busy("✳ Sautéing… (4m 41s · ↓ 4.5k tokens)\n────\n❯ \n")).toBe(true);
+    expect(agent.busy("✢ Hatching… (running UserPromptSubmit hook · 6m 41s · ↓ 16.5k tokens)\n❯ \n")).toBe(true);
+    expect(agent.busy("⏺ Done. Waiting… (for the owner)\n❯ \n")).toBe(false);
     expect(agent.busy("────\n❯ Try \"create a util logging.py that...\"\n────\n  ⏵⏵ bypass permissions on\n")).toBe(false);
   });
 

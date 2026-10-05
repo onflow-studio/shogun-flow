@@ -111,9 +111,12 @@ export class ClaudeAgent implements Agent {
     return [...Array<string>(index).fill("Down"), "Enter"];
   }
 
-  /** Claude Code shows a spinner line (`· Thinking… (12s`) or "esc to interrupt" while it works. */
+  /**
+   * Claude Code shows a spinner line while it works, a word and a duration in brackets that may
+   * say what runs: `✳ Sautéing… (4m 41s · ↓ 4.5k tokens)`, `✢ Hatching… (running Stop hook · 6m 41s)`.
+   */
   busy(screen: string): boolean {
-    return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s+\(\d+[smh]/m.test(screen);
+    return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s*\([^)\n]*\b\d+[smh]\b/m.test(screen);
   }
 
   cancelKeys(): string[] {

@@ -48,6 +48,7 @@ const START_QUIET_MS = 20_000;
 const WORK_QUIET_MS = 90_000;
 /** A working session this quiet that is not busy on its screen waits for input nobody gives it. */
 const INPUT_QUIET_MS = 180_000;
+const WAITING_FOR_INPUT = "the session is waiting for input";
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
 const MAX_NUDGES = 2;
 /** Times a run whose session died gets a new one before it fails. */
@@ -584,6 +585,14 @@ export class RunManager {
         continue;
       }
       const open = this.d.db.openCards(run.id);
+      // Read off a quiet screen, so taken back as soon as the screen shows the agent at work.
+      if (run.status === "idle" && open.some((c) => c.kind === "idle" && c.question === WAITING_FOR_INPUT)) {
+        if (this.d.agent.busy(await this.d.sessions.capture(run.session, 40)) && this.closeCards(run, ["idle"], "dismissed", "the session is working")) {
+          this.d.db.updateRun(run.id, { last_event_at: now });
+          this.setStatus(run, "working");
+        }
+        continue;
+      }
       if (run.status === "checking" && run.pr) {
         await this.verify(run, run.pr);
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
@@ -597,7 +606,7 @@ export class RunManager {
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.d.agent.busy(screen)) {
           this.setStatus(run, "idle");
-          await this.openCard(run, "idle", "the session is waiting for input", { detail: screenExcerpt(screen) });
+          await this.openCard(run, "idle", WAITING_FOR_INPUT, { detail: screenExcerpt(screen) });
         }
       }
     }
