@@ -92,7 +92,10 @@ export function slug(title: string, max = 40): string {
     .replace(/-+$/, "");
 }
 
+/** Every run's branch starts with it, which is how a pull request from a run is told from any other. */
+export const RUN_BRANCH = "shogun/";
+
 export function branchFor(issue: number, title: string): string {
   const s = slug(title);
-  return `shogun/${issue}${s ? `-${s}` : ""}`;
+  return `${RUN_BRANCH}${issue}${s ? `-${s}` : ""}`;
 }

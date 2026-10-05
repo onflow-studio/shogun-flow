@@ -18,7 +18,15 @@ export interface PrState {
   checks: Checks;
   /** When it merged, if the tracker says. */
   mergedAt?: number | null;
+  /** The branch it comes from. */
+  branch: string;
+  /** Whether it merges into its base without conflicts; null while the tracker does not know. */
+  mergeable: boolean | null;
+  /** The owner marked it to stay unmerged until they say so. */
+  held: boolean;
 }
+
+export type MergeMethod = "squash" | "merge" | "rebase";
 
 /** Where work comes from and where its status goes. */
 export interface Tracker {
@@ -37,6 +45,10 @@ export interface Tracker {
   release(issue: number, note: string): Promise<void>;
   prForBranch(branch: string): Promise<number | null>;
   pr(number: number): Promise<PrState | null>;
+  /** Merges the pull request; throws with the reason when the tracker refuses. */
+  merge(pr: number, method: MergeMethod): Promise<void>;
+  /** The run's pull request was merged: nothing is left for the owner on the issue. */
+  merged(issue: number, pr: number, note: string): Promise<void>;
 }
 
 /** Where a run happens. */

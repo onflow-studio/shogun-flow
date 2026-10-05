@@ -184,6 +184,9 @@ describe("adapters and config", () => {
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
     expect(c.roles.review).toBe(true);
+    expect(c.merge).toEqual({ auto: false, method: "squash" });
+    expect(c.tracker.holdLabel).toBe("shogun:hold");
+    expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
   });

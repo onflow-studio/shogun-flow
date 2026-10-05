@@ -1,12 +1,13 @@
 // GitHub Issues through the `gh` CLI, so there is no token to create: whoever is logged in to
 // `gh` is who shogun-flow acts as. An issue is ready when it carries the ready label.
-import type { Checks, Issue, PrState, Tracker } from "../core/types.ts";
+import type { Checks, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
   ready: string;
   working: string;
   review: string;
+  hold: string;
 }
 
 interface RollupItem {
@@ -68,6 +69,7 @@ export class GithubTracker implements Tracker {
       [l.ready, "00E1FF", "Ready for an agent: shogun-flow starts a run on it"],
       [l.working, "8C9EFF", "An agent is working on it"],
       [l.review, "FF2BD6", "Its pull request is waiting for review"],
+      [l.hold, "FFB454", "On a pull request: shogun-flow does not merge it on its own"],
     ];
     const made: string[] = [];
     for (const [name, color, description] of wanted) {
@@ -117,9 +119,27 @@ export class GithubTracker implements Tracker {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,mergeable,labels"], this.repo);
     if (r.code !== 0) return null;
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null };
-    return { number: pr.number, url: pr.url, state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open", checks: rollup(pr.statusCheckRollup ?? []), mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; mergeable: string; labels: Array<{ name: string }> | null };
+    return {
+      number: pr.number,
+      url: pr.url,
+      state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
+      checks: rollup(pr.statusCheckRollup ?? []),
+      mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
+      branch: pr.headRefName,
+      mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
+      held: (pr.labels ?? []).some((l) => l.name === this.labels().hold),
+    };
+  }
+
+  async merge(pr: number, method: MergeMethod): Promise<void> {
+    await this.gh(["pr", "merge", String(pr), `--${method}`]);
+  }
+
+  async merged(issue: number, _pr: number, note: string): Promise<void> {
+    const l = this.labels();
+    await this.relabel(issue, null, [l.ready, l.working, l.review], note);
   }
 }

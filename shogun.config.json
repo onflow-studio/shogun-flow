@@ -22,5 +22,9 @@
   "roles": {
     "review": true
   },
+  "merge": {
+    "auto": false,
+    "method": "squash"
+  },
   "port": 4700
 }
