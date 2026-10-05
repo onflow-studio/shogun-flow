@@ -10,6 +10,7 @@ import { ClaudeAgent } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { GithubTracker } from "../adapters/github.ts";
 import { machineGauge } from "../adapters/machine.ts";
+import { ntfySetup } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { runChecks } from "../checks.ts";
@@ -73,6 +74,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     }, 100);
   };
 
+  const ntfy = ntfySetup(config.notify.ntfy, process.env);
   const node = shq(process.execPath);
   const runs = new RunManager({
     db,
@@ -83,7 +85,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     workspace,
     agent,
     sessions,
-    notifiers: [],
+    notifiers: ntfy.notifier ? [ntfy.notifier] : [],
     roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
     settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review }),
     hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
@@ -280,7 +282,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
 
   app.get("/api/roles", (c) => c.json({ roles: loadRoles(BUILT_IN_ROLES, paths.roles), dir: paths.roles }));
   app.get("/api/activity", (c) => c.json({ events: db.events(200) }));
-  app.get("/api/checks", async (c) => c.json({ checks: await runChecks(repo, agent.bin) }));
+  app.get("/api/checks", async (c) => c.json({ checks: [...(await runChecks(repo, agent.bin)), ntfy.check] }));
 
   app.get("*", (c) => {
     if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
