@@ -10,6 +10,24 @@ const RESUMED = "Your session ended unexpectedly and was started again. Check gi
 /** The tools that change files, taken from a session that only reads. */
 const FILE_TOOLS = ["Edit", "Write", "NotebookEdit"];
 
+/**
+ * What a Claude Code session sets for the processes it runs. When shogun-flow is started from
+ * inside one, its agents would inherit them: no transcripts (so no resume), and a channel back to
+ * that session. Settings such as CLAUDE_CONFIG_DIR or CLAUDE_CODE_USE_BEDROCK are kept.
+ */
+export const SESSION_MARKERS = [
+  "CLAUDECODE",
+  "CLAUDE_PID",
+  "CLAUDE_EFFORT",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+];
+
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
 /** One line saying what a tool call is about to do. */
@@ -66,6 +84,7 @@ export class ClaudeAgent implements Agent {
       `export ${Object.entries(req.env)
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
+      `unset ${SESSION_MARKERS.join(" ")}`,
       `cd ${shq(req.workdir)}`,
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",

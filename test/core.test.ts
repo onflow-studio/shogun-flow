@@ -171,6 +171,15 @@ describe("adapters and config", () => {
     expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
   });
 
+  it("starts an agent without the markers of a Claude Code session it was launched from", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard" });
+    const unset = launch.script.split("\n").find((l) => l.startsWith("unset "))!;
+    expect(unset).toContain("CLAUDE_CODE_CHILD_SESSION");
+    expect(unset).toContain("CLAUDE_CODE_MESSAGING_TOKEN");
+    expect(unset).not.toMatch(/CLAUDE_CONFIG_DIR|ANTHROPIC|USE_BEDROCK/);
+    expect(launch.script.indexOf("unset ")).toBeLessThan(launch.script.indexOf("exec claude"));
+  });
+
   it("tells a working Claude Code screen from one waiting for input", () => {
     const agent = new ClaudeAgent();
     expect(agent.busy("⏺ Running the tests\n· Manifesting… (44s · ↓ 2.7k tokens)\n────\n❯ \n")).toBe(true);
