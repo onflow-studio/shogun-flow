@@ -126,7 +126,7 @@ export class LinearTracker implements Tracker {
   async ready(): Promise<Issue[]> {
     const o = this.opts();
     const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
-    if ("label" in o.ready) Object.assign(filter, { labels: { name: { eq: o.ready.label } }, state: OPEN });
+    if ("label" in o.ready) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.ready.label } }, state: OPEN });
     else filter.state = { name: { eqIgnoreCase: o.ready.state } };
     // The first 50 on purpose: the dispatcher starts a few at a time, and the rest wait for the next pass.
     const d = await this.gql<{ issues: { nodes: LinearIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} } } }`, { filter });

@@ -47,7 +47,8 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
     labels: labelNames,
     team,
   });
-  const issues = [issue(12, "Add a version endpoint", "Todo", ["ready", "bug"]), issue(3, "Add a health endpoint", "Todo", ["ready"]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
+  const ready = opts.readyLabel ?? "ready";
+  const issues = [issue(12, "Add a version endpoint", "Todo", [ready, "bug"]), issue(3, "Add a health endpoint", "Todo", [ready]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
   const calls: Array<{ op: string; variables: Record<string, unknown> }> = [];
   const view = (i: FakeIssue) => ({
     id: i.id,
@@ -85,8 +86,8 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           return { issueLabelCreate: { success: true, issueLabel: { id: made.id } } };
         }
         case "Ready": {
-          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
-          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.includes(f.labels.name.eq) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
+          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq?: string; eqIgnoreCase?: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
+          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => (f.labels!.name.eq !== undefined ? l === f.labels!.name.eq : l.toLowerCase() === f.labels!.name.eqIgnoreCase!.toLowerCase())) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
           return { issues: { nodes: found.map(view) } };
         }
         case "Issue": {
@@ -210,6 +211,7 @@ describe("the Linear tracker", () => {
     expect(await t.setup()).toEqual([]);
     expect(calls.map((c) => c.op)).not.toContain("Label");
     expect(fake.labels.filter((l) => l.name.toLowerCase() === "ready" && l.team?.id === "t-wid")).toHaveLength(1);
+    expect((await t.ready()).map((i) => i.id)).toEqual(["WID-3", "WID-12"]);
   });
 
   it("checks the key and the team for doctor", async () => {
