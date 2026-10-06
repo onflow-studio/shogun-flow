@@ -6,7 +6,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { ClaudeAgent } from "../adapters/claude.ts";
+import { agentsInUse, makeAgents } from "../adapters/agents.ts";
 import { shq } from "../adapters/exec.ts";
 import { GithubTracker } from "../adapters/github.ts";
 import { machineGauge } from "../adapters/machine.ts";
@@ -53,7 +53,8 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   ensureDataDir(repo);
   const db = new Db(paths.db);
   const sessions = new Tmux(TMUX_SOCKET);
-  const agent = new ClaudeAgent();
+  const agents = makeAgents();
+  const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
   const tracker = new GithubTracker(
     repo,
     () => ({ ready: config.tracker.readyLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
@@ -83,10 +84,11 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     dataDir: paths.data,
     tracker,
     workspace,
-    agent,
+    agent: agents[config.agent.kind],
+    agents,
     sessions,
     notifiers: ntfy.notifier ? [ntfy.notifier] : [],
-    roles: () => loadRoles(BUILT_IN_ROLES, paths.roles),
+    roles,
     settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
     // A run the monitor starts is a new start like the dispatcher's: same mode, same cap, same machine
     // guard. It waits while a dispatch runs, and a start still preparing its workspace holds a place.
@@ -288,9 +290,9 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     return c.json({ settings: settingsView() });
   });
 
-  app.get("/api/roles", (c) => c.json({ roles: loadRoles(BUILT_IN_ROLES, paths.roles), dir: paths.roles }));
+  app.get("/api/roles", (c) => c.json({ roles: roles(), dir: paths.roles }));
   app.get("/api/activity", (c) => c.json({ events: db.events(200) }));
-  app.get("/api/checks", async (c) => c.json({ checks: [...(await runChecks(repo, agent.bin)), ntfy.check] }));
+  app.get("/api/checks", async (c) => c.json({ checks: [...(await runChecks(repo, agentsInUse(config.agent.kind, roles()))), ntfy.check] }));
 
   app.get("*", (c) => {
     if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);

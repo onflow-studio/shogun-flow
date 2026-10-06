@@ -134,6 +134,8 @@ export interface Agent {
   readonly kind: string;
   /** The CLI the agent needs on PATH. */
   readonly bin: string;
+  /** How to install the CLI, the arguments that exit 0 only when it is logged in, and how to log in. */
+  readonly setup: { install: string; status: string[]; login: string };
   /** Files to write into the run's directory and the script that starts the session. */
   launch(req: LaunchRequest): { files: Record<string, string>; script: string };
   /** Turns one of the agent's own events into signals. */
