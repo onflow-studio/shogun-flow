@@ -34,8 +34,9 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
 | `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), the built board |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
+| `src/secrets.ts` | The known secrets and their store, `~/.shogun/secrets.json` (mode 600, refused otherwise); the environment wins |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
-| `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |
+| `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs`, `bin/shogun-secret.mjs` | Plain scripts a session runs: the hook forwarder, the command guard, and the reader a Codex launch script gets `OPENAI_API_KEY` from |
 | `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md). With more than one project: the overview, the switcher, every project's inbox, a project's pages under `#/p/<owner>/<name>/...` |
 
 After a change: `pnpm typecheck && pnpm test`, and `pnpm build` before running `dist/cli.js`. The dispatch mode (dry run or live) is local state in the database, never in the committed config, so cloning a repository never starts agents.
@@ -59,7 +60,7 @@ Three layers, each optional:
 2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
-Secrets come from the environment, never from the config file. A setting changed on the board is written back to the config file, so the two never disagree.
+Secrets (`LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, `OPENAI_API_KEY`) come from the environment or the store the board writes, `~/.shogun/secrets.json`, never from the config file; what uses one reads it at each use, so a change applies without a restart. The API never returns a value, and no event, error, log line or card holds one. A setting changed on the board is written back to the config file, so the two never disagree.
 
 ## Permissions
 

@@ -48,7 +48,7 @@ The first time it:
 4. adds the repository to your list of projects;
 5. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
 
-`shogun-flow doctor` runs the checks again at any time.
+Everything else (issues from Linear and its key, the agent, roles, phone notifications, caps and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. `shogun-flow doctor` runs the checks again at any time.
 
 ## Several repositories
 
@@ -85,7 +85,11 @@ The board listens on `127.0.0.1` only.
 
 ## Configuration
 
-Everything works with no file. To change something, edit `shogun.config.json` (or use the board's settings, which write to the same file) and commit it so your team shares the setup.
+Everything works with no file. Everything below can be set on the board's **Settings** page, in sections (tracker, agent, roles, phone, dispatch, labels): each field shows its default, a value the config does not accept is marked next to its field, and a save writes to `shogun.config.json`, so you can also edit the file by hand. Commit it so your team shares the setup. The machine-wide cap goes to `~/.shogun/config.json`. Changing the tracker, its team or the agent serves the project again on save; running sessions go on.
+
+### Secrets
+
+API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, and `OPENAI_API_KEY` for Codex on an API key. Set them on the board, in their section, or export them in the shell that starts Shogun Flow; an exported variable wins. The board keeps them in `~/.shogun/secrets.json` (under `$SHOGUN_HOME` when set), readable by you only: a file anyone else may read is refused until you `chmod 600` it. They are never in the repository or in `shogun.config.json`, and the board never shows one again: only where it comes from, and the last 4 characters of one set on the board. A secret set or cleared on the board applies at once, without a restart. Sessions do not read the store: the guard refuses it, and only a Codex session starts with `OPENAI_API_KEY`, read at launch.
 
 ```json
 {
@@ -103,7 +107,7 @@ While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-min
 
 ### Issues in Linear
 
-Issues can come from Linear while the code and its pull requests stay on GitHub. Set the tracker to Linear with your team's key, and export a personal API key (Linear's settings, Security & access) as `LINEAR_API_KEY`. The key comes from the environment only, never from the config file.
+Issues can come from Linear while the code and its pull requests stay on GitHub. Set the tracker to Linear with your team's key, and set a personal API key (Linear's settings, Security & access) as `LINEAR_API_KEY`, on the board or in the environment (see Secrets). The key is never in the config file. On the board, **Check** tries the key, the team and its states.
 
 ```json
 {
@@ -115,7 +119,7 @@ An issue of the team is ready when it carries the ready label, or, with `readySt
 
 ### Agents
 
-`agent.kind` is `claude` (the default) or `codex`, and every role runs on it. A role may name its own in its frontmatter, `agent: codex`, so a team can build with one agent and review with the other. `agent.model` is the configured agent's model; a role on another agent uses that agent's default, or the role's own `model:`. `shogun-flow doctor` checks each agent in use is installed and logged in.
+`agent.kind` is `claude` (the default) or `codex`, and every role runs on it. A role may name its own in its frontmatter, `agent: codex`, so a team can build with one agent and review with the other. `agent.model` is the configured agent's model; a role on another agent uses that agent's default, or the role's own `model:`. `shogun-flow doctor` checks each agent in use is installed and logged in. Codex on an API key rather than a login takes `OPENAI_API_KEY`, set on the board or exported (see Secrets).
 
 Codex reports through its hooks, as Claude Code does: its session id (so a run whose session died picks the conversation up again with `codex resume`), the prompts it is sent, its pull request, the end of each turn with its last message (so `READY PR <n>`, `BLOCKED:` and `REVIEW OK` work the same), its tokens (read from its session file; cached input is counted as cache reads) and the end of the session. The hooks are passed on the command line, so nothing is written to `~/.codex` or to the repository. Codex asks you to review a hook before it runs one; Shogun Flow starts it with `--dangerously-bypass-hook-trust` for its own, which also runs any hook in your or the repository's Codex configuration without that review.
 
@@ -143,13 +147,13 @@ The planner changes no code either: like the reviewer it reads a worktree of its
 
 ### Phone notifications
 
-Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. Install the ntfy app, subscribe to a topic with a name nobody could guess, and start Shogun Flow with that name in the environment:
+Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. Install the ntfy app, subscribe to a topic with a name nobody could guess, and set that name as `SHOGUN_NTFY_TOPIC` in the board's phone section (**Send a test** checks it reaches you), or in the environment:
 
 ```
 SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
-The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file. Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. Set `notify.ntfy.server` to use your own ntfy server, or `notify.ntfy.enabled` to `false` to turn it off for the repository.
+The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. Set `notify.ntfy.server` to use your own ntfy server, or `notify.ntfy.enabled` to `false` to turn it off for the repository.
 
 ### Auto-merge
 
@@ -169,7 +173,8 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
-- **Roles**, **Settings**.
+- **Roles**: the roles in use and their prompts.
+- **Settings**: the whole setup in sections, the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 
 ## How it is built
 

@@ -16,6 +16,8 @@ export function homePaths(home = homeDir()) {
     config: join(home, "config.json"),
     db: join(home, "shogun.db"),
     daemon: join(home, "daemon.json"),
+    /** Secrets set on the board, mode 600 (`secrets.ts`). */
+    secrets: join(home, "secrets.json"),
   };
 }
 

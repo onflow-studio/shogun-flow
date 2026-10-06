@@ -8,6 +8,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
+import { SecretStore } from "../src/secrets.ts";
 import type { Card, CardKind, CodeHost, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 const TOPIC = "sample-topic-3f9a";
@@ -64,7 +65,7 @@ describe("the ntfy notifier", () => {
     const config = ConfigSchema.parse({}).notify.ntfy;
     expect(config).toEqual({ enabled: true, server: "https://ntfy.sh" });
     for (const env of [{}, { SHOGUN_NTFY_TOPIC: "  " }]) {
-      const off = ntfySetup(config, env);
+      const off = ntfySetup(config, new SecretStore("/nonexistent/secrets.json", env));
       expect(off.notifier).toBeNull();
       expect(off.check).toMatchObject({ ok: true, detail: expect.stringContaining("set SHOGUN_NTFY_TOPIC") });
     }
@@ -72,12 +73,12 @@ describe("the ntfy notifier", () => {
 
   it("is on with the topic, off when the config says so, and never prints the topic", async () => {
     const http = fakeHttp();
-    const on = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { server: "https://ntfy.example.com" } } }).notify.ntfy, { SHOGUN_NTFY_TOPIC: TOPIC }, http.send);
+    const on = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { server: "https://ntfy.example.com" } } }).notify.ntfy, new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }), http.send);
     expect(on.check).toEqual({ name: "phone (ntfy)", ok: true, detail: "on, through https://ntfy.example.com" });
     await on.notifier!.cardOpened(card("ask"), run);
     expect(http.posts[0]).toMatchObject({ url: "https://ntfy.example.com", body: { topic: TOPIC } });
 
-    const off = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { enabled: false } } }).notify.ntfy, { SHOGUN_NTFY_TOPIC: TOPIC });
+    const off = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { enabled: false } } }).notify.ntfy, new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }));
     expect(off.notifier).toBeNull();
     expect(off.check.detail).not.toContain(TOPIC);
     expect(ConfigSchema.safeParse({ notify: { ntfy: { server: "not a url" } } }).success).toBe(false);

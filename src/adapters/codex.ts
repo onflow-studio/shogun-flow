@@ -145,6 +145,8 @@ export class CodexAgent implements Agent {
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${SESSION_MARKERS.join(" ")}`,
+      // An exported OPENAI_API_KEY wins; otherwise one set on the board, read at launch and never written here.
+      ...(req.secretCommand ? [`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(${req.secretCommand("OPENAI_API_KEY")})"; [ -z "$k" ] || export OPENAI_API_KEY="$k"; unset k; }`] : []),
       `cd ${shq(req.workdir)}`,
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",

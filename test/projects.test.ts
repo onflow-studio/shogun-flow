@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import type { Phone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { emptyPlan, planDispatch, shareCap, unservedPlaces, type ProjectPlan } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { addProject, homePaths, loadHome, removeProject } from "../src/home.ts";
+import { SecretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 
 const issue = (n: number): Issue => ({ id: String(n), title: `issue ${n}`, body: "", url: `https://github.com/acme/widgets/issues/${n}`, labels: ["ready"] });
@@ -158,7 +160,7 @@ describe("the API", () => {
       } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
-      ntfyCheck: { name: "ntfy", ok: true, detail: "" },
+      phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Phone,
       plan: null,
     });
     const projects = [project("acme/widgets"), project("acme/gadgets")];
@@ -178,6 +180,10 @@ describe("the API", () => {
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
+      home: () => ({ maxAgents: 3, port: 4700, projects: [] }),
+      saveHome: () => {},
+      reserve: async () => {},
+      secrets: new SecretStore("/nonexistent/secrets.json", {}),
       dispatch: async () => {},
       reload: async () => {},
       changed: () => {},

@@ -41,6 +41,8 @@ export interface RunDeps {
   mayStart(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
+  /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
+  secretCommand?(name: string): string;
   env(runId: string): Record<string, string>;
   /** Called after anything the board shows has changed. */
   changed(): void;
@@ -244,6 +246,7 @@ export class RunManager {
       env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
+      ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       readOnly,
       ...(resume ? { resume } : {}),
     });

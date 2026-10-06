@@ -1,5 +1,6 @@
-// Linear as the tracker, through its GraphQL API. The API key comes from the environment
-// (LINEAR_API_KEY), never from the config file, and never appears in a message or an error. Work
+// Linear as the tracker, through its GraphQL API. The API key (LINEAR_API_KEY) comes from the
+// environment or the secret store, read on every call so a key set on the board applies at once;
+// never from the config file, and never in a message or an error. Work
 // comes from one team; an issue is ready when it carries the ready label, or when it is in the
 // workflow state named as ready. Claim and hand-over move the issue's state and comment on it.
 // Pull requests stay with the code host.
@@ -56,16 +57,22 @@ export class LinearTracker implements Tracker {
   private labelIds = new Map<string, string>();
 
   constructor(
-    private apiKey: string,
+    private apiKey: string | (() => string | undefined),
     private opts: () => LinearOptions,
     private fetch: Fetch = globalThis.fetch,
     private endpoint = LINEAR_ENDPOINT,
   ) {}
 
+  private key(): string | undefined {
+    return typeof this.apiKey === "function" ? this.apiKey() : this.apiKey;
+  }
+
   private async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    const key = this.key();
+    if (!key) throw new Error(`${LINEAR_API_KEY_ENV} is not set: ${KEY_FIX}`);
     const r = await this.fetch(this.endpoint, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: this.apiKey },
+      headers: { "content-type": "application/json", authorization: key },
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -196,7 +203,8 @@ export class LinearTracker implements Tracker {
 
   /** For doctor: whether the key works, and whether the team and the states it moves issues to exist. */
   async checks(): Promise<Check[]> {
-    const fix = `create a personal API key in Linear (Settings, Security & access) and export it as ${LINEAR_API_KEY_ENV}`;
+    const fix = KEY_FIX;
+    if (!this.key()) return [missingKeyCheck()];
     try {
       await this.gql<{ viewer: { id: string } }>("query { viewer { id } }");
     } catch (e) {
@@ -208,7 +216,7 @@ export class LinearTracker implements Tracker {
       await this.checkStates();
       checks.push({ name: "linear team", ok: true, detail: `${team.key} ${team.name}` });
     } catch (e) {
-      checks.push({ name: "linear team", ok: false, detail: (e as Error).message, fix: "set tracker.team in shogun.config.json to the team's key, and its states to ones the team has" });
+      checks.push({ name: "linear team", ok: false, detail: (e as Error).message, fix: "set the tracker's team to the team's key, and its states to ones the team has (settings, or shogun.config.json)" });
     }
     return checks;
   }
@@ -219,7 +227,9 @@ export class LinearTracker implements Tracker {
   }
 }
 
-/** The check for a Linear setup whose key is not in the environment. */
+const KEY_FIX = `create a personal API key in Linear (Settings, Security & access) and set it on the board's settings, or export it as ${LINEAR_API_KEY_ENV}`;
+
+/** The check for a Linear setup with no key, in the environment or the store. */
 export function missingKeyCheck(): Check {
-  return { name: "linear key", ok: false, detail: `${LINEAR_API_KEY_ENV} is not set`, fix: `create a personal API key in Linear (Settings, Security & access) and export it as ${LINEAR_API_KEY_ENV}` };
+  return { name: "linear key", ok: false, detail: `${LINEAR_API_KEY_ENV} is not set`, fix: KEY_FIX };
 }

@@ -1,10 +1,11 @@
 // What shogun-flow needs before it can run, each with the exact thing to do when it is missing.
 import { makeAgents } from "./adapters/agents.ts";
 import { exec } from "./adapters/exec.ts";
-import { LINEAR_API_KEY_ENV, LinearTracker, missingKeyCheck } from "./adapters/linear.ts";
+import type { LinearTracker } from "./adapters/linear.ts";
 import { makeTracker } from "./adapters/trackers.ts";
 import type { Config } from "./config.ts";
 import type { Agent } from "./core/types.ts";
+import { secretStore, type Secrets } from "./secrets.ts";
 
 export interface Check {
   name: string;
@@ -22,7 +23,7 @@ export async function repoRoot(cwd: string): Promise<string | null> {
 }
 
 /** `agents`: the agents the setup runs on, by kind. `config`: the repository's, once it has one. */
-export async function runChecks(cwd: string, agents: string[], config?: Config, env: NodeJS.ProcessEnv = process.env): Promise<Check[]> {
+export async function runChecks(cwd: string, agents: string[], config?: Config, secrets: Secrets = secretStore()): Promise<Check[]> {
   const linear = config?.tracker.kind === "linear";
   const checks: Check[] = [];
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
@@ -47,7 +48,7 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
     }
   }
 
-  if (linear) checks.push(...(env[LINEAR_API_KEY_ENV] ? await (makeTracker(root ?? cwd, config, env) as LinearTracker).checks() : [missingKeyCheck()]));
+  if (linear) checks.push(...(await (makeTracker(root ?? cwd, config, secrets) as LinearTracker).checks().catch((e: Error) => [{ name: "linear key", ok: false, detail: e.message }])));
 
   const tmux = await exec("tmux", ["-V"]);
   checks.push(tmux.code === 0 ? { name: "tmux", ok: true, detail: first(tmux.stdout) } : { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux, Debian: apt install tmux)" });

@@ -160,6 +160,11 @@ describe("guard", () => {
     }
   });
 
+  it("refuses reading shogun-flow's secrets", () => {
+    for (const cmd of ["cat ~/.shogun/secrets.json", "node bin/shogun-secret.mjs x OPENAI_API_KEY"]) expect(refusal(cmd, "main"), cmd).toBe("reading shogun-flow's secrets is refused");
+    expect(refusal("cat config/secrets.json.example", "main")).toBeNull();
+  });
+
   it("refuses every push from a session that only reads", () => {
     expect(refusal("git push -u origin shogun/1-x", "main", true)).toContain("only reads");
     expect(refusal("gh pr review 4 --comment --body-file /tmp/review.md", "main", true)).toBeNull();
