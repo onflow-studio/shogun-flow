@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, link, post, scoped, type BoardCard, useNow } from "./api.ts";
+import { ago, issueRef, link, post, scoped, type BoardCard, useNow } from "./api.ts";
 import { Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
@@ -43,7 +43,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: 
         <span>{card.run?.role ?? "agent"}</span>
         {card.run && (
           <a className="verbatim truncate" href={link(`/runs/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
-            #{card.run.issue} {card.run.title}
+            {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
         <span className="ml-auto flex-none text-11 text-dim">{ago(card.ts, now)}</span>

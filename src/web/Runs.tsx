@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
+import { ago, get, issueRef, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, Section, StatusDot, statusLabel } from "./ui.tsx";
 
 function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
@@ -7,7 +7,7 @@ function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolea
   return (
     <a href={link(`/runs/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
       <StatusDot status={run.status} />
-      <span className="w-12 flex-none text-muted">#{run.issue}</span>
+      <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <span className={`verbatim min-w-0 flex-1 truncate ${live ? "font-medium" : "text-muted"}`}>{run.title}</span>
       <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{live ? (run.stage ?? statusLabel(run)) : (run.outcome ?? run.status)}</span>
       <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
@@ -81,7 +81,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           </a>
         </div>
         <div className="verbatim mt-2 line-clamp-2 text-20 font-semibold">
-          #{run.issue} {run.title}
+          {issueRef(run.issue)} {run.title}
         </div>
         <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted">
           <a className="verbatim" href={run.url} target="_blank" rel="noreferrer">
@@ -189,7 +189,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
   const { machine } = state;
   const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
-  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.number) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
+  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
 
   return (
     <div className="flex h-full min-h-0">
@@ -217,15 +217,15 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
             <div className="verbatim px-3 py-3 text-danger">could not read the issues: {plan.error}</div>
           ) : queued.length ? (
             queued.map(({ issue, reason }) => (
-              <div key={issue.number} className="row cursor-default">
+              <div key={issue.id} className="row cursor-default">
                 <span className="dot" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-                <span className="w-12 flex-none text-muted">#{issue.number}</span>
+                <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
                 <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
                   {issue.title}
                 </a>
                 <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
                 {dry && state.settings.permissions && (
-                  <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.number }).catch((e: Error) => onError(e.message))}>
+                  <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
                     start this one
                   </Button>
                 )}

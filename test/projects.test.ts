@@ -1,21 +1,22 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { emptyPlan, planDispatch, shareCap, unservedPlaces, type ProjectPlan } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import type { Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import type { CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { addProject, homePaths, loadHome, removeProject } from "../src/home.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 
-const issue = (n: number): Issue => ({ number: n, title: `issue ${n}`, body: "", url: `https://github.com/acme/widgets/issues/${n}`, labels: ["ready"] });
+const issue = (n: number): Issue => ({ id: String(n), title: `issue ${n}`, body: "", url: `https://github.com/acme/widgets/issues/${n}`, labels: ["ready"] });
 
 function run(id: string, project: string, n: number, over: Partial<Run> = {}): Run {
   const now = Date.now();
   return {
-    id, project, issue: n, title: `issue ${n}`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null,
+    id, project, issue: String(n), title: `issue ${n}`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null,
     branch: `shogun/${n}`, workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null,
     last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over,
   };
@@ -23,10 +24,10 @@ function run(id: string, project: string, n: number, over: Partial<Run> = {}): R
 
 /** A project's own plan, under its own cap of 3. */
 function own(project: string, issues: number[], live = 0, mode: "live" | "dry" = "live"): ProjectPlan {
-  return { project, live, plan: planDispatch({ mode, cap: 3, ready: issues.map(issue), live: Array.from({ length: live }, (_, i) => 1000 + i) }) };
+  return { project, live, plan: planDispatch({ mode, cap: 3, ready: issues.map(issue), live: Array.from({ length: live }, (_, i) => String(1000 + i)) }) };
 }
 
-const started = (plans: Map<string, { start: Issue[] }>) => Object.fromEntries([...plans].map(([p, plan]) => [p, plan.start.map((i) => i.number)]));
+const started = (plans: Map<string, { start: Issue[] }>) => Object.fromEntries([...plans].map(([p, plan]) => [p, plan.start.map((i) => Number(i.id))]));
 
 describe("unservedPlaces", () => {
   it("counts the live runs of projects the daemon does not serve, one place per issue", () => {
@@ -45,8 +46,8 @@ describe("shareCap", () => {
   it("gives the places one at a time to the project holding the fewest", () => {
     const plans = shareCap(3, [own("acme/widgets", [1, 2, 3]), own("acme/gadgets", [10, 11])]);
     expect(started(plans)).toEqual({ "acme/widgets": [1, 2], "acme/gadgets": [10] });
-    expect(plans.get("acme/gadgets")!.waiting.map((w) => [w.issue.number, w.reason])).toEqual([[11, "the machine's cap of 3 is reached"]]);
-    expect(plans.get("acme/widgets")!.waiting.map((w) => w.issue.number)).toEqual([3]);
+    expect(plans.get("acme/gadgets")!.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([[11, "the machine's cap of 3 is reached"]]);
+    expect(plans.get("acme/widgets")!.waiting.map((w) => Number(w.issue.id))).toEqual([3]);
   });
 
   it("counts the places a project already holds, so the quiet one starts first", () => {
@@ -68,7 +69,7 @@ describe("shareCap", () => {
   it("counts the places of a project whose planning failed", () => {
     const plans = shareCap(3, [{ project: "acme/widgets", live: 3, plan: emptyPlan("live") }, own("acme/gadgets", [10, 11])]);
     expect(started(plans)).toEqual({ "acme/widgets": [], "acme/gadgets": [] });
-    expect(plans.get("acme/gadgets")!.waiting.map((w) => w.issue.number)).toEqual([10, 11]);
+    expect(plans.get("acme/gadgets")!.waiting.map((w) => Number(w.issue.id))).toEqual([10, 11]);
   });
 
   it("lets live projects share first; a dry run shows what is left", () => {
@@ -92,6 +93,20 @@ describe("the list of projects", () => {
 
   it("lives in $SHOGUN_HOME when it is set", () => {
     expect(homePaths(join(tmpdir(), "h")).config).toBe(join(tmpdir(), "h", "config.json"));
+  });
+});
+
+describe("issue identifiers in the database", () => {
+  it("come back as text, from a database whose issue column is still an INTEGER one", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-ids-")), "shogun.db");
+    const legacy = new DatabaseSync(file);
+    legacy.exec("CREATE TABLE runs (id TEXT PRIMARY KEY, project TEXT NOT NULL, issue INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER, branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, last_message TEXT, outcome TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL)");
+    legacy.close();
+    const db = new Db(file);
+    db.insertRun(run("aaaa0001", "acme/widgets", 7));
+    db.insertRun({ ...run("aaaa0002", "acme/widgets", 0), issue: "WID-12" });
+    expect(db.getRun("aaaa0001")!.issue).toBe("7");
+    expect(db.liveRuns().map((r) => r.issue)).toEqual(["7", "WID-12"]);
   });
 });
 
@@ -134,6 +149,7 @@ describe("the API", () => {
       baseBranch: "main",
       config: ConfigSchema.parse({ agent: { permissions: "auto" } }),
       tracker: {} as Tracker,
+      codeHost: {} as CodeHost,
       runs: {
         answer: async (id: number) => void answered.push(`${name} answer ${id}`),
         dismiss: (id: number) => void answered.push(`${name} dismiss ${id}`),

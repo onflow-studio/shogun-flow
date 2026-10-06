@@ -104,7 +104,18 @@ export function slug(title: string, max = 40): string {
 /** Every run's branch starts with it, which is how a pull request from a run is told from any other. */
 export const RUN_BRANCH = "shogun/";
 
-export function branchFor(issue: number, title: string): string {
+export function branchFor(issue: string, title: string): string {
   const s = slug(title);
-  return `${RUN_BRANCH}${issue}${s ? `-${s}` : ""}`;
+  return `${RUN_BRANCH}${slug(issue)}${s ? `-${s}` : ""}`;
+}
+
+/** How an issue is named where it is shown: `#42` for a number, the key itself otherwise (`ENG-123`). */
+export function issueRef(id: string | number): string {
+  return /^\d+$/.test(String(id)) ? `#${id}` : String(id);
+}
+
+/** Oldest first: by the number an id ends with (a tracker counts up), then by the id. */
+export function issueOrder(a: string, b: string): number {
+  const n = (id: string) => Number(id.match(/(\d+)$/)?.[1] ?? Number.MAX_SAFE_INTEGER);
+  return n(a) - n(b) || a.localeCompare(b);
 }

@@ -1,8 +1,9 @@
-// The four interfaces the core works through. The core never names a tracker, an agent or a
-// vendor: everything that differs between setups sits behind one of these.
+// The interfaces the core works through. The core never names a tracker, a code host, an agent
+// or a vendor: everything that differs between setups sits behind one of these.
 
 export interface Issue {
-  number: number;
+  /** The tracker's identifier, as text: GitHub's number ("42"), Linear's key ("ENG-123"). */
+  id: string;
   title: string;
   body: string;
   url: string;
@@ -16,13 +17,13 @@ export interface PrState {
   url: string;
   state: "open" | "merged" | "closed";
   checks: Checks;
-  /** When it merged, if the tracker says. */
+  /** When it merged, if the code host says. */
   mergedAt?: number | null;
   /** The branch it comes from. */
   branch: string;
   /** The commit at the tip of that branch. */
   head: string;
-  /** Whether it merges into its base without conflicts; null while the tracker does not know. */
+  /** Whether it merges into its base without conflicts; null while the code host does not know. */
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */
   held: boolean;
@@ -30,31 +31,38 @@ export interface PrState {
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 
-/** Where work comes from and where its status goes. */
+/** Where work comes from and where its status goes. Issues are named by their `id`. */
 export interface Tracker {
   readonly kind: string;
-  repoInfo(): Promise<{ slug: string; baseBranch: string }>;
   /** Makes what the tracker needs (labels); returns what it created. */
   setup(): Promise<string[]>;
   /** Issues marked ready, oldest first. */
   ready(): Promise<Issue[]>;
   /** Issues marked to be planned, oldest first. */
   toPlan(): Promise<Issue[]>;
-  issue(number: number): Promise<Issue | null>;
+  issue(id: string): Promise<Issue | null>;
   /** A run took the issue: it leaves the ready queue and the plan queue. */
-  claim(issue: number, note: string): Promise<void>;
+  claim(issue: string, note: string): Promise<void>;
   /** The owner chose to build a plan: the issue joins the ready queue. */
-  markReady(issue: number, note: string): Promise<void>;
+  markReady(issue: string, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
-  handOver(issue: number, pr: number, note: string): Promise<void>;
+  handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */
-  release(issue: number, note: string): Promise<void>;
+  release(issue: string, note: string): Promise<void>;
+  /** The run's pull request was merged: nothing is left for the owner on the issue. */
+  merged(issue: string, pr: number, note: string): Promise<void>;
+}
+
+/** Where the code and its pull requests live. */
+export interface CodeHost {
+  readonly kind: string;
+  repoInfo(): Promise<{ slug: string; baseBranch: string }>;
+  /** Makes what the code host needs (the hold label); returns what it created. */
+  setup(): Promise<string[]>;
   prForBranch(branch: string): Promise<number | null>;
   pr(number: number): Promise<PrState | null>;
-  /** Merges the pull request if `head` is still its head commit; throws with the reason when the tracker refuses. */
+  /** Merges the pull request if `head` is still its head commit; throws with the reason when the code host refuses. */
   merge(pr: number, method: MergeMethod, head: string): Promise<void>;
-  /** The run's pull request was merged: nothing is left for the owner on the issue. */
-  merged(issue: number, pr: number, note: string): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -64,11 +72,11 @@ export interface Workspace {
    * The run's checkout on its branch, made on first use and reused after. A read-only run gets a
    * checkout of its own, at the branch's pushed tip, apart from the one the branch is worked on in.
    */
-  prepare(issue: number, branch: string, readOnly?: boolean): Promise<string>;
+  prepare(issue: string, branch: string, readOnly?: boolean): Promise<string>;
   /** The commit a checkout is at; null when it cannot be told. */
   head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
-  release(issue: number, readOnly?: boolean): Promise<string>;
+  release(issue: string, readOnly?: boolean): Promise<string>;
 }
 
 export interface AskQuestion {
@@ -187,7 +195,8 @@ export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "che
 export interface Run {
   id: string;
   project: string;
-  issue: number;
+  /** The issue's id in the tracker. */
+  issue: string;
   title: string;
   url: string;
   role: string;

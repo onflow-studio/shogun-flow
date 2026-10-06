@@ -13,7 +13,8 @@ import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { RunManager } from "../core/runs.ts";
-import type { Card, Sessions, Tracker } from "../core/types.ts";
+import { issueRef } from "../core/outcome.ts";
+import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { WEB_DIR } from "../paths.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
@@ -26,6 +27,7 @@ export interface Served {
   baseBranch: string;
   config: Config;
   tracker: Tracker;
+  codeHost: CodeHost;
   runs: RunManager;
   roles(): Role[];
   rolesDir: string;
@@ -207,10 +209,11 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/p/:project/runs", async (c) => {
     const p = served(c);
-    const { issue } = z.object({ issue: z.number().int().positive() }).parse(await c.req.json());
+    // GitHub's issues are numbers, Linear's are keys (`ENG-123`).
+    const { issue } = z.object({ issue: z.union([z.number().int().positive().transform(String), z.string().regex(/^[\w-]{1,64}$/)]) }).parse(await c.req.json());
     if (!p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
     const found = await p.tracker.issue(issue);
-    if (!found) throw new Error(`#${issue} was not found`);
+    if (!found) throw new Error(`${issueRef(issue)} was not found`);
     return c.json({ run: await p.runs.start(found, "owner") });
   });
 
@@ -286,7 +289,8 @@ export function makeApi(d: ApiDeps): Hono {
     saveConfig(p.repo, config);
     db.addEvent(p.project, null, "owner", "settings", Object.entries(body).map(([k, v]) => `${k}=${String(v)}`).join(" "));
     // Turning auto-merge on makes sure the hold label exists to be put on a pull request.
-    if (relabelled || autoMergeOn) await p.tracker.setup();
+    if (relabelled) await p.tracker.setup();
+    if (autoMergeOn) await p.codeHost.setup();
     void d.dispatch();
     d.changed();
     return c.json({ settings: settingsView(config) });
@@ -299,7 +303,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
-    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()))), p.ntfyCheck] });
+    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config)), p.ntfyCheck] });
   });
 
   app.get("*", (c) => {

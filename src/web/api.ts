@@ -4,6 +4,7 @@ import type { Role } from "../core/roles.ts";
 import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchStats, Usage };
+export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
 

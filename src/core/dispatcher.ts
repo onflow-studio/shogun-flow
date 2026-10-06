@@ -1,3 +1,4 @@
+import { issueOrder } from "./outcome.ts";
 import type { Issue, Run } from "./types.ts";
 
 export type Mode = "dry" | "live";
@@ -27,8 +28,8 @@ export interface DispatchInput {
   ready: Issue[];
   /** Issues marked to be planned, oldest first. One also marked ready is built, not planned. */
   toPlan?: Issue[];
-  /** Issue numbers that already have a live run. */
-  live: number[];
+  /** Issues that already have a live run. */
+  live: string[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
   starting?: number;
   /** Left out, nothing is held. */
@@ -41,7 +42,7 @@ export interface DispatchPlan {
   /** In live mode these are started; in a dry run they are what would be. */
   start: Issue[];
   /** The issues in `start` and `waiting` that a planner takes, not a builder. */
-  planning: number[];
+  planning: string[];
   waiting: Array<{ issue: Issue; reason: string }>;
   free: number;
   /** Why nothing new starts while the machine is busy, or null. */
@@ -63,11 +64,11 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
   let free = Math.max(0, input.cap - live.size - (input.starting ?? 0));
   const held = input.machine ? heldReason(input.machine, input.limits) : null;
-  const ready = new Set(input.ready.map((i) => i.number));
-  const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.number));
-  const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.number), waiting: [], free, held };
-  for (const issue of [...input.ready, ...toPlan].sort((a, b) => a.number - b.number)) {
-    if (live.has(issue.number)) plan.waiting.push({ issue, reason: "already has a run" });
+  const ready = new Set(input.ready.map((i) => i.id));
+  const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
+  const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.id), waiting: [], free, held };
+  for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
+    if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {
@@ -125,7 +126,7 @@ export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, Disp
   for (const p of projects) {
     const plan = out.get(p.project)!;
     for (const issue of queue.get(p.project)!) plan.waiting.push({ issue, reason: `the machine's cap of ${cap} is reached` });
-    plan.waiting.sort((a, b) => a.issue.number - b.issue.number);
+    plan.waiting.sort((a, b) => issueOrder(a.issue.id, b.issue.id));
   }
   return out;
 }
