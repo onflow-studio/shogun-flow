@@ -125,11 +125,15 @@ export function makeApi(d: ApiDeps): Hono {
     const now = Date.now();
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
+    const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
+    // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
+    const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
     return c.json({
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       machine: projects[0] ? d.machine(projects[0]) : null,
-      tokensToday: db.tokensSince(today),
+      tokensToday: total,
       projects: projects.map((p) => ({
         project: p.project,
         mode: d.mode(p.project),
@@ -139,7 +143,7 @@ export function makeApi(d: ApiDeps): Hono {
         queue: p.plan ? p.plan.start.length + p.plan.waiting.length : 0,
         held: p.plan?.held ?? null,
         touches: db.touchStats(30, now, p.project),
-        tokensToday: db.tokensSince(today, p.project),
+        tokensToday: tokens.get(p.project),
       })),
       problems: d.problems(),
       cards: inbox(),

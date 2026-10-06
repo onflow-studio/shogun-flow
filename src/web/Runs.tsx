@@ -30,7 +30,7 @@ const KEYS: Array<[string, string]> = [
   ["3", "3"],
 ];
 
-function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+function RunPanel({ project, id, tick, roleIndex, onError }: { project: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [text, setText] = useState("");
@@ -43,7 +43,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
   useEffect(() => {
     let alive = true;
     const load = () =>
-      get<RunDetail>(scoped(`/runs/${id}`))
+      get<RunDetail>(scoped(`/runs/${id}`, project))
         .then((d) => alive && (setDetail(d), setMissing(false)))
         .catch(() => alive && setMissing(true));
     void load();
@@ -53,7 +53,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
       alive = false;
       clearInterval(t);
     };
-  }, [id, tick, live]);
+  }, [project, id, tick, live]);
 
   useEffect(() => {
     const el = screen.current;
@@ -76,7 +76,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           <span>{run.role}</span>
           <span className="text-dim">·</span>
           <span>{live ? ago(run.started_at, now) : `ended ${ago(run.ended_at!, now)} ago`}</span>
-          <a className="ml-auto" href={link("/runs")}>
+          <a className="ml-auto" href={link("/runs", project)}>
             close
           </a>
         </div>
@@ -128,7 +128,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
             onSubmit={(e) => {
               e.preventDefault();
               if (!text.trim()) return;
-              act(post(scoped(`/runs/${run.id}/reply`), { text: text.trim() }));
+              act(post(scoped(`/runs/${run.id}/reply`, project), { text: text.trim() }));
               setText("");
             }}
           >
@@ -140,7 +140,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
             <span className="text-11 text-dim">keys</span>
             {KEYS.map(([label, key]) => (
-              <Button key={key} variant="ghost" onClick={() => act(post(scoped(`/runs/${run.id}/keys`), { keys: [key] }))}>
+              <Button key={key} variant="ghost" onClick={() => act(post(scoped(`/runs/${run.id}/keys`, project), { keys: [key] }))}>
                 {label}
               </Button>
             ))}
@@ -148,7 +148,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
             {confirmStop ? (
               <>
                 <span className="text-12 text-muted">stop this run? its branch is kept</span>
-                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(scoped(`/runs/${run.id}/stop`))))}>
+                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(scoped(`/runs/${run.id}/stop`, project))))}>
                   stop it
                 </Button>
                 <Button variant="ghost" onClick={() => setConfirmStop(false)}>
@@ -240,7 +240,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
       </div>
       {openId && (
         <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
-          <RunPanel key={openId} id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
+          <RunPanel key={`${state.project}/${openId}`} project={state.project} id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
         </div>
       )}
     </div>
