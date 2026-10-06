@@ -25,6 +25,8 @@ export interface DispatchInput {
   cap: number;
   /** Issues marked ready, oldest first. */
   ready: Issue[];
+  /** Issues marked to be planned, oldest first. One also marked ready is built, not planned. */
+  toPlan?: Issue[];
   /** Issue numbers that already have a live run. */
   live: number[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
@@ -38,6 +40,8 @@ export interface DispatchPlan {
   mode: Mode;
   /** In live mode these are started; in a dry run they are what would be. */
   start: Issue[];
+  /** The issues in `start` and `waiting` that a planner takes, not a builder. */
+  planning: number[];
   waiting: Array<{ issue: Issue; reason: string }>;
   free: number;
   /** Why nothing new starts while the machine is busy, or null. */
@@ -54,13 +58,15 @@ export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIM
   return null;
 }
 
-/** Decides which ready issues take the free places under the cap. Pure: it starts nothing. */
+/** Decides which ready issues, and issues to plan, take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
   let free = Math.max(0, input.cap - live.size - (input.starting ?? 0));
   const held = input.machine ? heldReason(input.machine, input.limits) : null;
-  const plan: DispatchPlan = { mode: input.mode, start: [], waiting: [], free, held };
-  for (const issue of input.ready) {
+  const ready = new Set(input.ready.map((i) => i.number));
+  const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.number));
+  const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.number), waiting: [], free, held };
+  for (const issue of [...input.ready, ...toPlan].sort((a, b) => a.number - b.number)) {
     if (live.has(issue.number)) plan.waiting.push({ issue, reason: "already has a run" });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });

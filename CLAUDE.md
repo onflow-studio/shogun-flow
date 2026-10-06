@@ -24,10 +24,10 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | Path | What |
 | --- | --- |
 | `src/core/types.ts` | The four interfaces (Tracker, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
-| `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place) |
-| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues take the free places under the cap |
-| `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`), the choices on a screen, branch names |
-| `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`): frontmatter and prompt; the content hash is the version |
+| `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place), the planner and its build-it card |
+| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap |
+| `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names |
+| `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`, `planner`): frontmatter and prompt; the content hash is the version |
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript) |
 | `src/adapters/` | `github.ts` (through `gh`), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |

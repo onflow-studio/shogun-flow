@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
-import { branchFor, classifyMessage, classifyReview, firstLine, RUN_BRANCH, screenChoices, screenExcerpt, type Review } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { fillPrompt, type Role } from "./roles.ts";
 import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -53,6 +53,12 @@ const BUILDER = "builder";
 const REVIEWER = "reviewer";
 /** Brings a handed-over pull request that turned red or conflicting back to green. */
 const CI_FIXER = "ci-fixer";
+/** Writes a rough issue up for a builder. Its session changes no code. */
+const PLANNER = "planner";
+/** Roles whose sessions read and report only: their own checkout, no tool that changes files, no push. */
+const READ_ONLY = [REVIEWER, PLANNER];
+/** The choices on a plan's card: the first one labels the issue ready. */
+const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not yet", description: "the issue stays as it is" }];
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
 const FIX_EVERY_MS = 86_400_000;
 /** How the outcome of a run whose session never started begins. */
@@ -124,6 +130,12 @@ export class RunManager {
     return this.launch(issue, BUILDER, via);
   }
 
+  /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
+  async plan(issue: Issue, via: string): Promise<Run> {
+    if (this.d.db.liveRuns().some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    return this.launch(issue, PLANNER, via);
+  }
+
   /** Starts that have not yet become live runs: they hold a place under the cap all the same. */
   startsInProgress(): number {
     return this.preparing;
@@ -136,13 +148,14 @@ export class RunManager {
     if (!role) throw new Error(`no ${roleName} role`);
     if (role.agent && role.agent !== this.d.agent.kind && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
     const id = randomBytes(4).toString("hex");
-    const branch = after?.branch ?? branchFor(issue.number, issue.title);
+    // A planner reads the base branch: there is no run branch yet.
+    const branch = after?.branch ?? (roleName === PLANNER ? this.d.baseBranch : branchFor(issue.number, issue.title));
     this.preparing++;
     let workdir: string;
     // The commit a reviewer reads is the one its checkout is at, whatever the tracker says the head is.
     let head: string | null = null;
     try {
-      workdir = await this.d.workspace.prepare(issue.number, branch, roleName === REVIEWER);
+      workdir = await this.d.workspace.prepare(issue.number, branch, READ_ONLY.includes(roleName));
       if (roleName === REVIEWER) head = await this.d.workspace.head(workdir).catch(() => null);
     } finally {
       this.preparing--;
@@ -214,7 +227,7 @@ export class RunManager {
   private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
-    const readOnly = run.role === REVIEWER;
+    const readOnly = READ_ONLY.includes(run.role);
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
     const launch = agent.launch({
@@ -363,12 +376,15 @@ export class RunManager {
     run.last_message = message.slice(-4000);
     const outcome = classifyMessage(message);
     const review = run.role === REVIEWER ? classifyReview(message) : null;
-    const apiError = !review && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
+    const plan = run.role === PLANNER ? classifyPlan(message) : null;
+    const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
-    this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
+    this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     if (review) {
       await this.reviewed(run, review);
-    } else if (outcome.kind === "ready" && run.role !== REVIEWER) {
+    } else if (plan) {
+      await this.planned(run, plan, message);
+    } else if (outcome.kind === "ready" && !READ_ONLY.includes(run.role)) {
       await this.verify(run, outcome.pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
@@ -516,6 +532,23 @@ export class RunManager {
     return this.finishMerged(run, pr, url, merge.method, why);
   }
 
+  /**
+   * The planner's verdict. A blocked plan waits on the owner like a blocked builder. A ready one
+   * ends the run on a card: nothing is built from a plan until the owner chooses to.
+   */
+  private async planned(run: Run, plan: Plan, message: string): Promise<void> {
+    if (plan.kind === "blocked") {
+      this.setStatus(run, "idle");
+      await this.openCard(run, "blocked", plan.reason, { detail: message.slice(-1500) });
+      return;
+    }
+    this.setStatus(run, "done", { outcome: "plan" });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    await this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`).catch((e) => this.event(run, "tracker", "tracker.warn", `release failed: ${(e as Error).message}`));
+    await this.openCard(run, "plan", `#${run.issue} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message.slice(-1500)}`.trim(), choices: PLAN_CHOICES });
+    this.cleanup(run);
+  }
+
   /** The daemon merged the pull request: the card tells the owner, it does not ask for a review. */
   private async finishMerged(run: Run, pr: number, url: string, method: MergeMethod, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
@@ -556,8 +589,8 @@ export class RunManager {
   private async tidy(run: Run): Promise<void> {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
-    const readOnly = run.role === REVIEWER;
-    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue && (r.role === REVIEWER) === readOnly)
+    const readOnly = READ_ONLY.includes(run.role);
+    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue && READ_ONLY.includes(r.role) === readOnly)
       ? "kept the worktree: a newer run on the issue works in it"
       : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`);
     this.event(run, "shogun", "cleanup", note);
@@ -577,12 +610,18 @@ export class RunManager {
       this.d.changed();
     };
 
+    if (card.kind === "plan") {
+      close();
+      if (a.option === 0) await this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow labelled this issue ready.`);
+      return;
+    }
     if (card.kind === "failed") {
       close();
       if (a.option === 0) {
         const issue = await this.d.tracker.issue(run.issue);
         if (!issue) throw new Error(`#${run.issue} was not found`);
-        await this.start(issue, "retry");
+        // A failed planner plans again: nothing is built from an issue whose plan the owner has not answered.
+        await (run.role === PLANNER ? this.plan(issue, "retry") : this.start(issue, "retry"));
       }
       return;
     }

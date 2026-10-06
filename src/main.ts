@@ -106,7 +106,7 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   }
   const tracker = new GithubTracker(
     repo,
-    () => ({ ready: config.tracker.readyLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
+    () => ({ ready: config.tracker.readyLabel, plan: config.tracker.planLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
     () => config.tracker.comment,
   );
   const made = await tracker.setup();
