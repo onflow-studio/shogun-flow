@@ -35,7 +35,7 @@ class FakeTracker implements Tracker {
   claim: (n: number) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
   handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: number) => void this.log.push(`release ${n}`);
-  prForBranch = async () => null;
+  prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
@@ -323,6 +323,16 @@ describe("a run", () => {
     await runs.monitor();
     expect(db.openCards()).toEqual([]);
     expect(status(run.id)).toBe("working");
+  });
+
+  it("takes as its pull request only the one on its own branch", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const look = (pr: number) => runs.onHook(run.id, "PostToolUse", { tool_name: "Bash", tool_input: { command: `gh pr view ${pr}` }, tool_response: { stdout: `https://github.com/acme/widgets/pull/${pr}` } });
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await look(12);
+    expect(db.getRun(run.id)!.pr).toBeNull();
+    await look(41);
+    expect(db.getRun(run.id)!.pr).toBe(41);
   });
 
   it("stops on request and ignores hooks afterwards", async () => {

@@ -325,7 +325,8 @@ export class RunManager {
         break;
 
       case "pr":
-        if (!run.pr) {
+        // An agent also looks at other pull requests: only the one on the run's own branch is its own.
+        if (!run.pr && (await this.d.tracker.prForBranch(run.branch).catch(() => null)) === s.number) {
           db.updateRun(run.id, { pr: s.number });
           this.event(run, "agent", "pr", `pull request #${s.number}`);
           this.d.changed();
