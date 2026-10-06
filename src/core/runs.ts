@@ -173,6 +173,11 @@ export class RunManager {
       merged_at: null,
       pr_closed_at: null,
       head,
+      tokens_in: 0,
+      tokens_out: 0,
+      tokens_cache_read: 0,
+      tokens_cache_write: 0,
+      model: null,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -252,6 +257,12 @@ export class RunManager {
   // ---- what the agent reports ----
 
   async onHook(runId: string, event: string, payload: Record<string, unknown>): Promise<void> {
+    // Kept after the run ends too: the session's last turn and its end still count.
+    const usage = this.d.agent.usage?.(payload);
+    if (usage && this.d.db.getRun(runId)) {
+      this.d.db.recordUsage(runId, usage);
+      this.d.changed();
+    }
     for (const signal of this.d.agent.signals(event, payload)) {
       const run = this.d.db.getRun(runId);
       if (!run || !LIVE.includes(run.status)) return;

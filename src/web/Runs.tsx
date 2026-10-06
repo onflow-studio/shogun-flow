@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, post, useNow, type Run, type RunDetail, type State } from "./api.ts";
+import { ago, get, post, tokens, useNow, type Run, type RunDetail, type State } from "./api.ts";
 import { Button, Empty, RoleSquare, Section, StatusDot, statusLabel } from "./ui.tsx";
 
 function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
@@ -95,6 +95,17 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           <span className="verbatim text-dim">{run.branch}</span>
           {run.stage && live && <span className="verbatim text-dim">{run.stage}</span>}
         </div>
+        {run.tokens_in + run.tokens_out + run.tokens_cache_read + run.tokens_cache_write > 0 && (
+          <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted">
+            <span>
+              {tokens(run.tokens_in)} in · {tokens(run.tokens_out)} out
+            </span>
+            <span className="text-dim">
+              cache {tokens(run.tokens_cache_read)} read · {tokens(run.tokens_cache_write)} written
+            </span>
+            {run.model && <span className="verbatim text-dim">{run.model}</span>}
+          </div>
+        )}
       </div>
 
       {live ? (
