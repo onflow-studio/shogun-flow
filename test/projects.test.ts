@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
-import { planDispatch, shareCap, type ProjectPlan } from "../src/core/dispatcher.ts";
+import { emptyPlan, planDispatch, shareCap, type ProjectPlan } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { addProject, homePaths, loadHome, removeProject } from "../src/home.ts";
@@ -50,6 +50,12 @@ describe("shareCap", () => {
   it("never gives a project more than its own plan", () => {
     const plans = shareCap(10, [own("acme/widgets", [1, 2, 3, 4]), own("acme/gadgets", [])]);
     expect(started(plans)).toEqual({ "acme/widgets": [1, 2, 3], "acme/gadgets": [] });
+  });
+
+  it("counts the places of a project whose planning failed", () => {
+    const plans = shareCap(3, [{ project: "acme/widgets", live: 3, plan: emptyPlan("live") }, own("acme/gadgets", [10, 11])]);
+    expect(started(plans)).toEqual({ "acme/widgets": [], "acme/gadgets": [] });
+    expect(plans.get("acme/gadgets")!.waiting.map((w) => w.issue.number)).toEqual([10, 11]);
   });
 
   it("lets live projects share first; a dry run shows what is left", () => {

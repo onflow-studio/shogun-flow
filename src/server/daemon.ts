@@ -13,7 +13,7 @@ import { Tmux } from "../adapters/tmux.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { ensureDataDir, loadConfig } from "../config.ts";
 import { Db } from "../core/db.ts";
-import { heldReason, planDispatch, shareCap, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, planDispatch, shareCap, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome } from "../home.ts";
@@ -181,6 +181,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     try {
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
+      const errors = new Map<string, string>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
@@ -190,14 +191,16 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
           const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), starting, machine, limits: limits(p) });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
-          p.plan = { mode: mode(p.project), start: [], planning: [], waiting: [], free: 0, held: null, at: now, error: (e as Error).message };
+          // It starts nothing, but its live runs still count against the machine's cap.
+          errors.set(p.project, (e as Error).message);
+          own.push({ project: p.project, live: holds(p), plan: emptyPlan(mode(p.project)) });
         }
       }
       const shared = shareCap(home().maxAgents, own);
       for (const p of projects) {
         const next = shared.get(p.project);
         if (!next) continue;
-        p.plan = { ...next, at: now, error: null };
+        p.plan = { ...next, at: now, error: errors.get(p.project) ?? null };
         // Only new starts are held: nothing here touches a session that already runs.
         const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
         if (holding && !p.wasHolding) db.addEvent(p.project, null, "dispatcher", "dispatch.held", next.held!);

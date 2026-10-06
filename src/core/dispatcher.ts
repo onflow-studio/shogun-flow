@@ -78,6 +78,11 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   return plan;
 }
 
+/** A plan that starts nothing: for a project whose planning failed, which still holds its places. */
+export function emptyPlan(mode: Mode): DispatchPlan {
+  return { mode, start: [], planning: [], waiting: [], free: 0, held: null };
+}
+
 export interface ProjectPlan {
   project: string;
   /** Places the project holds now: its live runs and its starts still preparing. */
