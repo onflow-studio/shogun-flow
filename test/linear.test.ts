@@ -1,0 +1,245 @@
+import { describe, expect, it } from "vitest";
+import { LinearTracker, type LinearOptions } from "../src/adapters/linear.ts";
+import { makeTracker } from "../src/adapters/trackers.ts";
+import { runChecks } from "../src/checks.ts";
+import { ConfigSchema } from "../src/config.ts";
+import { branchFor, issueOrder, issueRef } from "../src/core/outcome.ts";
+
+const ENDPOINT = "https://linear.example.com/graphql";
+const KEY = "lin_api_test";
+
+interface FakeIssue {
+  id: string;
+  identifier: string;
+  number: number;
+  title: string;
+  description: string | null;
+  url: string;
+  state: string;
+  labels: string[];
+  team: string;
+}
+
+/**
+ * A fake of Linear's GraphQL endpoint: one team (WID, "Widgets"), its states and labels, and its
+ * issues. It answers by operation name and keeps every call.
+ */
+function fakeLinear(opts: { key?: string } = {}) {
+  const states = [
+    { id: "s-todo", name: "Todo" },
+    { id: "s-progress", name: "In Progress" },
+    { id: "s-review", name: "In Review" },
+    { id: "s-done", name: "Done" },
+  ];
+  const labels = [
+    { id: "l-ready", name: "ready", team: { id: "t-wid" } },
+    { id: "l-bug", name: "bug", team: null },
+    { id: "l-other", name: "ready", team: { id: "t-other" } },
+  ];
+  const issue = (number: number, title: string, state: string, labelNames: string[], team = "WID"): FakeIssue => ({
+    id: `uuid-${team}-${number}`,
+    identifier: `${team}-${number}`,
+    number,
+    title,
+    description: number === 3 ? null : `About ${title.toLowerCase()}`,
+    url: `https://linear.example.com/acme/issue/${team}-${number}`,
+    state,
+    labels: labelNames,
+    team,
+  });
+  const issues = [issue(12, "Add a version endpoint", "Todo", ["ready", "bug"]), issue(3, "Add a health endpoint", "Todo", ["ready"]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
+  const calls: Array<{ op: string; variables: Record<string, unknown> }> = [];
+  const view = (i: FakeIssue) => ({
+    id: i.id,
+    identifier: i.identifier,
+    number: i.number,
+    title: i.title,
+    description: i.description,
+    url: i.url,
+    labels: { nodes: i.labels.map((name) => ({ id: labels.find((l) => l.name === name && l.team?.id !== "t-other")!.id, name })) },
+    team: { key: i.team },
+  });
+
+  const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    expect(url).toBe(ENDPOINT);
+    const headers = init.headers as Record<string, string>;
+    if (headers.authorization !== (opts.key ?? KEY)) return Response.json({ errors: [{ message: "Authentication required, not authenticated" }] }, { status: 400 });
+    const { query, variables } = JSON.parse(String(init.body)) as { query: string; variables: Record<string, unknown> };
+    const op = query.match(/^(?:query|mutation)\s+(\w+)/)?.[1] ?? "viewer";
+    calls.push({ op, variables });
+    const data = ((): unknown => {
+      switch (op) {
+        case "viewer":
+          return { viewer: { id: "u-1" } };
+        case "Team":
+          return { teams: { nodes: variables.key === "WID" ? [{ id: "t-wid", key: "WID", name: "Widgets", states: { nodes: states } }] : [] } };
+        case "Labels":
+          return { issueLabels: { nodes: labels.filter((l) => l.name === variables.name) } };
+        case "Label": {
+          const input = variables.input as { name: string; teamId: string };
+          const made = { id: `l-${input.name}`, name: input.name, team: { id: input.teamId } };
+          labels.push(made);
+          return { issueLabelCreate: { success: true, issueLabel: { id: made.id } } };
+        }
+        case "Ready": {
+          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
+          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.includes(f.labels.name.eq) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
+          return { issues: { nodes: found.map(view) } };
+        }
+        case "Issue": {
+          const found = issues.find((i) => i.identifier === variables.id || i.id === variables.id);
+          if (!found) return null;
+          return { issue: view(found) };
+        }
+        case "Update": {
+          const found = issues.find((i) => i.id === variables.id)!;
+          const input = variables.input as { stateId?: string; labelIds?: string[] };
+          if (input.stateId) found.state = states.find((s) => s.id === input.stateId)!.name;
+          if (input.labelIds) found.labels = input.labelIds.map((id) => labels.find((l) => l.id === id)!.name);
+          return { issueUpdate: { success: true } };
+        }
+        case "Comment":
+          return { commentCreate: { success: true } };
+      }
+      throw new Error(`the fake does not know ${op}`);
+    })();
+    if (data === null) return Response.json({ errors: [{ message: "Entity not found: Issue" }] });
+    return Response.json({ data });
+  };
+  return { fetch, calls, issues, labels };
+}
+
+const OPTIONS: LinearOptions = { team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: true };
+
+function linear(over: Partial<LinearOptions> = {}, fake = fakeLinear()) {
+  const t = new LinearTracker(KEY, () => ({ ...OPTIONS, ...over }), fake.fetch, ENDPOINT);
+  return { t, ...fake };
+}
+
+describe("the Linear tracker", () => {
+  it("lists the team's issues carrying the ready label, oldest first, named by their key", async () => {
+    const { t } = linear();
+    const ready = await t.ready();
+    expect(ready.map((i) => i.id)).toEqual(["WID-3", "WID-12"]);
+    expect(ready[0]).toEqual({ id: "WID-3", title: "Add a health endpoint", body: "", url: "https://linear.example.com/acme/issue/WID-3", labels: ["ready"] });
+  });
+
+  it("takes a workflow state for ready instead of a label", async () => {
+    const { t, issues } = linear({ ready: { state: "todo" } });
+    expect((await t.ready()).map((i) => i.id)).toEqual(["WID-3", "WID-5", "WID-12"]);
+    issues.find((i) => i.identifier === "WID-5")!.state = "In Progress";
+    expect((await t.ready()).map((i) => i.id)).toEqual(["WID-3", "WID-12"]);
+  });
+
+  it("finds one issue of the team by its key, and nothing of another team's", async () => {
+    const { t } = linear();
+    expect(await t.issue("WID-12")).toMatchObject({ id: "WID-12", body: "About add a version endpoint", labels: ["ready", "bug"] });
+    expect(await t.issue("OPS-7")).toBeNull();
+    expect(await t.issue("WID-99")).toBeNull();
+  });
+
+  it("claims an issue: it moves to In Progress, loses the ready label and gets a comment", async () => {
+    const { t, issues, calls } = linear();
+    await t.claim("WID-12", "shogun-flow started run ab12cd34.");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "In Progress", labels: ["bug"] });
+    expect(calls.find((c) => c.op === "Comment")!.variables).toEqual({ input: { issueId: "uuid-WID-12", body: "shogun-flow started run ab12cd34." } });
+    expect((await t.ready()).map((i) => i.id)).toEqual(["WID-3"]);
+  });
+
+  it("hands an issue over: it moves to In Review", async () => {
+    const { t, issues } = linear({ states: { working: "In Progress", review: "in review" } });
+    await t.claim("WID-3", "started");
+    await t.handOver("WID-3", 41, "Pull request #41 is ready for review.");
+    expect(issues.find((i) => i.identifier === "WID-3")).toMatchObject({ state: "In Review", labels: [] });
+  });
+
+  it("releases and closes out an issue without moving it, and comments only when told to", async () => {
+    const { t, issues, calls } = linear({ comments: false });
+    await t.release("WID-12", "the run failed");
+    await t.merged("WID-3", 41, "merged");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Todo", labels: ["bug"] });
+    expect(issues.find((i) => i.identifier === "WID-3")).toMatchObject({ state: "Todo", labels: [] });
+    expect(calls.some((c) => c.op === "Comment")).toBe(false);
+  });
+
+  it("marks an issue ready with the label, or by moving it to the ready state", async () => {
+    const { t, issues } = linear();
+    await t.markReady("WID-5", "build it");
+    expect(issues.find((i) => i.identifier === "WID-5")!.labels).toEqual(["ready"]);
+    const byState = linear({ ready: { state: "Todo" } });
+    byState.issues.find((i) => i.identifier === "WID-5")!.state = "Done";
+    await byState.t.markReady("WID-5", "build it");
+    expect(byState.issues.find((i) => i.identifier === "WID-5")!.state).toBe("Todo");
+  });
+
+  it("plans nothing: the planner works through GitHub", async () => {
+    expect(await linear().t.toPlan()).toEqual([]);
+  });
+
+  it("makes the ready label once, in the team, and checks the states exist", async () => {
+    const fake = fakeLinear();
+    fake.labels.splice(0, 1);
+    const { t } = linear({ ready: { label: "shogun:ready" } }, fake);
+    expect(await t.setup()).toEqual(["shogun:ready"]);
+    expect(fake.labels.at(-1)).toEqual({ id: "l-shogun:ready", name: "shogun:ready", team: { id: "t-wid" } });
+    expect(await t.setup()).toEqual([]);
+    await expect(linear({ states: { working: "Doing", review: "In Review" } }).t.setup()).rejects.toThrow('the team WID has no state "Doing"');
+  });
+
+  it("says what is wrong with an unknown team, a missing issue or a refused key, without the key", async () => {
+    await expect(linear({ team: "NOPE" }).t.ready()).resolves.toEqual([]);
+    await expect(linear({ team: "NOPE" }).t.setup()).rejects.toThrow("no team with the key NOPE");
+    await expect(linear().t.claim("WID-99", "x")).rejects.toThrow("WID-99 was not found in the team WID");
+    const refused = linear({}, fakeLinear({ key: "another" }));
+    const error = await refused.t.ready().catch((e: Error) => e.message);
+    expect(error).toBe("linear: Authentication required, not authenticated");
+    expect(error).not.toContain(KEY);
+  });
+
+  it("checks the key and the team for doctor", async () => {
+    expect(await linear().t.checks()).toEqual([
+      { name: "linear key", ok: true, detail: "the key works" },
+      { name: "linear team", ok: true, detail: "WID Widgets" },
+    ]);
+    const [key] = await linear({}, fakeLinear({ key: "another" })).t.checks();
+    expect(key).toMatchObject({ name: "linear key", ok: false });
+    const [, team] = await linear({ team: "NOPE" }).t.checks();
+    expect(team).toMatchObject({ name: "linear team", ok: false, detail: "linear: no team with the key NOPE that this API key can see" });
+  });
+});
+
+describe("a Linear setup", () => {
+  it("needs the team's key in the config", () => {
+    expect(ConfigSchema.safeParse({ tracker: { kind: "linear" } }).success).toBe(false);
+    expect(ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }).tracker).toMatchObject({ kind: "linear", team: "WID", readyLabel: "ready" });
+    expect(ConfigSchema.parse({}).tracker).not.toHaveProperty("team");
+  });
+
+  it("takes the API key from the environment only", () => {
+    const config = ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } });
+    expect(() => makeTracker("/tmp/widgets", config, {})).toThrow("LINEAR_API_KEY is not set");
+    expect(makeTracker("/tmp/widgets", config, { LINEAR_API_KEY: KEY }).kind).toBe("linear");
+    expect(makeTracker("/tmp/widgets", ConfigSchema.parse({}), {}).kind).toBe("github");
+  });
+
+  it("is told by doctor when the key is missing", async () => {
+    const checks = await runChecks("/tmp", [], ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), {});
+    expect(checks.find((c) => c.name === "linear key")).toMatchObject({ ok: false, detail: "LINEAR_API_KEY is not set" });
+  });
+});
+
+describe("issue identifiers", () => {
+  it("show a GitHub number with #, a key as it is", () => {
+    expect(issueRef("42")).toBe("#42");
+    expect(issueRef("WID-12")).toBe("WID-12");
+  });
+
+  it("name branches from the identifier", () => {
+    expect(branchFor("WID-12", "Add a version endpoint")).toBe("shogun/wid-12-add-a-version-endpoint");
+    expect(branchFor("7", "Add a health endpoint")).toBe("shogun/7-add-a-health-endpoint");
+  });
+
+  it("sort oldest first by the number they end with", () => {
+    expect(["WID-12", "WID-3", "10", "2"].sort(issueOrder)).toEqual(["2", "WID-3", "10", "WID-12"]);
+  });
+});

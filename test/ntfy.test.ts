@@ -8,10 +8,10 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
-import type { Card, CardKind, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { Card, CardKind, CodeHost, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 const TOPIC = "sample-topic-3f9a";
-const run = { id: "r1", project: "acme/widgets", issue: 7, title: "Add a health endpoint" } as Run;
+const run = { id: "r1", project: "acme/widgets", issue: "7", title: "Add a health endpoint" } as Run;
 const card = (kind: CardKind, extra: Partial<Card> = {}): Card => ({ id: 1, project: "acme/widgets", run_id: "r1", ts: 0, kind, question: "Which path?", detail: "$ cat .env\nTOKEN=abc\n+ a diff line", choices: [], recommended: null, status: "open", answer: null, answered_at: null, ...extra });
 
 /** A fake HTTP call that records what was posted. */
@@ -85,7 +85,7 @@ describe("the ntfy notifier", () => {
 });
 
 describe("a run with a notifier", () => {
-  const ISSUE: Issue = { number: 7, title: "Add a health endpoint", body: "", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
+  const ISSUE: Issue = { id: "7", title: "Add a health endpoint", body: "", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
 
   function manager(send: typeof fetch) {
     const db = new Db(":memory:");
@@ -98,6 +98,7 @@ describe("a run with a notifier", () => {
       baseBranch: "main",
       dataDir: mkdtempSync(join(tmpdir(), "shogun-test-")),
       tracker,
+      codeHost: tracker as unknown as CodeHost,
       workspace,
       agent: new ClaudeAgent(),
       sessions,

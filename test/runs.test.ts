@@ -8,13 +8,14 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { Checks, Issue, MergeMethod, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { Checks, CodeHost, Issue, MergeMethod, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 /** A second issue, whose pull request is #42. */
-const OTHER: Issue = { number: 8, title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
-const ISSUE: Issue = { number: 7, title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
+const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
+const ISSUE: Issue = { id: "7", title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
 
-class FakeTracker implements Tracker {
+/** The tracker and the code host in one, as GitHub is. */
+class FakeTracker implements Tracker, CodeHost {
   kind = "fake";
   log: string[] = [];
   checks: Checks = "green";
@@ -32,12 +33,12 @@ class FakeTracker implements Tracker {
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
-  issue = async (n: number) => [ISSUE, OTHER].find((i) => i.number === n) ?? null;
-  claim: (n: number) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
-  handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
-  release = async (n: number) => void this.log.push(`release ${n}`);
+  issue = async (id: string) => [ISSUE, OTHER].find((i) => i.id === id) ?? null;
+  claim: (n: string) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
+  handOver = async (n: string, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
+  release = async (n: string) => void this.log.push(`release ${n}`);
   toPlan = async () => [OTHER];
-  markReady = async (n: number) => void this.log.push(`markReady ${n}`);
+  markReady = async (n: string) => void this.log.push(`markReady ${n}`);
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
@@ -49,17 +50,17 @@ class FakeTracker implements Tracker {
     this.log.push(`merge ${pr} ${method} ${head}`);
     this.state = "merged";
   };
-  merged = async (n: number, pr: number) => void this.log.push(`merged ${n} ${pr}`);
+  merged = async (n: string, pr: number) => void this.log.push(`merged ${n} ${pr}`);
 }
 
 class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
-  prepare = async (n: number, branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review ${branch}`), tmpdir());
+  prepare = async (n: string, branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review ${branch}`), tmpdir());
   /** The commit a checkout is at. */
   at: string | null = "1f3a9c0";
   head = async () => this.at;
-  release = async (n: number, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
+  release = async (n: string, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
 }
 
 class FakeSessions implements Sessions {
@@ -105,6 +106,7 @@ beforeEach(() => {
     baseBranch: "main",
     dataDir: mkdtempSync(join(tmpdir(), "shogun-test-")),
     tracker,
+    codeHost: tracker,
     workspace,
     agent: new ClaudeAgent(),
     agents: { codex: new CodexAgent() },
@@ -296,12 +298,12 @@ describe("a run", () => {
     expect(tracker.log).toEqual(["claim 7", "release 7"]);
     const [card] = db.openCards();
     await runs.answer(card!.id, { option: 0 });
-    expect(db.liveRuns().map((r) => r.issue)).toEqual([7]);
+    expect(db.liveRuns().map((r) => r.issue)).toEqual(["7"]);
   });
 
   it("is not taken for dead while its session is still being started", async () => {
     let claimed = () => {};
-    tracker.claim = (n: number) => new Promise<void>((done) => (claimed = () => (tracker.log.push(`claim ${n}`), done())));
+    tracker.claim = (n: string) => new Promise<void>((done) => (claimed = () => (tracker.log.push(`claim ${n}`), done())));
     const starting = runs.start(ISSUE, "dispatcher");
     await new Promise((r) => setTimeout(r, 0));
     const [run] = db.liveRuns();
@@ -486,7 +488,7 @@ describe("a review", () => {
   it("starts when a builder run ends ready, on the same pull request and without tools that change files", async () => {
     const { builder, next: reviewer } = await built();
     expect(builder).toMatchObject({ status: "done", outcome: "review", pr: 41 });
-    expect(reviewer).toMatchObject({ role: "reviewer", status: "starting", issue: 7, pr: 41, branch: builder.branch });
+    expect(reviewer).toMatchObject({ role: "reviewer", status: "starting", issue: "7", pr: 41, branch: builder.branch });
     expect(prompt(reviewer!.id)).toBe("Review pull request #41 for #7 on shogun/7-add-a-health-endpoint");
     expect(workspace.log).toEqual(["prepare 7 review shogun/7-add-a-health-endpoint", "release 7"]);
     expect(JSON.parse(settings(reviewer!.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
@@ -591,7 +593,7 @@ describe("a planner", () => {
 
   it("starts on an issue to plan, from the base branch and without tools that change files", async () => {
     const run = await runs.plan(OTHER, "dispatcher");
-    expect(run).toMatchObject({ role: "planner", status: "starting", issue: 8, branch: "main", pr: null });
+    expect(run).toMatchObject({ role: "planner", status: "starting", issue: "8", branch: "main", pr: null });
     expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8")).toBe("Plan #8 from main");
     expect(workspace.log).toEqual(["prepare 8 review main"]);
     expect(JSON.parse(settings(run.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
@@ -649,7 +651,7 @@ describe("a planner", () => {
     const [card] = db.openCards();
     expect(card).toMatchObject({ kind: "failed" });
     await runs.answer(card!.id, { option: 0 });
-    expect(db.liveRuns()).toMatchObject([{ role: "planner", issue: 8, branch: "main" }]);
+    expect(db.liveRuns()).toMatchObject([{ role: "planner", issue: "8", branch: "main" }]);
   });
 });
 
@@ -749,8 +751,8 @@ describe("auto-merge", () => {
     const run = await reviewed("REVIEW OK", () => (tracker.silent = true));
     expect(merges()).toEqual([]);
     expect(run).toMatchObject({ status: "done", outcome: "ready", merged_at: null });
-    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: the tracker did not answer");
-    expect(db.openCards()[0]!.question).toContain("not merged on its own: the tracker did not answer");
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: the code host did not answer");
+    expect(db.openCards()[0]!.question).toContain("not merged on its own: the code host did not answer");
   });
 
   it("does not merge without REVIEW OK", async () => {
@@ -944,7 +946,7 @@ describe("a ci-fixer", () => {
     await runs.monitor();
     const [fixer, ...others] = db.liveRuns();
     expect(others).toEqual([]);
-    expect(fixer).toMatchObject({ role: "ci-fixer", issue: 7, pr: 41, branch: builder.branch });
+    expect(fixer).toMatchObject({ role: "ci-fixer", issue: "7", pr: 41, branch: builder.branch });
     expect(prompt(fixer!.id)).toContain("Fix pull request #41 for #7 on shogun/7-add-a-health-endpoint");
     expect(prompt(fixer!.id)).toContain("pull request #41 has failing checks");
     expect(launchScript(fixer!.id)).not.toContain("--disallowedTools");
@@ -1055,13 +1057,13 @@ describe("a ci-fixer", () => {
     tracker.checks = "red";
     await runs.monitor();
     await runs.monitor();
-    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 7, pr: 41 }]);
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: "7", pr: 41 }]);
     expect(db.openCards()).toEqual([]);
     expect(db.prRuns("acme/widgets", 42).filter((r) => r.role === "ci-fixer")).toEqual([]);
 
     await runs.stop(db.liveRuns()[0]!.id);
     await runs.monitor();
-    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: 8, pr: 42 }]);
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", issue: "8", pr: 42 }]);
   });
 
   it("does not start when a dispatch takes the last place while the tracker answers", async () => {
@@ -1070,7 +1072,7 @@ describe("a ci-fixer", () => {
     let dispatched = false;
     deps.mayStart = () => !dispatched;
     const issue = tracker.issue;
-    tracker.issue = async (n: number) => {
+    tracker.issue = async (n: string) => {
       dispatched = true;
       return issue(n);
     };

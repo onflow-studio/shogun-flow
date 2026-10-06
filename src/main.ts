@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentsInUse } from "./adapters/agents.ts";
-import { GithubTracker } from "./adapters/github.ts";
 import { ntfySetup } from "./adapters/ntfy.ts";
+import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { loadRoles } from "./core/roles.ts";
@@ -75,21 +75,27 @@ async function askPermissions(): Promise<"auto" | "ask"> {
   }
 }
 
+/** The repository's config, when there is one that reads. */
+async function configOf(cwd: string): Promise<{ repo: string; config: Config } | null> {
+  const repo = await repoRoot(cwd);
+  if (!repo) return null;
+  try {
+    return { repo, config: loadConfig(repo).config };
+  } catch {
+    return null;
+  }
+}
+
 /** The agents the repository's setup runs on; Claude Code before there is one, or while its config does not read. */
 async function agentKinds(cwd: string): Promise<string[]> {
-  const repo = await repoRoot(cwd);
-  if (!repo) return ["claude"];
-  try {
-    return agentsInUse(loadConfig(repo).config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(repo).roles));
-  } catch {
-    return ["claude"];
-  }
+  const found = await configOf(cwd);
+  return found ? agentsInUse(found.config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles)) : ["claude"];
 }
 
 /** Runs the checks and stops when one fails; returns the repository's root. */
 async function check(cwd: string): Promise<string> {
   console.log("\nchecking what shogun-flow needs\n");
-  const checks = await runChecks(cwd, await agentKinds(cwd));
+  const checks = await runChecks(cwd, await agentKinds(cwd), (await configOf(cwd))?.config);
   printChecks(checks);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error(`${failed.length} ${failed.length === 1 ? "thing is" : "things are"} missing. fix ${failed.length === 1 ? "it" : "them"} and run shogun-flow again.`);
@@ -109,12 +115,7 @@ async function setup(repo: string, args: string[]): Promise<Config> {
     saveConfig(repo, config);
     console.log(`\n${exists ? "updated" : "wrote"} shogun.config.json (commit it to share this setup)`);
   }
-  const tracker = new GithubTracker(
-    repo,
-    () => ({ ready: config.tracker.readyLabel, plan: config.tracker.planLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
-    () => config.tracker.comment,
-  );
-  const made = await tracker.setup();
+  const made = [...(await makeTracker(repo, config).setup()), ...(await makeCodeHost(repo, config).setup())];
   if (made.length) console.log(`created ${made.length === 1 ? "the label" : "the labels"} ${made.join(", ")}`);
   return config;
 }
@@ -184,7 +185,7 @@ export async function main(args: string[]): Promise<void> {
   if (args.includes("--help") || args.includes("-h") || command === "help") return void console.log(HELP);
 
   if (command === "doctor") {
-    const checks = await runChecks(process.cwd(), await agentKinds(process.cwd()));
+    const checks = await runChecks(process.cwd(), await agentKinds(process.cwd()), (await configOf(process.cwd()))?.config);
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {

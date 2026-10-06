@@ -2,6 +2,7 @@
 // The topic is a secret, since anyone who knows it can read the messages: it comes from the
 // environment only and never appears in a message, an event or an error.
 import type { Check } from "../checks.ts";
+import { issueRef } from "../core/outcome.ts";
 import type { Card, CardKind, Notifier, Run } from "../core/types.ts";
 
 export const NTFY_TOPIC_ENV = "SHOGUN_NTFY_TOPIC";
@@ -41,7 +42,7 @@ export function ntfyMessage(topic: string, card: Card, run: Run): NtfyMessage | 
   const choices = card.choices.map((c, i) => `${String.fromCharCode(97 + i)}) ${c.label}`);
   return {
     topic,
-    title: `#${run.issue} ${run.title}`,
+    title: `${issueRef(run.issue)} ${run.title}`,
     message: [question(card), ...(choices.length ? ["", ...choices] : [])].join("\n"),
     priority: URGENT.includes(card.kind) ? 4 : 3,
   };

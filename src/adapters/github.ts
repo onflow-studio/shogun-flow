@@ -1,6 +1,7 @@
-// GitHub Issues through the `gh` CLI, so there is no token to create: whoever is logged in to
-// `gh` is who shogun-flow acts as. An issue is ready when it carries the ready label.
-import type { Checks, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+// GitHub through the `gh` CLI, so there is no token to create: whoever is logged in to `gh` is who
+// shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
+// carries the ready label), and GitHub as the code host of every setup's pull requests.
+import type { Checks, CodeHost, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
@@ -8,7 +9,6 @@ export interface GithubLabels {
   plan: string;
   working: string;
   review: string;
-  hold: string;
 }
 
 interface RollupItem {
@@ -36,43 +36,31 @@ interface GhIssue {
 }
 
 function toIssue(i: GhIssue): Issue {
-  return { number: i.number, title: i.title, body: i.body ?? "", url: i.url, labels: i.labels.map((l) => l.name) };
+  return { id: String(i.number), title: i.title, body: i.body ?? "", url: i.url, labels: i.labels.map((l) => l.name) };
 }
 
 const ISSUE_FIELDS = "number,title,body,url,labels";
 
-export class GithubTracker implements Tracker {
-  readonly kind = "github";
+type Run = (args: string[], cwd: string) => Promise<ExecResult>;
 
+const ghRun: Run = (args, cwd) => exec("gh", args, cwd);
+
+/** `gh` in the repository, throwing with its reason when it fails. */
+class Gh {
   constructor(
-    private repo: string,
-    private labels: () => GithubLabels,
-    private comments: () => boolean,
-    private run: (args: string[], cwd: string) => Promise<ExecResult> = (args, cwd) => exec("gh", args, cwd),
+    protected repo: string,
+    protected run: Run,
   ) {}
 
-  private async gh(args: string[]): Promise<string> {
+  protected async gh(args: string[]): Promise<string> {
     const r = await this.run(args, this.repo);
     if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().slice(0, 300)}`);
     return r.stdout;
   }
 
-  async repoInfo(): Promise<{ slug: string; baseBranch: string }> {
-    const r = JSON.parse(await this.gh(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])) as { nameWithOwner: string; defaultBranchRef: { name: string } | null };
-    return { slug: r.nameWithOwner, baseBranch: r.defaultBranchRef?.name || "main" };
-  }
-
   /** Creates the labels that are missing; an existing one keeps its colour and description. */
-  async setup(): Promise<string[]> {
-    const l = this.labels();
+  protected async labelsMissing(wanted: Array<[string, string, string]>): Promise<string[]> {
     const existing = new Set((JSON.parse(await this.gh(["label", "list", "--limit", "200", "--json", "name"])) as Array<{ name: string }>).map((x) => x.name));
-    const wanted: Array<[string, string, string]> = [
-      [l.ready, "00E1FF", "Ready for an agent: shogun-flow starts a run on it"],
-      [l.plan, "B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides"],
-      [l.working, "8C9EFF", "An agent is working on it"],
-      [l.review, "FF2BD6", "Its pull request is waiting for review"],
-      [l.hold, "FFB454", "On a pull request: shogun-flow does not merge it on its own"],
-    ];
     const made: string[] = [];
     for (const [name, color, description] of wanted) {
       if (existing.has(name)) continue;
@@ -80,6 +68,29 @@ export class GithubTracker implements Tracker {
       made.push(name);
     }
     return made;
+  }
+}
+
+export class GithubTracker extends Gh implements Tracker {
+  readonly kind = "github";
+
+  constructor(
+    repo: string,
+    private labels: () => GithubLabels,
+    private comments: () => boolean,
+    run: Run = ghRun,
+  ) {
+    super(repo, run);
+  }
+
+  async setup(): Promise<string[]> {
+    const l = this.labels();
+    return this.labelsMissing([
+      [l.ready, "00E1FF", "Ready for an agent: shogun-flow starts a run on it"],
+      [l.plan, "B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides"],
+      [l.working, "8C9EFF", "An agent is working on it"],
+      [l.review, "FF2BD6", "Its pull request is waiting for review"],
+    ]);
   }
 
   async ready(): Promise<Issue[]> {
@@ -92,40 +103,68 @@ export class GithubTracker implements Tracker {
 
   private async labelled(label: string): Promise<Issue[]> {
     const out = await this.gh(["issue", "list", "--state", "open", "--label", label, "--limit", "50", "--json", ISSUE_FIELDS]);
-    return (JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => a.number - b.number);
+    return (JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id));
   }
 
-  async issue(number: number): Promise<Issue | null> {
-    const r = await this.run(["issue", "view", String(number), "--json", ISSUE_FIELDS], this.repo);
+  async issue(id: string): Promise<Issue | null> {
+    if (!/^\d+$/.test(id)) return null;
+    const r = await this.run(["issue", "view", id, "--json", ISSUE_FIELDS], this.repo);
     return r.code === 0 ? toIssue(JSON.parse(r.stdout) as GhIssue) : null;
   }
 
-  private async relabel(issue: number, add: string | null, remove: string[], note: string): Promise<void> {
-    const args = ["issue", "edit", String(issue)];
+  private async relabel(issue: string, add: string | null, remove: string[], note: string): Promise<void> {
+    const args = ["issue", "edit", issue];
     if (add) args.push("--add-label", add);
     for (const r of remove) args.push("--remove-label", r);
     await this.gh(args);
-    if (this.comments()) await this.gh(["issue", "comment", String(issue), "--body", note]);
+    if (this.comments()) await this.gh(["issue", "comment", issue, "--body", note]);
   }
 
-  async claim(issue: number, note: string): Promise<void> {
+  async claim(issue: string, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, l.working, [l.ready, l.plan, l.review], note);
   }
 
-  async markReady(issue: number, note: string): Promise<void> {
+  async markReady(issue: string, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, l.ready, [l.plan], note);
   }
 
-  async handOver(issue: number, _pr: number, note: string): Promise<void> {
+  async handOver(issue: string, _pr: number, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, l.review, [l.ready, l.working], note);
   }
 
-  async release(issue: number, note: string): Promise<void> {
+  async release(issue: string, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, null, [l.ready, l.working], note);
+  }
+
+  async merged(issue: string, _pr: number, note: string): Promise<void> {
+    const l = this.labels();
+    await this.relabel(issue, null, [l.ready, l.working, l.review], note);
+  }
+}
+
+export class GithubCodeHost extends Gh implements CodeHost {
+  readonly kind = "github";
+
+  constructor(
+    repo: string,
+    /** A pull request carrying it is never merged by the daemon. */
+    private holdLabel: () => string,
+    run: Run = ghRun,
+  ) {
+    super(repo, run);
+  }
+
+  async repoInfo(): Promise<{ slug: string; baseBranch: string }> {
+    const r = JSON.parse(await this.gh(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])) as { nameWithOwner: string; defaultBranchRef: { name: string } | null };
+    return { slug: r.nameWithOwner, baseBranch: r.defaultBranchRef?.name || "main" };
+  }
+
+  async setup(): Promise<string[]> {
+    return this.labelsMissing([[this.holdLabel(), "FFB454", "On a pull request: shogun-flow does not merge it on its own"]]);
   }
 
   async prForBranch(branch: string): Promise<number | null> {
@@ -146,16 +185,11 @@ export class GithubTracker implements Tracker {
       branch: pr.headRefName,
       head: pr.headRefOid,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
-      held: (pr.labels ?? []).some((l) => l.name === this.labels().hold),
+      held: (pr.labels ?? []).some((l) => l.name === this.holdLabel()),
     };
   }
 
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
     await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
-  }
-
-  async merged(issue: number, _pr: number, note: string): Promise<void> {
-    const l = this.labels();
-    await this.relabel(issue, null, [l.ready, l.working, l.review], note);
   }
 }

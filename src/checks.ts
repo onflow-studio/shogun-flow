@@ -1,6 +1,9 @@
 // What shogun-flow needs before it can run, each with the exact thing to do when it is missing.
 import { makeAgents } from "./adapters/agents.ts";
 import { exec } from "./adapters/exec.ts";
+import { LINEAR_API_KEY_ENV, LinearTracker, missingKeyCheck } from "./adapters/linear.ts";
+import { makeTracker } from "./adapters/trackers.ts";
+import type { Config } from "./config.ts";
 import type { Agent } from "./core/types.ts";
 
 export interface Check {
@@ -18,8 +21,9 @@ export async function repoRoot(cwd: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-/** `agents`: the agents the setup runs on, by kind. */
-export async function runChecks(cwd: string, agents: string[]): Promise<Check[]> {
+/** `agents`: the agents the setup runs on, by kind. `config`: the repository's, once it has one. */
+export async function runChecks(cwd: string, agents: string[], config?: Config, env: NodeJS.ProcessEnv = process.env): Promise<Check[]> {
+  const linear = config?.tracker.kind === "linear";
   const checks: Check[] = [];
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
@@ -37,10 +41,13 @@ export async function runChecks(cwd: string, agents: string[]): Promise<Check[]>
       const repo = await exec("gh", ["repo", "view", "--json", "nameWithOwner,hasIssuesEnabled"], root);
       const info = repo.code === 0 ? (JSON.parse(repo.stdout) as { nameWithOwner: string; hasIssuesEnabled: boolean }) : null;
       if (!info) checks.push({ name: "github repository", ok: false, detail: "this repository has no GitHub remote gh can see", fix: "push it to GitHub first: gh repo create --source . --push" });
-      else if (!info.hasIssuesEnabled) checks.push({ name: "github repository", ok: false, detail: `${info.nameWithOwner} has issues turned off`, fix: "turn issues on in the repository's settings" });
+      // With issues in Linear, GitHub's own may stay off: only the pull requests are there.
+      else if (!info.hasIssuesEnabled && !linear) checks.push({ name: "github repository", ok: false, detail: `${info.nameWithOwner} has issues turned off`, fix: "turn issues on in the repository's settings" });
       else checks.push({ name: "github repository", ok: true, detail: info.nameWithOwner });
     }
   }
+
+  if (linear) checks.push(...(env[LINEAR_API_KEY_ENV] ? await (makeTracker(root ?? cwd, config, env) as LinearTracker).checks() : [missingKeyCheck()]));
 
   const tmux = await exec("tmux", ["-V"]);
   checks.push(tmux.code === 0 ? { name: "tmux", ok: true, detail: first(tmux.stdout) } : { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux, Debian: apt install tmux)" });

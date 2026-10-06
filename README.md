@@ -101,6 +101,18 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
+### Issues in Linear
+
+Issues can come from Linear while the code and its pull requests stay on GitHub. Set the tracker to Linear with your team's key, and export a personal API key (Linear's settings, Security & access) as `LINEAR_API_KEY`. The key comes from the environment only, never from the config file.
+
+```json
+{
+  "tracker": { "kind": "linear", "team": "ENG", "readyLabel": "ready", "workingState": "In Progress", "reviewState": "In Review" }
+}
+```
+
+An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. `shogun-flow doctor` checks the key, the team and its states.
+
 ### Agents
 
 `agent.kind` is `claude` (the default) or `codex`, and every role runs on it. A role may name its own in its frontmatter, `agent: codex`, so a team can build with one agent and review with the other. `agent.model` is the configured agent's model; a role on another agent uses that agent's default, or the role's own `model:`. `shogun-flow doctor` checks each agent in use is installed and logged in.
@@ -161,7 +173,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
 
 ```
 pnpm dev          # run from source
