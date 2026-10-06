@@ -1,7 +1,7 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
-import type { Agent, AgentSignal, AskQuestion, LaunchRequest } from "../core/types.ts";
+import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
 import { shq } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -53,6 +53,45 @@ export function lastAssistantText(path: unknown): string {
     }
   }
   return "";
+}
+
+/**
+ * The tokens a transcript records, summed. Claude Code writes one line per block of an assistant
+ * message, each with the message's usage, so a message is counted once by its id, with the usage
+ * of its last line. A line cut short is skipped; a missing transcript gives null.
+ */
+export function transcriptUsage(path: unknown): SessionUsage | null {
+  if (typeof path !== "string" || !existsSync(path)) return null;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  type Raw = { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+  const messages = new Map<string, Raw>();
+  let model: string | null = null;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"usage"')) continue;
+    try {
+      const e = JSON.parse(line) as { type?: string; requestId?: string; message?: { id?: string; model?: string; usage?: Raw } };
+      const m = e.message;
+      if (e.type !== "assistant" || !m?.usage || m.model === "<synthetic>") continue;
+      messages.set(m.id ?? e.requestId ?? `line ${messages.size}`, m.usage);
+      if (m.model) model = m.model;
+    } catch {
+      /* a partial line */
+    }
+  }
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const usage: SessionUsage = { source: path, model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const u of messages.values()) {
+    usage.input += n(u.input_tokens);
+    usage.output += n(u.output_tokens);
+    usage.cacheRead += n(u.cache_read_input_tokens);
+    usage.cacheWrite += n(u.cache_creation_input_tokens);
+  }
+  return usage;
 }
 
 export class ClaudeAgent implements Agent {
@@ -125,6 +164,11 @@ export class ClaudeAgent implements Agent {
       default:
         return [];
     }
+  }
+
+  /** Read at the end of each turn and of the session, the two hooks after which the transcript has grown. */
+  usage(p: Record<string, unknown>): SessionUsage | null {
+    return p.hook_event_name === "Stop" || p.hook_event_name === "SessionEnd" ? transcriptUsage(p.transcript_path) : null;
   }
 
   selectKeys(index: number): string[] {

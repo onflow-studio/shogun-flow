@@ -89,6 +89,21 @@ export type AgentSignal =
 
 export type Permissions = "auto" | "ask";
 
+/** Tokens a session used: input apart from what was read from or written to the prompt cache. */
+export interface Usage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/** A session's usage so far, from one source the agent keeps (a transcript), and the model it last used. */
+export interface SessionUsage extends Usage {
+  /** Which conversation the totals are for: a run whose session is replaced by a fresh one has several. */
+  source: string;
+  model: string | null;
+}
+
 export interface LaunchRequest {
   runId: string;
   /** The session's display name. */
@@ -135,6 +150,11 @@ export interface Agent {
   apiError(text: string): string | null;
   /** Whether the agent's API answers again from this machine. */
   reachable(): Promise<boolean>;
+  /**
+   * The tokens the session has used so far, when this event's payload says where to read them;
+   * null otherwise. Reading again gives the same totals: nothing is counted twice.
+   */
+  usage?(payload: Record<string, unknown>): SessionUsage | null;
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -193,6 +213,13 @@ export interface Run {
   pr_closed_at: number | null;
   /** The commit a reviewer's checkout was at when its run started: the commit it read. */
   head: string | null;
+  /** Tokens the run's sessions used, summed over them. */
+  tokens_in: number;
+  tokens_out: number;
+  tokens_cache_read: number;
+  tokens_cache_write: number;
+  /** The model the run's session last used, as the agent names it. */
+  model: string | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */
@@ -203,6 +230,12 @@ export interface TouchStats {
   days: number;
   merged: number;
   touches: number;
+}
+
+/** Tokens per merged pull request over the last `days`: the sums over the runs that led to them. */
+export interface TokenStats extends Usage {
+  days: number;
+  merged: number;
 }
 
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "failed";

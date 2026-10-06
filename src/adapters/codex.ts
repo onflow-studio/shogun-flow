@@ -14,7 +14,7 @@
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
-import type { Agent, AgentSignal, LaunchRequest } from "../core/types.ts";
+import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
 import { shq } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -68,6 +68,37 @@ export function lastAgentMessage(path: unknown): string {
     }
   }
   return "";
+}
+
+/**
+ * The tokens a session has used, from its rollout: the last `token_count` event carries the
+ * session's running totals. OpenAI counts cached input inside the input; here it is apart, as
+ * cache reads, so the input is what was not cached. Reasoning is part of the output.
+ */
+export function rolloutUsage(path: unknown): SessionUsage | null {
+  if (typeof path !== "string" || !existsSync(path)) return null;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  type Raw = { input_tokens?: number; cached_input_tokens?: number; cache_write_input_tokens?: number; output_tokens?: number };
+  let total: Raw | null = null;
+  let model: string | null = null;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"token_count"') && !line.includes('"turn_context"')) continue;
+    try {
+      const e = JSON.parse(line) as { type?: string; payload?: { type?: string; model?: string; info?: { total_token_usage?: Raw } | null } };
+      if (e.type === "turn_context" && typeof e.payload?.model === "string") model = e.payload.model;
+      if (e.payload?.type === "token_count" && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
+    } catch {
+      /* a partial line */
+    }
+  }
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const cached = n(total?.cached_input_tokens);
+  return { source: path, model, input: Math.max(0, n(total?.input_tokens) - cached), output: n(total?.output_tokens), cacheRead: cached, cacheWrite: n(total?.cache_write_input_tokens) };
 }
 
 export class CodexAgent implements Agent {
@@ -146,6 +177,11 @@ export class CodexAgent implements Agent {
       default:
         return [];
     }
+  }
+
+  /** Read at the end of each turn and of the session. */
+  usage(p: Record<string, unknown>): SessionUsage | null {
+    return p.hook_event_name === "Stop" || p.hook_event_name === "SessionEnd" ? rolloutUsage(p.transcript_path) : null;
   }
 
   selectKeys(index: number): string[] {

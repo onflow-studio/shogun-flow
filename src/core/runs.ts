@@ -182,6 +182,11 @@ export class RunManager {
       merged_at: null,
       pr_closed_at: null,
       head,
+      tokens_in: 0,
+      tokens_out: 0,
+      tokens_cache_read: 0,
+      tokens_cache_write: 0,
+      model: null,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -266,7 +271,14 @@ export class RunManager {
   async onHook(runId: string, event: string, payload: Record<string, unknown>): Promise<void> {
     const started = this.d.db.getRun(runId);
     if (!started) return;
-    for (const signal of this.agentOf(started.agent).signals(event, payload)) {
+    const agent = this.agentOf(started.agent);
+    // Kept after the run ends too: the session's last turn and its end still count.
+    const usage = agent.usage?.(payload);
+    if (usage) {
+      this.d.db.recordUsage(runId, usage);
+      this.d.changed();
+    }
+    for (const signal of agent.signals(event, payload)) {
       const run = this.d.db.getRun(runId);
       if (!run || !LIVE.includes(run.status)) return;
       await this.onSignal(run, signal);
@@ -328,7 +340,8 @@ export class RunManager {
         break;
 
       case "pr":
-        if (!run.pr) {
+        // An agent also looks at other pull requests: only the one on the run's own branch is its own.
+        if (!run.pr && (await this.d.tracker.prForBranch(run.branch).catch(() => null)) === s.number) {
           db.updateRun(run.id, { pr: s.number });
           this.event(run, "agent", "pr", `pull request #${s.number}`);
           this.d.changed();

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { refusal } from "../bin/shogun-guard.mjs";
 import { agentsInUse } from "../src/adapters/agents.ts";
 import { ClaudeAgent, toolSummary } from "../src/adapters/claude.ts";
-import { CodexAgent, hooksConfig, lastAgentMessage } from "../src/adapters/codex.ts";
+import { CodexAgent, hooksConfig, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
@@ -301,6 +301,16 @@ describe("the Codex agent", () => {
     expect(lastAgentMessage(file)).toBe("REVIEW OK");
     expect(agent.signals("Stop", { last_assistant_message: null, transcript_path: file })).toEqual([{ kind: "turn-end", message: "REVIEW OK" }]);
     expect(lastAgentMessage("/nowhere.jsonl")).toBe("");
+  });
+
+  it("reads the session's tokens from the rollout at the end of a turn", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-codex-")), "rollout.jsonl");
+    const count = (input: number, cached: number, output: number) => ({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 5 } } } });
+    writeFileSync(file, [{ type: "turn_context", payload: { model: "gpt-5-codex" } }, count(1000, 600, 40), { type: "event_msg", payload: { type: "token_count", info: null } }, count(3000, 2500, 90)].map((l) => JSON.stringify(l)).join("\n"));
+    expect(rolloutUsage(file)).toEqual({ source: file, model: "gpt-5-codex", input: 500, output: 90, cacheRead: 2500, cacheWrite: 0 });
+    expect(agent.usage({ hook_event_name: "Stop", transcript_path: file })?.output).toBe(90);
+    expect(agent.usage({ hook_event_name: "UserPromptSubmit", transcript_path: file })).toBeNull();
+    expect(rolloutUsage("/nowhere.jsonl")).toBeNull();
   });
 
   it("reads its screen: at work, an approval, an API error", () => {
