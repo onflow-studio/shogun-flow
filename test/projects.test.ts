@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
-import { emptyPlan, planDispatch, shareCap, type ProjectPlan } from "../src/core/dispatcher.ts";
+import { emptyPlan, planDispatch, shareCap, unservedPlaces, type ProjectPlan } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { addProject, homePaths, loadHome, removeProject } from "../src/home.ts";
@@ -27,6 +27,19 @@ function own(project: string, issues: number[], live = 0, mode: "live" | "dry" =
 }
 
 const started = (plans: Map<string, { start: Issue[] }>) => Object.fromEntries([...plans].map(([p, plan]) => [p, plan.start.map((i) => i.number)]));
+
+describe("unservedPlaces", () => {
+  it("counts the live runs of projects the daemon does not serve, one place per issue", () => {
+    const live = [run("a", "acme/widgets", 1), run("b", "acme/old", 5), run("c", "acme/old", 5, { role: "reviewer" }), run("d", "acme/gone", 9)];
+    expect(unservedPlaces(live, new Set(["acme/widgets"]))).toBe(2);
+    expect(unservedPlaces(live, new Set(["acme/widgets", "acme/old", "acme/gone"]))).toBe(0);
+  });
+
+  it("take machine places from the served projects", () => {
+    const plans = shareCap(3, [own("acme/widgets", [1, 2, 3]), { project: "", live: 2, plan: emptyPlan("dry") }]);
+    expect(started(plans)).toMatchObject({ "acme/widgets": [1] });
+  });
+});
 
 describe("shareCap", () => {
   it("gives the places one at a time to the project holding the fewest", () => {

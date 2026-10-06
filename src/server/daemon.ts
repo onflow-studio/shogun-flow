@@ -13,7 +13,7 @@ import { Tmux } from "../adapters/tmux.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { ensureDataDir, loadConfig } from "../config.ts";
 import { Db } from "../core/db.ts";
-import { emptyPlan, heldReason, planDispatch, shareCap, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome } from "../home.ts";
@@ -87,7 +87,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
-  const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0);
+  const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
+  const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0) + unserved();
   let dispatching = false;
 
   async function serveProject(repo: string): Promise<void> {
@@ -196,7 +197,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
           own.push({ project: p.project, live: holds(p), plan: emptyPlan(mode(p.project)) });
         }
       }
-      const shared = shareCap(home().maxAgents, own);
+      // What projects not served hold leaves fewer places for the rest.
+      const shared = shareCap(home().maxAgents, [...own, { project: "", live: unserved(), plan: emptyPlan("dry") }]);
       for (const p of projects) {
         const next = shared.get(p.project);
         if (!next) continue;

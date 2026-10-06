@@ -1,4 +1,4 @@
-import type { Issue } from "./types.ts";
+import type { Issue, Run } from "./types.ts";
 
 export type Mode = "dry" | "live";
 
@@ -97,6 +97,15 @@ export interface ProjectPlan {
  * tie), so a busy project cannot starve a quiet one. Projects that are live share first; a dry run
  * shows what it would start with the places that are left. What does not fit waits.
  */
+/**
+ * Places on the machine held by projects the daemon does not serve: a repository taken off the
+ * list, or one that failed to load. Their sessions go on in tmux, on the same machine and the same
+ * agent account, so they count against the machine's cap. One place per issue, as for the others.
+ */
+export function unservedPlaces(live: Run[], served: Set<string>): number {
+  return new Set(live.filter((r) => !served.has(r.project)).map((r) => `${r.project}#${r.issue}`)).size;
+}
+
 export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, DispatchPlan> {
   let free = Math.max(0, cap - projects.reduce((n, p) => n + p.live, 0));
   const held = new Map(projects.map((p) => [p.project, p.live]));
