@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
 import { GithubTracker } from "../src/adapters/github.ts";
 
-const LABELS = { ready: "ready", working: "working", review: "review", hold: "hold" };
+const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", hold: "hold" };
 
 /** A tracker whose `gh` gives `answer` and keeps the arguments of every call. */
 function tracker(answer: Partial<ExecResult>) {
@@ -52,6 +52,22 @@ describe("the GitHub tracker", () => {
     const { t, calls } = tracker({});
     await t.merge(41, "squash", "1f3a9c0");
     expect(calls).toEqual([["pr", "merge", "41", "--squash", "--match-head-commit", "1f3a9c0"]]);
+  });
+
+  it("lists the issues to plan, and moves a planned one to ready", async () => {
+    const { t, calls } = tracker({ stdout: "[]" });
+    await t.toPlan();
+    await t.markReady(9, "build it");
+    expect(calls).toEqual([
+      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels"],
+      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
+    ]);
+  });
+
+  it("takes an issue off both queues when a run claims it", async () => {
+    const { t, calls } = tracker({});
+    await t.claim(9, "started");
+    expect(calls).toEqual([["issue", "edit", "9", "--add-label", "working", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "review"]]);
   });
 
   it("throws with gh's reason when the merge is refused", async () => {

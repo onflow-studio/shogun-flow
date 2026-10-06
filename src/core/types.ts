@@ -38,9 +38,13 @@ export interface Tracker {
   setup(): Promise<string[]>;
   /** Issues marked ready, oldest first. */
   ready(): Promise<Issue[]>;
+  /** Issues marked to be planned, oldest first. */
+  toPlan(): Promise<Issue[]>;
   issue(number: number): Promise<Issue | null>;
-  /** A run took the issue: it leaves the ready queue. */
+  /** A run took the issue: it leaves the ready queue and the plan queue. */
   claim(issue: number, note: string): Promise<void>;
+  /** The owner chose to build a plan: the issue joins the ready queue. */
+  markReady(issue: number, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: number, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */
@@ -203,7 +207,7 @@ export interface TouchStats {
   touches: number;
 }
 
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "failed";
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed";
 
 export interface Choice {
   label: string;

@@ -178,7 +178,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
   const { machine } = state;
   const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
-  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
+  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.number) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
 
   return (
     <div className="flex h-full min-h-0">

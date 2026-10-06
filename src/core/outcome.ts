@@ -22,6 +22,15 @@ export function classifyReview(text: string): Review | null {
   return m[1] ? { kind: "ok" } : { kind: "changes", reason: m[2]!.replace(/[\s*_`]+$/, "") };
 }
 
+export type Plan = { kind: "ready" } | { kind: "blocked"; reason: string };
+
+/** A planner ends on `PLAN READY` or `PLAN BLOCKED: <reason>`; the last one in the message wins. */
+export function classifyPlan(text: string): Plan | null {
+  const m = [...text.matchAll(/^\W*PLAN (?:(READY)\b|BLOCKED:\s*(.+))$/gm)].at(-1);
+  if (!m) return null;
+  return m[1] ? { kind: "ready" } : { kind: "blocked", reason: m[2]!.replace(/[\s*_`]+$/, "") };
+}
+
 export function findPr(text: string): number | null {
   const m = [...text.matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/g)].at(-1);
   return m ? Number(m[1]) : null;

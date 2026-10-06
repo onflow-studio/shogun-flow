@@ -10,6 +10,8 @@ export const ConfigSchema = z.object({
     .object({
       kind: z.literal("github").default("github"),
       readyLabel: z.string().min(1).default("ready"),
+      /** An issue carrying it starts a planner, which writes it up for a builder. */
+      planLabel: z.string().min(1).default("shogun:plan"),
       workingLabel: z.string().min(1).default("shogun:working"),
       reviewLabel: z.string().min(1).default("shogun:review"),
       /** A pull request carrying it is never merged by the daemon. */
@@ -49,6 +51,8 @@ export const ConfigSchema = z.object({
       review: z.boolean().default(true),
       /** Whether a ci-fixer takes a handed-over pull request that turns red or stops merging. */
       ciFixer: z.boolean().default(true),
+      /** Whether an issue carrying the plan label starts a planner. */
+      plan: z.boolean().default(true),
     })
     .prefault({}),
   notify: z

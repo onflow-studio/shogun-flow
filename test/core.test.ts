@@ -40,6 +40,16 @@ describe("planDispatch", () => {
     ]);
   });
 
+  it("gives issues to plan a place under the same cap and machine guard, oldest first", () => {
+    const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(3), issue(5)], toPlan: [issue(2), issue(5)], live: [] });
+    expect(plan.start.map((i) => i.number)).toEqual([2, 3]);
+    expect(plan.planning).toEqual([2]);
+    expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([[5, "the cap of 2 is reached"]]);
+    const held = planDispatch({ mode: "live", cap: 2, ready: [], toPlan: [issue(2)], live: [], machine: { loadPerCore: 3, freeMemory: 0.5 } });
+    expect(held.start).toEqual([]);
+    expect(held.waiting[0]!.reason).toBe("held: load 3 per core (limit 2)");
+  });
+
   it("counts starts still preparing as taken places", () => {
     const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: [9], starting: 1 });
     expect(plan.start).toEqual([]);
@@ -206,7 +216,8 @@ describe("adapters and config", () => {
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);
-    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false });
+    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false, plan: true });
+    expect(c.tracker.planLabel).toBe("shogun:plan");
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
   });

@@ -26,13 +26,13 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
   };
   const url = prUrl(card);
   const acknowledge = card.kind === "report" || (card.kind === "blocked" && !card.choices.length);
-  const takesText = card.kind !== "report" && card.kind !== "failed";
+  const takesText = card.kind !== "report" && card.kind !== "plan" && card.kind !== "failed";
 
   return (
     <div ref={ref} onClick={onFocus} className={`focusable border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
       <div className="flex items-center gap-2 text-12 text-muted">
-        <span className="dot" style={{ background: card.kind === "report" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
-        <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind}</span>
+        <span className="dot" style={{ background: card.kind === "report" || card.kind === "plan" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
+        <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind}</span>
         <span className="text-dim">·</span>
         <RoleSquare index={roleIndex} />
         <span>{card.run?.role ?? "agent"}</span>

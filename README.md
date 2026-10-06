@@ -16,6 +16,8 @@ Status: early. It runs from source; it is not on npm yet.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
 7. While the pull request waits for you, Shogun Flow keeps an eye on it. If its checks turn red or it no longer merges cleanly, a third agent, the CI fixer, brings the branch up to date, fixes what fails and hands it over again.
 
+An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so.
+
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
 ## What you need
@@ -62,11 +64,11 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
 
 ```json
 {
-  "tracker": { "readyLabel": "ready", "comment": true },
+  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true },
   "agent": { "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
-  "roles": { "review": true, "ciFixer": true },
+  "roles": { "review": true, "ciFixer": true, "plan": true },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
   "merge": { "auto": false, "method": "squash" },
   "port": 4700
@@ -77,11 +79,13 @@ While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-min
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder`, `reviewer` and `ci-fixer`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 
 The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+
+The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
 
 ### Phone notifications
 

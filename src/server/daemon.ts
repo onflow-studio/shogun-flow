@@ -56,7 +56,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
   const agent = new ClaudeAgent();
   const tracker = new GithubTracker(
     repo,
-    () => ({ ready: config.tracker.readyLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
+    () => ({ ready: config.tracker.readyLabel, plan: config.tracker.planLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
     () => config.tracker.comment,
   );
   const info = await tracker.repoInfo();
@@ -110,7 +110,8 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
     dispatching = true;
     try {
       const ready = await tracker.ready();
-      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, live: db.liveRuns().map((r) => r.issue), starting: runs.startsInProgress(), machine: await gauge.refresh(), limits: limits() });
+      const toPlan = config.roles.plan ? await tracker.toPlan() : [];
+      const next = planDispatch({ mode: mode(), cap: config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns().map((r) => r.issue), starting: runs.startsInProgress(), machine: await gauge.refresh(), limits: limits() });
       plan = { ...next, at: Date.now(), error: null };
       // Only new starts are held: nothing here touches a session that already runs.
       const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
@@ -119,11 +120,11 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
       wasHolding = holding;
       if (next.mode === "live") {
         for (const issue of next.start) {
-          await runs.start(issue, "dispatcher").catch((e) => db.addEvent(project, null, "dispatcher", "start.error", `#${issue.number}: ${(e as Error).message}`));
+          await (next.planning.includes(issue.number) ? runs.plan(issue, "dispatcher") : runs.start(issue, "dispatcher")).catch((e) => db.addEvent(project, null, "dispatcher", "start.error", `#${issue.number}: ${(e as Error).message}`));
         }
       }
     } catch (e) {
-      plan = { mode: mode(), start: [], waiting: [], free: 0, held: null, at: Date.now(), error: (e as Error).message };
+      plan = { mode: mode(), start: [], planning: [], waiting: [], free: 0, held: null, at: Date.now(), error: (e as Error).message };
     } finally {
       dispatching = false;
       changed();

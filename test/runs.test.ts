@@ -35,6 +35,8 @@ class FakeTracker implements Tracker {
   claim: (n: number) => Promise<void> = async (n) => void this.log.push(`claim ${n}`);
   handOver = async (n: number, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: number) => void this.log.push(`release ${n}`);
+  toPlan = async () => [OTHER];
+  markReady = async (n: number) => void this.log.push(`markReady ${n}`);
   prForBranch = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
@@ -52,7 +54,7 @@ class FakeTracker implements Tracker {
 class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
-  prepare = async (n: number, _branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review`), tmpdir());
+  prepare = async (n: number, branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review ${branch}`), tmpdir());
   /** The commit a checkout is at. */
   at: string | null = "1f3a9c0";
   head = async () => this.at;
@@ -107,6 +109,7 @@ beforeEach(() => {
       parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"),
       parseRole("reviewer.md", "---\nname: reviewer\n---\nReview pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
+      parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}} from {{base}}", "built-in"),
     ],
     settings: () => ({ permissions: "auto", model: null, review, ciFixer, merge }),
     mayStart: () => live,
@@ -436,7 +439,7 @@ describe("a review", () => {
     expect(builder).toMatchObject({ status: "done", outcome: "review", pr: 41 });
     expect(reviewer).toMatchObject({ role: "reviewer", status: "starting", issue: 7, pr: 41, branch: builder.branch });
     expect(prompt(reviewer!.id)).toBe("Review pull request #41 for #7 on shogun/7-add-a-health-endpoint");
-    expect(workspace.log).toEqual(["prepare 7 review", "release 7"]);
+    expect(workspace.log).toEqual(["prepare 7 review shogun/7-add-a-health-endpoint", "release 7"]);
     expect(JSON.parse(settings(reviewer!.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
     expect(launchScript(reviewer!.id)).toContain("SHOGUN_READ_ONLY='1'");
     expect(launchScript(reviewer!.id)).toContain("--disallowedTools='Edit,Write,");
@@ -530,6 +533,61 @@ describe("a review", () => {
     tracker.state = "merged";
     await runs.monitor();
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 2 });
+  });
+});
+
+describe("a planner", () => {
+  const settings = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "settings.json"), "utf8");
+  const says = (id: string, message: string) => runs.onHook(id, "Stop", { last_assistant_message: message });
+
+  it("starts on an issue to plan, from the base branch and without tools that change files", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    expect(run).toMatchObject({ role: "planner", status: "starting", issue: 8, branch: "main", pr: null });
+    expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8")).toBe("Plan #8 from main");
+    expect(workspace.log).toEqual(["prepare 8 review main"]);
+    expect(JSON.parse(settings(run.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
+    expect(launchScript(run.id)).toContain("SHOGUN_READ_ONLY='1'");
+    expect(tracker.log).toEqual(["claim 8"]);
+    await expect(runs.plan(OTHER, "owner")).rejects.toThrow("already has a run");
+  });
+
+  it("that says PLAN READY ends on a card, and building it labels the issue ready", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "The plan adds GET /version next to /health.\n\nPLAN READY");
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
+    expect(db.liveRuns()).toEqual([]);
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "plan", choices: [{ label: "build it" }, { label: "not yet" }] });
+    expect(card!.question).toContain("#8 Add a version endpoint");
+    expect(card!.detail).toContain("adds GET /version");
+    expect(tracker.log).toEqual(["claim 8", "release 8"]);
+    await runs.answer(card!.id, { option: 0 });
+    expect(tracker.log).toEqual(["claim 8", "release 8", "markReady 8"]);
+    expect(db.openCards()).toEqual([]);
+    // Nothing is built until the dispatcher picks the ready issue up.
+    expect(db.liveRuns()).toEqual([]);
+  });
+
+  it("whose plan the owner leaves for later changes nothing on the issue", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "PLAN READY");
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { option: 1 });
+    expect(tracker.log).toEqual(["claim 8", "release 8"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(run.id).map((e) => e.summary)).toContain("plan: not yet");
+  });
+
+  it("that says PLAN BLOCKED opens a blocked card and passes the owner's reply on", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "PLAN BLOCKED: the issue does not say who may read the version");
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "blocked", question: "the issue does not say who may read the version" });
+    expect(status(run.id)).toBe("idle");
+    await runs.answer(card!.id, { text: "anyone" });
+    expect(sessions.sent).toEqual(["text:anyone"]);
+    expect(status(run.id)).toBe("working");
+    expect(tracker.log).toEqual(["claim 8"]);
   });
 });
 

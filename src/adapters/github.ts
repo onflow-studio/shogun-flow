@@ -5,6 +5,7 @@ import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
   ready: string;
+  plan: string;
   working: string;
   review: string;
   hold: string;
@@ -67,6 +68,7 @@ export class GithubTracker implements Tracker {
     const existing = new Set((JSON.parse(await this.gh(["label", "list", "--limit", "200", "--json", "name"])) as Array<{ name: string }>).map((x) => x.name));
     const wanted: Array<[string, string, string]> = [
       [l.ready, "00E1FF", "Ready for an agent: shogun-flow starts a run on it"],
+      [l.plan, "B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides"],
       [l.working, "8C9EFF", "An agent is working on it"],
       [l.review, "FF2BD6", "Its pull request is waiting for review"],
       [l.hold, "FFB454", "On a pull request: shogun-flow does not merge it on its own"],
@@ -81,7 +83,15 @@ export class GithubTracker implements Tracker {
   }
 
   async ready(): Promise<Issue[]> {
-    const out = await this.gh(["issue", "list", "--state", "open", "--label", this.labels().ready, "--limit", "50", "--json", ISSUE_FIELDS]);
+    return this.labelled(this.labels().ready);
+  }
+
+  async toPlan(): Promise<Issue[]> {
+    return this.labelled(this.labels().plan);
+  }
+
+  private async labelled(label: string): Promise<Issue[]> {
+    const out = await this.gh(["issue", "list", "--state", "open", "--label", label, "--limit", "50", "--json", ISSUE_FIELDS]);
     return (JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => a.number - b.number);
   }
 
@@ -100,7 +110,12 @@ export class GithubTracker implements Tracker {
 
   async claim(issue: number, note: string): Promise<void> {
     const l = this.labels();
-    await this.relabel(issue, l.working, [l.ready, l.review], note);
+    await this.relabel(issue, l.working, [l.ready, l.plan, l.review], note);
+  }
+
+  async markReady(issue: number, note: string): Promise<void> {
+    const l = this.labels();
+    await this.relabel(issue, l.ready, [l.plan], note);
   }
 
   async handOver(issue: number, _pr: number, note: string): Promise<void> {
