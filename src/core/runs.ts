@@ -19,7 +19,10 @@ export interface RunDeps {
   dataDir: string;
   tracker: Tracker;
   workspace: Workspace;
+  /** The agent a role runs on unless its frontmatter names another. */
   agent: Agent;
+  /** The other agents a role may name, by kind. */
+  agents?: Record<string, Agent>;
   sessions: Sessions;
   notifiers: Notifier[];
   roles(): Role[];
@@ -115,6 +118,11 @@ export class RunManager {
 
   constructor(private d: RunDeps) {}
 
+  /** The agent of that kind; a run started on one that is no longer known reports through the configured one. */
+  private agentOf(kind: string | null): Agent {
+    return (kind && kind !== this.d.agent.kind ? this.d.agents?.[kind] : null) ?? this.d.agent;
+  }
+
   // ---- start ----
 
   async start(issue: Issue, via: string): Promise<Run> {
@@ -138,6 +146,7 @@ export class RunManager {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
+    if (role.agent && role.agent !== this.d.agent.kind && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
     const id = randomBytes(4).toString("hex");
     // A planner reads the base branch: there is no run branch yet.
     const branch = after?.branch ?? (roleName === PLANNER ? this.d.baseBranch : branchFor(issue.number, issue.title));
@@ -167,7 +176,7 @@ export class RunManager {
       url: issue.url,
       role: role.name,
       role_version: role.version,
-      agent: this.d.agent.kind,
+      agent: role.agent ?? this.d.agent.kind,
       status: "starting",
       stage: null,
       pr: after?.pr ?? null,
@@ -219,14 +228,17 @@ export class RunManager {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
     const readOnly = READ_ONLY.includes(run.role);
-    const launch = this.d.agent.launch({
+    const role = this.d.roles().find((r) => r.name === run.role);
+    const agent = this.agentOf(run.agent);
+    const launch = agent.launch({
       runId: run.id,
       name: `#${run.issue} ${run.title}`.slice(0, 60),
       runDir,
       workdir: run.workdir,
       promptFile,
       permissions: settings.permissions,
-      model: this.d.roles().find((r) => r.name === run.role)?.model ?? settings.model,
+      // The configured model is the configured agent's: another agent takes its own default.
+      model: role?.model ?? (agent === this.d.agent ? settings.model : null),
       env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
@@ -270,13 +282,16 @@ export class RunManager {
   // ---- what the agent reports ----
 
   async onHook(runId: string, event: string, payload: Record<string, unknown>): Promise<void> {
+    const started = this.d.db.getRun(runId);
+    if (!started) return;
+    const agent = this.agentOf(started.agent);
     // Kept after the run ends too: the session's last turn and its end still count.
-    const usage = this.d.agent.usage?.(payload);
-    if (usage && this.d.db.getRun(runId)) {
+    const usage = agent.usage?.(payload);
+    if (usage) {
       this.d.db.recordUsage(runId, usage);
       this.d.changed();
     }
-    for (const signal of this.d.agent.signals(event, payload)) {
+    for (const signal of agent.signals(event, payload)) {
       const run = this.d.db.getRun(runId);
       if (!run || !LIVE.includes(run.status)) return;
       await this.onSignal(run, signal);
@@ -362,7 +377,7 @@ export class RunManager {
     const outcome = classifyMessage(message);
     const review = run.role === REVIEWER ? classifyReview(message) : null;
     const plan = run.role === PLANNER ? classifyPlan(message) : null;
-    const apiError = !review && !plan && outcome.kind === "none" ? this.d.agent.apiError(message) : null;
+    const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     if (review) {
@@ -422,7 +437,7 @@ export class RunManager {
   /** Tells a session stopped on an API error to carry on, once the API answers. */
   private async carryOn(run: Run): Promise<void> {
     const seen = this.apiErrors.get(run.id)!;
-    if (!(await this.d.agent.reachable())) return;
+    if (!(await this.agentOf(run.agent).reachable())) return;
     seen.carriedOn = true;
     await this.d.sessions.sendText(run.session, CARRY_ON);
     this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
@@ -620,9 +635,9 @@ export class RunManager {
     }
     const onScreen = card.kind === "ask" || card.kind === "permission" || card.kind === "screen";
     if (a.option !== undefined && onScreen) {
-      await this.d.sessions.sendKeys(run.session, this.d.agent.selectKeys(a.option));
+      await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).selectKeys(a.option));
     } else if (a.text) {
-      if (onScreen) await this.d.sessions.sendKeys(run.session, this.d.agent.cancelKeys());
+      if (onScreen) await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).cancelKeys());
       await this.d.sessions.sendText(run.session, a.text);
     } else if (onScreen) {
       return;
@@ -763,7 +778,7 @@ export class RunManager {
       const open = this.d.db.openCards(run.id);
       // Read off a quiet screen, so taken back as soon as the screen shows the agent at work.
       if (run.status === "idle" && open.some((c) => c.kind === "idle" && c.question === WAITING_FOR_INPUT)) {
-        if (this.d.agent.busy(await this.d.sessions.capture(run.session, 40)) && this.closeCards(run, ["idle"], "dismissed", "the session is working")) {
+        if (this.agentOf(run.agent).busy(await this.d.sessions.capture(run.session, 40)) && this.closeCards(run, ["idle"], "dismissed", "the session is working")) {
           this.d.db.updateRun(run.id, { last_event_at: now });
           this.setStatus(run, "working");
         }
@@ -782,8 +797,8 @@ export class RunManager {
         if (choices.length) {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
-        } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.d.agent.busy(screen)) {
-          const error = this.d.agent.apiError(screenExcerpt(screen));
+        } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
+          const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));
           if (error) {
             await this.stoppedOnApiError(run, error, screenExcerpt(screen));
           } else {

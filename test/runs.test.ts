@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
+import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -85,6 +86,8 @@ let review: boolean;
 let merge: { auto: boolean; method: MergeMethod };
 let ciFixer: boolean;
 let live: boolean;
+/** Roles put ahead of the built-in ones, replacing them by name. */
+let extraRoles: ReturnType<typeof parseRole>[];
 
 beforeEach(() => {
   db = new Db(":memory:");
@@ -95,6 +98,7 @@ beforeEach(() => {
   merge = { auto: false, method: "squash" };
   ciFixer = true;
   live = true;
+  extraRoles = [];
   deps = {
     db,
     project: "acme/widgets",
@@ -103,9 +107,11 @@ beforeEach(() => {
     tracker,
     workspace,
     agent: new ClaudeAgent(),
+    agents: { codex: new CodexAgent() },
     sessions,
     notifiers: [],
     roles: () => [
+      ...extraRoles,
       parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"),
       parseRole("reviewer.md", "---\nname: reviewer\n---\nReview pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
@@ -345,6 +351,39 @@ describe("a run", () => {
     expect(sessions.alive.size).toBe(0);
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
     expect(status(run.id)).toBe("stopped");
+  });
+});
+
+describe("a role on another agent", () => {
+  it("runs on the agent its frontmatter names and reads that agent's reports", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
+    deps.settings = () => ({ permissions: "auto", model: "opus", review, ciFixer, merge });
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(run.agent).toBe("codex");
+    const script = launchScript(run.id);
+    expect(script).toContain("exec codex ");
+    // The configured model is Claude Code's.
+    expect(script).not.toContain("--model");
+    await runs.onHook(run.id, "SessionStart", { session_id: "019a-codex" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "working", session_id: "019a-codex" });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which port" });
+    expect(db.openCards(run.id)).toMatchObject([{ kind: "blocked", question: "the issue does not say which port" }]);
+  });
+
+  it("resumes a Codex conversation by its session id", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "019a-codex" });
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    expect(launchScript(run.id)).toContain("exec codex resume ");
+    expect(launchScript(run.id)).toContain("'019a-codex' 'Your session ended unexpectedly");
+  });
+
+  it("does not start a role that names an agent nobody knows", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: gemini\n---\nWork", "repository")];
+    await expect(runs.start(ISSUE, "dispatcher")).rejects.toThrow("names the agent gemini");
+    expect(db.liveRuns()).toEqual([]);
   });
 });
 

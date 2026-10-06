@@ -2,6 +2,7 @@
 // a default except how agents may act: that one is asked, never assumed.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { AGENT_KINDS } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
 import { repoPaths } from "./paths.ts";
 
@@ -22,7 +23,8 @@ export const ConfigSchema = z.object({
     .prefault({}),
   agent: z
     .object({
-      kind: z.literal("claude").default("claude"),
+      /** The agent every role runs on, unless its frontmatter names another. */
+      kind: z.enum(AGENT_KINDS).default("claude"),
       model: z.string().nullable().default(null),
       /** "auto": prompts off behind the guard. "ask": every permission request becomes a card. */
       permissions: z.enum(["auto", "ask"]).optional(),

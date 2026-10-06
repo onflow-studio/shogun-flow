@@ -1,4 +1,4 @@
-// A role is a markdown file: frontmatter (name, title, description, model) and the prompt a
+// A role is a markdown file: frontmatter (name, title, description, model, agent) and the prompt a
 // session starts with. The built-in ones ship in the package; a file of the same name in the
 // repository's `.shogun/roles/` replaces one, and any other file there adds a role.
 import { createHash } from "node:crypto";
@@ -10,6 +10,8 @@ export interface Role {
   title: string;
   description: string;
   model: string | null;
+  /** The agent the role runs on; null = the one in the configuration. */
+  agent: string | null;
   prompt: string;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
@@ -29,6 +31,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     title: meta.title || name,
     description: meta.description || "",
     model: meta.model || null,
+    agent: meta.agent || null,
     prompt: (m ? m[2]! : text).trim(),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,

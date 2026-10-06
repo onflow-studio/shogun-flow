@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, shipped as written
 import { refusal } from "../bin/shogun-guard.mjs";
+import { agentsInUse } from "../src/adapters/agents.ts";
 import { ClaudeAgent, toolSummary } from "../src/adapters/claude.ts";
+import { CodexAgent, hooksConfig, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, findPr, screenChoices } from "../src/core/outcome.ts";
 import { fillPrompt, parseRole } from "../src/core/roles.ts";
-import type { Issue } from "../src/core/types.ts";
+import type { Issue, LaunchRequest } from "../src/core/types.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const issue = (number: number): Issue => ({ number, title: `issue ${number}`, body: "", url: `https://github.com/acme/widgets/issues/${number}`, labels: ["ready"] });
 
@@ -235,5 +240,107 @@ describe("adapters and config", () => {
     expect(role).toMatchObject({ name: "builder", title: "Builder", model: "opus", source: "built-in" });
     expect(fillPrompt(role.prompt, { number: 4, repo: "acme/widgets" })).toBe("Work on #4 of acme/widgets. {{unknown}}");
     expect(parseRole("x.md", "just a prompt", "repository")).toMatchObject({ name: "x", prompt: "just a prompt" });
+  });
+});
+
+describe("the Codex agent", () => {
+  const agent = new CodexAgent();
+  const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1" }, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
+
+  it("starts with prompts off: no sandbox, no approvals, the guard in front of every shell command", () => {
+    const { script, files } = agent.launch(req({ model: "gpt-5-codex" }));
+    expect(script).toContain("--sandbox danger-full-access --ask-for-approval never --model 'gpt-5-codex' --cd '/tmp/w'");
+    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" --dangerously-bypass-hook-trust "$(cat '/tmp/r1/prompt.txt')"`);
+    expect(script).toContain(`projects."/tmp/w".trust_level="trusted"`);
+    expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
+    const hooks = files["hooks.toml"]!;
+    expect(hooks.startsWith("hooks={SessionStart=[{hooks=[{type=\"command\",command=\"hook SessionStart\",timeout=5}]}]")).toBe(true);
+    expect(hooks).toContain(`PreToolUse=[{matcher="^Bash$",hooks=[{type="command",command="guard",timeout=5}]}]`);
+    for (const e of ["UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"]) expect(hooks).toContain(`command="hook ${e}"`);
+    // One line: a `-c` value is one TOML assignment.
+    expect(hooks.trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  it("starts with prompts on in Codex's sandbox, asking for anything beyond it", () => {
+    const { script, files } = agent.launch(req({ permissions: "ask" }));
+    expect(script).toContain("--sandbox workspace-write --ask-for-approval on-request --add-dir \"$(git rev-parse --path-format=absolute --git-common-dir)\"");
+    expect(files["hooks.toml"]).toContain(`PreToolUse=[{hooks=[{type="command",command="hook PreToolUse",timeout=5}]}`);
+  });
+
+  it("refuses the tools that change files in a session that only reads", () => {
+    const { files } = agent.launch(req({ readOnly: true }));
+    expect(files["hooks.toml"]).toContain(`matcher="^(apply_patch|Edit|Write)$"`);
+    expect(files["hooks.toml"]).toContain("exit 2");
+    expect(agent.launch(req({ readOnly: true, permissions: "ask" })).script).toContain("--sandbox read-only");
+  });
+
+  it("resumes a conversation by its session id", () => {
+    const { script } = agent.launch(req({ resume: { sessionId: "019a-abc" } }));
+    expect(script).toMatch(/exec codex resume --sandbox .* '019a-abc' 'Your session ended unexpectedly/);
+    expect(script).not.toContain("prompt.txt");
+    expect(agent.launch(req({ resume: { sessionId: null } })).script).toContain(`exec codex --sandbox`);
+  });
+
+  it("escapes what it writes into TOML", () => {
+    expect(hooksConfig({ Stop: [{ command: `node '/a b/hook.mjs' "Stop"` }] })).toBe(`hooks={Stop=[{hooks=[{type="command",command="node '/a b/hook.mjs' \\"Stop\\"",timeout=5}]}]}`);
+  });
+
+  it("turns its hooks into signals", () => {
+    expect(agent.signals("SessionStart", { session_id: "019a", source: "startup" })).toEqual([{ kind: "started", sessionId: "019a" }]);
+    expect(agent.signals("UserPromptSubmit", { prompt: "go on" })).toEqual([{ kind: "prompt", text: "go on" }]);
+    expect(agent.signals("PreToolUse", { tool_name: "Bash", tool_input: { command: ["bash", "-lc", "pnpm   test"] } })).toEqual([{ kind: "tool", summary: "Bash: bash -lc pnpm test" }]);
+    expect(agent.signals("PermissionRequest", { tool_name: "Bash", tool_input: { command: "git push -u origin HEAD", description: "push" } })).toEqual([{ kind: "permission", message: "Bash: git push -u origin HEAD" }]);
+    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: "https://github.com/acme/widgets/pull/12\n" })).toEqual([{ kind: "pr", number: 12 }]);
+    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "" })).toEqual([]);
+    expect(agent.signals("Stop", { last_assistant_message: "READY PR 12" })).toEqual([{ kind: "turn-end", message: "READY PR 12" }]);
+    expect(agent.signals("SessionEnd", { reason: "other" })).toEqual([{ kind: "ended", reason: "other" }]);
+    expect(agent.signals("PreCompact", {})).toEqual([]);
+  });
+
+  it("reads the last message from the rollout when the Stop hook does not carry it", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-codex-")), "rollout.jsonl");
+    writeFileSync(
+      file,
+      [
+        { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "working on it" }] } },
+        { type: "event_msg", payload: { type: "task_complete", last_agent_message: "REVIEW OK" } },
+        { type: "event_msg", payload: { type: "token_count" } },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n{\"partial",
+    );
+    expect(lastAgentMessage(file)).toBe("REVIEW OK");
+    expect(agent.signals("Stop", { last_assistant_message: null, transcript_path: file })).toEqual([{ kind: "turn-end", message: "REVIEW OK" }]);
+    expect(lastAgentMessage("/nowhere.jsonl")).toBe("");
+  });
+
+  it("reads the session's tokens from the rollout at the end of a turn", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-codex-")), "rollout.jsonl");
+    const count = (input: number, cached: number, output: number) => ({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 5 } } } });
+    writeFileSync(file, [{ type: "turn_context", payload: { model: "gpt-5-codex" } }, count(1000, 600, 40), { type: "event_msg", payload: { type: "token_count", info: null } }, count(3000, 2500, 90)].map((l) => JSON.stringify(l)).join("\n"));
+    expect(rolloutUsage(file)).toEqual({ source: file, model: "gpt-5-codex", input: 500, output: 90, cacheRead: 2500, cacheWrite: 0 });
+    expect(agent.usage({ hook_event_name: "Stop", transcript_path: file })?.output).toBe(90);
+    expect(agent.usage({ hook_event_name: "UserPromptSubmit", transcript_path: file })).toBeNull();
+    expect(rolloutUsage("/nowhere.jsonl")).toBeNull();
+  });
+
+  it("reads its screen: at work, an approval, an API error", () => {
+    expect(agent.busy("• Working (12s • esc to interrupt)\n\n› \n")).toBe(true);
+    expect(agent.busy("› Implement {feature}\n\n  ? for shortcuts\n")).toBe(false);
+    const approval = "  Would you like to run the following command?\n\n  $ git push -u origin HEAD\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n";
+    expect(screenChoices(approval).map((c) => c.label)).toEqual(["Yes, proceed (y)", "Yes, and don't ask again for this command (p)", "No, and tell Codex what to do differently (esc)"]);
+    expect(agent.selectKeys(2)).toEqual(["Down", "Down", "Enter"]);
+    expect(agent.apiError("› go\n\n■ stream disconnected before completion: error sending request\n")).toBe("stream disconnected before completion: error sending request");
+    expect(agent.apiError("ERROR: Your workspace is out of credits. Add credits to continue.")).toBe("Your workspace is out of credits. Add credits to continue.");
+    expect(agent.apiError("READY PR 4")).toBeNull();
+  });
+
+  it("names the agents a setup runs on", () => {
+    expect(agentsInUse("claude", [{ agent: null }, { agent: "codex" }, { agent: "codex" }])).toEqual(["claude", "codex"]);
+    expect(ConfigSchema.parse({}).agent.kind).toBe("claude");
+    expect(ConfigSchema.parse({ agent: { kind: "codex" } }).agent.kind).toBe("codex");
+    expect(ConfigSchema.safeParse({ agent: { kind: "gemini" } }).success).toBe(false);
+    expect(parseRole("reviewer.md", "---\nname: reviewer\nagent: codex\n---\nReview", "repository").agent).toBe("codex");
+    expect(parseRole("builder.md", "Build", "built-in").agent).toBeNull();
   });
 });

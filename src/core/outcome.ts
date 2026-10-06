@@ -41,7 +41,7 @@ export function firstLine(text: string, max = 200): string {
 }
 
 /** The menu at the bottom of a screen, when the session is held on one: a numbered list
- * (`❯ 1. Yes`), or an unnumbered one whose cursor is on its first item (`❯ No, exit`). */
+ * (`❯ 1. Yes`, Codex's `› 1. Yes`), or an unnumbered one whose cursor is on its first item (`❯ No, exit`). */
 export function screenChoices(screen: string): Choice[] {
   const lines = screen.split("\n").map((l) => l.replace(/[│|]/g, " ").trimEnd());
   // A full-screen dialog sits at the top of a tall pane: the blank rows under it are not the screen's end.
@@ -53,7 +53,7 @@ function numberedChoices(lines: string[]): Choice[] | null {
   const choices: Choice[] = [];
   let sawCursor = false;
   for (let i = lines.length - 1; i >= 0 && lines.length - i <= 25; i--) {
-    const m = lines[i]!.match(/^\s*(❯|>)?\s*(\d+)\.\s+(\S.*)$/);
+    const m = lines[i]!.match(/^\s*(❯|›|>)?\s*(\d+)\.\s+(\S.*)$/);
     if (!m) {
       if (choices.length) break;
       continue;

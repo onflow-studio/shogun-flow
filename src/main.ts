@@ -3,12 +3,13 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { ClaudeAgent } from "./adapters/claude.ts";
+import { agentsInUse } from "./adapters/agents.ts";
 import { GithubTracker } from "./adapters/github.ts";
 import { ntfySetup } from "./adapters/ntfy.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
-import { PKG_ROOT } from "./paths.ts";
+import { loadRoles } from "./core/roles.ts";
+import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
 import { runningDaemon, startDaemon } from "./server/daemon.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -67,10 +68,21 @@ async function askPermissions(): Promise<"auto" | "ask"> {
   }
 }
 
+/** The agents the repository's setup runs on; Claude Code before there is one, or while its config does not read. */
+async function agentKinds(cwd: string): Promise<string[]> {
+  const repo = await repoRoot(cwd);
+  if (!repo) return ["claude"];
+  try {
+    return agentsInUse(loadConfig(repo).config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(repo).roles));
+  } catch {
+    return ["claude"];
+  }
+}
+
 /** Runs the checks and stops when one fails; returns the repository's root. */
 async function check(cwd: string): Promise<string> {
   console.log("\nchecking what shogun-flow needs\n");
-  const checks = await runChecks(cwd, new ClaudeAgent().bin);
+  const checks = await runChecks(cwd, await agentKinds(cwd));
   printChecks(checks);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error(`${failed.length} ${failed.length === 1 ? "thing is" : "things are"} missing. fix ${failed.length === 1 ? "it" : "them"} and run shogun-flow again.`);
@@ -142,7 +154,7 @@ export async function main(args: string[]): Promise<void> {
   if (args.includes("--help") || args.includes("-h") || command === "help") return void console.log(HELP);
 
   if (command === "doctor") {
-    const checks = await runChecks(process.cwd(), new ClaudeAgent().bin);
+    const checks = await runChecks(process.cwd(), await agentKinds(process.cwd()));
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {

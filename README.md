@@ -9,7 +9,7 @@ Status: early. It runs from source; it is not on npm yet.
 ## What it does
 
 1. You label a GitHub issue `ready`.
-2. Shogun Flow starts a Claude Code session on it, in a worktree and on a branch of its own.
+2. Shogun Flow starts a Claude Code (or Codex) session on it, in a worktree and on a branch of its own.
 3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; after that the pull request comes to you whatever the review says, with the findings on the card.
@@ -24,7 +24,7 @@ Sessions live in tmux, so closing the board or restarting the daemon never stops
 
 - Node 22.13 or newer, `git`, `tmux`
 - [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). There is no token to create: Shogun Flow acts as whoever `gh` is logged in as.
-- [Claude Code](https://claude.com/claude-code), logged in
+- [Claude Code](https://claude.com/claude-code), logged in, or OpenAI's [Codex CLI](https://github.com/openai/codex), logged in (see [Agents](#agents))
 - A repository on GitHub with issues turned on
 
 ## Start
@@ -65,7 +65,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
 ```json
 {
   "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true },
-  "agent": { "model": null, "permissions": "auto" },
+  "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
   "roles": { "review": true, "ciFixer": true, "plan": true },
@@ -77,9 +77,27 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
+### Agents
+
+`agent.kind` is `claude` (the default) or `codex`, and every role runs on it. A role may name its own in its frontmatter, `agent: codex`, so a team can build with one agent and review with the other. `agent.model` is the configured agent's model; a role on another agent uses that agent's default, or the role's own `model:`. `shogun-flow doctor` checks each agent in use is installed and logged in.
+
+Codex reports through its hooks, as Claude Code does: its session id (so a run whose session died picks the conversation up again with `codex resume`), the prompts it is sent, its pull request, the end of each turn with its last message (so `READY PR <n>`, `BLOCKED:` and `REVIEW OK` work the same), its tokens (read from its session file; cached input is counted as cache reads) and the end of the session. The hooks are passed on the command line, so nothing is written to `~/.codex` or to the repository. Codex asks you to review a hook before it runs one; Shogun Flow starts it with `--dangerously-bypass-hook-trust` for its own, which also runs any hook in your or the repository's Codex configuration without that review.
+
+How agents may act, on Codex:
+
+- **Prompts off**: no sandbox and no approvals (`--sandbox danger-full-access --ask-for-approval never`), the guard in front of every shell command, as with Claude Code.
+- **Prompts on**: Codex's own sandbox in the worktree (`--sandbox workspace-write`, plus the repository's git folder so commits work) and `--ask-for-approval on-request`: whatever goes beyond the sandbox (the network, so a push or `gh`) becomes a card in your inbox.
+
+What Codex does not report, so it works differently from Claude Code:
+
+- Questions with choices: Codex has no tool that asks you one outside its plan mode. A question ends the turn and comes to you as a card with the agent's message; you answer by text.
+- Progress: there is no hook for its plan, so a Codex run shows no stage.
+- A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
+- A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
+
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 
@@ -119,7 +137,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind four interfaces, so each can be replaced: the tracker (GitHub Issues today), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
 
 ```
 pnpm dev          # run from source
