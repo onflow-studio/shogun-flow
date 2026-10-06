@@ -1,0 +1,204 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { ConfigSchema } from "../src/config.ts";
+import { Db } from "../src/core/db.ts";
+import { planDispatch, shareCap, type ProjectPlan } from "../src/core/dispatcher.ts";
+import type { RunManager } from "../src/core/runs.ts";
+import type { Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import { addProject, homePaths, loadHome, removeProject } from "../src/home.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+
+const issue = (n: number): Issue => ({ number: n, title: `issue ${n}`, body: "", url: `https://github.com/acme/widgets/issues/${n}`, labels: ["ready"] });
+
+function run(id: string, project: string, n: number, over: Partial<Run> = {}): Run {
+  const now = Date.now();
+  return {
+    id, project, issue: n, title: `issue ${n}`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null,
+    branch: `shogun/${n}`, workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null,
+    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over,
+  };
+}
+
+/** A project's own plan, under its own cap of 3. */
+function own(project: string, issues: number[], live = 0, mode: "live" | "dry" = "live"): ProjectPlan {
+  return { project, live, plan: planDispatch({ mode, cap: 3, ready: issues.map(issue), live: Array.from({ length: live }, (_, i) => 1000 + i) }) };
+}
+
+const started = (plans: Map<string, { start: Issue[] }>) => Object.fromEntries([...plans].map(([p, plan]) => [p, plan.start.map((i) => i.number)]));
+
+describe("shareCap", () => {
+  it("gives the places one at a time to the project holding the fewest", () => {
+    const plans = shareCap(3, [own("acme/widgets", [1, 2, 3]), own("acme/gadgets", [10, 11])]);
+    expect(started(plans)).toEqual({ "acme/widgets": [1, 2], "acme/gadgets": [10] });
+    expect(plans.get("acme/gadgets")!.waiting.map((w) => [w.issue.number, w.reason])).toEqual([[11, "the machine's cap of 3 is reached"]]);
+    expect(plans.get("acme/widgets")!.waiting.map((w) => w.issue.number)).toEqual([3]);
+  });
+
+  it("counts the places a project already holds, so the quiet one starts first", () => {
+    const plans = shareCap(4, [own("acme/widgets", [1, 2], 2), own("acme/gadgets", [10, 11])]);
+    expect(started(plans)).toEqual({ "acme/widgets": [], "acme/gadgets": [10, 11] });
+  });
+
+  it("starts nothing once the machine's cap is full, whatever each project's own cap leaves", () => {
+    const plans = shareCap(2, [own("acme/widgets", [1], 1), own("acme/gadgets", [10], 1)]);
+    expect(started(plans)).toEqual({ "acme/widgets": [], "acme/gadgets": [] });
+    expect(plans.get("acme/widgets")!.free).toBe(0);
+  });
+
+  it("never gives a project more than its own plan", () => {
+    const plans = shareCap(10, [own("acme/widgets", [1, 2, 3, 4]), own("acme/gadgets", [])]);
+    expect(started(plans)).toEqual({ "acme/widgets": [1, 2, 3], "acme/gadgets": [] });
+  });
+
+  it("lets live projects share first; a dry run shows what is left", () => {
+    const plans = shareCap(3, [own("acme/dry", [1, 2], 0, "dry"), own("acme/widgets", [10, 11])]);
+    expect(started(plans)).toEqual({ "acme/dry": [1], "acme/widgets": [10, 11] });
+  });
+});
+
+describe("the list of projects", () => {
+  it("adds a repository once, and removes it", () => {
+    const home = mkdtempSync(join(tmpdir(), "shogun-home-"));
+    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [] });
+    expect(addProject("/src/widgets", home)).toBe(true);
+    expect(addProject("/src/widgets/", home)).toBe(false);
+    expect(addProject("/src/gadgets", home)).toBe(true);
+    expect(loadHome(home).projects).toEqual(["/src/widgets", "/src/gadgets"]);
+    expect(removeProject("/src/widgets", home)).toBe(true);
+    expect(removeProject("/src/widgets", home)).toBe(false);
+    expect(loadHome(home).projects).toEqual(["/src/gadgets"]);
+  });
+
+  it("lives in $SHOGUN_HOME when it is set", () => {
+    expect(homePaths(join(tmpdir(), "h")).config).toBe(join(tmpdir(), "h", "config.json"));
+  });
+});
+
+describe("moving a repository's database", () => {
+  it("brings its runs, cards, events and settings in once", () => {
+    const dir = mkdtempSync(join(tmpdir(), "shogun-move-"));
+    const file = join(dir, "shogun.db");
+    const old = new Db(file);
+    old.insertRun(run("aaaa0001", "acme/widgets", 7, { status: "done", outcome: "ready", ended_at: 1 }));
+    old.recordUsage("aaaa0001", { source: "t1", model: "m", input: 10, output: 5, cacheRead: 0, cacheWrite: 0 });
+    old.openCard({ project: "acme/widgets", run_id: "aaaa0001", kind: "report", question: "pull request #41 is ready" });
+    old.addEvent("acme/widgets", "aaaa0001", "shogun", "run.start", "#7");
+    old.setSetting("mode", "live");
+
+    const shared = new Db(":memory:");
+    // The shared database already holds another project's card: the imported one takes a new id.
+    shared.insertRun(run("bbbb0001", "acme/gadgets", 7));
+    shared.openCard({ project: "acme/gadgets", run_id: "bbbb0001", kind: "ask", question: "which port?" });
+
+    expect(shared.importFrom(file, "acme/widgets")).toEqual({ runs: 1, cards: 1, events: 1 });
+    expect(shared.getRun("aaaa0001")).toMatchObject({ project: "acme/widgets", tokens_in: 10 });
+    expect(shared.openCards(undefined, "acme/widgets").map((c) => c.question)).toEqual(["pull request #41 is ready"]);
+    expect(shared.openCards().length).toBe(2);
+    expect(shared.runEvents("aaaa0001").map((e) => e.type)).toEqual(["run.start"]);
+    expect(shared.setting("acme/widgets:mode")).toBe("live");
+    expect(shared.setting("mode")).toBeNull();
+
+    expect(shared.importFrom(file, "acme/widgets")).toBeNull();
+    expect(shared.openCards().length).toBe(2);
+  });
+});
+
+describe("the API", () => {
+  function setup() {
+    const db = new Db(":memory:");
+    const answered: string[] = [];
+    const project = (name: string): Served => ({
+      project: name,
+      repo: `/src/${name}`,
+      baseBranch: "main",
+      config: ConfigSchema.parse({ agent: { permissions: "auto" } }),
+      tracker: {} as Tracker,
+      runs: {
+        answer: async (id: number) => void answered.push(`${name} answer ${id}`),
+        dismiss: (id: number) => void answered.push(`${name} dismiss ${id}`),
+        stop: async (id: string) => void answered.push(`${name} stop ${id}`),
+        onHook: async (id: string, event: string) => void answered.push(`${name} hook ${id} ${event}`),
+      } as unknown as RunManager,
+      roles: () => [],
+      rolesDir: "",
+      ntfyCheck: { name: "ntfy", ok: true, detail: "" },
+      plan: null,
+    });
+    const projects = [project("acme/widgets"), project("acme/gadgets")];
+    // The same issue number in both: only the project tells them apart.
+    for (const [id, p] of [["aaaa0001", "acme/widgets"], ["bbbb0001", "acme/gadgets"]] as const) {
+      db.insertRun(run(id, p, 7));
+      db.openCard({ project: p, run_id: id, kind: "ask", question: `${p}: which port?` });
+      db.addEvent(p, id, "shogun", "run.start", `${p} #7`);
+    }
+    const sessions = { capture: async () => "", attachCommand: (s: string) => `attach ${s}` } as unknown as Sessions;
+    const app = makeApi({
+      db,
+      sessions,
+      projects: () => projects,
+      problems: () => [],
+      mode: () => "dry",
+      setMode: () => {},
+      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+      maxAgents: () => 3,
+      dispatch: async () => {},
+      reload: async () => {},
+      changed: () => {},
+      listeners: new Set(),
+    });
+    const host = { host: "127.0.0.1:4700" };
+    const get = (path: string) => app.request(path, { headers: host });
+    const post = (path: string, body: unknown = {}) => app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const p = (name: string) => `/api/p/${encodeURIComponent(name)}`;
+    return { db, answered, get, post, p };
+  }
+
+  it("lists the projects it serves", async () => {
+    const { get } = setup();
+    const body = (await (await get("/api/projects")).json()) as { projects: Array<{ project: string; cards: number }> };
+    expect(body.projects.map((x) => [x.project, x.cards])).toEqual([
+      ["acme/widgets", 1],
+      ["acme/gadgets", 1],
+    ]);
+  });
+
+  it("reads only the asked project's runs, cards and events", async () => {
+    const { get, p } = setup();
+    for (const name of ["acme/widgets", "acme/gadgets"]) {
+      const state = (await (await get(`${p(name)}/state`)).json()) as { project: string; runs: Run[]; cards: Array<{ project: string; run: Run }> };
+      expect(state.project).toBe(name);
+      expect(state.runs.map((r) => r.project)).toEqual([name]);
+      expect(state.cards.map((c) => [c.project, c.run.project])).toEqual([[name, name]]);
+      const activity = (await (await get(`${p(name)}/activity`)).json()) as { events: Array<{ project: string }> };
+      expect(activity.events.map((e) => e.project)).toEqual([name]);
+    }
+    expect((await get(`${p("acme/widgets")}/runs/aaaa0001`)).status).toBe(200);
+    expect((await get(`${p("acme/widgets")}/runs/bbbb0001`)).status).toBe(404);
+    expect((await get(`${p("acme/nothing")}/state`)).status).toBe(404);
+  });
+
+  it("acts on a card or a run only through its own project", async () => {
+    const { db, answered, post, p } = setup();
+    const [widgets, gadgets] = [db.openCards(undefined, "acme/widgets")[0]!, db.openCards(undefined, "acme/gadgets")[0]!];
+    expect((await post(`${p("acme/widgets")}/cards/${gadgets.id}/answer`, { option: 0 })).status).toBe(404);
+    expect((await post(`${p("acme/gadgets")}/cards/${widgets.id}/dismiss`)).status).toBe(404);
+    expect((await post(`${p("acme/widgets")}/runs/bbbb0001/stop`)).status).toBe(404);
+    expect(answered).toEqual([]);
+    expect((await post(`${p("acme/widgets")}/cards/${widgets.id}/answer`, { option: 0 })).status).toBe(200);
+    expect((await post(`${p("acme/gadgets")}/runs/bbbb0001/stop`)).status).toBe(200);
+    expect(answered).toEqual([`acme/widgets answer ${widgets.id}`, "acme/gadgets stop bbbb0001"]);
+  });
+
+  it("lists every project's cards in the inbox, and sends a hook to its run's project", async () => {
+    const { answered, get, post } = setup();
+    const inbox = (await (await get("/api/inbox")).json()) as { cards: Array<{ project: string; run: Run }> };
+    expect(inbox.cards.map((c) => [c.project, c.run.project])).toEqual([
+      ["acme/widgets", "acme/widgets"],
+      ["acme/gadgets", "acme/gadgets"],
+    ]);
+    await post("/api/hooks/bbbb0001/Stop");
+    expect(answered).toEqual(["acme/gadgets hook bbbb0001 Stop"]);
+  });
+});

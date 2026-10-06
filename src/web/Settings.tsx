@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { get, post, type Check, type State } from "./api.ts";
+import { type Check, get, post, scoped, type State } from "./api.ts";
 import { Button, Section } from "./ui.tsx";
 
 const MODES = [
@@ -26,10 +26,10 @@ export function Settings({ state, onError }: { state: State; onError(e: string):
   const [label, setLabel] = useState(s.readyLabel);
   const [model, setModel] = useState(s.model ?? "");
   const [checks, setChecks] = useState<Check[] | null>(null);
-  const save = (body: Record<string, unknown>) => post("/api/settings", body).catch((e: Error) => onError(e.message));
+  const save = (body: Record<string, unknown>) => post(scoped("/settings"), body).catch((e: Error) => onError(e.message));
   const loadChecks = () => {
     setChecks(null);
-    get<{ checks: Check[] }>("/api/checks")
+    get<{ checks: Check[] }>(scoped("/checks"))
       .then((r) => setChecks(r.checks))
       .catch((e: Error) => onError(e.message));
   };

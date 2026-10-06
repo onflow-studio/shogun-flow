@@ -1,7 +1,8 @@
-// The commands: `shogun-flow` (set up on first use, then serve the board), `init`, `start`, `doctor`.
+// The commands: `shogun-flow` (set up on first use, add the repository to the list, then serve the
+// board), `init`, `add`, `remove`, `list`, `start`, `doctor`. One daemon serves every repository on the list.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentsInUse } from "./adapters/agents.ts";
 import { GithubTracker } from "./adapters/github.ts";
@@ -9,20 +10,26 @@ import { ntfySetup } from "./adapters/ntfy.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { loadRoles } from "./core/roles.ts";
+import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
-import { runningDaemon, startDaemon } from "./server/daemon.ts";
+import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
 
 usage
-  shogun-flow            set up this repository on first use, then open the board
-  shogun-flow init       set up only
-  shogun-flow start      start the board (it must be set up)
-  shogun-flow doctor     check what shogun-flow needs
+  shogun-flow                set up this repository on first use, add it to the list, then open the board
+  shogun-flow init           set up only (and add it to the list)
+  shogun-flow add <path>     add a repository that is set up to the list
+  shogun-flow remove <path>  take a repository off the list (its runs go on in tmux)
+  shogun-flow list           the repositories on the list
+  shogun-flow start          start the board for every repository on the list
+  shogun-flow doctor         check what shogun-flow needs
+
+one daemon serves every repository on the list, from ~/.shogun (or $SHOGUN_HOME).
 
 options
   --permissions auto|ask   how agents may act, instead of being asked during setup
-  --port <n>               the board's port (default 4700)
+  --port <n>               the board's port (default 4700, or "port" in ~/.shogun/config.json)
   --no-open                do not open the browser
   -v, --version            print the version
 `;
@@ -93,8 +100,6 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   const { config, exists } = loadConfig(repo);
   const wanted = flag(args, "--permissions");
   if (wanted !== undefined && wanted !== "auto" && wanted !== "ask") throw new Error("--permissions takes auto or ask");
-  const port = flag(args, "--port");
-  if (port) config.port = Number(port);
   const before = JSON.stringify(config);
   if (wanted) config.agent.permissions = wanted;
   if (!config.agent.permissions) config.agent.permissions = await askPermissions();
@@ -114,30 +119,55 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   return config;
 }
 
-async function serve(repo: string, config: Config, open: boolean): Promise<void> {
-  const running = runningDaemon(repo);
+/** Serves every repository on the list: asks a running daemon to read the list again, or starts one. */
+async function serve(port: number | undefined, open: boolean): Promise<void> {
+  const running = runningDaemon();
   if (running) {
     const url = `http://127.0.0.1:${running.port}`;
-    console.log(`\nshogun-flow is already running for this repository: ${url}`);
+    await reloadDaemon(running.port);
+    console.log(`\nshogun-flow is already running: ${url}`);
     if (open) openBrowser(url);
     return;
   }
-  const daemon = await startDaemon(repo, config);
-  const mode =
-    daemon.mode === "live"
-      ? `it is live: issues labelled \`${config.tracker.readyLabel}\` start as places free up.`
-      : `it starts as a dry run: it shows which issues it would start and starts nothing.
-label an issue \`${config.tracker.readyLabel}\`, look at the plan, then go live from the board.`;
+  const daemon = await startDaemon({ port });
+  const lines = daemon.projects.map((p) =>
+    p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: a dry run, it shows which issues it would start and starts nothing`,
+  );
+  const problems = daemon.problems.map((p) => `  ${p.repo}: ${p.error}`);
   console.log(`
 the board is at ${daemon.url}
 
-${mode}
+${lines.length ? lines.join("\n") : "  no repository is served yet: run shogun-flow inside one"}
+${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
+label an issue ready, look at the plan, then go live from the board. at most ${loadHome().maxAgents} agents
+work at once over every repository ("maxAgents" in ${homePaths().config}).
 agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
 `);
   if (open) openBrowser(daemon.url);
   const stop = () => void daemon.stop().then(() => process.exit(0));
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+}
+
+/** Adds a repository to the list and tells a running daemon. */
+async function enlist(repo: string): Promise<void> {
+  const old = oldDaemon(repo);
+  if (old) throw new Error(moveHint(repo, old));
+  if (addProject(repo)) {
+    console.log(`added ${repo} to the list`);
+    const running = runningDaemon();
+    if (running && !(await reloadDaemon(running.port))) console.log("the running daemon did not answer: restart it with shogun-flow start");
+  }
+}
+
+/** A repository that is set up: its config exists and says how agents may act. */
+function setUp(repo: string): boolean {
+  try {
+    const { config, exists } = loadConfig(repo);
+    return exists && !!config.agent.permissions;
+  } catch {
+    return false;
+  }
 }
 
 function openBrowser(url: string): void {
@@ -172,21 +202,51 @@ export async function main(args: string[]): Promise<void> {
   if (command === "init") {
     const repo = await check(process.cwd());
     const config = await setup(repo, args);
+    await enlist(repo);
     console.log(`\nset up. label an issue \`${config.tracker.readyLabel}\`, then run shogun-flow to open the board.\n`);
     return;
   }
+  if (command === "add") {
+    const path = args[1];
+    if (!path || path.startsWith("-")) throw new Error("usage: shogun-flow add <path>");
+    const repo = await repoRoot(resolve(path));
+    if (!repo) throw new Error(`${path} is not inside a git repository`);
+    if (!setUp(repo)) throw new Error(`${repo} is not set up: run shogun-flow init in it`);
+    if (loadHome().projects.includes(repo)) return void console.log(`${repo} is on the list already`);
+    return enlist(repo);
+  }
+  if (command === "remove") {
+    const path = args[1];
+    if (!path || path.startsWith("-")) throw new Error("usage: shogun-flow remove <path>");
+    // The folder may be gone: then the path is taken as it is.
+    const repo = (await repoRoot(resolve(path)).catch(() => null)) ?? resolve(path);
+    if (!removeProject(repo)) throw new Error(`${repo} is not on the list`);
+    console.log(`took ${repo} off the list. runs already going on it keep going in tmux, unwatched; add it again to watch them.`);
+    const running = runningDaemon();
+    if (running) await reloadDaemon(running.port);
+    return;
+  }
+  if (command === "list") {
+    const home = loadHome();
+    console.log(home.projects.length ? home.projects.join("\n") : "no repository on the list: run shogun-flow inside one");
+    return;
+  }
   if (command === "start") {
+    // Inside a repository that is set up, start also puts it on the list.
     const repo = await repoRoot(process.cwd());
-    if (!repo) throw new Error("this folder is not inside a git repository");
-    const { config, exists } = loadConfig(repo);
-    if (!exists || !config.agent.permissions) throw new Error("this repository is not set up: run shogun-flow init");
-    const port = flag(args, "--port");
-    if (port) config.port = Number(port);
-    return serve(repo, config, open);
+    if (repo && setUp(repo)) await enlist(repo);
+    if (!loadHome().projects.length) throw new Error("no repository on the list: run shogun-flow inside one, or shogun-flow add <path>");
+    return serve(portFlag(args), open);
   }
   if (command) throw new Error(`unknown command: ${command}\n\n${HELP}`);
 
   const repo = await check(process.cwd());
-  const config = await setup(repo, args);
-  await serve(repo, config, open);
+  await setup(repo, args);
+  await enlist(repo);
+  await serve(portFlag(args), open);
+}
+
+function portFlag(args: string[]): number | undefined {
+  const port = flag(args, "--port");
+  return port ? Number(port) : undefined;
 }

@@ -45,6 +45,14 @@ export interface Check {
   fix?: string;
 }
 
+/** The project the board shows: the first one the daemon serves, until the overview brings a switcher. */
+let current: string | null = null;
+
+/** A path of the API scoped to the board's project. */
+export function scoped(path: string): string {
+  return `/api/p/${encodeURIComponent(current ?? "")}${path}`;
+}
+
 export async function get<T>(path: string): Promise<T> {
   const r = await fetch(path);
   const body = (await r.json()) as T & { error?: string };
@@ -60,23 +68,31 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
 }
 
 /** The board's state, refetched whenever the daemon says something changed. `tick` moves with it. */
-export function useBoard(): { state: State | null; offline: boolean; tick: number } {
+export function useBoard(): { state: State | null; offline: boolean; empty: boolean; tick: number } {
   const [state, setState] = useState<State | null>(null);
   const [offline, setOffline] = useState(false);
+  const [empty, setEmpty] = useState(false);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      get<State>("/api/state")
-        .then((s) => {
-          if (!alive) return;
-          setState(s);
-          setOffline(false);
-          setTick((t) => t + 1);
-        })
-        .catch(() => alive && setOffline(true));
+    const load = async () => {
+      try {
+        const { projects } = await get<{ projects: Array<{ project: string }> }>("/api/projects");
+        if (!projects.some((p) => p.project === current)) current = projects[0]?.project ?? null;
+        if (!alive) return;
+        setEmpty(!current);
+        setOffline(false);
+        if (!current) return setState(null);
+        const s = await get<State>(scoped("/state"));
+        if (!alive) return;
+        setState(s);
+        setTick((t) => t + 1);
+      } catch {
+        if (alive) setOffline(true);
+      }
+    };
     const source = new EventSource("/api/events");
-    source.addEventListener("changed", load);
+    source.addEventListener("changed", () => void load());
     source.onerror = () => setOffline(true);
     source.onopen = () => setOffline(false);
     return () => {
@@ -84,7 +100,7 @@ export function useBoard(): { state: State | null; offline: boolean; tick: numbe
       source.close();
     };
   }, []);
-  return { state, offline, tick };
+  return { state, offline, empty, tick };
 }
 
 export function ago(ts: number, now = Date.now()): string {

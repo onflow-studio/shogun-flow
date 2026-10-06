@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, post, useNow, type State } from "./api.ts";
+import { ago, post, scoped, type State, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, typing } from "./ui.tsx";
 
 type BoardCard = State["cards"][number];
@@ -20,7 +20,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
 
   const send = (body: { option?: number; text?: string }) => {
     setBusy(true);
-    post(`/api/cards/${card.id}/answer`, body)
+    post(scoped(`/cards/${card.id}/answer`), body)
       .catch((e: Error) => onError(e.message))
       .finally(() => setBusy(false));
   };
@@ -65,7 +65,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
           </Button>
         )}
         {card.kind !== "report" && (
-          <Button variant="ghost" disabled={busy} onClick={() => post(`/api/cards/${card.id}/dismiss`).catch((e: Error) => onError(e.message))}>
+          <Button variant="ghost" disabled={busy} onClick={() => post(scoped(`/cards/${card.id}/dismiss`)).catch((e: Error) => onError(e.message))}>
             dismiss
           </Button>
         )}
@@ -113,8 +113,8 @@ export function Inbox({ state, roleIndex, onError }: { state: State; roleIndex(r
       else {
         const i = LETTERS.indexOf(e.key);
         if (i < 0) return;
-        if (i < card.choices.length) post(`/api/cards/${card.id}/answer`, { option: i }).catch((err: Error) => onError(err.message));
-        else if (i === 0 && (card.kind === "report" || (card.kind === "blocked" && !card.choices.length))) post(`/api/cards/${card.id}/answer`, {}).catch((err: Error) => onError(err.message));
+        if (i < card.choices.length) post(scoped(`/cards/${card.id}/answer`), { option: i }).catch((err: Error) => onError(err.message));
+        else if (i === 0 && (card.kind === "report" || (card.kind === "blocked" && !card.choices.length))) post(scoped(`/cards/${card.id}/answer`), {}).catch((err: Error) => onError(err.message));
         else return;
       }
       e.preventDefault();

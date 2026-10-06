@@ -72,8 +72,9 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as Run | undefined) ?? null;
   }
 
-  liveRuns(): Run[] {
-    return this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) ORDER BY started_at`).all(...LIVE) as unknown as Run[];
+  /** Live runs, of one project or of every one. */
+  liveRuns(project?: string): Run[] {
+    return this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at`).all(...LIVE, project ?? null, project ?? null) as unknown as Run[];
   }
 
   /** Every run on a pull request, oldest first. */
@@ -81,22 +82,22 @@ export class Db {
     return this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as unknown as Run[];
   }
 
-  recentRuns(limit = 30): FinishedRun[] {
+  recentRuns(limit = 30, project?: string): FinishedRun[] {
     return this.db
-      .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) ORDER BY r.ended_at DESC LIMIT ?`)
-      .all(...LIVE, limit) as unknown as FinishedRun[];
+      .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR r.project = ?) ORDER BY r.ended_at DESC LIMIT ?`)
+      .all(...LIVE, project ?? null, project ?? null, limit) as unknown as FinishedRun[];
   }
 
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
-  followedRuns(): Run[] {
-    return this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL ORDER BY ended_at").all() as unknown as Run[];
+  followedRuns(project?: string): Run[] {
+    return this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as unknown as Run[];
   }
 
   /**
    * Pull requests merged since `since` and the owner's touches on them. A pull request's touches
    * are those on its run and on the earlier runs of the same issue that led to it (a retry is a new run).
    */
-  touchStats(days: number, now = Date.now()): TouchStats {
+  touchStats(days: number, now = Date.now(), project?: string): TouchStats {
     const r = this.db
       .prepare(
         `SELECT COUNT(*) AS merged, COALESCE(SUM(t), 0) AS touches FROM (
@@ -104,11 +105,11 @@ export class Db {
                    WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
                      AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr) AND ${TOUCH}) AS t
            FROM runs r
-           WHERE r.merged_at >= ?
+           WHERE r.merged_at >= ? AND (? IS NULL OR r.project = ?)
              AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
          )`,
       )
-      .get(now - days * 86_400_000) as { merged: number; touches: number };
+      .get(now - days * 86_400_000, project ?? null, project ?? null) as { merged: number; touches: number };
     return { days, merged: r.merged, touches: r.touches };
   }
 
@@ -135,24 +136,24 @@ export class Db {
   }
 
   /** Tokens over the pull requests merged since `since`, counted over the same runs as their touches. */
-  tokenStats(days: number, now = Date.now()): TokenStats {
+  tokenStats(days: number, now = Date.now(), project?: string): TokenStats {
     const r = this.db
       .prepare(
         `SELECT COUNT(*) AS merged, COALESCE(SUM(i), 0) AS input, COALESCE(SUM(o), 0) AS output, COALESCE(SUM(cr), 0) AS cacheRead, COALESCE(SUM(cw), 0) AS cacheWrite FROM (
            SELECT SUM(p.tokens_in) AS i, SUM(p.tokens_out) AS o, SUM(p.tokens_cache_read) AS cr, SUM(p.tokens_cache_write) AS cw
            FROM runs r JOIN runs p ON p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr)
-           WHERE r.merged_at >= ?
+           WHERE r.merged_at >= ? AND (? IS NULL OR r.project = ?)
              AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
            GROUP BY r.id
          )`,
       )
-      .get(now - days * 86_400_000) as Omit<TokenStats, "days">;
+      .get(now - days * 86_400_000, project ?? null, project ?? null) as Omit<TokenStats, "days">;
     return { days, merged: r.merged, input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite };
   }
 
   /** Finished runs whose session and workspace have not been let go yet. */
-  uncleanedRuns(): Run[] {
-    return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL ORDER BY ended_at`).all(...LIVE) as unknown as Run[];
+  uncleanedRuns(project?: string): Run[] {
+    return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at`).all(...LIVE, project ?? null, project ?? null) as unknown as Run[];
   }
 
   // ---- events ----
@@ -165,8 +166,8 @@ export class Db {
     return this.db.prepare("SELECT * FROM events WHERE run_id = ? ORDER BY id DESC LIMIT ?").all(runId, limit) as unknown as EventRow[];
   }
 
-  events(limit = 100): EventRow[] {
-    return this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit) as unknown as EventRow[];
+  events(limit = 100, project?: string): EventRow[] {
+    return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
   }
 
   // ---- cards ----
@@ -185,10 +186,11 @@ export class Db {
     return r ? card(r) : null;
   }
 
-  openCards(runId?: string): Card[] {
-    const rows = runId
-      ? this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND run_id = ? ORDER BY id").all(runId)
-      : this.db.prepare("SELECT * FROM cards WHERE status = 'open' ORDER BY id").all();
+  /** Open cards: of one run, of one project, or every one. */
+  openCards(runId?: string, project?: string): Card[] {
+    const rows = this.db
+      .prepare("SELECT * FROM cards WHERE status = 'open' AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
+      .all(runId ?? null, runId ?? null, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
   }
 
@@ -204,5 +206,48 @@ export class Db {
 
   setSetting(key: string, value: string): void {
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  // ---- moving from a repository's own database ----
+
+  /**
+   * Copies a repository's own database in, once: its runs (with their tokens), cards and events,
+   * and its settings, which become the project's (`<project>:<key>`). The file itself is left as it is.
+   * Returns null when it was imported before.
+   */
+  importFrom(file: string, project: string): { runs: number; cards: number; events: number } | null {
+    const done = `imported:${file}`;
+    if (this.setting(done)) return null;
+    const src = new DatabaseSync(file, { readOnly: true });
+    const counts = { runs: 0, cards: 0, events: 0 };
+    try {
+      const has = (table: string) => !!src.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      const copy = (table: string, rows: Row[], skip: string[] = [], conflict = "") => {
+        let n = 0;
+        for (const row of rows) {
+          const keys = Object.keys(row).filter((k) => !skip.includes(k));
+          const r = this.db.prepare(`INSERT ${conflict} INTO ${table} (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`).run(...(keys.map((k) => row[k]) as never[]));
+          n += Number(r.changes);
+        }
+        return n;
+      };
+      this.db.exec("BEGIN");
+      try {
+        // Ids that are counters here are given new ones; a run keeps its id, so its events and cards follow it.
+        if (has("runs")) counts.runs = copy("runs", src.prepare("SELECT * FROM runs").all() as Row[], [], "OR IGNORE");
+        if (has("run_usage")) copy("run_usage", src.prepare("SELECT * FROM run_usage").all() as Row[], [], "OR IGNORE");
+        if (has("cards")) counts.cards = copy("cards", src.prepare("SELECT * FROM cards ORDER BY id").all() as Row[], ["id"]);
+        if (has("events")) counts.events = copy("events", src.prepare("SELECT * FROM events ORDER BY id").all() as Row[], ["id"]);
+        if (has("settings")) for (const s of src.prepare("SELECT key, value FROM settings").all() as Array<{ key: string; value: string }>) this.setSetting(`${project}:${s.key}`, s.value);
+        this.setSetting(done, String(Date.now()));
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
+    } finally {
+      src.close();
+    }
+    return counts;
   }
 }

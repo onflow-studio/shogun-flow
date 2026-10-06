@@ -77,3 +77,41 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   }
   return plan;
 }
+
+export interface ProjectPlan {
+  project: string;
+  /** Places the project holds now: its live runs and its starts still preparing. */
+  live: number;
+  /** Its own plan, under its own cap. */
+  plan: DispatchPlan;
+}
+
+/**
+ * Shares the machine's cap between the projects' own plans. Pure, like `planDispatch`. While
+ * places are free, the next one goes to the project holding the fewest (the earlier project on a
+ * tie), so a busy project cannot starve a quiet one. Projects that are live share first; a dry run
+ * shows what it would start with the places that are left. What does not fit waits.
+ */
+export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, DispatchPlan> {
+  let free = Math.max(0, cap - projects.reduce((n, p) => n + p.live, 0));
+  const held = new Map(projects.map((p) => [p.project, p.live]));
+  const queue = new Map(projects.map((p) => [p.project, [...p.plan.start]]));
+  const out = new Map(projects.map((p) => [p.project, { ...p.plan, start: [] as Issue[], waiting: [...p.plan.waiting], free: Math.min(p.plan.free, free) }]));
+  for (const mode of ["live", "dry"] as const) {
+    for (;;) {
+      const next = projects
+        .filter((p) => p.plan.mode === mode && queue.get(p.project)!.length)
+        .reduce<ProjectPlan | null>((best, p) => (best && held.get(best.project)! <= held.get(p.project)! ? best : p), null);
+      if (!next || free === 0) break;
+      out.get(next.project)!.start.push(queue.get(next.project)!.shift()!);
+      held.set(next.project, held.get(next.project)! + 1);
+      free--;
+    }
+  }
+  for (const p of projects) {
+    const plan = out.get(p.project)!;
+    for (const issue of queue.get(p.project)!) plan.waiting.push({ issue, reason: `the machine's cap of ${cap} is reached` });
+    plan.waiting.sort((a, b) => a.issue.number - b.issue.number);
+  }
+  return out;
+}
