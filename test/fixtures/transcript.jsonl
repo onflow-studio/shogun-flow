@@ -1,0 +1,6 @@
+{"type":"user","message":{"role":"user","content":"Work on #7: Add a health endpoint"},"sessionId":"s-1"}
+{"type":"assistant","requestId":"req_1","message":{"id":"msg_1","model":"claude-sample-1","role":"assistant","content":[{"type":"text","text":"Looking at the router first."}],"usage":{"input_tokens":10,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":2000}}}
+{"type":"assistant","requestId":"req_1","message":{"id":"msg_1","model":"claude-sample-1","role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/app.ts"}}],"usage":{"input_tokens":10,"output_tokens":40,"cache_read_input_tokens":0,"cache_creation_input_tokens":2000}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"export const app = new App();"}]}}
+{"type":"assistant","requestId":"req_2","message":{"id":"msg_2","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}],"usage":{"input_tokens":0,"output_tokens":0}}}
+{"type":"assistant","requestId":"req_3","message":{"id":"msg_3","model":"claude-sample-2","role":"assistant","content":[{"type":"text","text":"READY PR 41"}],"usage":{"input_tokens":5,"output_tokens":60,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300}}}

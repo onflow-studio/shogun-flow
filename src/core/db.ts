@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type TouchStats } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type SessionUsage, type TokenStats, type TouchStats } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -9,7 +9,13 @@ CREATE TABLE IF NOT EXISTS runs (
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, resumes INTEGER NOT NULL DEFAULT 0, last_message TEXT, outcome TEXT,
   started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER,
-  merged_at INTEGER, pr_closed_at INTEGER, resumed_at INTEGER, head TEXT
+  merged_at INTEGER, pr_closed_at INTEGER, resumed_at INTEGER, head TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, tokens_cache_read INTEGER NOT NULL DEFAULT 0, tokens_cache_write INTEGER NOT NULL DEFAULT 0, model TEXT
+);
+CREATE TABLE IF NOT EXISTS run_usage (
+  run_id TEXT NOT NULL, source TEXT NOT NULL, model TEXT, ts INTEGER NOT NULL,
+  input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+  PRIMARY KEY (run_id, source)
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, ts INTEGER NOT NULL,
@@ -45,6 +51,8 @@ export class Db {
     for (const column of ["cleaned_at", "merged_at", "pr_closed_at", "resumed_at"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
     if (!columns.includes("head")) this.db.exec("ALTER TABLE runs ADD COLUMN head TEXT");
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
+    for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+    if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
   }
 
   // ---- runs ----
@@ -102,6 +110,44 @@ export class Db {
       )
       .get(now - days * 86_400_000) as { merged: number; touches: number };
     return { days, merged: r.merged, touches: r.touches };
+  }
+
+  /**
+   * A session's usage so far replaces what was kept for the same source, and the run's totals
+   * become the sum over its sources: reading a transcript again never counts it twice.
+   */
+  recordUsage(runId: string, u: SessionUsage): void {
+    this.db
+      .prepare(
+        `INSERT INTO run_usage (run_id, source, model, ts, input, output, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (run_id, source) DO UPDATE SET model = COALESCE(excluded.model, model), ts = excluded.ts, input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_write = excluded.cache_write`,
+      )
+      .run(runId, u.source, u.model, Date.now(), u.input, u.output, u.cacheRead, u.cacheWrite);
+    this.db
+      .prepare(
+        `UPDATE runs SET
+           tokens_in = (SELECT SUM(input) FROM run_usage WHERE run_id = runs.id), tokens_out = (SELECT SUM(output) FROM run_usage WHERE run_id = runs.id),
+           tokens_cache_read = (SELECT SUM(cache_read) FROM run_usage WHERE run_id = runs.id), tokens_cache_write = (SELECT SUM(cache_write) FROM run_usage WHERE run_id = runs.id),
+           model = COALESCE((SELECT model FROM run_usage WHERE run_id = runs.id AND model IS NOT NULL ORDER BY ts DESC LIMIT 1), model)
+         WHERE id = ?`,
+      )
+      .run(runId);
+  }
+
+  /** Tokens over the pull requests merged since `since`, counted over the same runs as their touches. */
+  tokenStats(days: number, now = Date.now()): TokenStats {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(*) AS merged, COALESCE(SUM(i), 0) AS input, COALESCE(SUM(o), 0) AS output, COALESCE(SUM(cr), 0) AS cacheRead, COALESCE(SUM(cw), 0) AS cacheWrite FROM (
+           SELECT SUM(p.tokens_in) AS i, SUM(p.tokens_out) AS o, SUM(p.tokens_cache_read) AS cr, SUM(p.tokens_cache_write) AS cw
+           FROM runs r JOIN runs p ON p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr)
+           WHERE r.merged_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
+           GROUP BY r.id
+         )`,
+      )
+      .get(now - days * 86_400_000) as Omit<TokenStats, "days">;
+    return { days, merged: r.merged, input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite };
   }
 
   /** Finished runs whose session and workspace have not been let go yet. */

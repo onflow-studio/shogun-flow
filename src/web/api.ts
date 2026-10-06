@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
-import type { Card, EventRow, FinishedRun, Run, TouchStats } from "../core/types.ts";
+import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, Mode, Role, Run, TouchStats };
+export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchStats };
 
 export interface Settings {
   maxAgents: number;
@@ -26,6 +26,7 @@ export interface State {
   runs: Run[];
   recent: FinishedRun[];
   touches: TouchStats[];
+  tokens: TokenStats[];
   cards: Array<Card & { run: Run | null }>;
 }
 
@@ -92,6 +93,13 @@ export function ago(ts: number, now = Date.now()): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+/** A token count in a few characters: 950, 12.3k, 4.1M. */
+export function tokens(n: number): string {
+  if (n < 1000) return String(Math.round(n));
+  const [v, unit] = n < 1e6 ? [n / 1e3, "k"] : n < 1e9 ? [n / 1e6, "M"] : [n / 1e9, "B"];
+  return `${v < 100 ? Number(v.toFixed(1)) : Math.round(v)}${unit}`;
 }
 
 /** A clock that re-renders every `ms`, so elapsed times move. */
