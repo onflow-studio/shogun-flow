@@ -589,6 +589,19 @@ describe("a planner", () => {
     expect(status(run.id)).toBe("working");
     expect(tracker.log).toEqual(["claim 8"]);
   });
+
+  it("that fails is retried as a planner, never a builder", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    for (let i = 0; i < 3; i++) {
+      sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+      await runs.monitor();
+    }
+    expect(status(run.id)).toBe("failed");
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "failed" });
+    await runs.answer(card!.id, { option: 0 });
+    expect(db.liveRuns()).toMatchObject([{ role: "planner", issue: 8, branch: "main" }]);
+  });
 });
 
 describe("auto-merge", () => {

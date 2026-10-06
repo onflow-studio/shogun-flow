@@ -593,7 +593,8 @@ export class RunManager {
       if (a.option === 0) {
         const issue = await this.d.tracker.issue(run.issue);
         if (!issue) throw new Error(`#${run.issue} was not found`);
-        await this.start(issue, "retry");
+        // A failed planner plans again: nothing is built from an issue whose plan the owner has not answered.
+        await (run.role === PLANNER ? this.plan(issue, "retry") : this.start(issue, "retry"));
       }
       return;
     }
