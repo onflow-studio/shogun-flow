@@ -1,9 +1,10 @@
 // Phone notifications through ntfy (https://ntfy.sh): one HTTP POST per card that blocks a run.
 // The topic is a secret, since anyone who knows it can read the messages: it comes from the
-// environment only and never appears in a message, an event or an error.
+// environment or the secret store, and never appears in a message, an event or an error.
 import type { Check } from "../checks.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CardKind, Notifier, Run } from "../core/types.ts";
+import type { Secrets } from "../secrets.ts";
 
 export const NTFY_TOPIC_ENV = "SHOGUN_NTFY_TOPIC";
 
@@ -62,7 +63,15 @@ export class NtfyNotifier implements Notifier {
 
   async cardOpened(card: Card, run: Run): Promise<void> {
     const message = ntfyMessage(this.topic, card, run);
-    if (!message) return;
+    if (message) await this.post(message);
+  }
+
+  /** A message that only says the phone is reached, for the board's test button. */
+  async test(): Promise<void> {
+    await this.post({ topic: this.topic, title: "shogun-flow", message: "a test from the board: phone notifications work", priority: 3 });
+  }
+
+  private async post(message: NtfyMessage): Promise<void> {
     // Published as JSON to the server's root, so the topic is in no URL and the text may be any UTF-8.
     const res = await this.send(this.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(message), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`${this.url} answered ${res.status}`);
@@ -70,10 +79,48 @@ export class NtfyNotifier implements Notifier {
 }
 
 /** The notifier this setup asks for, or null when it is off, and what `doctor` says about it. */
-export function ntfySetup(config: NtfyConfig, env: Record<string, string | undefined>, send?: typeof fetch): { notifier: NtfyNotifier | null; check: Check } {
+export function ntfySetup(config: NtfyConfig, secrets: Secrets, send?: typeof fetch): { notifier: NtfyNotifier | null; check: Check } {
   const name = "phone (ntfy)";
-  const topic = env[NTFY_TOPIC_ENV]?.trim();
-  if (!config.enabled) return { notifier: null, check: { name, ok: true, detail: "off: notify.ntfy.enabled is false in shogun.config.json" } };
-  if (!topic) return { notifier: null, check: { name, ok: true, detail: `off: to turn it on, set ${NTFY_TOPIC_ENV} to a topic name nobody could guess and subscribe to it in the ntfy app` } };
+  if (!config.enabled) return { notifier: null, check: { name, ok: true, detail: "off: phone notifications are turned off in the settings" } };
+  let topic: string | undefined;
+  try {
+    topic = secrets.get(NTFY_TOPIC_ENV)?.trim();
+  } catch (e) {
+    return { notifier: null, check: { name, ok: false, detail: (e as Error).message } };
+  }
+  if (!topic) return { notifier: null, check: { name, ok: true, detail: `off: to turn it on, set ${NTFY_TOPIC_ENV} on the board's settings (or export it) to a topic name nobody could guess, and subscribe to it in the ntfy app` } };
   return { notifier: new NtfyNotifier(config.server, topic, send), check: { name, ok: true, detail: `on, through ${config.server}` } };
+}
+
+/**
+ * The phone as the daemon serves it: the config and the topic are read again for every card, so
+ * turning it on, moving the server or setting the topic on the board applies without a restart.
+ */
+export class Phone implements Notifier {
+  readonly kind = "ntfy";
+
+  constructor(
+    private readonly config: () => NtfyConfig,
+    private readonly secrets: Secrets,
+    private readonly send?: typeof fetch,
+  ) {}
+
+  private setup() {
+    return ntfySetup(this.config(), this.secrets, this.send);
+  }
+
+  check(): Check {
+    return this.setup().check;
+  }
+
+  async cardOpened(card: Card, run: Run): Promise<void> {
+    await this.setup().notifier?.cardOpened(card, run);
+  }
+
+  /** Sends the test message; throws, saying why, when the phone is off. */
+  async test(): Promise<void> {
+    const { notifier, check } = this.setup();
+    if (!notifier) throw new Error(check.detail);
+    await notifier.test();
+  }
 }

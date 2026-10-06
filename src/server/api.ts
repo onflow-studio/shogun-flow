@@ -7,15 +7,19 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { agentsInUse } from "../adapters/agents.ts";
+import type { LinearTracker } from "../adapters/linear.ts";
+import type { Phone } from "../adapters/ntfy.ts";
 import { runChecks, type Check } from "../checks.ts";
-import { saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, saveConfig, type Config } from "../config.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
+import { HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { WEB_DIR } from "../paths.ts";
+import { isSecretName, type SecretStore } from "../secrets.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -31,7 +35,7 @@ export interface Served {
   runs: RunManager;
   roles(): Role[];
   rolesDir: string;
-  ntfyCheck: Check;
+  phone: Phone;
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
 }
 
@@ -46,6 +50,12 @@ export interface ApiDeps {
   machine(project: Served): Machine & { limits: MachineLimits };
   /** The cap over every project. */
   maxAgents(): number;
+  /** The machine's settings, `~/.shogun/config.json`. */
+  home(): HomeConfig;
+  saveHome(config: HomeConfig): void;
+  /** Serves a project again from its config, keeping its sessions. */
+  reserve(project: string): Promise<void>;
+  secrets: SecretStore;
   dispatch(): Promise<void>;
   /** Reads the list of projects again. */
   reload(): Promise<void>;
@@ -63,12 +73,17 @@ export function makeApi(d: ApiDeps): Hono {
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
-    if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return c.text("forbidden", 403);
+    if (!LOCAL_HOST.test(host)) return c.text("forbidden", 403);
     if (c.req.method !== "GET") {
       const origin = c.req.header("origin");
       if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.text("forbidden", 403);
       if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.text("JSON only", 415);
     }
+    await next();
+  });
+  // Secrets once more, on their own: a local Host, whatever comes before.
+  app.use("/api/secrets/*", async (c, next) => {
+    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.text("forbidden", 403);
     await next();
   });
 
@@ -274,30 +289,98 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ plan: p.plan });
   });
 
-  app.post("/api/p/:project/settings", async (c) => {
+  app.get("/api/p/:project/config", (c) => {
     const p = served(c);
-    const { config } = p;
-    const body = z
-      .object({ maxAgents: z.number().int().min(1).max(20), readyLabel: z.string().min(1).max(50), model: z.string().max(100).nullable(), permissions: z.enum(["auto", "ask"]), comment: z.boolean(), autoMerge: z.boolean(), mergeMethod: z.enum(["squash", "merge", "rebase"]) })
-      .partial()
-      .parse(await c.req.json());
-    if (body.maxAgents !== undefined) config.dispatch.maxAgents = body.maxAgents;
-    if (body.model !== undefined) config.agent.model = body.model?.trim() || null;
-    if (body.permissions !== undefined) config.agent.permissions = body.permissions;
-    if (body.comment !== undefined) config.tracker.comment = body.comment;
-    const autoMergeOn = body.autoMerge === true && !config.merge.auto;
-    if (body.autoMerge !== undefined) config.merge.auto = body.autoMerge;
-    if (body.mergeMethod !== undefined) config.merge.method = body.mergeMethod;
-    const relabelled = body.readyLabel !== undefined && body.readyLabel !== config.tracker.readyLabel;
-    if (body.readyLabel !== undefined) config.tracker.readyLabel = body.readyLabel;
-    saveConfig(p.repo, config);
-    db.addEvent(p.project, null, "owner", "settings", Object.entries(body).map(([k, v]) => `${k}=${String(v)}`).join(" "));
-    // Turning auto-merge on makes sure the hold label exists to be put on a pull request.
-    if (relabelled) await p.tracker.setup();
-    if (autoMergeOn) await p.codeHost.setup();
+    return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents } });
+  });
+
+  /**
+   * A patch on the project's `shogun.config.json`, checked against the schema and written back. A
+   * change of the tracker's kind or team, or of the agent, serves the project again; its sessions go on.
+   */
+  app.post("/api/p/:project/config", async (c) => {
+    const p = served(c);
+    const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
+    const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
+    if (!parsed.success) {
+      const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
+      return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), fields }, 400);
+    }
+    // How agents may act has no default on purpose: it can change, never be unset.
+    if (p.config.agent.permissions && !parsed.data.agent.permissions) return c.json({ error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } }, 400);
+    const before = leaves(p.config);
+    const after = leaves(parsed.data);
+    const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+    if (!changed.length) return c.json({ config: p.config, changed, reserved: false, warning: null });
+    const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
+    // In place: the tracker, the notifier and the run manager read the config through this object.
+    for (const [k, v] of Object.entries(parsed.data)) (p.config as Record<string, unknown>)[k] = v;
+    saveConfig(p.repo, p.config);
+    db.addEvent(p.project, null, "owner", "settings", changed.map((k) => `${k}=${after.get(k) ?? "default"}`).join(" "));
+    const reserved = changed.some((k) => RESERVE.includes(k));
+    let warning: string | null = null;
+    if (reserved) {
+      await d.reserve(p.project);
+      db.addEvent(p.project, null, "shogun", "project.reserve", "served again with the new setup; running sessions went on");
+    }
+    const now = d.projects().find((x) => x.project === p.project);
+    if (!now) warning = d.problems().find((x) => x.repo === p.repo)?.error ?? "the project could not be served again";
+    else {
+      // New labels, or a new tracker, are made where they live; turning auto-merge on makes the hold label.
+      try {
+        if (reserved || changed.some((k) => LABELS.includes(k))) await now.tracker.setup();
+        if (autoMergeOn) await now.codeHost.setup();
+      } catch (e) {
+        warning = `saved, but the tracker could not be set up: ${(e as Error).message}`;
+      }
+    }
+    if (warning) db.addEvent(p.project, null, "shogun", "settings.warning", warning);
     void d.dispatch();
     d.changed();
-    return c.json({ settings: settingsView(config) });
+    return c.json({ config: now?.config ?? parsed.data, changed, reserved, warning });
+  });
+
+  /** The tracker's own checks: for Linear, the key, the team and its states. */
+  app.post("/api/p/:project/tracker/check", async (c) => {
+    const p = served(c);
+    if (p.config.tracker.kind !== "linear") return c.json({ checks: [{ name: "github issues", ok: true, detail: "issues come from GitHub through gh: see what shogun-flow needs, below" }] });
+    const checks = await (p.tracker as LinearTracker).checks().catch((e: Error) => [{ name: "linear key", ok: false, detail: e.message }]);
+    return c.json({ checks });
+  });
+
+  app.post("/api/p/:project/phone/test", async (c) => {
+    const p = served(c);
+    await p.phone.test();
+    db.addEvent(p.project, null, "owner", "phone.test", "sent a test to the phone");
+    return c.json({ ok: true });
+  });
+
+  // ---- the machine ----
+
+  app.post("/api/machine", async (c) => {
+    const body = z.object({ maxAgents: z.number().int().min(1).max(50) }).partial().parse(await c.req.json());
+    const next = HomeConfigSchema.parse({ ...d.home(), ...body });
+    d.saveHome(next);
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `maxAgents=${next.maxAgents} for every project`);
+    void d.dispatch();
+    d.changed();
+    return c.json({ home: { maxAgents: next.maxAgents } });
+  });
+
+  // Write-only: where each secret comes from, never its value, in no answer, event or error.
+  app.get("/api/secrets", (c) => c.json({ secrets: d.secrets.view() }));
+
+  app.post("/api/secrets/:name", async (c) => {
+    const name = c.req.param("name");
+    if (!isSecretName(name)) throw new NotFound(`no secret ${name}`);
+    const { value } = z
+      .object({ value: z.string().trim().min(1, "empty: use clear instead").max(2000, "too long").regex(/^\S+$/, "a secret has no spaces or line breaks").nullable() })
+      .parse(await c.req.json().catch(() => ({})));
+    d.secrets.set(name, value);
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "secret", value === null ? `${name} cleared on the board` : `${name} set on the board`);
+    void d.dispatch();
+    d.changed();
+    return c.json({ secrets: d.secrets.view() });
   });
 
   app.get("/api/p/:project/roles", (c) => {
@@ -307,7 +390,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
-    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config)), p.ntfyCheck] });
+    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets)), p.phone.check()] });
   });
 
   app.get("*", (c) => {
@@ -323,3 +406,30 @@ export function makeApi(d: ApiDeps): Hono {
 }
 
 class NotFound extends Error {}
+
+const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
+
+/** A patch on the config: objects merge, null takes a field out so its default applies. */
+function merge(base: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+  const out: Record<string, unknown> = base && typeof base === "object" && !Array.isArray(base) ? { ...(base as Record<string, unknown>) } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete out[k];
+    else out[k] = merge(out[k], v);
+  }
+  return out;
+}
+
+/** Every leaf of a config, by its dotted path. */
+function leaves(value: unknown, prefix = ""): Map<string, string> {
+  const out = new Map<string, string>();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value)) for (const [p, s] of leaves(v, prefix ? `${prefix}.${k}` : k)) out.set(p, s);
+  } else out.set(prefix, JSON.stringify(value ?? null));
+  return out;
+}
+
+/** What a change needs a new tracker, code host or agent for: the project is served again. */
+const RESERVE = ["tracker.kind", "tracker.team", "agent.kind"];
+const LABELS = ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"];
+const DEFAULTS = ConfigSchema.parse({});

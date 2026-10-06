@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { Config } from "../config.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
@@ -71,6 +72,35 @@ export interface Check {
   fix?: string;
 }
 
+export type { Config };
+
+/** A project's `shogun.config.json` with its defaults, and the machine's settings. */
+export interface ConfigView {
+  config: Config;
+  defaults: Config;
+  home: { maxAgents: number };
+  homeDefaults: { maxAgents: number };
+}
+
+/** Where a secret comes from; the board never sees its value. */
+export interface SecretView {
+  name: "LINEAR_API_KEY" | "SHOGUN_NTFY_TOPIC" | "OPENAI_API_KEY";
+  what: string;
+  source: "env" | "board" | null;
+  last4: string | null;
+  error: string | null;
+}
+
+/** An error the API answered with, and the fields of the config it names. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly fields: Record<string, string> = {},
+  ) {
+    super(message);
+  }
+}
+
 /** The project the board shows, and every project the daemon serves, in the order of the list. */
 let current: string | null = null;
 let names: string[] = [];
@@ -101,8 +131,8 @@ export async function get<T>(path: string): Promise<T> {
 
 export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const out = (await r.json().catch(() => ({}))) as T & { error?: string };
-  if (!r.ok) throw new Error(out.error ?? r.statusText);
+  const out = (await r.json().catch(() => ({}))) as T & { error?: string; fields?: Record<string, string> };
+  if (!r.ok) throw new ApiError(out.error ?? r.statusText, out.fields);
   return out;
 }
 

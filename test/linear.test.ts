@@ -4,6 +4,10 @@ import { makeTracker } from "../src/adapters/trackers.ts";
 import { runChecks } from "../src/checks.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { branchFor, issueOrder, issueRef } from "../src/core/outcome.ts";
+import { SecretStore } from "../src/secrets.ts";
+
+/** Secrets from these variables only: a store that does not exist. */
+const env = (vars: Record<string, string> = {}) => new SecretStore("/nonexistent/secrets.json", vars);
 
 const ENDPOINT = "https://linear.example.com/graphql";
 const KEY = "lin_api_test";
@@ -233,15 +237,17 @@ describe("a Linear setup", () => {
     expect(ConfigSchema.parse({}).tracker).not.toHaveProperty("team");
   });
 
-  it("takes the API key from the environment only", () => {
+  it("is made without a key, and says the key is missing when it is used", async () => {
     const config = ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } });
-    expect(() => makeTracker("/tmp/widgets", config, {})).toThrow("LINEAR_API_KEY is not set");
-    expect(makeTracker("/tmp/widgets", config, { LINEAR_API_KEY: KEY }).kind).toBe("linear");
-    expect(makeTracker("/tmp/widgets", ConfigSchema.parse({}), {}).kind).toBe("github");
+    const tracker = makeTracker("/tmp/widgets", config, env());
+    expect(tracker.kind).toBe("linear");
+    await expect(tracker.ready()).rejects.toThrow("LINEAR_API_KEY is not set");
+    expect(makeTracker("/tmp/widgets", config, env({ LINEAR_API_KEY: KEY })).kind).toBe("linear");
+    expect(makeTracker("/tmp/widgets", ConfigSchema.parse({}), env()).kind).toBe("github");
   });
 
   it("is told by doctor when the key is missing", async () => {
-    const checks = await runChecks("/tmp", [], ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), {});
+    const checks = await runChecks("/tmp", [], ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), env());
     expect(checks.find((c) => c.name === "linear key")).toMatchObject({ ok: false, detail: "LINEAR_API_KEY is not set" });
   });
 });

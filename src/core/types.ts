@@ -130,6 +130,8 @@ export interface LaunchRequest {
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
   guardCommand: string;
+  /** The shell command that prints a secret set on the board for sessions (`OPENAI_API_KEY`), or nothing. */
+  secretCommand?(name: string): string;
   /** The run reads and reports only: the session gets no tool that changes files. */
   readOnly?: boolean;
   /**

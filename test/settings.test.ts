@@ -1,0 +1,300 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { LinearTracker } from "../src/adapters/linear.ts";
+import { Phone } from "../src/adapters/ntfy.ts";
+import { makeTracker } from "../src/adapters/trackers.ts";
+import { ConfigSchema, saveConfig } from "../src/config.ts";
+import { Db } from "../src/core/db.ts";
+import type { RunManager } from "../src/core/runs.ts";
+import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
+import { homePaths, loadHome, saveHome } from "../src/home.ts";
+import { secretStore, SecretStore } from "../src/secrets.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+
+const KEY = "lin_api_sample_9f3c2e71";
+const TOPIC = "sample-topic-4b8d1a20";
+const tmp = () => mkdtempSync(join(tmpdir(), "shogun-settings-"));
+
+describe("the secret store", () => {
+  it("is created readable by its owner only", () => {
+    const home = tmp();
+    const store = secretStore({}, home);
+    store.set("LINEAR_API_KEY", KEY);
+    const file = homePaths(home).secrets;
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(store.get("LINEAR_API_KEY")).toBe(KEY);
+    store.set("LINEAR_API_KEY", null);
+    expect(store.get("LINEAR_API_KEY")).toBeUndefined();
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses a file others can read, on every read, without its values", () => {
+    const home = tmp();
+    const store = secretStore({}, home);
+    store.set("LINEAR_API_KEY", KEY);
+    const file = homePaths(home).secrets;
+    chmodSync(file, 0o644);
+    expect(() => store.get("LINEAR_API_KEY")).toThrow(`can be read by others (mode 644): run chmod 600 ${file}`);
+    expect(() => store.set("SHOGUN_NTFY_TOPIC", TOPIC)).toThrow("can be read by others");
+    const view = store.view();
+    expect(view.every((s) => s.error?.includes("chmod 600"))).toBe(true);
+    expect(JSON.stringify(view)).not.toContain(KEY);
+    chmodSync(file, 0o600);
+    expect(store.get("LINEAR_API_KEY")).toBe(KEY);
+  });
+
+  it("takes an exported variable before the store", () => {
+    const home = tmp();
+    secretStore({}, home).set("LINEAR_API_KEY", KEY);
+    const store = secretStore({ LINEAR_API_KEY: "lin_api_from_the_shell" }, home);
+    expect(store.get("LINEAR_API_KEY")).toBe("lin_api_from_the_shell");
+    expect(store.view().find((s) => s.name === "LINEAR_API_KEY")).toMatchObject({ source: "env", last4: null });
+    // The environment wins even over a store it cannot read.
+    chmodSync(homePaths(home).secrets, 0o644);
+    expect(store.get("LINEAR_API_KEY")).toBe("lin_api_from_the_shell");
+  });
+
+  it("shows a secret set on the board by its last 4 characters, and a short one by none", () => {
+    const store = secretStore({}, tmp());
+    store.set("LINEAR_API_KEY", KEY);
+    store.set("SHOGUN_NTFY_TOPIC", "short");
+    expect(store.view().map((s) => [s.name, s.source, s.last4])).toEqual([
+      ["LINEAR_API_KEY", "board", "2e71"],
+      ["SHOGUN_NTFY_TOPIC", "board", null],
+      ["OPENAI_API_KEY", null, null],
+    ]);
+  });
+});
+
+describe("a secret set while the daemon runs", () => {
+  it("reaches the Linear tracker at its next call", async () => {
+    const store = secretStore({}, tmp());
+    const seen: string[] = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      seen.push((init.headers as Record<string, string>).authorization!);
+      return Response.json({ data: { viewer: { id: "u-1" }, teams: { nodes: [{ id: "t", key: "WID", name: "Widgets", states: { nodes: [{ id: "s1", name: "In Progress" }, { id: "s2", name: "In Review" }] } }] } } });
+    };
+    const opts = () => ({ team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: false });
+    const tracker = new LinearTracker(() => store.get("LINEAR_API_KEY"), opts, fetch);
+    expect((await tracker.checks())[0]).toMatchObject({ name: "linear key", ok: false, detail: "LINEAR_API_KEY is not set" });
+    store.set("LINEAR_API_KEY", KEY);
+    expect((await tracker.checks()).map((c) => c.ok)).toEqual([true, true]);
+    store.set("LINEAR_API_KEY", "lin_api_replaced_0000");
+    await tracker.checks();
+    expect(seen).toEqual([KEY, KEY, "lin_api_replaced_0000"]);
+    // The tracker the daemon makes reads the same store.
+    const made = makeTracker("/tmp/widgets", ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), store) as LinearTracker;
+    expect(made.kind).toBe("linear");
+  });
+
+  it("turns the phone on without a restart", async () => {
+    const store = secretStore({}, tmp());
+    const posts: string[] = [];
+    const send = (async (_url: string | URL | Request, init?: RequestInit) => {
+      posts.push(String(init!.body));
+      return new Response("");
+    }) as typeof fetch;
+    const config = ConfigSchema.parse({}).notify.ntfy;
+    const phone = new Phone(() => config, store, send);
+    await expect(phone.test()).rejects.toThrow("set SHOGUN_NTFY_TOPIC");
+    store.set("SHOGUN_NTFY_TOPIC", TOPIC);
+    expect(phone.check().detail).toBe("on, through https://ntfy.sh");
+    await phone.test();
+    expect(JSON.parse(posts[0]!)).toMatchObject({ topic: TOPIC, message: "a test from the board: phone notifications work" });
+    config.enabled = false;
+    await expect(phone.test()).rejects.toThrow("off: phone notifications are turned off");
+  });
+});
+
+describe("settings through the API", () => {
+  function setup() {
+    const home = tmp();
+    const repo = tmp();
+    const db = new Db(":memory:");
+    const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
+    saveConfig(repo, config);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
+    const store = secretStore({}, home);
+    const calls: string[] = [];
+    const tracker = { kind: "github", setup: async () => void calls.push("tracker.setup") } as unknown as Tracker;
+    const codeHost = { setup: async () => void calls.push("codeHost.setup") } as unknown as CodeHost;
+    const project: Served = {
+      project: "acme/widgets",
+      repo,
+      baseBranch: "main",
+      config,
+      tracker,
+      codeHost,
+      runs: {} as RunManager,
+      roles: () => [],
+      rolesDir: "",
+      phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
+      plan: null,
+    };
+    db.insertRun({ id: "aaaa0001", project: "acme/widgets", issue: "7", title: "issue 7", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: Date.now(), ended_at: null, last_event_at: Date.now(), cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null });
+    db.openCard({ project: "acme/widgets", run_id: "aaaa0001", kind: "ask", question: "which port?" });
+    const app = makeApi({
+      db,
+      sessions: { capture: async () => "", attachCommand: () => "" } as unknown as Sessions,
+      projects: () => [project],
+      problems: () => [],
+      mode: () => "dry",
+      setMode: () => {},
+      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+      maxAgents: () => loadHome(home).maxAgents,
+      home: () => loadHome(home),
+      saveHome: (c) => saveHome(c, home),
+      reserve: async (name) => void calls.push(`reserve ${name}`),
+      secrets: store,
+      dispatch: async () => {},
+      reload: async () => {},
+      changed: () => {},
+      listeners: new Set(),
+    });
+    const host = { host: "127.0.0.1:4700" };
+    const get = (path: string, headers: Record<string, string> = host) => app.request(path, { headers });
+    const post = (path: string, body: unknown = {}, headers: Record<string, string> = host) => app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
+    return { home, repo, db, store, calls, project, get, post, p };
+  }
+
+  it("lets how agents may act change, never be unset", async () => {
+    const { post, p, project } = setup();
+    const r = await post(`${p}/config`, { patch: { agent: { permissions: null } } });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { fields: Record<string, string> }).fields["agent.permissions"]).toMatch(/cannot be unset/);
+    expect(project.config.agent.permissions).toBe("auto");
+    expect((await post(`${p}/config`, { patch: { agent: { permissions: "ask" } } })).status).toBe(200);
+    expect(project.config.agent.permissions).toBe("ask");
+  });
+
+  it("sets and clears a secret without ever answering with its value", async () => {
+    const { home, get, post, p, store } = setup();
+    const answers: string[] = [];
+    const keep = async (r: Response) => {
+      const text = await r.text();
+      answers.push(text);
+      return { status: r.status, body: JSON.parse(text) as Record<string, unknown> };
+    };
+    const set = await keep(await post("/api/secrets/LINEAR_API_KEY", { value: ` ${KEY} ` }));
+    expect(set.status).toBe(200);
+    expect(store.get("LINEAR_API_KEY")).toBe(KEY);
+    expect((set.body.secrets as Array<{ name: string }>).find((s) => s.name === "LINEAR_API_KEY")).toEqual({ name: "LINEAR_API_KEY", what: expect.any(String), source: "board", last4: "2e71", error: null });
+    await keep(await post("/api/secrets/SHOGUN_NTFY_TOPIC", { value: TOPIC }));
+    await keep(await get("/api/secrets"));
+    await keep(await get(`${p}/state`));
+    await keep(await get(`${p}/config`));
+    await keep(await get(`${p}/activity`));
+    await keep(await get(`${p}/checks`));
+    await keep(await post(`${p}/phone/test`));
+    await keep(await get("/api/inbox"));
+    // Errors: a value with a space, an unknown secret, a store others can read.
+    expect((await keep(await post("/api/secrets/LINEAR_API_KEY", { value: `${KEY} more` }))).status).toBe(400);
+    expect((await keep(await post("/api/secrets/GITHUB_TOKEN", { value: KEY }))).status).toBe(404);
+    chmodSync(homePaths(home).secrets, 0o644);
+    const refused = await keep(await post("/api/secrets/OPENAI_API_KEY", { value: "sk-sample-abcdef123456" }));
+    expect(refused.body.error).toContain("chmod 600");
+    await keep(await get("/api/secrets"));
+    chmodSync(homePaths(home).secrets, 0o600);
+
+    for (const text of answers) for (const secret of [KEY, TOPIC, "sk-sample-abcdef123456"]) expect(text).not.toContain(secret);
+    const events = (JSON.parse(answers[5]!) as { events: Array<{ type: string; summary: string }> }).events.filter((e) => e.type === "secret");
+    expect(events.map((e) => e.summary)).toEqual(["SHOGUN_NTFY_TOPIC set on the board", "LINEAR_API_KEY set on the board"]);
+
+    expect((await post("/api/secrets/LINEAR_API_KEY", { value: null })).status).toBe(200);
+    expect(store.get("LINEAR_API_KEY")).toBeUndefined();
+  });
+
+  it("refuses a secret asked through a Host that is not local", async () => {
+    const { get, post } = setup();
+    for (const host of ["evil.example.com", "evil.example.com:4700", "127.0.0.1.example.com:4700"]) {
+      expect((await get("/api/secrets", { host })).status).toBe(403);
+      expect((await post("/api/secrets/LINEAR_API_KEY", { value: KEY }, { host })).status).toBe(403);
+    }
+  });
+
+  it("writes a project's sections to its shogun.config.json, the machine's to the home", async () => {
+    const { home, repo, calls, get, post, p, project } = setup();
+    const file = join(repo, "shogun.config.json");
+    const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { server: "https://ntfy.example.com" } } } });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { reserved: boolean }).reserved).toBe(false);
+    const written = JSON.parse(readFileSync(file, "utf8")) as ReturnType<typeof ConfigSchema.parse>;
+    expect(written).toMatchObject({ tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { server: "https://ntfy.example.com" } } });
+    // The live config is the same object: the tracker and the runs see the change at once.
+    expect(project.config.tracker.readyLabel).toBe("go");
+    expect(calls).toEqual(["tracker.setup", "codeHost.setup"]);
+    expect(existsSync(join(home, "shogun.config.json"))).toBe(false);
+
+    const m = await post("/api/machine", { maxAgents: 8 });
+    expect(m.status).toBe(200);
+    expect(loadHome(home)).toMatchObject({ maxAgents: 8, projects: [repo] });
+    expect((JSON.parse(readFileSync(file, "utf8")) as { dispatch: { maxAgents: number } }).dispatch.maxAgents).toBe(5);
+    const view = (await (await get(`${p}/config`)).json()) as { home: { maxAgents: number }; defaults: { tracker: { readyLabel: string } } };
+    expect(view.home.maxAgents).toBe(8);
+    expect(view.defaults.tracker.readyLabel).toBe("ready");
+  });
+
+  it("puts a field back to its default with null, and answers a schema error by field", async () => {
+    const { repo, post, p } = setup();
+    const file = join(repo, "shogun.config.json");
+    await post(`${p}/config`, { patch: { tracker: { kind: "github", workingState: "Doing" } } });
+    expect(JSON.parse(readFileSync(file, "utf8")).tracker.workingState).toBe("Doing");
+    await post(`${p}/config`, { patch: { tracker: { workingState: null } } });
+    expect(JSON.parse(readFileSync(file, "utf8")).tracker).not.toHaveProperty("workingState");
+
+    const before = readFileSync(file, "utf8");
+    const bad = await post(`${p}/config`, { patch: { tracker: { kind: "linear" }, dispatch: { maxAgents: 0 }, notify: { ntfy: { server: "not a url" } } } });
+    expect(bad.status).toBe(400);
+    const { fields } = (await bad.json()) as { fields: Record<string, string> };
+    expect(Object.keys(fields).sort()).toEqual(["dispatch.maxAgents", "notify.ntfy.server", "tracker.team"]);
+    expect(fields["tracker.team"]).toBe("a Linear tracker needs tracker.team, the team's key");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("serves the project again when the tracker or the agent changes, and says so", async () => {
+    const { calls, db, post, p } = setup();
+    const r = (await (await post(`${p}/config`, { patch: { tracker: { kind: "linear", team: "WID" } } })).json()) as { reserved: boolean; changed: string[] };
+    expect(r.reserved).toBe(true);
+    expect(r.changed).toEqual(["tracker.kind", "tracker.team"]);
+    expect(calls[0]).toBe("reserve acme/widgets");
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("project.reserve");
+    const model = (await (await post(`${p}/config`, { patch: { agent: { model: "a-model" } } })).json()) as { reserved: boolean };
+    expect(model.reserved).toBe(false);
+    const agent = (await (await post(`${p}/config`, { patch: { agent: { kind: "codex" } } })).json()) as { reserved: boolean };
+    expect(agent.reserved).toBe(true);
+  });
+});
+
+describe("a Codex session", () => {
+  it("exports a key set on the board at launch, never writing it into the script", async () => {
+    const { CodexAgent } = await import("../src/adapters/codex.ts");
+    const launch = new CodexAgent().launch({ runId: "r1", name: "#7", runDir: "/tmp/r", workdir: "/tmp/w", promptFile: "/tmp/p", permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1" }, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", secretCommand: (n) => `secret ${n}` });
+    expect(launch.script).toContain(`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(secret OPENAI_API_KEY)"`);
+  });
+
+  it("reads only the secrets meant for sessions, from a store only its owner reads", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const home = tmp();
+    const store = secretStore({}, home);
+    store.set("OPENAI_API_KEY", "sk-sample-abcdef123456");
+    store.set("LINEAR_API_KEY", KEY);
+    const bin = join(import.meta.dirname, "..", "bin", "shogun-secret.mjs");
+    const read = (name: string) => execFileSync(process.execPath, [bin, store.file, name], { encoding: "utf8" });
+    expect(read("OPENAI_API_KEY")).toBe("sk-sample-abcdef123456");
+    expect(read("LINEAR_API_KEY")).toBe("");
+    chmodSync(store.file, 0o644);
+    expect(read("OPENAI_API_KEY")).toBe("");
+  });
+});
+
+// Keep the fixture helpers honest: a store file is JSON with mode 600.
+it("writes the store as JSON", () => {
+  const store = new SecretStore(join(tmp(), "nested", "secrets.json"), {});
+  store.set("OPENAI_API_KEY", "sk-sample-abcdef123456");
+  expect(JSON.parse(readFileSync(store.file, "utf8"))).toEqual({ OPENAI_API_KEY: "sk-sample-abcdef123456" });
+  writeFileSync(store.file, "not json", { mode: 0o600 });
+  expect(() => store.get("LINEAR_API_KEY")).toThrow("is not valid JSON");
+});

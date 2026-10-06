@@ -7,7 +7,7 @@ import type { Hono } from "hono";
 import { makeAgents } from "../adapters/agents.ts";
 import { shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
-import { ntfySetup } from "../adapters/ntfy.ts";
+import { Phone } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
@@ -17,8 +17,9 @@ import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mod
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
-import { aliveDaemon, homePaths, loadHome } from "../home.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths } from "../paths.ts";
+import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, SECRET_BIN } from "../paths.ts";
+import { SecretStore } from "../secrets.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -66,6 +67,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const homeFiles = homePaths(opts.home);
   const home = () => loadHome(homeFiles.home);
   const db = new Db(homeFiles.db);
+  const secrets = new SecretStore(homeFiles.secrets);
   const sessions = new Tmux(TMUX_SOCKET);
   const agents = makeAgents();
   const node = shq(process.execPath);
@@ -100,7 +102,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     if (!exists || !config.agent.permissions) throw new Error(`not set up: run shogun-flow init in ${repo}`);
     const paths = repoPaths(repo);
     ensureDataDir(repo);
-    const tracker = makeTracker(repo, config);
+    const tracker = makeTracker(repo, config, secrets);
     const codeHost = makeCodeHost(repo, config);
     const info = await codeHost.repoInfo();
     const project = info.slug;
@@ -113,7 +115,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     }
     const baseBranch = config.workspace.baseBranch ?? info.baseBranch;
     const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
-    const ntfy = ntfySetup(config.notify.ntfy, process.env);
+    const phone = new Phone(() => config.notify.ntfy, secrets);
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
       repo,
@@ -123,7 +125,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       codeHost,
       roles,
       rolesDir: paths.roles,
-      ntfyCheck: ntfy.check,
+      phone,
       plan: null,
       wasHolding: false,
       dispatchedAt: 0,
@@ -138,7 +140,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         agent: agents[config.agent.kind],
         agents,
         sessions,
-        notifiers: ntfy.notifier ? [ntfy.notifier] : [],
+        notifiers: [phone],
         roles,
         settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
         // A run the monitor starts is a new start like the dispatcher's: same mode, same caps (the
@@ -146,6 +148,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         mayStart: (): boolean => !dispatching && mode(project) === "live" && holds(self) < config.dispatch.maxAgents && holdsAll() < home().maxAgents && heldReason(gauge.last(), limits(self)) === null,
         hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
         guardCommand: `${node} ${shq(GUARD_BIN)}`,
+        secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: homeFiles.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),
         changed,
       }),
@@ -167,6 +170,18 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       } catch (e) {
         problems = [...problems.filter((p) => p.repo !== repo), { repo, error: (e as Error).message }];
       }
+    }
+  }
+
+  /** Serves a project again from its config: a new tracker, code host and agent. Its sessions go on in tmux. */
+  async function reserve(project: string): Promise<void> {
+    const p = [...served.values()].find((x) => x.project === project);
+    if (!p) return;
+    // The project stays served as it was until the new one is ready: a failure leaves its runs watched.
+    try {
+      await serveProject(p.repo);
+    } catch (e) {
+      problems = [...problems.filter((x) => x.repo !== p.repo), { repo: p.repo, error: (e as Error).message }];
     }
   }
 
@@ -244,6 +259,13 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     setMode: (project, next) => db.setSetting(`${project}:mode`, next),
     machine: (p) => ({ ...gauge.last(), limits: limits(p) }),
     maxAgents: () => home().maxAgents,
+    home,
+    saveHome: (config) => saveHome(config, homeFiles.home),
+    reserve: async (project) => {
+      await reserve(project);
+      void dispatch();
+    },
+    secrets,
     dispatch: () => dispatch(),
     reload: async () => {
       await reload();

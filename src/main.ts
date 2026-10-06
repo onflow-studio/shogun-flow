@@ -12,6 +12,7 @@ import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts"
 import { loadRoles } from "./core/roles.ts";
 import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
+import { secretStore } from "./secrets.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -189,7 +190,7 @@ export async function main(args: string[]): Promise<void> {
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
-        checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, process.env).check);
+        checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, secretStore()).check);
       } catch (e) {
         checks.push({ name: "config", ok: false, detail: (e as Error).message, fix: "fix shogun.config.json, or delete it and run shogun-flow init" });
       }

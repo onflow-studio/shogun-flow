@@ -160,6 +160,11 @@ describe("guard", () => {
     }
   });
 
+  it("refuses reading shogun-flow's secrets", () => {
+    for (const cmd of ["cat ~/.shogun/secrets.json", "node bin/shogun-secret.mjs x OPENAI_API_KEY"]) expect(refusal(cmd, "main"), cmd).toBe("reading shogun-flow's secrets is refused");
+    expect(refusal("cat config/secrets.json.example", "main")).toBeNull();
+  });
+
   it("refuses every push from a session that only reads", () => {
     expect(refusal("git push -u origin shogun/1-x", "main", true)).toContain("only reads");
     expect(refusal("gh pr review 4 --comment --body-file /tmp/review.md", "main", true)).toBeNull();
@@ -190,6 +195,11 @@ describe("adapters and config", () => {
   it("keeps the prompt the last argument of a read-only session", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard", readOnly: true });
     expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
+  });
+
+  it("keeps a Claude Code session from opening the secret store with its own tools", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_DAEMON_FILE: "/home/sam/.shogun/daemon.json" }, hookCommand: (e) => e, guardCommand: "guard" });
+    expect(JSON.parse(launch.files["settings.json"]!).permissions.deny).toEqual(["Read(//home/sam/.shogun/secrets.json)"]);
   });
 
   it("starts an agent without the markers of a Claude Code session it was launched from", () => {
