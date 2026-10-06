@@ -173,6 +173,7 @@ export async function startDaemon(repo: string, config: Config): Promise<Daemon>
       runs: live,
       recent,
       touches: [7, 30].map((days) => db.touchStats(days)),
+      tokens: [7, 30].map((days) => db.tokenStats(days)),
       cards: db.openCards().map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
     });
   });

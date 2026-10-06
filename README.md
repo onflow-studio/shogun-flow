@@ -112,9 +112,9 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## The board
 
-- **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), what needs you, and the latest finished runs.
+- **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
-- **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
+- **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**, **Settings**.
 
 ## How it is built

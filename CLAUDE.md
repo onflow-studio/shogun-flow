@@ -28,8 +28,8 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap |
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names |
 | `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`, `planner`): frontmatter and prompt; the content hash is the version |
-| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts |
-| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
+| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript) |
+| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals, tokens from the transcript), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
 | `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |

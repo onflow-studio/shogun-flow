@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -37,7 +37,7 @@ class FakeTracker implements Tracker {
   release = async (n: number) => void this.log.push(`release ${n}`);
   toPlan = async () => [OTHER];
   markReady = async (n: number) => void this.log.push(`markReady ${n}`);
-  prForBranch = async () => null;
+  prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
@@ -326,6 +326,16 @@ describe("a run", () => {
     await runs.monitor();
     expect(db.openCards()).toEqual([]);
     expect(status(run.id)).toBe("working");
+  });
+
+  it("takes as its pull request only the one on its own branch", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const look = (pr: number) => runs.onHook(run.id, "PostToolUse", { tool_name: "Bash", tool_input: { command: `gh pr view ${pr}` }, tool_response: { stdout: `https://github.com/acme/widgets/pull/${pr}` } });
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await look(12);
+    expect(db.getRun(run.id)!.pr).toBeNull();
+    await look(41);
+    expect(db.getRun(run.id)!.pr).toBe(41);
   });
 
   it("stops on request and ignores hooks afterwards", async () => {
@@ -1101,5 +1111,75 @@ describe("touches", () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.stop(run.id);
     expect(db.recentRuns()).toMatchObject([{ id: run.id, touches: 1 }]);
+  });
+});
+
+describe("tokens", () => {
+  const SAMPLE = join(import.meta.dirname, "fixtures", "transcript.jsonl");
+  /** A copy of the sample transcript the test can grow or cut. */
+  const transcript = (text = readFileSync(SAMPLE, "utf8")) => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-transcript-")), "session.jsonl");
+    writeFileSync(file, text);
+    return file;
+  };
+  const tokens = (id: string) => {
+    const r = db.getRun(id)!;
+    return { input: r.tokens_in, output: r.tokens_out, cacheRead: r.tokens_cache_read, cacheWrite: r.tokens_cache_write, model: r.model };
+  };
+
+  it("are summed from the transcript, each message once with its last usage", () => {
+    expect(transcriptUsage(SAMPLE)).toEqual({ source: SAMPLE, model: "claude-sample-2", input: 15, output: 100, cacheRead: 2000, cacheWrite: 2300 });
+  });
+
+  it("are not counted twice when the transcript is read again", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const file = transcript();
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Looking at the router first." });
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Looking at the router first." });
+    expect(tokens(run.id)).toEqual({ input: 15, output: 100, cacheRead: 2000, cacheWrite: 2300, model: "claude-sample-2" });
+
+    const more = { type: "assistant", message: { id: "msg_4", model: "claude-sample-2", usage: { input_tokens: 1, output_tokens: 9, cache_read_input_tokens: 2300, cache_creation_input_tokens: 0 } } };
+    writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify(more)}\n`);
+    await runs.onHook(run.id, "SessionEnd", { hook_event_name: "SessionEnd", transcript_path: file, reason: "other" });
+    expect(tokens(run.id)).toEqual({ input: 16, output: 109, cacheRead: 4300, cacheWrite: 2300, model: "claude-sample-2" });
+  });
+
+  it("add up over the sessions of a run, also after it ended", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: transcript(), last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("done");
+    await runs.onHook(run.id, "SessionEnd", { hook_event_name: "SessionEnd", transcript_path: transcript(), reason: "other" });
+    expect(tokens(run.id)).toMatchObject({ input: 30, output: 200 });
+  });
+
+  it("are left as they were when the transcript is missing, and skip a line cut short", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: join(tmpdir(), "no-such-transcript.jsonl"), last_assistant_message: "Working." });
+    expect(transcriptUsage(join(tmpdir(), "no-such-transcript.jsonl"))).toBeNull();
+    expect(tokens(run.id)).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, model: null });
+
+    const text = readFileSync(SAMPLE, "utf8").trimEnd();
+    const cut = transcript(text.slice(0, text.lastIndexOf("\n") + 40));
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: cut, last_assistant_message: "Working." });
+    expect(tokens(run.id)).toEqual({ input: 10, output: 40, cacheRead: 0, cacheWrite: 2000, model: "claude-sample-1" });
+  });
+
+  it("are read only at the end of a turn or of the session", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { hook_event_name: "PreToolUse", transcript_path: transcript(), tool_name: "Bash", tool_input: { command: "ls" } });
+    expect(tokens(run.id).output).toBe(0);
+  });
+
+  it("per merged pull request sum every run that led to it", async () => {
+    review = true;
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: transcript(), last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { hook_event_name: "Stop", transcript_path: transcript(), last_assistant_message: "REVIEW OK" });
+    expect(db.tokenStats(7)).toEqual({ days: 7, merged: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+    tracker.state = "merged";
+    await runs.monitor();
+    expect(db.tokenStats(7)).toEqual({ days: 7, merged: 1, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 });
   });
 });

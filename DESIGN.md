@@ -63,7 +63,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 - Run row: one line in fixed columns: status dot, issue number, title, role square and role, elapsed time, PR. Dot: `--accent` working, `--signal` waiting on you, `--warning` stalled, `--danger` failed, `--text-dim` ring done.
 - Run panel: the live terminal on `--status`, framed by a hairline, with reply and stop below it.
 - Buttons, keycaps, toasts and the command palette follow email-flow's DESIGN.md.
-- Home: touches per merged pull request for the last 7 and 30 days as two panes side by side, the number at 20 with the count of merged pull requests under it in `--text-dim`; then one row for what needs you (`--signal` when not zero) that links to the inbox; then the latest finished runs, each with its pull request and touch count. Nothing is answered here. With no merged pull request yet the number is a dim `–` and one line says what will appear.
+- Home: touches per merged pull request for the last 7 and 30 days as two panes side by side, the number at 20 with the count of merged pull requests under it in `--text-dim`; then the tokens per merged pull request the same way (in and out at 20, cache under it); then one row for what needs you (`--signal` when not zero) that links to the inbox; then the latest finished runs, each with its pull request, its tokens and its touch count. Nothing is answered here. With no merged pull request yet the number is a dim `–` and one line says what will appear.
 - Empty inbox: `0 need you` and `the army is working`, or `nothing running` when it is not.
 
 ## Voice
