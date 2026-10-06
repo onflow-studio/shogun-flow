@@ -1,0 +1,179 @@
+// OpenAI's Codex CLI as the agent: an interactive session in tmux that starts with the role's
+// prompt and reports through Codex's hooks, which carry the same events and payloads as Claude
+// Code's (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop,
+// SessionEnd). The hooks are passed on the command line with `-c`, so nothing is written to
+// `~/.codex` or to the repository, and `--dangerously-bypass-hook-trust` runs them without the
+// review Codex asks for hooks it has not seen: that also runs, unreviewed, any hook in the
+// user's or the repository's own Codex configuration.
+//
+// What Codex does not report:
+// - questions with choices: Codex has no tool that asks the owner one outside plan mode, so a
+//   question ends the turn and becomes an idle card with the agent's message;
+// - progress: there is no hook for its plan, so a run shows no stage;
+// - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
+//   it is read off the screen once the session has stayed quiet, as with Claude Code.
+import { existsSync, readFileSync } from "node:fs";
+import { findPr } from "../core/outcome.ts";
+import type { Agent, AgentSignal, LaunchRequest } from "../core/types.ts";
+import { shq } from "./exec.ts";
+
+/** What a resumed conversation is told, so it goes on instead of waiting for input. */
+const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
+
+/** The tools through which Codex changes files, refused in a session that only reads. */
+const FILE_TOOLS = "apply_patch|Edit|Write";
+
+/** What a Codex session sets for the processes it runs; a session started from inside one must not inherit them. */
+export const SESSION_MARKERS = ["CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
+
+/** A string as TOML reads it: a basic string's escapes are JSON's. */
+const toml = (s: string) => JSON.stringify(s);
+
+/** The `hooks` table, as one `-c` value. */
+export function hooksConfig(hooks: Record<string, Array<{ matcher?: string; command: string; timeout?: number }>>): string {
+  const entry = (h: { matcher?: string; command: string; timeout?: number }) =>
+    `{${h.matcher ? `matcher=${toml(h.matcher)},` : ""}hooks=[{type="command",command=${toml(h.command)},timeout=${h.timeout ?? 5}}]}`;
+  return `hooks={${Object.entries(hooks)
+    .map(([event, list]) => `${event}=[${list.map(entry).join(",")}]`)
+    .join(",")}}`;
+}
+
+/** A shell command as one line: Codex may hand it over as a string or as an argv list. */
+export function commandOf(input: Record<string, unknown>): string {
+  const c = input.command ?? input.cmd;
+  return Array.isArray(c) ? c.map(String).join(" ") : typeof c === "string" ? c : "";
+}
+
+/** One line saying what a tool call is about to do. */
+export function toolSummary(tool: string, input: Record<string, unknown>): string {
+  const detail = commandOf(input) || (["description", "path", "file_path"].map((k) => input[k]).find((v) => typeof v === "string") as string | undefined) || "";
+  return detail ? `${tool}: ${detail.replace(/\s+/g, " ").slice(0, 300)}` : tool;
+}
+
+/** The last thing the agent said, read from the session's rollout when the hook does not carry it. */
+export function lastAgentMessage(path: unknown): string {
+  if (typeof path !== "string" || !existsSync(path)) return "";
+  const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 400; i--) {
+    try {
+      const e = JSON.parse(lines[i]!) as { type?: string; payload?: { type?: string; role?: string; last_agent_message?: unknown; content?: unknown } };
+      const p = e.payload;
+      if (p?.type === "task_complete" && typeof p.last_agent_message === "string" && p.last_agent_message.trim()) return p.last_agent_message;
+      if (e.type === "response_item" && p?.type === "message" && p.role === "assistant" && Array.isArray(p.content)) {
+        const text = p.content.filter((x: { type?: string }) => x.type === "output_text").map((x: { text?: string }) => x.text ?? "").join("\n");
+        if (text.trim()) return text;
+      }
+    } catch {
+      /* a partial line */
+    }
+  }
+  return "";
+}
+
+export class CodexAgent implements Agent {
+  readonly kind = "codex";
+  readonly bin = "codex";
+  readonly setup = { install: "install the Codex CLI: npm install -g @openai/codex (macOS: brew install codex)", status: ["login", "status"], login: "run: codex login" };
+
+  launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
+    const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
+    const hooks = {
+      SessionStart: [forward("SessionStart")],
+      UserPromptSubmit: [forward("UserPromptSubmit")],
+      PreToolUse: [
+        // With prompts on, every tool is noted so a permission card can say what is being asked.
+        ...(req.permissions === "ask" ? [forward("PreToolUse")] : []),
+        { matcher: "^Bash$", command: req.guardCommand },
+        ...(req.readOnly ? [{ matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }] : []),
+      ],
+      PostToolUse: [forward("PostToolUse", "^Bash$")],
+      PermissionRequest: [forward("PermissionRequest")],
+      Stop: [forward("Stop")],
+      SessionEnd: [forward("SessionEnd")],
+    };
+    // Prompts off: no sandbox and no approvals, the guard in front of every shell command, as with
+    // Claude Code. Prompts on: Codex's own sandbox in the worktree (plus the repository's git
+    // folder, so commits work), and anything beyond it asks, each ask a permission card.
+    const mode =
+      req.permissions === "auto"
+        ? ["--sandbox danger-full-access", "--ask-for-approval never"]
+        : [`--sandbox ${req.readOnly ? "read-only" : "workspace-write"}`, "--ask-for-approval on-request", ...(req.readOnly ? [] : [`--add-dir "$(git rev-parse --path-format=absolute --git-common-dir)"`])];
+    const flags = [
+      ...mode,
+      ...(req.model ? [`--model ${shq(req.model)}`] : []),
+      `--cd ${shq(req.workdir)}`,
+      // A worktree Codex has not seen would otherwise open on a question about trusting it.
+      `-c ${shq(`projects.${toml(req.workdir)}.trust_level="trusted"`)}`,
+      `-c "$(cat ${shq(`${req.runDir}/hooks.toml`)})"`,
+      "--dangerously-bypass-hook-trust",
+    ];
+    const script = [
+      "#!/bin/bash",
+      `# shogun-flow run ${req.runId}`,
+      `export ${Object.entries(req.env)
+        .map(([k, v]) => `${k}=${shq(v)}`)
+        .join(" ")}`,
+      `unset ${SESSION_MARKERS.join(" ")}`,
+      `cd ${shq(req.workdir)}`,
+      req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
+      "",
+    ].join("\n");
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n` }, script };
+  }
+
+  signals(event: string, p: Record<string, unknown>): AgentSignal[] {
+    const input = (p.tool_input ?? {}) as Record<string, unknown>;
+    switch (event) {
+      case "SessionStart":
+        return [{ kind: "started", sessionId: typeof p.session_id === "string" ? p.session_id : null }];
+      case "UserPromptSubmit":
+        return [{ kind: "prompt", text: String(p.prompt ?? "") }];
+      case "PreToolUse":
+        return [{ kind: "tool", summary: toolSummary(String(p.tool_name ?? "tool"), input) }];
+      case "PostToolUse": {
+        if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(commandOf(input))) {
+          const pr = findPr(JSON.stringify(p.tool_response ?? ""));
+          return pr ? [{ kind: "pr", number: pr }] : [];
+        }
+        return [];
+      }
+      case "PermissionRequest":
+        return [{ kind: "permission", message: toolSummary(String(p.tool_name ?? "tool"), input) }];
+      case "Stop":
+        return [{ kind: "turn-end", message: (typeof p.last_assistant_message === "string" && p.last_assistant_message) || lastAgentMessage(p.transcript_path) }];
+      case "SessionEnd":
+        return [{ kind: "ended", reason: String(p.reason ?? "") }];
+      default:
+        return [];
+    }
+  }
+
+  selectKeys(index: number): string[] {
+    return [...Array<string>(index).fill("Down"), "Enter"];
+  }
+
+  cancelKeys(): string[] {
+    return ["Escape"];
+  }
+
+  /** Codex shows `• Working (12s • esc to interrupt)` while a turn runs. */
+  busy(screen: string): boolean {
+    return /esc to interrupt/i.test(screen);
+  }
+
+  /** Codex ends a turn it could not finish on a line such as `■ stream disconnected before completion: …` or `ERROR: …`. */
+  apiError(text: string): string | null {
+    const m = [...text.matchAll(/^\s*(?:■\s+|ERROR:\s+)(.+)$/gm)].at(-1);
+    return m ? m[1]!.trim().slice(0, 200) : null;
+  }
+
+  /** Any answer from the API's host counts. */
+  async reachable(): Promise<boolean> {
+    try {
+      await fetch(process.env.OPENAI_BASE_URL || "https://api.openai.com", { method: "HEAD", signal: AbortSignal.timeout(5_000) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

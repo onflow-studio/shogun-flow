@@ -13,7 +13,7 @@ The core owns what is the same for everyone: the run lifecycle, the dispatcher, 
 | Interface | What it answers | First | Later |
 | --- | --- | --- | --- |
 | Tracker | where work comes from, where status goes | GitHub Issues through the `gh` CLI | Linear, Jira |
-| Agent | who does the work, how it reports | Claude Code, through its hooks | Codex, others |
+| Agent | who does the work, how it reports | Claude Code and Codex, through their hooks | others |
 | Workspace | where a run happens | one git worktree per issue | container, remote machine |
 | Notifier | how the owner is reached | the board's inbox, ntfy on the phone | Telegram, Slack |
 
@@ -29,7 +29,7 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`), the choices on a screen, branch names |
 | `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`): frontmatter and prompt; the content hash is the version |
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts |
-| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` (launch script, hooks to signals), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
+| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` and `codex.ts` (launch script, hooks to signals; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
 | `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |
@@ -53,7 +53,7 @@ The first run must work with no file written by hand:
 Three layers, each optional:
 
 1. Defaults that work with no file.
-2. `shogun.config.json` in the repository, committed, so a team shares one setup: the trigger label, how many agents at once, which roles run, the agent and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
 Secrets come from the environment, never from the config file. A setting changed on the board is written back to the config file, so the two never disagree.

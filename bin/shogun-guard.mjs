@@ -31,7 +31,9 @@ if (direct) {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    why = refusal(String(payload?.tool_input?.command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1");
+    // Claude Code hands the command over as a string; Codex may as an argv list.
+    const command = payload?.tool_input?.command;
+    why = refusal(Array.isArray(command) ? command.join(" ") : String(command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1");
   } catch {
     /* an unreadable payload is not a reason to stop the agent */
   }

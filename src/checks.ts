@@ -1,5 +1,7 @@
 // What shogun-flow needs before it can run, each with the exact thing to do when it is missing.
+import { makeAgents } from "./adapters/agents.ts";
 import { exec } from "./adapters/exec.ts";
+import type { Agent } from "./core/types.ts";
 
 export interface Check {
   name: string;
@@ -16,7 +18,8 @@ export async function repoRoot(cwd: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-export async function runChecks(cwd: string, agentBin: string): Promise<Check[]> {
+/** `agents`: the agents the setup runs on, by kind. */
+export async function runChecks(cwd: string, agents: string[]): Promise<Check[]> {
   const checks: Check[] = [];
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
@@ -42,8 +45,22 @@ export async function runChecks(cwd: string, agentBin: string): Promise<Check[]>
   const tmux = await exec("tmux", ["-V"]);
   checks.push(tmux.code === 0 ? { name: "tmux", ok: true, detail: first(tmux.stdout) } : { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux, Debian: apt install tmux)" });
 
-  const agent = await exec(agentBin, ["--version"]);
-  checks.push(agent.code === 0 ? { name: agentBin, ok: true, detail: first(agent.stdout) } : { name: agentBin, ok: false, detail: `${agentBin} is not installed`, fix: "install Claude Code: https://claude.com/claude-code, then run it once to log in" });
+  const known: Record<string, Agent> = makeAgents();
+  for (const kind of agents) {
+    const agent = known[kind];
+    if (!agent) {
+      checks.push({ name: kind, ok: false, detail: `no agent is called ${kind}`, fix: `name one of ${Object.keys(known).join(", ")} in shogun.config.json and the roles` });
+      continue;
+    }
+    const version = await exec(agent.bin, ["--version"]);
+    if (version.code !== 0) {
+      checks.push({ name: agent.bin, ok: false, detail: `${agent.bin} is not installed`, fix: `${agent.setup.install}, then log in` });
+      continue;
+    }
+    checks.push({ name: agent.bin, ok: true, detail: first(version.stdout) });
+    const login = await exec(agent.bin, agent.setup.status);
+    checks.push(login.code === 0 ? { name: `${agent.bin} login`, ok: true, detail: "logged in" } : { name: `${agent.bin} login`, ok: false, detail: `${agent.bin} is not logged in`, fix: agent.setup.login });
+  }
   return checks;
 }
 
