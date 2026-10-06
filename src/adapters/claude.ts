@@ -1,5 +1,6 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
 import { shq } from "./exec.ts";
@@ -101,8 +102,11 @@ export class ClaudeAgent implements Agent {
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
+    // The secret store sits next to the daemon file; no session reads it with its own tools.
+    const home = req.env.SHOGUN_DAEMON_FILE ? dirname(req.env.SHOGUN_DAEMON_FILE) : null;
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...(home ? [`Read(/${join(home, "secrets.json")})`] : [])];
     const settings = {
-      ...(req.readOnly ? { permissions: { deny: FILE_TOOLS } } : {}),
+      ...(deny.length ? { permissions: { deny } } : {}),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.

@@ -177,7 +177,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   async function reserve(project: string): Promise<void> {
     const p = [...served.values()].find((x) => x.project === project);
     if (!p) return;
-    served.delete(p.repo);
+    // The project stays served as it was until the new one is ready: a failure leaves its runs watched.
     try {
       await serveProject(p.repo);
     } catch (e) {

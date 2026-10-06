@@ -197,6 +197,11 @@ describe("adapters and config", () => {
     expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
   });
 
+  it("keeps a Claude Code session from opening the secret store with its own tools", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_DAEMON_FILE: "/home/sam/.shogun/daemon.json" }, hookCommand: (e) => e, guardCommand: "guard" });
+    expect(JSON.parse(launch.files["settings.json"]!).permissions.deny).toEqual(["Read(//home/sam/.shogun/secrets.json)"]);
+  });
+
   it("starts an agent without the markers of a Claude Code session it was launched from", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard" });
     const unset = launch.script.split("\n").find((l) => l.startsWith("unset "))!;

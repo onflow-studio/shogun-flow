@@ -160,6 +160,16 @@ describe("settings through the API", () => {
     return { home, repo, db, store, calls, project, get, post, p };
   }
 
+  it("lets how agents may act change, never be unset", async () => {
+    const { post, p, project } = setup();
+    const r = await post(`${p}/config`, { patch: { agent: { permissions: null } } });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { fields: Record<string, string> }).fields["agent.permissions"]).toMatch(/cannot be unset/);
+    expect(project.config.agent.permissions).toBe("auto");
+    expect((await post(`${p}/config`, { patch: { agent: { permissions: "ask" } } })).status).toBe(200);
+    expect(project.config.agent.permissions).toBe("ask");
+  });
+
   it("sets and clears a secret without ever answering with its value", async () => {
     const { home, get, post, p, store } = setup();
     const answers: string[] = [];

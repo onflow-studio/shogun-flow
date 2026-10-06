@@ -306,6 +306,8 @@ export function makeApi(d: ApiDeps): Hono {
       const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
       return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), fields }, 400);
     }
+    // How agents may act has no default on purpose: it can change, never be unset.
+    if (p.config.agent.permissions && !parsed.data.agent.permissions) return c.json({ error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } }, 400);
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
