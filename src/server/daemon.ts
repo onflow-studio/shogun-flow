@@ -1,4 +1,4 @@
-// Wiring: one daemon for every repository on the user's list. Per project: its tracker,
+// Wiring: one daemon for every repository on the user's list. Per project: its tracker, code host,
 // workspace, roles, run manager and dispatch mode. Shared: the database, the tmux socket, the
 // machine guard and the cap over every project. Bound to 127.0.0.1 only.
 import { existsSync, rmSync, writeFileSync } from "node:fs";
@@ -6,14 +6,15 @@ import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { makeAgents } from "../adapters/agents.ts";
 import { shq } from "../adapters/exec.ts";
-import { GithubTracker } from "../adapters/github.ts";
 import { machineGauge } from "../adapters/machine.ts";
 import { ntfySetup } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
+import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { ensureDataDir, loadConfig } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { issueRef } from "../core/outcome.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome } from "../home.ts";
@@ -99,12 +100,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     if (!exists || !config.agent.permissions) throw new Error(`not set up: run shogun-flow init in ${repo}`);
     const paths = repoPaths(repo);
     ensureDataDir(repo);
-    const tracker = new GithubTracker(
-      repo,
-      () => ({ ready: config.tracker.readyLabel, plan: config.tracker.planLabel, working: config.tracker.workingLabel, review: config.tracker.reviewLabel, hold: config.tracker.holdLabel }),
-      () => config.tracker.comment,
-    );
-    const info = await tracker.repoInfo();
+    const tracker = makeTracker(repo, config);
+    const codeHost = makeCodeHost(repo, config);
+    const info = await codeHost.repoInfo();
     const project = info.slug;
     const twin = [...served.values()].find((p) => p.project === project && p.repo !== repo);
     if (twin) throw new Error(`${project} is served already, from ${twin.repo}`);
@@ -122,6 +120,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       baseBranch,
       config,
       tracker,
+      codeHost,
       roles,
       rolesDir: paths.roles,
       ntfyCheck: ntfy.check,
@@ -134,6 +133,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         baseBranch,
         dataDir: paths.data,
         tracker,
+        codeHost,
         workspace: new WorktreeWorkspace(repo, baseBranch, paths.worktrees),
         agent: agents[config.agent.kind],
         agents,
@@ -213,7 +213,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         const next = shared.get(p.project);
         if (next?.mode !== "live") continue;
         for (const issue of next.start) {
-          await (next.planning.includes(issue.number) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => db.addEvent(p.project, null, "dispatcher", "start.error", `#${issue.number}: ${(e as Error).message}`));
+          await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`));
         }
       }
     } finally {

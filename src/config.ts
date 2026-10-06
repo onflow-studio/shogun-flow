@@ -9,7 +9,8 @@ import { repoPaths } from "./paths.ts";
 export const ConfigSchema = z.object({
   tracker: z
     .object({
-      kind: z.literal("github").default("github"),
+      /** Where issues come from: GitHub Issues, or Linear (`LINEAR_API_KEY` from the environment). Pull requests stay on GitHub. */
+      kind: z.enum(["github", "linear"]).default("github"),
       readyLabel: z.string().min(1).default("ready"),
       /** An issue carrying it starts a planner, which writes it up for a builder. */
       planLabel: z.string().min(1).default("shogun:plan"),
@@ -19,8 +20,17 @@ export const ConfigSchema = z.object({
       holdLabel: z.string().min(1).default("shogun:hold"),
       /** Whether a run's start and end are also written as comments on the issue. */
       comment: z.boolean().default(true),
+      /** Linear: the key of the team work comes from (`ENG`). */
+      team: z.string().min(1).optional(),
+      /** Linear: the workflow state that means ready, instead of the ready label. */
+      readyState: z.string().min(1).optional(),
+      /** Linear: the state a claimed issue moves to; "In Progress" when unset. */
+      workingState: z.string().min(1).optional(),
+      /** Linear: the state an issue moves to when its pull request is handed over; "In Review" when unset. */
+      reviewState: z.string().min(1).optional(),
     })
-    .prefault({}),
+    .prefault({})
+    .refine((t) => t.kind !== "linear" || !!t.team, { message: "a Linear tracker needs tracker.team, the team's key", path: ["team"] }),
   agent: z
     .object({
       /** The agent every role runs on, unless its frontmatter names another. */

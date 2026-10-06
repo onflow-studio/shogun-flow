@@ -6,9 +6,9 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { fillPrompt, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -18,6 +18,8 @@ export interface RunDeps {
   /** Where run directories are written. */
   dataDir: string;
   tracker: Tracker;
+  /** Where the run's pull requests live: the tracker is asked about issues, this about pull requests. */
+  codeHost: CodeHost;
   workspace: Workspace;
   /** The agent a role runs on unless its frontmatter names another. */
   agent: Agent;
@@ -84,8 +86,8 @@ const IN_PROGRESS = "Work on this branch is already in progress: an earlier sess
 
 /**
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
- * `reviewed` is the commit the reviewer read. One the tracker cannot yet say merges cleanly is
- * tried: the tracker refuses the merge if it does not.
+ * `reviewed` is the commit the reviewer read. One the code host cannot yet say merges cleanly is
+ * tried: the code host refuses the merge if it does not.
  */
 export function keptForOwner(pr: PrState, reviewed: string | null): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
@@ -126,13 +128,13 @@ export class RunManager {
   // ---- start ----
 
   async start(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     return this.launch(issue, BUILDER, via);
   }
 
   /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
   async plan(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     return this.launch(issue, PLANNER, via);
   }
 
@@ -149,13 +151,13 @@ export class RunManager {
     if (role.agent && role.agent !== this.d.agent.kind && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
     const id = randomBytes(4).toString("hex");
     // A planner reads the base branch: there is no run branch yet.
-    const branch = after?.branch ?? (roleName === PLANNER ? this.d.baseBranch : branchFor(issue.number, issue.title));
+    const branch = after?.branch ?? (roleName === PLANNER ? this.d.baseBranch : branchFor(issue.id, issue.title));
     this.preparing++;
     let workdir: string;
-    // The commit a reviewer reads is the one its checkout is at, whatever the tracker says the head is.
+    // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
     let head: string | null = null;
     try {
-      workdir = await this.d.workspace.prepare(issue.number, branch, READ_ONLY.includes(roleName));
+      workdir = await this.d.workspace.prepare(issue.id, branch, READ_ONLY.includes(roleName));
       if (roleName === REVIEWER) head = await this.d.workspace.head(workdir).catch(() => null);
     } finally {
       this.preparing--;
@@ -165,13 +167,13 @@ export class RunManager {
 
     const settings = this.d.settings();
     const promptFile = join(runDir, "prompt.txt");
-    const prompt = fillPrompt(role.prompt, { number: issue.number, title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" });
+    const prompt = fillPrompt(role.prompt, { number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" });
     writeFileSync(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
     const run: Run = {
       id,
       project,
-      issue: issue.number,
+      issue: issue.id,
       title: issue.title,
       url: issue.url,
       role: role.name,
@@ -203,9 +205,9 @@ export class RunManager {
     };
     db.insertRun(run);
     this.launching.add(id);
-    this.event(run, via, "run.start", `#${issue.number} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
-    if (!after) await this.d.tracker.claim(issue.number, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
+    if (!after) await this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
     try {
       await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
@@ -232,7 +234,7 @@ export class RunManager {
     const agent = this.agentOf(run.agent);
     const launch = agent.launch({
       runId: run.id,
-      name: `#${run.issue} ${run.title}`.slice(0, 60),
+      name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
       runDir,
       workdir: run.workdir,
       promptFile,
@@ -354,7 +356,7 @@ export class RunManager {
 
       case "pr":
         // An agent also looks at other pull requests: only the one on the run's own branch is its own.
-        if (!run.pr && (await this.d.tracker.prForBranch(run.branch).catch(() => null)) === s.number) {
+        if (!run.pr && (await this.d.codeHost.prForBranch(run.branch).catch(() => null)) === s.number) {
           db.updateRun(run.id, { pr: s.number });
           this.event(run, "agent", "pr", `pull request #${s.number}`);
           this.d.changed();
@@ -398,9 +400,9 @@ export class RunManager {
     }
   }
 
-  /** The builder says its pull request is ready: the tracker's view of the checks decides. */
+  /** The builder says its pull request is ready: the code host's view of the checks decides. */
   private async verify(run: Run, prNumber: number): Promise<void> {
-    const pr = await this.d.tracker.pr(prNumber).catch(() => null);
+    const pr = await this.d.codeHost.pr(prNumber).catch(() => null);
     if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
@@ -460,7 +462,7 @@ export class RunManager {
 
   /** The issue a run works on, as the tracker has it now; what the run knows of it when the tracker does not answer. */
   private async issueOf(run: Run): Promise<Issue> {
-    return (await this.d.tracker.issue(run.issue).catch(() => null)) ?? { number: run.issue, title: run.title, body: "", url: run.url, labels: [] };
+    return (await this.d.tracker.issue(run.issue).catch(() => null)) ?? { id: run.issue, title: run.title, body: "", url: run.url, labels: [] };
   }
 
   /** The builder's pull request is green: a reviewer reads it before the owner. Without one, it is handed over as it is. */
@@ -503,15 +505,15 @@ export class RunManager {
         this.event(run, "shogun", "review.warn", `no builder started on the review's findings: ${(e as Error).message}`);
       }
     }
-    const state = await this.d.tracker.pr(pr).catch(() => null);
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
     if (review.kind !== "ok") return this.finishReady(run, pr, url, `the reviewer asks for changes: ${review.reason}`);
     const why = "reviewed, nothing must change";
     const { merge } = this.d.settings();
     if (!merge.auto) return this.finishReady(run, pr, url, why);
     if (!state) {
-      this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: the tracker did not answer`);
-      return this.finishReady(run, pr, url, `${why}; not merged on its own: the tracker did not answer`);
+      this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: the code host did not answer`);
+      return this.finishReady(run, pr, url, `${why}; not merged on its own: the code host did not answer`);
     }
     if (state.state !== "open") {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: it is ${state.state}`);
@@ -523,7 +525,7 @@ export class RunManager {
       return this.finishReady(run, pr, url, `${why}; not merged on its own: ${kept}`);
     }
     try {
-      await this.d.tracker.merge(pr, merge.method, run.head!);
+      await this.d.codeHost.merge(pr, merge.method, run.head!);
     } catch (e) {
       const reason = (e as Error).message;
       this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
@@ -545,7 +547,7 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "plan" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     await this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`).catch((e) => this.event(run, "tracker", "tracker.warn", `release failed: ${(e as Error).message}`));
-    await this.openCard(run, "plan", `#${run.issue} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message.slice(-1500)}`.trim(), choices: PLAN_CHOICES });
+    await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message.slice(-1500)}`.trim(), choices: PLAN_CHOICES });
     this.cleanup(run);
   }
 
@@ -555,7 +557,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
     await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
-    await this.openCard(run, "report", `#${run.issue} ${run.title}: pull request #${pr} was merged, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} was merged, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
     this.cleanup(run);
   }
 
@@ -563,7 +565,7 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     await this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `hand-over failed: ${(e as Error).message}`));
-    await this.openCard(run, "report", `#${run.issue} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
     this.cleanup(run);
   }
 
@@ -612,14 +614,14 @@ export class RunManager {
 
     if (card.kind === "plan") {
       close();
-      if (a.option === 0) await this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow labelled this issue ready.`);
+      if (a.option === 0) await this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow marked this issue ready.`);
       return;
     }
     if (card.kind === "failed") {
       close();
       if (a.option === 0) {
         const issue = await this.d.tracker.issue(run.issue);
-        if (!issue) throw new Error(`#${run.issue} was not found`);
+        if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
         // A failed planner plans again: nothing is built from an issue whose plan the owner has not answered.
         await (run.role === PLANNER ? this.plan(issue, "retry") : this.start(issue, "retry"));
       }
@@ -674,7 +676,7 @@ export class RunManager {
     const run = this.live(runId);
     this.setStatus(run, "stopped", { outcome: `stopped by ${by}` });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
-    this.event(run, by, "run.stop", `#${run.issue} stopped`);
+    this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
     for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
     await this.tidy(run);
@@ -683,18 +685,18 @@ export class RunManager {
   // ---- the monitor ----
 
   /**
-   * A handed-over pull request is followed until it is merged or closed; then the tracker is not
+   * A handed-over pull request is followed until it is merged or closed; then the code host is not
    * asked again. `group` is every run that handed it over, oldest first: the last one speaks for it.
    */
   private async follow(group: Run[]): Promise<void> {
     const run = group.at(-1)!;
-    const pr = await this.d.tracker.pr(run.pr!).catch(() => null);
+    const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
     if (!pr) return;
     if (pr.state === "open") return this.mend(run, pr);
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
-    if (pr.state === "merged") this.event(run, "tracker", "pr.merged", `pull request #${pr.number} merged`);
-    else this.event(run, "tracker", "pr.closed", `pull request #${pr.number} closed without merging`);
+    if (pr.state === "merged") this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
+    else this.event(run, "code-host", "pr.closed", `pull request #${pr.number} closed without merging`);
     for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
   }

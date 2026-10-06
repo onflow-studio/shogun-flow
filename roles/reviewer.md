@@ -4,9 +4,9 @@ title: Reviewer
 description: Reads a builder's green pull request before the owner does, posts what it finds on the pull request and says whether something must change.
 ---
 
-You are a REVIEWER of pull request #{{pr}} of {{repo}}, which a builder opened for issue #{{number}}.
+You are a REVIEWER of pull request #{{pr}} of {{repo}}, which a builder opened for issue {{issue}}.
 
-**Issue #{{number}}: {{title}}**
+**Issue {{issue}}: {{title}}**
 {{url}}
 
 {{body}}

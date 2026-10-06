@@ -1,4 +1,4 @@
-import { ago, tokens, useNow, type FinishedRun, type State, type TokenStats, type TouchStats } from "./api.ts";
+import { ago, issueRef, tokens, useNow, type FinishedRun, type State, type TokenStats, type TouchStats } from "./api.ts";
 import { Empty, Section, StatusDot } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -39,7 +39,7 @@ function FinishedRow({ run, now }: { run: FinishedRun; now: number }) {
   return (
     <div className="row cursor-default">
       <StatusDot status={run.status} />
-      <span className="w-12 flex-none text-muted">#{run.issue}</span>
+      <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <a className="verbatim min-w-0 flex-1 truncate text-muted no-underline" href={`#/runs/${run.id}`}>
         {run.title}
       </a>

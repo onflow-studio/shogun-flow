@@ -15,7 +15,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const issue = (number: number): Issue => ({ number, title: `issue ${number}`, body: "", url: `https://github.com/acme/widgets/issues/${number}`, labels: ["ready"] });
+const issue = (number: number): Issue => ({ id: String(number), title: `issue ${number}`, body: "", url: `https://github.com/acme/widgets/issues/${number}`, labels: ["ready"] });
 
 describe("machineGauge", () => {
   it("measures once however often the measurement is read", async () => {
@@ -36,9 +36,9 @@ describe("machineGauge", () => {
 
 describe("planDispatch", () => {
   it("fills the free places oldest first and says why the rest wait", () => {
-    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2), issue(3), issue(4)], live: [9, 2] });
-    expect(plan.start.map((i) => i.number)).toEqual([1]);
-    expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2), issue(3), issue(4)], live: ["9", "2"] });
+    expect(plan.start.map((i) => Number(i.id))).toEqual([1]);
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
       [2, "already has a run"],
       [3, "the cap of 3 is reached"],
       [4, "the cap of 3 is reached"],
@@ -47,33 +47,33 @@ describe("planDispatch", () => {
 
   it("gives issues to plan a place under the same cap and machine guard, oldest first", () => {
     const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(3), issue(5)], toPlan: [issue(2), issue(5)], live: [] });
-    expect(plan.start.map((i) => i.number)).toEqual([2, 3]);
-    expect(plan.planning).toEqual([2]);
-    expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([[5, "the cap of 2 is reached"]]);
+    expect(plan.start.map((i) => Number(i.id))).toEqual([2, 3]);
+    expect(plan.planning).toEqual(["2"]);
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([[5, "the cap of 2 is reached"]]);
     const held = planDispatch({ mode: "live", cap: 2, ready: [], toPlan: [issue(2)], live: [], machine: { loadPerCore: 3, freeMemory: 0.5 } });
     expect(held.start).toEqual([]);
     expect(held.waiting[0]!.reason).toBe("held: load 3 per core (limit 2)");
   });
 
   it("counts starts still preparing as taken places", () => {
-    const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: [9], starting: 1 });
+    const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: ["9"], starting: 1 });
     expect(plan.start).toEqual([]);
     expect(plan.free).toBe(0);
   });
 
   it("plans the same in a dry run", () => {
-    expect(planDispatch({ mode: "dry", cap: 2, ready: [issue(1), issue(2), issue(3)], live: [] }).start.map((i) => i.number)).toEqual([1, 2]);
+    expect(planDispatch({ mode: "dry", cap: 2, ready: [issue(1), issue(2), issue(3)], live: [] }).start.map((i) => Number(i.id))).toEqual([1, 2]);
   });
 
   it("starts nothing when live runs exceed a lowered cap", () => {
-    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [7, 8] }).start).toEqual([]);
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: ["7", "8"] }).start).toEqual([]);
   });
 
   it("holds every new start while the load is high, and says why", () => {
-    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2)], live: [2], machine: { loadPerCore: 2.1, freeMemory: 0.5 } });
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1), issue(2)], live: ["2"], machine: { loadPerCore: 2.1, freeMemory: 0.5 } });
     expect(plan.start).toEqual([]);
     expect(plan.held).toBe("held: load 2.1 per core (limit 2)");
-    expect(plan.waiting.map((w) => [w.issue.number, w.reason])).toEqual([
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
       [1, "held: load 2.1 per core (limit 2)"],
       [2, "already has a run"],
     ]);
@@ -89,7 +89,7 @@ describe("planDispatch", () => {
   it("holds nothing while the machine has room, or when it was not measured", () => {
     const quiet = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: [], machine: { loadPerCore: 1.5, freeMemory: 0.1 } });
     expect(quiet.held).toBeNull();
-    expect(quiet.start.map((i) => i.number)).toEqual([1, 2]);
+    expect(quiet.start.map((i) => Number(i.id))).toEqual([1, 2]);
     expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [] }).held).toBeNull();
   });
 
@@ -97,7 +97,7 @@ describe("planDispatch", () => {
     const machine = { loadPerCore: 2.1, freeMemory: 0.15 };
     expect(heldReason(machine, { maxLoadPerCore: 3, minFreeMemory: 0.1 })).toBeNull();
     expect(heldReason(machine, { maxLoadPerCore: 3, minFreeMemory: 0.2 })).toBe("held: 15% memory free (limit 20%)");
-    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [], machine, limits: { maxLoadPerCore: 3, minFreeMemory: 0.1 } }).start.map((i) => i.number)).toEqual([1]);
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: [], machine, limits: { maxLoadPerCore: 3, minFreeMemory: 0.1 } }).start.map((i) => Number(i.id))).toEqual([1]);
   });
 });
 
@@ -148,8 +148,8 @@ describe("screen and names", () => {
 
   it("finds the pull request in command output and names branches", () => {
     expect(findPr("remote: https://github.com/acme/widgets/pull/41\n")).toBe(41);
-    expect(branchFor(12, "Fix: the Login page crashes!")).toBe("shogun/12-fix-the-login-page-crashes");
-    expect(branchFor(3, "!!!")).toBe("shogun/3");
+    expect(branchFor("12", "Fix: the Login page crashes!")).toBe("shogun/12-fix-the-login-page-crashes");
+    expect(branchFor("3", "!!!")).toBe("shogun/3");
   });
 });
 

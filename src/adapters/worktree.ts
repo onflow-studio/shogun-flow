@@ -18,7 +18,7 @@ export class WorktreeWorkspace implements Workspace {
     return exec("git", args, this.repo, timeoutMs);
   }
 
-  dirOf(issue: number, readOnly = false): string {
+  dirOf(issue: string, readOnly = false): string {
     return join(this.root, `issue-${issue}${readOnly ? "-review" : ""}`);
   }
 
@@ -27,7 +27,7 @@ export class WorktreeWorkspace implements Workspace {
    * read-only run gets a second worktree, detached at the branch's tip on origin: git allows a
    * branch in one worktree only, and nothing in this one is kept.
    */
-  async prepare(issue: number, branch: string, readOnly = false): Promise<string> {
+  async prepare(issue: string, branch: string, readOnly = false): Promise<string> {
     const dir = this.dirOf(issue, readOnly);
     if (!readOnly && existsSync(join(dir, ".git"))) return dir;
     await this.git(["fetch", "--quiet", "origin"], 120_000);
@@ -54,7 +54,7 @@ export class WorktreeWorkspace implements Workspace {
     return r.code === 0 ? r.stdout.trim() || null : null;
   }
 
-  async release(issue: number, readOnly = false): Promise<string> {
+  async release(issue: string, readOnly = false): Promise<string> {
     const dir = this.dirOf(issue, readOnly);
     if (!existsSync(dir)) return "no worktree";
     if (readOnly) {

@@ -8,28 +8,29 @@ Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees,
 
 One npm package, run as `npx shogun-flow` inside a git repository. One daemon per machine (Hono + SQLite) serves every repository on the user's list, the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. The daemon's state lives in `~/.shogun/` (or `$SHOGUN_HOME`): `daemon.json`, `shogun.db`, and `config.json` (the list of projects, the machine's `maxAgents`, the port). A repository's own state (worktrees, run directories, roles) lives in its `.shogun/`; its `.gitignore` keeps everything in it local except `roles/`.
 
-The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind four interfaces:
+The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind these interfaces:
 
 | Interface | What it answers | First | Later |
 | --- | --- | --- | --- |
-| Tracker | where work comes from, where status goes | GitHub Issues through the `gh` CLI | Linear, Jira |
+| Tracker | where work comes from, where status goes | GitHub Issues through the `gh` CLI; Linear through its GraphQL API (`LINEAR_API_KEY`) | Jira |
+| CodeHost | where pull requests live: find, read, merge | GitHub through the `gh` CLI | others |
 | Agent | who does the work, how it reports | Claude Code and Codex, through their hooks | others |
 | Workspace | where a run happens | one git worktree per issue | container, remote machine |
 | Notifier | how the owner is reached | the board's inbox, ntfy on the phone | Telegram, Slack |
 
-The core never names a tracker, an agent or a vendor. Every run, card and event carries its project (the repository's slug), and every read of the database by a project's `RunManager` is scoped to it. Per project: tracker, workspace, roles, run manager, dispatch mode (setting `<project>:mode`). Shared: the database, the tmux socket, the machine guard and the machine's cap (`shareCap`: the project holding the fewest places starts first).
+The core never names a tracker, a code host, an agent or a vendor. Issues are named by a string id (GitHub's number as text, Linear's `ENG-123`), shown with `issueRef` (`#42`, `ENG-123`). Every run, card and event carries its project (the repository's slug), and every read of the database by a project's `RunManager` is scoped to it. Per project: tracker, code host, workspace, roles, run manager, dispatch mode (setting `<project>:mode`). Shared: the database, the tmux socket, the machine guard and the machine's cap (`shareCap`: the project holding the fewest places starts first).
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `src/core/types.ts` | The four interfaces (Tracker, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
+| `src/core/types.ts` | The interfaces (Tracker, CodeHost, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
 | `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place), the planner and its build-it card |
 | `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap; `shareCap` (pure): the machine's cap shared fairly between the projects' plans |
-| `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names |
+| `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names, how issue ids are shown and ordered |
 | `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`, `planner`): frontmatter and prompt; the content hash is the version |
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript), the one-time import of a repository's own database |
-| `src/adapters/` | `github.ts` (through `gh`), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
+| `src/adapters/` | `github.ts` (the GitHub tracker and code host, through `gh`), `linear.ts` (the Linear tracker), `trackers.ts` (picks them from the config), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
 | `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`), the built board |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
@@ -55,7 +56,7 @@ The first run must work with no file written by hand:
 Three layers, each optional:
 
 1. Defaults that work with no file.
-2. `shogun.config.json` in the repository, committed, so a team shares one setup: the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
 Secrets come from the environment, never from the config file. A setting changed on the board is written back to the config file, so the two never disagree.
@@ -82,4 +83,4 @@ Setup asks which mode agents run in and explains the trade:
 1. One repository: dispatch, watch, inbox, a green PR handed to the owner. No auto-merge.
 2. Trust: the cap and a resource guard, crash resume, red CI sent back to the builder, touches per merged PR on the home view.
 3. Roles and the pipeline: reviewer and CI fixer, opt-in auto-merge, phone notifications for urgent cards.
-4. Beyond one repository: several projects, planning, more trackers and agents, optional spend and vendor plugins.
+4. Beyond one repository: several projects, planning, more trackers (Linear) and agents, optional spend and vendor plugins.

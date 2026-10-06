@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, post, scoped, type State, useNow } from "./api.ts";
+import { ago, issueRef, post, scoped, type State, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, typing } from "./ui.tsx";
 
 type BoardCard = State["cards"][number];
@@ -38,7 +38,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
         <span>{card.run?.role ?? "agent"}</span>
         {card.run && (
           <a className="verbatim truncate" href={`#/runs/${card.run.id}`} onClick={(e) => e.stopPropagation()}>
-            #{card.run.issue} {card.run.title}
+            {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
         <span className="ml-auto flex-none text-11 text-dim">{ago(card.ts, now)}</span>

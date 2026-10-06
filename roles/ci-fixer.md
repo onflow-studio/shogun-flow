@@ -4,9 +4,9 @@ title: CI fixer
 description: Brings a handed-over pull request that turned red or no longer merges back to green, on its own branch.
 ---
 
-You are a CI FIXER working on pull request #{{pr}} of {{repo}}, which was opened for issue #{{number}}.
+You are a CI FIXER working on pull request #{{pr}} of {{repo}}, which was opened for issue {{issue}}.
 
-**Issue #{{number}}: {{title}}**
+**Issue {{issue}}: {{title}}**
 {{url}}
 
 {{body}}

@@ -1,0 +1,218 @@
+// Linear as the tracker, through its GraphQL API. The API key comes from the environment
+// (LINEAR_API_KEY), never from the config file, and never appears in a message or an error. Work
+// comes from one team; an issue is ready when it carries the ready label, or when it is in the
+// workflow state named as ready. Claim and hand-over move the issue's state and comment on it.
+// Pull requests stay with the code host.
+import type { Check } from "../checks.ts";
+import type { Issue, Tracker } from "../core/types.ts";
+
+export const LINEAR_API_KEY_ENV = "LINEAR_API_KEY";
+export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
+
+export interface LinearOptions {
+  /** The team's key, the prefix of its issues' identifiers (`ENG` in `ENG-123`). */
+  team: string;
+  /** What ready means: carrying a label, or being in a workflow state. */
+  ready: { label: string } | { state: string };
+  /** The states a claimed issue and a handed-over one move to. */
+  states: { working: string; review: string };
+  /** Whether a run's start and end are also written as comments on the issue. */
+  comments: boolean;
+}
+
+export const LINEAR_STATES = { working: "In Progress", review: "In Review" };
+
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+interface LinearIssue {
+  id: string;
+  identifier: string;
+  number: number;
+  title: string;
+  description: string | null;
+  url: string;
+  labels: { nodes: Array<{ id: string; name: string }> };
+  team?: { key: string };
+}
+
+interface LinearTeam {
+  id: string;
+  key: string;
+  name: string;
+  states: { nodes: Array<{ id: string; name: string }> };
+}
+
+const ISSUE = "id identifier number title description url labels { nodes { id name } }";
+/** Issues that are done or cancelled never come back to the queue. */
+const OPEN = { type: { nin: ["completed", "canceled"] } };
+
+function toIssue(i: LinearIssue): Issue {
+  return { id: i.identifier, title: i.title, body: i.description ?? "", url: i.url, labels: i.labels.nodes.map((l) => l.name) };
+}
+
+export class LinearTracker implements Tracker {
+  readonly kind = "linear";
+  private teamFound: LinearTeam | null = null;
+  private labelIds = new Map<string, string>();
+
+  constructor(
+    private apiKey: string,
+    private opts: () => LinearOptions,
+    private fetch: Fetch = globalThis.fetch,
+    private endpoint = LINEAR_ENDPOINT,
+  ) {}
+
+  private async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    const r = await this.fetch(this.endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: this.apiKey },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const body = (await r.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
+    if (body?.errors?.length) throw new Error(`linear: ${body.errors.map((e) => e.message).join("; ").slice(0, 300)}`);
+    if (!r.ok || !body?.data) throw new Error(`linear: HTTP ${r.status}`);
+    return body.data;
+  }
+
+  /** The configured team with its workflow states, asked once. */
+  private async team(): Promise<LinearTeam> {
+    const key = this.opts().team;
+    if (this.teamFound?.key === key) return this.teamFound;
+    const d = await this.gql<{ teams: { nodes: LinearTeam[] } }>(`query Team($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id key name states { nodes { id name } } } } }`, { key });
+    const team = d.teams.nodes[0];
+    if (!team) throw new Error(`linear: no team with the key ${key} that this API key can see`);
+    this.teamFound = team;
+    return team;
+  }
+
+  private async stateId(name: string): Promise<string> {
+    const team = await this.team();
+    const state = team.states.nodes.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (!state) throw new Error(`linear: the team ${team.key} has no state "${name}": add it in Linear, or name another in shogun.config.json`);
+    return state.id;
+  }
+
+  /** A label the team's issues can carry: the team's own, or one of the whole workspace. */
+  private async labelId(name: string): Promise<string | null> {
+    const known = this.labelIds.get(name);
+    if (known) return known;
+    const team = await this.team();
+    const d = await this.gql<{ issueLabels: { nodes: Array<{ id: string; name: string; team: { id: string } | null }> } }>(
+      `query Labels($name: String!) { issueLabels(filter: { name: { eq: $name } }) { nodes { id name team { id } } } }`,
+      { name },
+    );
+    const label = d.issueLabels.nodes.find((l) => l.team?.id === team.id) ?? d.issueLabels.nodes.find((l) => !l.team);
+    if (label) this.labelIds.set(name, label.id);
+    return label?.id ?? null;
+  }
+
+  /** Makes the ready label when ready means a label, and checks that the states it moves issues to exist. */
+  async setup(): Promise<string[]> {
+    const o = this.opts();
+    const team = await this.team();
+    await this.checkStates();
+    if (!("label" in o.ready) || (await this.labelId(o.ready.label))) return [];
+    const d = await this.gql<{ issueLabelCreate: { success: boolean; issueLabel: { id: string } | null } }>(
+      `mutation Label($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id } } }`,
+      { input: { name: o.ready.label, teamId: team.id, color: "#00E1FF", description: "Ready for an agent: shogun-flow starts a run on it" } },
+    );
+    if (d.issueLabelCreate.issueLabel) this.labelIds.set(o.ready.label, d.issueLabelCreate.issueLabel.id);
+    return [o.ready.label];
+  }
+
+  async ready(): Promise<Issue[]> {
+    const o = this.opts();
+    const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
+    if ("label" in o.ready) Object.assign(filter, { labels: { name: { eq: o.ready.label } }, state: OPEN });
+    else filter.state = { name: { eqIgnoreCase: o.ready.state } };
+    const d = await this.gql<{ issues: { nodes: LinearIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} } } }`, { filter });
+    return d.issues.nodes.sort((a, b) => a.number - b.number).map(toIssue);
+  }
+
+  /** The planner writes its plan through the GitHub CLI: with Linear, nothing is planned. */
+  async toPlan(): Promise<Issue[]> {
+    return [];
+  }
+
+  private async find(id: string): Promise<LinearIssue | null> {
+    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } } }`, { id }).catch(() => null);
+    return d?.issue && d.issue.team?.key === this.opts().team ? d.issue : null;
+  }
+
+  async issue(id: string): Promise<Issue | null> {
+    const found = await this.find(id);
+    return found ? toIssue(found) : null;
+  }
+
+  /** Moves the issue to `state` (when given), adds and removes labels, then comments. */
+  private async update(id: string, change: { state?: string; add?: string; remove?: string[] }, note: string): Promise<void> {
+    const issue = await this.find(id);
+    if (!issue) throw new Error(`linear: ${id} was not found in the team ${this.opts().team}`);
+    const input: Record<string, unknown> = {};
+    if (change.state) input.stateId = await this.stateId(change.state);
+    const remove = new Set((change.remove ?? []).map((n) => n.toLowerCase()));
+    const kept = issue.labels.nodes.filter((l) => !remove.has(l.name.toLowerCase())).map((l) => l.id);
+    const added = change.add ? await this.labelId(change.add) : null;
+    if (change.add && !added) throw new Error(`linear: there is no label "${change.add}" in the team ${this.opts().team}`);
+    const labels = added && !kept.includes(added) ? [...kept, added] : kept;
+    if (labels.length !== issue.labels.nodes.length) input.labelIds = labels;
+    if (Object.keys(input).length) await this.gql(`mutation Update($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id: issue.id, input });
+    if (this.opts().comments) await this.gql(`mutation Comment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId: issue.id, body: note } });
+  }
+
+  private readyLabel(): string[] {
+    const r = this.opts().ready;
+    return "label" in r ? [r.label] : [];
+  }
+
+  async claim(issue: string, note: string): Promise<void> {
+    await this.update(issue, { state: this.opts().states.working, remove: this.readyLabel() }, note);
+  }
+
+  async markReady(issue: string, note: string): Promise<void> {
+    const r = this.opts().ready;
+    await this.update(issue, "label" in r ? { add: r.label } : { state: r.state }, note);
+  }
+
+  async handOver(issue: string, _pr: number, note: string): Promise<void> {
+    await this.update(issue, { state: this.opts().states.review, remove: this.readyLabel() }, note);
+  }
+
+  async release(issue: string, note: string): Promise<void> {
+    await this.update(issue, { remove: this.readyLabel() }, note);
+  }
+
+  async merged(issue: string, _pr: number, note: string): Promise<void> {
+    await this.update(issue, { remove: this.readyLabel() }, note);
+  }
+
+  /** For doctor: whether the key works, and whether the team and the states it moves issues to exist. */
+  async checks(): Promise<Check[]> {
+    const fix = `create a personal API key in Linear (Settings, Security & access) and export it as ${LINEAR_API_KEY_ENV}`;
+    try {
+      await this.gql<{ viewer: { id: string } }>("query { viewer { id } }");
+    } catch (e) {
+      return [{ name: "linear key", ok: false, detail: (e as Error).message, fix }];
+    }
+    const checks: Check[] = [{ name: "linear key", ok: true, detail: "the key works" }];
+    try {
+      const team = await this.team();
+      await this.checkStates();
+      checks.push({ name: "linear team", ok: true, detail: `${team.key} ${team.name}` });
+    } catch (e) {
+      checks.push({ name: "linear team", ok: false, detail: (e as Error).message, fix: "set tracker.team in shogun.config.json to the team's key, and its states to ones the team has" });
+    }
+    return checks;
+  }
+
+  private async checkStates(): Promise<void> {
+    const o = this.opts();
+    for (const name of [o.states.working, o.states.review, ...("state" in o.ready ? [o.ready.state] : [])]) await this.stateId(name);
+  }
+}
+
+/** The check for a Linear setup whose key is not in the environment. */
+export function missingKeyCheck(): Check {
+  return { name: "linear key", ok: false, detail: `${LINEAR_API_KEY_ENV} is not set`, fix: `create a personal API key in Linear (Settings, Security & access) and export it as ${LINEAR_API_KEY_ENV}` };
+}

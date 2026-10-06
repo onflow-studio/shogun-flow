@@ -5,7 +5,7 @@ import { LIVE, type Card, type CardKind, type Choice, type EventRow, type Finish
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
-  id TEXT PRIMARY KEY, project TEXT NOT NULL, issue INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, issue TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, resumes INTEGER NOT NULL DEFAULT 0, last_message TEXT, outcome TEXT,
   started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER,
@@ -34,6 +34,11 @@ type Row = Record<string, unknown>;
 
 /** A touch: the owner stepped in on a run. Acknowledging the hand-over report is not one. */
 const TOUCH = "e.actor = 'owner' AND e.type IN ('answer', 'card.dismissed', 'reply', 'keys', 'run.stop') AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')";
+
+/** A run as stored. A database from before issues had keys keeps them in an INTEGER column: they come back as text all the same. */
+function run(r: Row): Run {
+  return { ...(r as unknown as Run), issue: String(r.issue) };
+}
 
 function card(r: Row): Card {
   return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[] };
@@ -69,28 +74,29 @@ export class Db {
   }
 
   getRun(id: string): Run | null {
-    return (this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as Run | undefined) ?? null;
+    const r = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Row | undefined;
+    return r ? run(r) : null;
   }
 
   /** Live runs, of one project or of every one. */
   liveRuns(project?: string): Run[] {
-    return this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at`).all(...LIVE, project ?? null, project ?? null) as unknown as Run[];
+    return (this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /** Every run on a pull request, oldest first. */
   prRuns(project: string, pr: number): Run[] {
-    return this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as unknown as Run[];
+    return (this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as Row[]).map(run);
   }
 
   recentRuns(limit = 30, project?: string): FinishedRun[] {
-    return this.db
+    return (this.db
       .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR r.project = ?) ORDER BY r.ended_at DESC LIMIT ?`)
-      .all(...LIVE, project ?? null, project ?? null, limit) as unknown as FinishedRun[];
+      .all(...LIVE, project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
   }
 
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(project?: string): Run[] {
-    return this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as unknown as Run[];
+    return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /**
@@ -153,7 +159,7 @@ export class Db {
 
   /** Finished runs whose session and workspace have not been let go yet. */
   uncleanedRuns(project?: string): Run[] {
-    return this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at`).all(...LIVE, project ?? null, project ?? null) as unknown as Run[];
+    return (this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
   }
 
   // ---- events ----
