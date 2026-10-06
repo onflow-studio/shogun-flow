@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, post, tokens, useNow, type Run, type RunDetail, type State } from "./api.ts";
+import { ago, get, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, Section, StatusDot, statusLabel } from "./ui.tsx";
 
 function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
@@ -43,7 +43,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
   useEffect(() => {
     let alive = true;
     const load = () =>
-      get<RunDetail>(`/api/runs/${id}`)
+      get<RunDetail>(scoped(`/runs/${id}`))
         .then((d) => alive && (setDetail(d), setMissing(false)))
         .catch(() => alive && setMissing(true));
     void load();
@@ -128,7 +128,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
             onSubmit={(e) => {
               e.preventDefault();
               if (!text.trim()) return;
-              act(post(`/api/runs/${run.id}/reply`, { text: text.trim() }));
+              act(post(scoped(`/runs/${run.id}/reply`), { text: text.trim() }));
               setText("");
             }}
           >
@@ -140,7 +140,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
             <span className="text-11 text-dim">keys</span>
             {KEYS.map(([label, key]) => (
-              <Button key={key} variant="ghost" onClick={() => act(post(`/api/runs/${run.id}/keys`, { keys: [key] }))}>
+              <Button key={key} variant="ghost" onClick={() => act(post(scoped(`/runs/${run.id}/keys`), { keys: [key] }))}>
                 {label}
               </Button>
             ))}
@@ -148,7 +148,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
             {confirmStop ? (
               <>
                 <span className="text-12 text-muted">stop this run? its branch is kept</span>
-                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(`/api/runs/${run.id}/stop`)))}>
+                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(scoped(`/runs/${run.id}/stop`))))}>
                   stop it
                 </Button>
                 <Button variant="ghost" onClick={() => setConfirmStop(false)}>
@@ -207,7 +207,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
                 {" · "}
                 <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
               </span>
-              <Button variant="ghost" onClick={() => post("/api/dispatch").catch((e: Error) => onError(e.message))}>
+              <Button variant="ghost" onClick={() => post(scoped("/dispatch")).catch((e: Error) => onError(e.message))}>
                 refresh
               </Button>
             </div>
@@ -225,7 +225,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
                 </a>
                 <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
                 {dry && state.settings.permissions && (
-                  <Button variant="ghost" onClick={() => post("/api/runs", { issue: issue.number }).catch((e: Error) => onError(e.message))}>
+                  <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.number }).catch((e: Error) => onError(e.message))}>
                     start this one
                   </Button>
                 )}

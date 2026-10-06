@@ -1,0 +1,82 @@
+// The user-level home, `~/.shogun/` (or `$SHOGUN_HOME`): the one daemon (its port and pid, the
+// database) and the list of repositories it serves. Each repository keeps its own
+// `shogun.config.json`; `config.json` here holds only what is the machine's.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+
+export function homeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env.SHOGUN_HOME || join(homedir(), ".shogun"));
+}
+
+export function homePaths(home = homeDir()) {
+  return {
+    home,
+    config: join(home, "config.json"),
+    db: join(home, "shogun.db"),
+    daemon: join(home, "daemon.json"),
+  };
+}
+
+export const HomeConfigSchema = z.object({
+  /** How many agents may work at once on this machine, over every project. */
+  maxAgents: z.number().int().min(1).max(50).default(3),
+  /** The board's port; the next free one is taken when it is in use. */
+  port: z.number().int().min(1024).max(65535).default(4700),
+  /** The repositories the daemon serves, by path. */
+  projects: z.array(z.string().min(1)).default([]),
+});
+
+export type HomeConfig = z.infer<typeof HomeConfigSchema>;
+
+export function loadHome(home = homeDir()): HomeConfig {
+  const file = homePaths(home).config;
+  if (!existsSync(file)) return HomeConfigSchema.parse({});
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON: ${(e as Error).message}`);
+  }
+  const parsed = HomeConfigSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`${file}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  return parsed.data;
+}
+
+export function saveHome(config: HomeConfig, home = homeDir()): void {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(homePaths(home).config, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/** Adds a repository to the list; false when it was there already. */
+export function addProject(repo: string, home = homeDir()): boolean {
+  const config = loadHome(home);
+  const path = resolve(repo);
+  if (config.projects.includes(path)) return false;
+  config.projects.push(path);
+  saveHome(config, home);
+  return true;
+}
+
+/** Takes a repository off the list; false when it was not on it. */
+export function removeProject(repo: string, home = homeDir()): boolean {
+  const config = loadHome(home);
+  const path = resolve(repo);
+  if (!config.projects.includes(path)) return false;
+  config.projects = config.projects.filter((p) => p !== path);
+  saveHome(config, home);
+  return true;
+}
+
+/** A daemon file's port and pid, when its process is alive. */
+export function aliveDaemon(file: string): { port: number; pid: number } | null {
+  if (!existsSync(file)) return null;
+  try {
+    const d = JSON.parse(readFileSync(file, "utf8")) as { port: number; pid: number };
+    process.kill(d.pid, 0);
+    return d;
+  } catch {
+    return null;
+  }
+}

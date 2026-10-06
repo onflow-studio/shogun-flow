@@ -75,7 +75,6 @@ export const ConfigSchema = z.object({
       method: z.enum(["squash", "merge", "rebase"]).default("squash"),
     })
     .prefault({}),
-  port: z.number().int().min(1024).max(65535).default(4700),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

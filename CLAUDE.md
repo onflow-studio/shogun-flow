@@ -6,7 +6,7 @@ Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees,
 
 ## Shape
 
-One npm package, run as `npx shogun-flow` inside a git repository. A daemon (Hono + SQLite) serves the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. State lives in `.shogun/` in the repository; its own `.gitignore` keeps everything in it local except `roles/`.
+One npm package, run as `npx shogun-flow` inside a git repository. One daemon per machine (Hono + SQLite) serves every repository on the user's list, the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. The daemon's state lives in `~/.shogun/` (or `$SHOGUN_HOME`): `daemon.json`, `shogun.db`, and `config.json` (the list of projects, the machine's `maxAgents`, the port). A repository's own state (worktrees, run directories, roles) lives in its `.shogun/`; its `.gitignore` keeps everything in it local except `roles/`.
 
 The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind four interfaces:
 
@@ -17,7 +17,7 @@ The core owns what is the same for everyone: the run lifecycle, the dispatcher, 
 | Workspace | where a run happens | one git worktree per issue | container, remote machine |
 | Notifier | how the owner is reached | the board's inbox, ntfy on the phone | Telegram, Slack |
 
-The core never names a tracker, an agent or a vendor. Every run and every inbox card carries its project from the start, so several repositories under one daemon is an addition, not a rewrite.
+The core never names a tracker, an agent or a vendor. Every run, card and event carries its project (the repository's slug), and every read of the database by a project's `RunManager` is scoped to it. Per project: tracker, workspace, roles, run manager, dispatch mode (setting `<project>:mode`). Shared: the database, the tmux socket, the machine guard and the machine's cap (`shareCap`: the project holding the fewest places starts first).
 
 ## Layout
 
@@ -25,12 +25,14 @@ The core never names a tracker, an agent or a vendor. Every run and every inbox 
 | --- | --- |
 | `src/core/types.ts` | The four interfaces (Tracker, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
 | `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place), the planner and its build-it card |
-| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap |
+| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap; `shareCap` (pure): the machine's cap shared fairly between the projects' plans |
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names |
 | `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`, `planner`): frontmatter and prompt; the content hash is the version |
-| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript) |
+| `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript), the one-time import of a repository's own database |
 | `src/adapters/` | `github.ts` (through `gh`), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
-| `src/server/daemon.ts` | Wiring, the dispatch and monitor loops, the API and its guard, the built board |
+| `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
+| `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`), the built board |
+| `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
 | `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |
 | `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md) |

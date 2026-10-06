@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { get, post, useBoard, type Role } from "./api.ts";
+import { get, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Roles } from "./Roles.tsx";
@@ -42,7 +42,7 @@ function useRoute(): { view: View; id: string | null } {
 }
 
 export function App() {
-  const { state, offline, tick } = useBoard();
+  const { state, offline, empty, tick } = useBoard();
   const { view, id } = useRoute();
   const [roles, setRoles] = useState<{ roles: Role[]; dir: string }>({ roles: [], dir: "" });
   const [error, setError] = useState<string | null>(null);
@@ -50,11 +50,13 @@ export function App() {
   const onError = useCallback((e: string) => setError(e), []);
   const roleIndex = useCallback((role: string) => Math.max(0, roles.roles.findIndex((r) => r.name === role)), [roles]);
 
+  const project = state?.project;
   useEffect(() => {
-    get<{ roles: Role[]; dir: string }>("/api/roles")
+    if (!project) return;
+    get<{ roles: Role[]; dir: string }>(scoped("/roles"))
       .then(setRoles)
       .catch(() => {});
-  }, [view]);
+  }, [view, project]);
 
   useEffect(() => {
     if (!error) return;
@@ -85,13 +87,18 @@ export function App() {
     document.title = n ? `(${n}) shogun-flow` : "shogun-flow";
   }, [state?.cards.length]);
 
-  if (!state) return <div className="grid h-full place-items-center">{offline ? <Empty title="the daemon is not answering" hint="start it again: shogun-flow" /> : <span className="text-dim">loading</span>}</div>;
+  if (!state)
+    return (
+      <div className="grid h-full place-items-center">
+        {offline ? <Empty title="the daemon is not answering" hint="start it again: shogun-flow start" /> : empty ? <Empty title="no repository is served yet" hint="run shogun-flow inside one" /> : <span className="text-dim">loading</span>}
+      </div>
+    );
 
   const live = state.mode === "live";
   const needs = state.cards.length;
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
-    post("/api/mode", { mode }).catch((e: Error) => onError(e.message));
+    post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
   };
   const wouldStart = state.plan?.start.length ?? 0;
 

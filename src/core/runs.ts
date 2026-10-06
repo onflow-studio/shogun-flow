@@ -126,13 +126,13 @@ export class RunManager {
   // ---- start ----
 
   async start(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns().some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
     return this.launch(issue, BUILDER, via);
   }
 
   /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
   async plan(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns().some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.number)) throw new Error(`#${issue.number} already has a run`);
     return this.launch(issue, PLANNER, via);
   }
 
@@ -590,7 +590,7 @@ export class RunManager {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
     const readOnly = READ_ONLY.includes(run.role);
-    const note = this.d.db.liveRuns().some((r) => r.issue === run.issue && READ_ONLY.includes(r.role) === readOnly)
+    const note = this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue && READ_ONLY.includes(r.role) === readOnly)
       ? "kept the worktree: a newer run on the issue works in it"
       : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`);
     this.event(run, "shogun", "cleanup", note);
@@ -710,7 +710,7 @@ export class RunManager {
 
   /** Reports left open on pull requests already recorded as merged or closed, from before they were closed with them. */
   private closeSettledReports(): void {
-    for (const card of this.d.db.openCards().filter((c) => c.kind === "report")) {
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report")) {
       const run = this.d.db.getRun(card.run_id);
       if (run?.merged_at != null) this.closeReport(run, "merged");
       else if (run?.pr_closed_at != null) this.closeReport(run, "closed");
@@ -729,7 +729,7 @@ export class RunManager {
     if (!this.d.settings().ciFixer || (!red && !conflicting)) return;
     // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
     if (!this.d.mayStart()) return;
-    if (this.fixing.has(pr.number) || this.d.db.liveRuns().some((r) => r.issue === run.issue)) return;
+    if (this.fixing.has(pr.number) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue)) return;
     const base = this.d.baseBranch;
     const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
     const since = Date.now() - FIX_EVERY_MS;
@@ -763,8 +763,8 @@ export class RunManager {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
     if (!this.followedAt) this.closeSettledReports();
-    for (const run of this.d.db.uncleanedRuns()) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
-    for (const run of this.d.db.liveRuns()) {
+    for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
+    for (const run of this.d.db.liveRuns(this.d.project)) {
       if (this.launching.has(run.id)) continue;
       const session = sessions.get(run.session);
       if (!session || session.dead) {
@@ -811,7 +811,7 @@ export class RunManager {
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
       const byPr = new Map<number, Run[]>();
-      for (const run of this.d.db.followedRuns()) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
+      for (const run of this.d.db.followedRuns(this.d.project)) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
       for (const group of byPr.values()) await this.follow(group);
     }
   }

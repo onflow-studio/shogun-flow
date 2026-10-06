@@ -45,9 +45,34 @@ The first time it:
 1. checks what it needs and tells you exactly what is missing;
 2. asks how agents may act (see below): there is no default;
 3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
-4. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
+4. adds the repository to your list of projects;
+5. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
 
 `shogun-flow doctor` runs the checks again at any time.
+
+## Several repositories
+
+One daemon serves every repository on your list, with one database and one inbox. It lives in `~/.shogun/` (or `$SHOGUN_HOME`): its port and pid, the database, and `config.json` with the list.
+
+```
+shogun-flow                 # inside a repository: set it up, add it, open the board
+shogun-flow add <path>      # add a repository that is set up
+shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
+shogun-flow list
+shogun-flow start           # serve every repository on the list
+```
+
+While the daemon runs, adding or removing a repository tells it, so there is nothing to restart.
+
+Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and dry run or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
+
+```json
+{ "maxAgents": 3, "port": 4700, "projects": ["/path/to/widgets", "/path/to/gadgets"] }
+```
+
+The board shows the first repository on the list for now; the API already serves each one (`/api/projects`, `/api/p/<owner>%2F<name>/...`) and the inbox of every project (`/api/inbox`).
+
+Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its dry run or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
 
 ## How agents may act
 
@@ -70,8 +95,7 @@ Everything works with no file. To change something, edit `shogun.config.json` (o
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
   "roles": { "review": true, "ciFixer": true, "plan": true },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
-  "merge": { "auto": false, "method": "squash" },
-  "port": 4700
+  "merge": { "auto": false, "method": "squash" }
 }
 ```
 

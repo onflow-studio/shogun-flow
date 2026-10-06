@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn() }));
 
 import { printChecks, repoRoot, runChecks } from "../src/checks.ts";
+import { loadHome } from "../src/home.ts";
 import { main } from "../src/main.ts";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -48,5 +49,58 @@ describe("doctor", () => {
     ]);
     expect(printed[1]!.detail).toContain("shogun.config.json is not valid JSON");
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("add, remove and list", () => {
+  const before = process.env.SHOGUN_HOME;
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (before === undefined) delete process.env.SHOGUN_HOME;
+    else process.env.SHOGUN_HOME = before;
+  });
+
+  function repo(setUp: boolean): string {
+    const dir = mkdtempSync(join(tmpdir(), "shogun-repo-"));
+    if (setUp) writeFileSync(join(dir, "shogun.config.json"), JSON.stringify({ agent: { permissions: "auto" } }));
+    return dir;
+  }
+
+  it("keeps the list of repositories in the user's home", async () => {
+    process.env.SHOGUN_HOME = mkdtempSync(join(tmpdir(), "shogun-home-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const [widgets, gadgets] = [repo(true), repo(true)];
+    vi.mocked(repoRoot).mockImplementation(async (path: string) => path);
+    await main(["add", widgets]);
+    await main(["add", gadgets]);
+    await main(["add", widgets]);
+    expect(loadHome().projects).toEqual([widgets, gadgets]);
+    expect(log.mock.calls.map((c) => String(c[0]))).toContain(`${widgets} is on the list already`);
+    await main(["remove", widgets]);
+    expect(loadHome().projects).toEqual([gadgets]);
+    log.mockClear();
+    await main(["list"]);
+    expect(log.mock.calls).toEqual([[gadgets]]);
+    await expect(main(["remove", widgets])).rejects.toThrow("is not on the list");
+  });
+
+  it("refuses a repository that is not set up, or outside git", async () => {
+    process.env.SHOGUN_HOME = mkdtempSync(join(tmpdir(), "shogun-home-"));
+    const bare = repo(false);
+    vi.mocked(repoRoot).mockImplementation(async (path: string) => (path === bare ? bare : null));
+    await expect(main(["add", bare])).rejects.toThrow("run shogun-flow init in it");
+    await expect(main(["add", "/nowhere"])).rejects.toThrow("is not inside a git repository");
+    await expect(main(["add"])).rejects.toThrow("usage: shogun-flow add <path>");
+    expect(loadHome().projects).toEqual([]);
+  });
+
+  it("tells a repository still served by an older daemon how to move", async () => {
+    process.env.SHOGUN_HOME = mkdtempSync(join(tmpdir(), "shogun-home-"));
+    const old = repo(true);
+    mkdirSync(join(old, ".shogun"));
+    writeFileSync(join(old, ".shogun", "daemon.json"), JSON.stringify({ port: 4701, pid: process.pid }));
+    vi.mocked(repoRoot).mockImplementation(async (path: string) => path);
+    await expect(main(["add", old])).rejects.toThrow(/an older shogun-flow still serves .* stop that one .* then run shogun-flow start/);
+    expect(loadHome().projects).toEqual([]);
   });
 });
