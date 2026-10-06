@@ -246,7 +246,8 @@ describe("the API", () => {
       ["acme/widgets", "dry", 1, 0, 100],
       ["acme/gadgets", "dry", 1, 0, 0],
     ]);
-    expect(body.tokensToday.input).toBe(101);
+    // The total is the sum of the rows: a project no longer served is left out.
+    expect(body.tokensToday.input).toBe(100);
     // A card of a project the daemon no longer serves cannot be answered: it stays out of the inbox.
     expect(body.cards.map((c) => c.project)).toEqual(["acme/widgets", "acme/gadgets"]);
   });

@@ -85,9 +85,11 @@ export function link(path: string, project = current): string {
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }
 
-/** A project's place in the list picks its hue, as a role's does. */
+/** A hash of the project's slug picks its hue, so taking a project off the list recolours no other. */
 export function projectIndex(project: string): number {
-  return Math.max(0, names.indexOf(project));
+  let h = 0;
+  for (const ch of project) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
+  return h;
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -142,12 +144,20 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       }
     };
     reload.current = () => void load();
+    // The machine's figures move without an event: the overview is asked again every 30 s.
+    const timer = setInterval(() => {
+      if (names.length > 1)
+        get<Overview>("/api/overview")
+          .then((o) => alive && setOverview(o))
+          .catch(() => {});
+    }, 30_000);
     const source = new EventSource("/api/events");
     source.addEventListener("changed", () => void load());
     source.onerror = () => setOffline(true);
     source.onopen = () => setOffline(false);
     return () => {
       alive = false;
+      clearInterval(timer);
       source.close();
     };
   }, []);

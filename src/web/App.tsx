@@ -100,7 +100,9 @@ export function App() {
     document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
   }, [needs]);
 
-  if (!state)
+  // After a switch, the old project's state stays until the new one arrives: show loading instead.
+  const stale = !!state && !!route.project && projects.includes(route.project) && state.project !== route.project;
+  if (!state || stale)
     return (
       <div className="grid h-full place-items-center">
         {offline ? <Empty title="the daemon is not answering" hint="start it again: shogun-flow start" /> : empty ? <Empty title="no repository is served yet" hint="run shogun-flow inside one" /> : <span className="text-dim">loading</span>}

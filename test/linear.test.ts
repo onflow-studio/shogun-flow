@@ -24,7 +24,7 @@ interface FakeIssue {
  * A fake of Linear's GraphQL endpoint: one team (WID, "Widgets"), its states and labels, and its
  * issues. It answers by operation name and keeps every call.
  */
-function fakeLinear(opts: { key?: string } = {}) {
+function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } = {}) {
   const states = [
     { id: "s-todo", name: "Todo" },
     { id: "s-progress", name: "In Progress" },
@@ -32,7 +32,7 @@ function fakeLinear(opts: { key?: string } = {}) {
     { id: "s-done", name: "Done" },
   ];
   const labels = [
-    { id: "l-ready", name: "ready", team: { id: "t-wid" } },
+    { id: "l-ready", name: opts.readyLabel ?? "ready", team: { id: "t-wid" } },
     { id: "l-bug", name: "bug", team: null },
     { id: "l-other", name: "ready", team: { id: "t-other" } },
   ];
@@ -47,7 +47,8 @@ function fakeLinear(opts: { key?: string } = {}) {
     labels: labelNames,
     team,
   });
-  const issues = [issue(12, "Add a version endpoint", "Todo", ["ready", "bug"]), issue(3, "Add a health endpoint", "Todo", ["ready"]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
+  const ready = opts.readyLabel ?? "ready";
+  const issues = [issue(12, "Add a version endpoint", "Todo", [ready, "bug"]), issue(3, "Add a health endpoint", "Todo", [ready]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
   const calls: Array<{ op: string; variables: Record<string, unknown> }> = [];
   const view = (i: FakeIssue) => ({
     id: i.id,
@@ -67,14 +68,17 @@ function fakeLinear(opts: { key?: string } = {}) {
     const { query, variables } = JSON.parse(String(init.body)) as { query: string; variables: Record<string, unknown> };
     const op = query.match(/^(?:query|mutation)\s+(\w+)/)?.[1] ?? "viewer";
     calls.push({ op, variables });
+    if (opts.down) return Response.json({ errors: [{ message: "Service unavailable" }] }, { status: 503 });
     const data = ((): unknown => {
       switch (op) {
         case "viewer":
           return { viewer: { id: "u-1" } };
         case "Team":
           return { teams: { nodes: variables.key === "WID" ? [{ id: "t-wid", key: "WID", name: "Widgets", states: { nodes: states } }] : [] } };
-        case "Labels":
-          return { issueLabels: { nodes: labels.filter((l) => l.name === variables.name) } };
+        case "Labels": {
+          const same = query.includes("eqIgnoreCase") ? (a: string, b: string) => a.toLowerCase() === b.toLowerCase() : (a: string, b: string) => a === b;
+          return { issueLabels: { nodes: labels.filter((l) => same(l.name, String(variables.name))) } };
+        }
         case "Label": {
           const input = variables.input as { name: string; teamId: string };
           const made = { id: `l-${input.name}`, name: input.name, team: { id: input.teamId } };
@@ -82,8 +86,8 @@ function fakeLinear(opts: { key?: string } = {}) {
           return { issueLabelCreate: { success: true, issueLabel: { id: made.id } } };
         }
         case "Ready": {
-          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
-          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.includes(f.labels.name.eq) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
+          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq?: string; eqIgnoreCase?: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
+          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => (f.labels!.name.eq !== undefined ? l === f.labels!.name.eq : l.toLowerCase() === f.labels!.name.eqIgnoreCase!.toLowerCase())) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
           return { issues: { nodes: found.map(view) } };
         }
         case "Issue": {
@@ -194,6 +198,20 @@ describe("the Linear tracker", () => {
     const error = await refused.t.ready().catch((e: Error) => e.message);
     expect(error).toBe("linear: Authentication required, not authenticated");
     expect(error).not.toContain(KEY);
+    // A refused key or an outage is not a missing issue: the real cause reaches the caller.
+    await expect(refused.t.issue("WID-3")).rejects.toThrow("Authentication required");
+    await expect(refused.t.claim("WID-3", "x")).rejects.toThrow("Authentication required");
+    await expect(linear({}, fakeLinear({ down: true })).t.claim("WID-3", "x")).rejects.toThrow("Service unavailable");
+    await expect(linear().t.issue("WID-99")).resolves.toBeNull();
+  });
+
+  it("takes the team's ready label whatever its case, and makes no second one", async () => {
+    const fake = fakeLinear({ readyLabel: "Ready" });
+    const { t, calls } = linear({}, fake);
+    expect(await t.setup()).toEqual([]);
+    expect(calls.map((c) => c.op)).not.toContain("Label");
+    expect(fake.labels.filter((l) => l.name.toLowerCase() === "ready" && l.team?.id === "t-wid")).toHaveLength(1);
+    expect((await t.ready()).map((i) => i.id)).toEqual(["WID-3", "WID-12"]);
   });
 
   it("checks the key and the team for doctor", async () => {

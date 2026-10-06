@@ -95,15 +95,17 @@ export class LinearTracker implements Tracker {
 
   /** A label the team's issues can carry: the team's own, or one of the whole workspace. */
   private async labelId(name: string): Promise<string | null> {
-    const known = this.labelIds.get(name);
+    const key = name.toLowerCase();
+    const known = this.labelIds.get(key);
     if (known) return known;
     const team = await this.team();
+    // Linear's labels ignore case, as update() does when it removes one: "Ready" is the label "ready".
     const d = await this.gql<{ issueLabels: { nodes: Array<{ id: string; name: string; team: { id: string } | null }> } }>(
-      `query Labels($name: String!) { issueLabels(filter: { name: { eq: $name } }) { nodes { id name team { id } } } }`,
+      `query Labels($name: String!) { issueLabels(filter: { name: { eqIgnoreCase: $name } }) { nodes { id name team { id } } } }`,
       { name },
     );
     const label = d.issueLabels.nodes.find((l) => l.team?.id === team.id) ?? d.issueLabels.nodes.find((l) => !l.team);
-    if (label) this.labelIds.set(name, label.id);
+    if (label) this.labelIds.set(key, label.id);
     return label?.id ?? null;
   }
 
@@ -117,15 +119,16 @@ export class LinearTracker implements Tracker {
       `mutation Label($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id } } }`,
       { input: { name: o.ready.label, teamId: team.id, color: "#00E1FF", description: "Ready for an agent: shogun-flow starts a run on it" } },
     );
-    if (d.issueLabelCreate.issueLabel) this.labelIds.set(o.ready.label, d.issueLabelCreate.issueLabel.id);
+    if (d.issueLabelCreate.issueLabel) this.labelIds.set(o.ready.label.toLowerCase(), d.issueLabelCreate.issueLabel.id);
     return [o.ready.label];
   }
 
   async ready(): Promise<Issue[]> {
     const o = this.opts();
     const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
-    if ("label" in o.ready) Object.assign(filter, { labels: { name: { eq: o.ready.label } }, state: OPEN });
+    if ("label" in o.ready) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.ready.label } }, state: OPEN });
     else filter.state = { name: { eqIgnoreCase: o.ready.state } };
+    // The first 50 on purpose: the dispatcher starts a few at a time, and the rest wait for the next pass.
     const d = await this.gql<{ issues: { nodes: LinearIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} } } }`, { filter });
     return d.issues.nodes.sort((a, b) => a.number - b.number).map(toIssue);
   }
@@ -135,8 +138,12 @@ export class LinearTracker implements Tracker {
     return [];
   }
 
+  /** Null only when Linear says there is no such issue; a refused key or an outage reaches the caller. */
   private async find(id: string): Promise<LinearIssue | null> {
-    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } } }`, { id }).catch(() => null);
+    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } } }`, { id }).catch((e: Error) => {
+      if (/entity not found/i.test(e.message)) return null;
+      throw e;
+    });
     return d?.issue && d.issue.team?.key === this.opts().team ? d.issue : null;
   }
 
