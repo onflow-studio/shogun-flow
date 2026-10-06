@@ -1,4 +1,4 @@
-import { ago, issueRef, tokens, useNow, type FinishedRun, type State, type TokenStats, type TouchStats } from "./api.ts";
+import { ago, issueRef, link, tokens, useNow, type FinishedRun, type State, type TokenStats, type TouchStats } from "./api.ts";
 import { Empty, Section, StatusDot } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -40,7 +40,7 @@ function FinishedRow({ run, now }: { run: FinishedRun; now: number }) {
     <div className="row cursor-default">
       <StatusDot status={run.status} />
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
-      <a className="verbatim min-w-0 flex-1 truncate text-muted no-underline" href={`#/runs/${run.id}`}>
+      <a className="verbatim min-w-0 flex-1 truncate text-muted no-underline" href={link(`/runs/${run.id}`)}>
         {run.title}
       </a>
       <span className="w-32 flex-none truncate text-right text-12 text-muted max-md:w-auto">
@@ -93,13 +93,13 @@ export function Home({ state }: { state: State }) {
 
       <Section title="needs you">
         {needs ? (
-          <a href="#/inbox" className="row no-underline">
+          <a href={link("/inbox")} className="row no-underline">
             <span className="dot" style={{ background: "var(--color-signal)" }} />
             <span className="flex-1 font-medium text-signal">{plural(needs, "card needs you", "cards need you")}</span>
             <span className="text-12 text-muted">open the inbox</span>
           </a>
         ) : (
-          <a href="#/inbox" className="row no-underline">
+          <a href={link("/inbox")} className="row no-underline">
             <span className="dot" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
             <span className="flex-1 text-muted">0 need you</span>
             <span className="text-12 text-dim">{state.runs.length ? `${state.runs.length} working` : "nothing running"}</span>

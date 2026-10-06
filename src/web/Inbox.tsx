@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, issueRef, post, scoped, type State, useNow } from "./api.ts";
-import { Button, Empty, RoleSquare, typing } from "./ui.tsx";
+import { ago, issueRef, link, post, scoped, type BoardCard, useNow } from "./api.ts";
+import { Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
 
-type BoardCard = State["cards"][number];
 const LETTERS = "abcdefgh";
 
 function prUrl(card: BoardCard): string | null {
   return card.detail?.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
 }
 
-function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean }) {
+function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean; named: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const now = useNow(10_000);
@@ -20,7 +19,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
 
   const send = (body: { option?: number; text?: string }) => {
     setBusy(true);
-    post(scoped(`/cards/${card.id}/answer`), body)
+    post(scoped(`/cards/${card.id}/answer`, card.project), body)
       .catch((e: Error) => onError(e.message))
       .finally(() => setBusy(false));
   };
@@ -31,13 +30,19 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
   return (
     <div ref={ref} onClick={onFocus} className={`focusable border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
       <div className="flex items-center gap-2 text-12 text-muted">
+        {named && (
+          <>
+            <ProjectName project={card.project} className="flex-none max-md:max-w-[40%]" />
+            <span className="text-dim">·</span>
+          </>
+        )}
         <span className="dot" style={{ background: card.kind === "report" || card.kind === "plan" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
         <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind}</span>
         <span className="text-dim">·</span>
         <RoleSquare index={roleIndex} />
         <span>{card.run?.role ?? "agent"}</span>
         {card.run && (
-          <a className="verbatim truncate" href={`#/runs/${card.run.id}`} onClick={(e) => e.stopPropagation()}>
+          <a className="verbatim truncate" href={link(`/runs/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
             {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
@@ -65,7 +70,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
           </Button>
         )}
         {card.kind !== "report" && (
-          <Button variant="ghost" disabled={busy} onClick={() => post(scoped(`/cards/${card.id}/dismiss`)).catch((e: Error) => onError(e.message))}>
+          <Button variant="ghost" disabled={busy} onClick={() => post(scoped(`/cards/${card.id}/dismiss`, card.project)).catch((e: Error) => onError(e.message))}>
             dismiss
           </Button>
         )}
@@ -91,8 +96,13 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh }: { card:
   );
 }
 
-export function Inbox({ state, roleIndex, onError }: { state: State; roleIndex(role: string): number; onError(e: string): void }) {
-  const cards = state.cards;
+/**
+ * The cards that need you. With more than one project: every project's cards, each with its
+ * project's name, or one project's when `filter` names it.
+ */
+export function Inbox({ cards: every, projects, filter, working, dry, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; working: number; dry: boolean; roleIndex(role: string): number; onError(e: string): void }) {
+  const many = projects.length > 1;
+  const cards = filter ? every.filter((c) => c.project === filter) : every;
   const [focus, setFocus] = useState(0);
   const seen = useRef<Set<number> | null>(null);
   const fresh = new Set<number>();
@@ -109,12 +119,12 @@ export function Inbox({ state, roleIndex, onError }: { state: State; roleIndex(r
       const card = cards[at]!;
       if (e.key === "j" || e.key === "ArrowDown") setFocus(Math.min(cards.length - 1, at + 1));
       else if (e.key === "k" || e.key === "ArrowUp") setFocus(Math.max(0, at - 1));
-      else if (e.key === "Enter" && card.run) location.hash = `#/runs/${card.run.id}`;
+      else if (e.key === "Enter" && card.run) location.hash = link(`/runs/${card.run.id}`, card.project);
       else {
         const i = LETTERS.indexOf(e.key);
         if (i < 0) return;
-        if (i < card.choices.length) post(scoped(`/cards/${card.id}/answer`), { option: i }).catch((err: Error) => onError(err.message));
-        else if (i === 0 && (card.kind === "report" || (card.kind === "blocked" && !card.choices.length))) post(scoped(`/cards/${card.id}/answer`), {}).catch((err: Error) => onError(err.message));
+        if (i < card.choices.length) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
+        else if (i === 0 && (card.kind === "report" || (card.kind === "blocked" && !card.choices.length))) post(scoped(`/cards/${card.id}/answer`, card.project), {}).catch((err: Error) => onError(err.message));
         else return;
       }
       e.preventDefault();
@@ -123,14 +133,30 @@ export function Inbox({ state, roleIndex, onError }: { state: State; roleIndex(r
     return () => window.removeEventListener("keydown", onKey);
   }, [cards, at, onError]);
 
-  if (!cards.length) {
-    return <Empty title="0 need you" hint={state.runs.length ? "the army is working" : state.mode === "dry" ? "nothing running: this is a dry run" : "nothing running"} />;
-  }
+  const chips = many && (
+    <nav className="flex flex-wrap gap-2 border-b border-border px-3 py-2 text-12" aria-label="filter by project">
+      <a href="#/inbox" className="chip no-underline" aria-current={filter ? undefined : "page"}>
+        all <span className={every.length ? "text-signal" : "text-dim"}>{every.length}</span>
+      </a>
+      {projects.map((p) => {
+        const n = every.filter((c) => c.project === p).length;
+        return (
+          <a key={p} href={link("/inbox", p)} className="chip no-underline" aria-current={filter === p ? "page" : undefined}>
+            <ProjectName project={p} />
+            <span className={n ? "text-signal" : "text-dim"}>{n}</span>
+          </a>
+        );
+      })}
+    </nav>
+  );
   return (
     <div className="mx-auto max-w-[960px]">
-      {cards.map((card, i) => (
-        <CardView key={card.id} card={card} focused={i === at} roleIndex={roleIndex(card.run?.role ?? "")} onFocus={() => setFocus(i)} onError={onError} fresh={fresh.has(card.id)} />
-      ))}
+      {chips}
+      {cards.length ? (
+        cards.map((card, i) => <CardView key={card.id} card={card} focused={i === at} roleIndex={roleIndex(card.run?.role ?? "")} onFocus={() => setFocus(i)} onError={onError} fresh={fresh.has(card.id)} named={many && !filter} />)
+      ) : (
+        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: this is a dry run" : "nothing running"} />
+      )}
     </div>
   );
 }
