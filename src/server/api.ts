@@ -111,8 +111,38 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ projects: d.projects().map((p) => p.project), problems: d.problems() });
   });
 
-  /** Every project's open cards, oldest first. */
-  app.get("/api/inbox", (c) => c.json({ cards: db.openCards().map((card) => ({ ...card, run: db.getRun(card.run_id) })) }));
+  /** Every served project's open cards, oldest first. */
+  const inbox = () => {
+    const names = new Set(d.projects().map((p) => p.project));
+    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: db.getRun(card.run_id) }));
+  };
+  app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
+
+  /** The board's first page with more than one project: each project in a row, the machine, today's tokens, every card. */
+  app.get("/api/overview", (c) => {
+    const now = Date.now();
+    const today = new Date(now).setHours(0, 0, 0, 0);
+    const projects = d.projects();
+    return c.json({
+      maxAgents: d.maxAgents(),
+      live: db.liveRuns().length,
+      machine: projects[0] ? d.machine(projects[0]) : null,
+      tokensToday: db.tokensSince(today),
+      projects: projects.map((p) => ({
+        project: p.project,
+        mode: d.mode(p.project),
+        permissions: p.config.agent.permissions ?? null,
+        maxAgents: p.config.dispatch.maxAgents,
+        runs: db.liveRuns(p.project).length,
+        queue: p.plan ? p.plan.start.length + p.plan.waiting.length : 0,
+        held: p.plan?.held ?? null,
+        touches: db.touchStats(30, now, p.project),
+        tokensToday: db.tokensSince(today, p.project),
+      })),
+      problems: d.problems(),
+      cards: inbox(),
+    });
+  });
 
   app.get("/api/events", (c) =>
     streamSSE(c, async (stream) => {

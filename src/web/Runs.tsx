@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
+import { ago, get, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, Section, StatusDot, statusLabel } from "./ui.tsx";
 
 function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
   const live = run.ended_at === null;
   return (
-    <a href={`#/runs/${run.id}`} className={`row focusable no-underline ${open ? "focused" : ""}`}>
+    <a href={link(`/runs/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
       <StatusDot status={run.status} />
       <span className="w-12 flex-none text-muted">#{run.issue}</span>
       <span className={`verbatim min-w-0 flex-1 truncate ${live ? "font-medium" : "text-muted"}`}>{run.title}</span>
@@ -76,7 +76,7 @@ function RunPanel({ id, tick, roleIndex, onError }: { id: string; tick: number; 
           <span>{run.role}</span>
           <span className="text-dim">·</span>
           <span>{live ? ago(run.started_at, now) : `ended ${ago(run.ended_at!, now)} ago`}</span>
-          <a className="ml-auto" href="#/runs">
+          <a className="ml-auto" href={link("/runs")}>
             close
           </a>
         </div>

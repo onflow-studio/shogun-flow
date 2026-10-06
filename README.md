@@ -70,7 +70,7 @@ Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and
 { "maxAgents": 3, "port": 4700, "projects": ["/path/to/widgets", "/path/to/gadgets"] }
 ```
 
-The board shows the first repository on the list for now; the API already serves each one (`/api/projects`, `/api/p/<owner>%2F<name>/...`) and the inbox of every project (`/api/inbox`).
+With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, dry run or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's cards, each with its name, and can be filtered to one. A switcher in the header moves between them; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
 
 Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its dry run or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
 

@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import type { Run } from "./api.ts";
+import { projectIndex, type Run } from "./api.ts";
 
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
 const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
@@ -30,6 +30,16 @@ export function Ninja({ className = "size-5" }: { className?: string }) {
 
 export function RoleSquare({ index }: { index: number }) {
   return <span className="inline-block size-2 flex-none" style={{ background: HUES[Math.max(0, index) % HUES.length] }} />;
+}
+
+/** A project's identity: a square in its hue before its name. */
+export function ProjectName({ project, className = "" }: { project: string; className?: string }) {
+  return (
+    <span className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
+      <RoleSquare index={projectIndex(project)} />
+      <span className="verbatim truncate">{project}</span>
+    </span>
+  );
 }
 
 export function Button({ variant = "secondary", shortcut, children, className = "", ...rest }: { variant?: "secondary" | "primary" | "ghost" | "danger"; shortcut?: string } & ButtonHTMLAttributes<HTMLButtonElement>) {

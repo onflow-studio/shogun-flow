@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
-import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats } from "../core/types.ts";
+import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchStats };
+export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchStats, Usage };
+
+export type BoardCard = Card & { run: Run | null };
 
 export interface Settings {
   maxAgents: number;
@@ -27,7 +29,30 @@ export interface State {
   recent: FinishedRun[];
   touches: TouchStats[];
   tokens: TokenStats[];
-  cards: Array<Card & { run: Run | null }>;
+  cards: BoardCard[];
+}
+
+/** One project's row on the overview. */
+export interface ProjectRow {
+  project: string;
+  mode: Mode;
+  permissions: "auto" | "ask" | null;
+  maxAgents: number;
+  runs: number;
+  queue: number;
+  held: string | null;
+  touches: TouchStats;
+  tokensToday: Usage;
+}
+
+export interface Overview {
+  maxAgents: number;
+  live: number;
+  machine: (Machine & { limits: MachineLimits }) | null;
+  tokensToday: Usage;
+  projects: ProjectRow[];
+  problems: Array<{ repo: string; error: string }>;
+  cards: BoardCard[];
 }
 
 export interface RunDetail {
@@ -45,12 +70,23 @@ export interface Check {
   fix?: string;
 }
 
-/** The project the board shows: the first one the daemon serves, until the overview brings a switcher. */
+/** The project the board shows, and every project the daemon serves, in the order of the list. */
 let current: string | null = null;
+let names: string[] = [];
 
-/** A path of the API scoped to the board's project. */
-export function scoped(path: string): string {
-  return `/api/p/${encodeURIComponent(current ?? "")}${path}`;
+/** A path of the API scoped to a project, the board's own by default. */
+export function scoped(path: string, project = current): string {
+  return `/api/p/${encodeURIComponent(project ?? "")}${path}`;
+}
+
+/** A page of the board: under `#/p/<project>` once there is more than one project. */
+export function link(path: string, project = current): string {
+  return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
+}
+
+/** A project's place in the list picks its hue, as a role's does. */
+export function projectIndex(project: string): number {
+  return Math.max(0, names.indexOf(project));
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -67,30 +103,44 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
   return out;
 }
 
-/** The board's state, refetched whenever the daemon says something changed. `tick` moves with it. */
-export function useBoard(): { state: State | null; offline: boolean; empty: boolean; tick: number } {
+/**
+ * The board's state, refetched whenever the daemon says something changed or the page asks for
+ * another project. With more than one project it brings the overview too. `tick` moves with it.
+ */
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number } {
   const [state, setState] = useState<State | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [projects, setProjects] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [tick, setTick] = useState(0);
+  const want = useRef(wanted);
+  want.current = wanted;
+  const reload = useRef<() => void>(() => {});
   useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const { projects } = await get<{ projects: Array<{ project: string }> }>("/api/projects");
-        if (!projects.some((p) => p.project === current)) current = projects[0]?.project ?? null;
+        const list = await get<{ projects: Array<{ project: string }> }>("/api/projects");
+        const served = list.projects.map((p) => p.project);
+        const asked = want.current;
+        current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
+        names = served;
         if (!alive) return;
         setEmpty(!current);
         setOffline(false);
+        setProjects(served);
         if (!current) return setState(null);
-        const s = await get<State>(scoped("/state"));
-        if (!alive) return;
+        const [s, o] = await Promise.all([get<State>(scoped("/state")), served.length > 1 ? get<Overview>("/api/overview") : null]);
+        if (!alive || s.project !== current) return;
         setState(s);
+        setOverview(o);
         setTick((t) => t + 1);
       } catch {
         if (alive) setOffline(true);
       }
     };
+    reload.current = () => void load();
     const source = new EventSource("/api/events");
     source.addEventListener("changed", () => void load());
     source.onerror = () => setOffline(true);
@@ -100,7 +150,10 @@ export function useBoard(): { state: State | null; offline: boolean; empty: bool
       source.close();
     };
   }, []);
-  return { state, offline, empty, tick };
+  useEffect(() => {
+    if (wanted && wanted !== current) reload.current();
+  }, [wanted]);
+  return { state, overview, projects, offline, empty, tick };
 }
 
 export function ago(ts: number, now = Date.now()): string {

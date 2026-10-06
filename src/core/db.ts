@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type SessionUsage, type TokenStats, type TouchStats } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -149,6 +149,16 @@ export class Db {
       )
       .get(now - days * 86_400_000, project ?? null, project ?? null) as Omit<TokenStats, "days">;
     return { days, merged: r.merged, input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite };
+  }
+
+  /** Tokens of the runs started since `since`, live or finished. */
+  tokensSince(since: number, project?: string): Usage {
+    return this.db
+      .prepare(
+        `SELECT COALESCE(SUM(tokens_in), 0) AS input, COALESCE(SUM(tokens_out), 0) AS output, COALESCE(SUM(tokens_cache_read), 0) AS cacheRead, COALESCE(SUM(tokens_cache_write), 0) AS cacheWrite
+         FROM runs WHERE started_at >= ? AND (? IS NULL OR project = ?)`,
+      )
+      .get(since, project ?? null, project ?? null) as unknown as Usage;
   }
 
   /** Finished runs whose session and workspace have not been let go yet. */

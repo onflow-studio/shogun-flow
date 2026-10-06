@@ -26,7 +26,7 @@ Dark only.
 - `--danger` #FF4D4D: stop, discard, a failed run, anything that cannot be undone
 - `--success` #00E1FF: same as accent. Merged, done
 
-Role identity is a hue, shown as an 8px square before the role name and never as text: #39FF9E, #EDE95C, #C792EA, #A6E22E, #F5A97F, #FF9CC2, #D8C8A0, #A9B8C2, in the order roles are defined.
+Role identity is a hue, shown as an 8px square before the role name and never as text: #39FF9E, #EDE95C, #C792EA, #A6E22E, #F5A97F, #FF9CC2, #D8C8A0, #A9B8C2, in the order roles are defined. A project takes a hue from the same list, in the order of the list of projects, as the same 8px square before its name.
 
 ## Typography
 
@@ -54,6 +54,7 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 - A 44px header, a 200px rail on the left, the view, and a 32px status line across the bottom. The rail collapses to icons below 1100px. Phone: one pane at a time.
 - Rail, top to bottom: Home, Inbox (with its count in `--signal` when not zero), Runs, Roles; Settings at the bottom. The board opens on Home.
 - Inbox is the only place anything is answered. Everywhere else a thing that needs you is a link to its card.
+- More than one project: the board opens on the Overview, first in the rail. The header names the project after the mark with a switcher (`all projects` and each project with its count in `--signal`). A project's pages live under `#/p/<owner>/<name>/...`; Inbox is every project's cards. With one project there is no overview and no switcher.
 - Status line: at left the mode (`dry run` in `--warning`, `live` in `--accent`) and how many agents are working out of the cap; at right the active keyboard hint.
 
 ## Components
@@ -64,6 +65,8 @@ Role identity is a hue, shown as an 8px square before the role name and never as
 - Run panel: the live terminal on `--status`, framed by a hairline, with reply and stop below it.
 - Buttons, keycaps, toasts and the command palette follow email-flow's DESIGN.md.
 - Home: touches per merged pull request for the last 7 and 30 days as two panes side by side, the number at 20 with the count of merged pull requests under it in `--text-dim`; then the tokens per merged pull request the same way (in and out at 20, cache under it); then one row for what needs you (`--signal` when not zero) that links to the inbox; then the latest finished runs, each with its pull request, its tokens and its touch count. Nothing is answered here. With no merged pull request yet the number is a dim `–` and one line says what will appear.
+- Overview: what needs you (the count in `--signal`, then each card's first line with its project, linking to the inbox); one row per project (working, queued, touches per merged pull request over 30 days, `live` in `--accent` or `dry run` in `--warning`), linking to its home; the machine as three panes (agents out of the cap over every project, load per core, free memory; `--warning` past a limit); tokens today per project when usage is recorded. Nothing is answered here.
+- Inbox with more than one project: a row of filters (`all` and each project, the selected one in `--accent-dim`), and each card names its project before its kind.
 - Empty inbox: `0 need you` and `the army is working`, or `nothing running` when it is not.
 
 ## Voice

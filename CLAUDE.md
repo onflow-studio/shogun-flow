@@ -31,11 +31,11 @@ The core never names a tracker, an agent or a vendor. Every run, card and event 
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript), the one-time import of a repository's own database |
 | `src/adapters/` | `github.ts` (through `gh`), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
-| `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`), the built board |
+| `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), the built board |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
 | `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs` | Plain scripts a session runs: the hook forwarder and the command guard |
-| `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md) |
+| `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md). With more than one project: the overview, the switcher, every project's inbox, a project's pages under `#/p/<owner>/<name>/...` |
 
 After a change: `pnpm typecheck && pnpm test`, and `pnpm build` before running `dist/cli.js`. The dispatch mode (dry run or live) is local state in the database, never in the committed config, so cloning a repository never starts agents.
 

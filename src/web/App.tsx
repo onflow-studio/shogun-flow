@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
-import { get, post, type Role, scoped, useBoard } from "./api.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { get, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
+import { Overview } from "./Overview.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { Settings } from "./Settings.tsx";
-import { Button, Empty, Ninja, typing } from "./ui.tsx";
+import { Button, Empty, Ninja, ProjectName, typing } from "./ui.tsx";
 
-type View = "home" | "inbox" | "runs" | "roles" | "settings";
+type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings";
 const ICONS: Record<View, string> = {
+  overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
   home: "M3 16V9l3 3 4-6 3 4 4-5v11z",
   inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
   runs: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
@@ -27,10 +29,16 @@ const VIEWS: Array<{ view: View; label: string; key: string }> = [
   { view: "roles", label: "Roles", key: "o" },
 ];
 
-function useRoute(): { view: View; id: string | null } {
+/**
+ * `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages. A view left out
+ * is the board's first page: the overview with more than one project, else home.
+ */
+function useRoute(): { project: string | null; view: View | null; id: string | null } {
   const read = () => {
-    const [, view, id] = location.hash.split("/");
-    return { view: (["home", "inbox", "runs", "roles", "settings"].includes(view ?? "") ? view : "home") as View, id: id ?? null };
+    const parts = location.hash.replace(/^#\/?/, "").split("/").map((x) => decodeURIComponent(x));
+    const scoped = parts[0] === "p" && parts.length >= 3;
+    const [view, id] = scoped ? parts.slice(3) : parts;
+    return { project: scoped ? `${parts[1]}/${parts[2]}` : null, view: (Object.keys(ICONS).includes(view ?? "") ? view : null) as View | null, id: id || null };
   };
   const [route, setRoute] = useState(read);
   useEffect(() => {
@@ -42,8 +50,13 @@ function useRoute(): { view: View; id: string | null } {
 }
 
 export function App() {
-  const { state, offline, empty, tick } = useBoard();
-  const { view, id } = useRoute();
+  const route = useRoute();
+  const { state, overview, projects, offline, empty, tick } = useBoard(route.project);
+  const many = projects.length > 1;
+  // One project has no overview; a project's page names it, the overview and the whole inbox do not.
+  const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
+  const id = route.id;
+  const across = many && !route.project && (view === "overview" || view === "inbox");
   const [roles, setRoles] = useState<{ roles: Role[]; dir: string }>({ roles: [], dir: "" });
   const [error, setError] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
@@ -68,9 +81,9 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e) || e.key !== "g") return;
       const next = (n: KeyboardEvent) => {
-        const hit = [...VIEWS, { view: "settings" as View, key: "s" }].find((v) => v.key === n.key);
+        const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }].find((v) => v.key === n.key);
         if (hit && !typing(n)) {
-          location.hash = `#/${hit.view}`;
+          location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" ? "#/inbox" : link(`/${hit.view}`);
           n.preventDefault();
           n.stopPropagation();
         }
@@ -82,10 +95,10 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const needs = many ? (overview?.cards.length ?? 0) : (state?.cards.length ?? 0);
   useEffect(() => {
-    const n = state?.cards.length ?? 0;
-    document.title = n ? `(${n}) shogun-flow` : "shogun-flow";
-  }, [state?.cards.length]);
+    document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
+  }, [needs]);
 
   if (!state)
     return (
@@ -95,7 +108,6 @@ export function App() {
     );
 
   const live = state.mode === "live";
-  const needs = state.cards.length;
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
@@ -105,14 +117,14 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-11 flex-none items-center gap-3 border-b border-header-border bg-header px-3">
-        <a href="#/home" className="flex items-center gap-2 font-medium no-underline">
+        <a href="#/" className="flex flex-none items-center gap-2 font-medium no-underline">
           <Ninja />
-          shogun-flow
+          <span className="max-md:hidden">shogun-flow</span>
         </a>
         <span className="text-dim">/</span>
-        <span className="verbatim truncate text-muted">{state.project}</span>
+        {many ? <Switcher projects={projects} current={across ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} /> : <span className="verbatim truncate text-muted">{state.project}</span>}
         <span className="flex-1" />
-        {confirmLive ? (
+        {across ? null : confirmLive ? (
           <>
             <span className="text-12 text-muted max-md:hidden">
               {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {state.settings.permissions === "auto" ? "prompts off" : "prompts on"}
@@ -137,8 +149,8 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
-          {VIEWS.map((v) => (
-            <a key={v.view} href={`#/${v.view}`} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
+          {(many ? [{ view: "overview" as View, label: "Overview", key: "a" }, ...VIEWS] : VIEWS).map((v) => (
+            <a key={v.view} href={v.view === "overview" ? "#/" : v.view === "inbox" && many ? "#/inbox" : link(`/${v.view}`)} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
               <Icon view={v.view} />
               <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
               {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
@@ -146,15 +158,16 @@ export function App() {
             </a>
           ))}
           <span className="flex-1" />
-          <a href="#/settings" className="rail-row text-muted no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
+          <a href={link("/settings")} className="rail-row text-muted no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
             <Icon view="settings" />
             <span className="flex-1 max-[1100px]:hidden">Settings</span>
           </a>
         </nav>
 
         <main className="min-w-0 flex-1 overflow-auto">
+          {view === "overview" && overview && <Overview data={overview} />}
           {view === "home" && <Home state={state} />}
-          {view === "inbox" && <Inbox state={state} roleIndex={roleIndex} onError={onError} />}
+          {view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
           {view === "settings" && <Settings state={state} onError={onError} />}
@@ -162,10 +175,8 @@ export function App() {
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
-        <span className="text-muted">
-          {state.runs.length} of {state.settings.maxAgents} working
-        </span>
+        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
+        <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">
             {needs} {needs === 1 ? "needs" : "need"} you
@@ -173,8 +184,52 @@ export function App() {
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
         <span className="flex-1" />
-        <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}g h home · g i inbox · g r runs · g o roles · g s settings</span>
+        <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
+          {many ? "g a overview · " : ""}g h home · g i inbox · g r runs · g o roles · g s settings</span>
       </footer>
+    </div>
+  );
+}
+
+/** The header's project switcher: every project with what needs you in it, and the overview. */
+function Switcher({ projects, current, needs }: { projects: string[]; current: string | null; needs(project: string): number }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", close);
+    window.addEventListener("hashchange", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", close);
+      window.removeEventListener("hashchange", close);
+    };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative min-w-0">
+      <button type="button" className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[2px] px-2 text-muted hover:bg-raised" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {current ? <ProjectName project={current} /> : <span>all projects</span>}
+        <svg viewBox="0 0 10 10" className="size-2.5 flex-none" aria-hidden="true">
+          <path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <a href="#/" role="menuitem" aria-current={current ? undefined : "page"}>
+            <span className="flex-1 text-muted">all projects</span>
+          </a>
+          {projects.map((p) => (
+            <a key={p} href={link("/home", p)} role="menuitem" aria-current={current === p ? "page" : undefined}>
+              <ProjectName project={p} className="flex-1" />
+              {needs(p) > 0 && <span className="text-12 font-medium text-signal">{needs(p)}</span>}
+            </a>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

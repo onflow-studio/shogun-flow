@@ -210,6 +210,31 @@ describe("the API", () => {
     expect(answered).toEqual([`acme/widgets answer ${widgets.id}`, "acme/gadgets stop bbbb0001"]);
   });
 
+  it("gives the overview a row per project, the machine, today's tokens and every card", async () => {
+    const { db, get } = setup();
+    db.recordUsage("aaaa0001", { source: "t", model: null, input: 100, output: 20, cacheRead: 5, cacheWrite: 1 });
+    db.insertRun(run("cccc0001", "acme/gone", 3));
+    db.openCard({ project: "acme/gone", run_id: "cccc0001", kind: "ask", question: "not served" });
+    db.recordUsage("cccc0001", { source: "t", model: null, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
+    const body = (await (await get("/api/overview")).json()) as {
+      maxAgents: number;
+      live: number;
+      machine: { loadPerCore: number };
+      tokensToday: { input: number };
+      projects: Array<{ project: string; mode: string; runs: number; queue: number; tokensToday: { input: number; output: number } }>;
+      cards: Array<{ project: string }>;
+    };
+    expect(body.maxAgents).toBe(3);
+    expect(body.machine.loadPerCore).toBe(0);
+    expect(body.projects.map((p) => [p.project, p.mode, p.runs, p.queue, p.tokensToday.input])).toEqual([
+      ["acme/widgets", "dry", 1, 0, 100],
+      ["acme/gadgets", "dry", 1, 0, 0],
+    ]);
+    expect(body.tokensToday.input).toBe(101);
+    // A card of a project the daemon no longer serves cannot be answered: it stays out of the inbox.
+    expect(body.cards.map((c) => c.project)).toEqual(["acme/widgets", "acme/gadgets"]);
+  });
+
   it("lists every project's cards in the inbox, and sends a hook to its run's project", async () => {
     const { answered, get, post } = setup();
     const inbox = (await (await get("/api/inbox")).json()) as { cards: Array<{ project: string; run: Run }> };
