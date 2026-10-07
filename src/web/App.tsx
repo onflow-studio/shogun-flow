@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { issueRef } from "../core/outcome.ts";
-import { get, link, post, type Role, scoped, useBoard } from "./api.ts";
+import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
