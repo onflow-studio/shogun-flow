@@ -181,7 +181,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan. The board shows agents at work with Jakub Antalik's [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) (MIT).
 
 ```
 pnpm dev          # run from source
