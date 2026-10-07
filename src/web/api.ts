@@ -87,6 +87,17 @@ export interface ConfigView {
   envFile: EnvFileView | null;
 }
 
+/**
+ * `POST /api/p/:project/env`: changes the project's environment file by key. Values go in, never
+ * out. With no `agent.envFile` yet, the file is made at `~/.shogun/env/<owner>__<name>.env` (mode
+ * 600) and the config points at it. Answers `{ envFile: EnvFileView }`, or 400 with `fields` keyed
+ * `env.<KEY>` (`env.new` for a key that is not a variable name).
+ */
+export interface EnvChange {
+  set?: Record<string, string>;
+  remove?: string[];
+}
+
 /** The project's environment file as the board sees it: its path and the names it sets, never a value. */
 export interface EnvFileView {
   path: string;
