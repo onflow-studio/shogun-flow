@@ -32,6 +32,8 @@ export interface State {
   touches: TouchStats[];
   tokens: TokenStats[];
   cards: BoardCard[];
+  /** False until the project is started from its setup page: the board shows setup instead of home. */
+  started: boolean;
 }
 
 /** One project's row on the overview. */
@@ -45,6 +47,8 @@ export interface ProjectRow {
   held: string | null;
   touches: TouchStats;
   tokensToday: Usage;
+  /** False while the project is being set up. */
+  started: boolean;
 }
 
 export interface Overview {
@@ -82,27 +86,32 @@ export interface ConfigView {
   homeDefaults: { maxAgents: number };
 }
 
-/** One step of getting a project started, worked out from its state at each read. */
-export interface SetupStep {
-  key: "checks" | "permissions" | "tracker" | "issue" | "dry-run" | "live" | "phone";
+/** A section of the setup page, as it stands now. */
+export interface SetupSection {
+  key: "checks" | "tracker" | "agent" | "phone";
   /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
   state: "done" | "todo" | "failing";
-  /** Nothing waits on it: phone notifications. */
+  /** Nothing waits on it: the phone. */
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
-  /** The board page that does it, without the project prefix: `/settings/checks`, `/runs`. The board passes it through `link`. */
-  href: string;
 }
 
-/** `GET /api/p/:project/setup`: the getting-started checklist. */
+/**
+ * `GET /api/p/:project/setup`. A project that was never started shows the setup page instead of
+ * its home. `POST /api/p/:project/setup/start` starts it (it goes live) and answers this view, or
+ * 400 with the blockers' details; `POST /api/p/:project/setup/again` puts it back into setup (a
+ * dry run, the setup page) and answers this view.
+ */
 export interface SetupView {
-  /** The owner hid the checklist (`POST /api/p/:project/setup` with `{ dismissed: true }`; false shows it again). */
-  dismissed: boolean;
-  /** A pull request from one of the project's runs has merged. The board shows the list until every counted step is done, whatever this says. */
-  done: boolean;
-  /** In this order: checks, permissions, tracker, issue, dry-run, live, phone. */
-  steps: SetupStep[];
+  /** Started once: going live from setup. A project that ever went live before this existed counts as started. */
+  started: boolean;
+  /** In this order: checks, tracker, agent, phone. */
+  sections: SetupSection[];
+  /** What must be done before Start, each with the section that does it. Empty when it may start. */
+  blockers: Array<{ section: SetupSection["key"]; detail: string }>;
+  /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
+  preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
 
 /** Where a secret comes from; the board never sees its value. */
