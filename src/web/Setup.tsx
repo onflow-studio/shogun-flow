@@ -70,10 +70,10 @@ function Stepper({ view, at, reach, onPick }: { view: SetupView | null; at: numb
   );
 }
 
-/** Back at left, what holds you at the middle, next at right. */
+/** Back at left, what holds you at the middle, next at right: held at the foot of the screen, however long the step. */
 function Nav({ onBack, hint, children }: { onBack: (() => void) | null; hint?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-3 max-md:px-4 max-md:pb-6">
+    <div className="sticky bottom-0 z-10 mt-2 flex flex-wrap items-center gap-3 border-t border-border bg-bg py-3 max-md:px-4">
       {onBack ? (
         <Button variant="ghost" onClick={onBack}>
           ← back
