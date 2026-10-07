@@ -211,12 +211,19 @@ function Secret({ secret, onChange, onError }: { secret: SecretView | undefined;
 /** How a section's panel is headed when the settings are stacked on another page: the setup's numbered titles, its state's line and mark. */
 export type Head = { title: ReactNode; about?: ReactNode; mark?: ReactNode };
 
+/** What a wizard needs of the stacked sections: whether one has unsaved changes, and to save it (true when it saved). */
+export interface SectionControls {
+  dirty(t: Tab): boolean;
+  save(t: Tab): Promise<boolean>;
+  saving: boolean;
+}
+
 /**
  * The settings: one section at a time with the list of them at left (`tabs`), or the given
  * sections stacked in that order, each panel anchored at `setup-<section>` (`stacked`, the setup page).
  * `onSaved` hears every change that may move the setup: a save, a secret, the checks run again.
  */
-export function Settings({ state, tab: asked, onError, layout = "tabs", sections = [], heads = {}, onSaved, onAgain }: { state: State; tab: string | null; onError(e: string): void; layout?: "tabs" | "stacked"; sections?: Tab[]; heads?: Partial<Record<Tab, Head>>; onSaved?(): void; onAgain?(): void }) {
+export function Settings({ state, tab: asked, onError, layout = "tabs", sections = [], heads = {}, onSaved, onAgain, footer }: { state: State; tab: string | null; onError(e: string): void; layout?: "tabs" | "stacked"; sections?: Tab[]; heads?: Partial<Record<Tab, Head>>; onSaved?(): void; onAgain?(): void; footer?(controls: SectionControls): ReactNode }) {
   const tab = settingsTab(asked);
   const [view, setView] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<Config | null>(null);
@@ -282,10 +289,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const capChanged = cap.trim() !== String(view.home.maxAgents);
   const dirty = (section: SectionName) => !!patchOf(section) || (section === "dispatch" && capChanged) || (section === "tracker" && readyBy === "state" && !d("tracker.readyState"));
 
-  const save = async (section: SectionName) => {
+  const save = async (section: SectionName): Promise<boolean> => {
     if (section === "tracker" && readyBy === "state" && !String(d("tracker.readyState") ?? "").trim()) {
       setErrors((e) => ({ ...e, "tracker.readyState": "name the state that means ready" }));
-      return;
+      return false;
     }
     setSaving(section);
     const cleared = Object.fromEntries(Object.entries(errors).filter(([k]) => !(SECTIONS[section] as readonly string[]).includes(k) && !(section === "dispatch" && k === "home.maxAgents")));
@@ -314,11 +321,13 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       }));
       if (section === "tracker") setTrackerChecks(null);
       onSaved?.();
+      return true;
     } catch (e) {
       if (e instanceof ApiError && Object.keys(e.fields).length) {
         setErrors({ ...cleared, ...e.fields });
         setNotes((n) => ({ ...n, [section]: { text: "not saved: check the fields marked", tone: "danger" } }));
       } else setNotes((n) => ({ ...n, [section]: { text: `not saved: ${(e as Error).message}`, tone: "danger" } }));
+      return false;
     } finally {
       setSaving(null);
     }
@@ -333,9 +342,12 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <div className="flex flex-wrap items-center gap-3">
           {note && <span className={`text-12 ${note.tone === "ok" ? "text-muted" : note.tone === "warning" ? "text-warning" : "text-danger"}`}>{note.text}</span>}
           {!note && dirty(section) && <span className="text-12 text-warning">not saved</span>}
-          <Button variant={dirty(section) ? "primary" : "secondary"} disabled={!dirty(section) || saving !== null} onClick={() => void save(section)}>
-            {saving === section ? "saving" : "save"}
-          </Button>
+          {/* A wizard saves with its own next button. */}
+          {!footer && (
+            <Button variant={dirty(section) ? "primary" : "secondary"} disabled={!dirty(section) || saving !== null} onClick={() => void save(section)}>
+              {saving === section ? "saving" : "save"}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -567,6 +579,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         {sections.map((t) => (
           <Fragment key={t}>{panels[t]()}</Fragment>
         ))}
+        {footer?.({ dirty: (t) => t !== "checks" && dirty(t), save: (t) => (t === "checks" ? Promise.resolve(true) : save(t)), saving: saving !== null })}
       </div>
     );
 

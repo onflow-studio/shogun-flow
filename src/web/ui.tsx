@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { projectIndex, type Run } from "./api.ts";
 
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
-const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
+export const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
 
 /** The mark: a ninja hood whose eye slit is the >_, the knot's tails flying off the side (DESIGN.md). */
 export function Ninja({ className = "size-5" }: { className?: string }) {

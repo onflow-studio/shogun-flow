@@ -415,6 +415,47 @@ textarea {
   outline: none;
   border-color: var(--color-accent);
 }
+/* ---- setup: the one place the light moves ---- */
+.flow-text,
+.flow-bar {
+  background-image: linear-gradient(90deg, var(--color-accent), var(--color-info), #c792ea, var(--color-info), var(--color-accent));
+  background-size: 300% 100%;
+  animation: flow 8s linear infinite;
+}
+.flow-text {
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@keyframes flow {
+  to {
+    background-position: 300% 0;
+  }
+}
+.step-in {
+  animation: step-in 150ms var(--ease-snap);
+}
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.step-dot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 600;
+  transition:
+    background-color 150ms,
+    box-shadow 150ms,
+    color 150ms;
+}
 @media (pointer: coarse) {
   .seg > button,
   .subnav-row {

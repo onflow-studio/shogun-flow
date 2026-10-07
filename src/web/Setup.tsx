@@ -1,22 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
-import { type Head, Panel, Settings } from "./Settings.tsx";
-import { Button } from "./ui.tsx";
+import { type Head, Panel, type SectionControls, Settings } from "./Settings.tsx";
+import { Button, HUES } from "./ui.tsx";
 
-/** The setup's sections, in order, with their numbered titles. */
-const TITLES: Record<SetupSection["key"], string> = { checks: "1 · What it needs", tracker: "2 · Where issues come from", agent: "3 · The agent", phone: "4 · Your phone" };
-const ORDER: Array<SetupSection["key"]> = ["checks", "tracker", "agent", "phone"];
+type Step = SetupSection["key"] | "start";
 
-function Mark({ state }: { state: SetupSection["state"] }) {
-  if (state === "done")
-    return (
-      <svg aria-label="done" viewBox="0 0 12 12" className="size-3 flex-none" fill="none" stroke="var(--color-accent)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M2 6.5 L5 9.2 L10 3" />
-      </svg>
-    );
-  if (state === "failing") return <span className="dot" aria-label="failing" style={{ background: "var(--color-danger)" }} />;
-  return null;
-}
+/** The setup's steps, in order. */
+const STEPS: Step[] = ["checks", "tracker", "agent", "phone", "start"];
+const NAMES: Record<Step, string> = { checks: "What it needs", tracker: "Where issues come from", agent: "The agent", phone: "Your phone", start: "Start" };
+/** Each step's hue, from the role palette; Start takes the moving light. */
+const HUE: Record<SetupSection["key"], string> = { checks: HUES[0]!, tracker: HUES[1]!, agent: HUES[2]!, phone: HUES[4]! };
 
 /** `#3`, `#3 and #7`, `#3, #7 and #9`. */
 function refs(ids: string[]): string {
@@ -37,33 +30,120 @@ function preview(view: SetupView, readyLabel: string): React.ReactNode {
   return `starting now ${what}${waiting ? `; ${waiting} more ${waiting === 1 ? "waits" : "wait"} in the queue` : ""}`;
 }
 
-const scrollTo = (key: SetupSection["key"]) => document.getElementById(`setup-${key}`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+const sectionOf = (view: SetupView | null, key: Step) => (key === "start" ? undefined : view?.sections.find((s) => s.key === key));
+/** A step is behind you when it is done, or optional. */
+const passed = (view: SetupView | null, key: Step) => {
+  const s = sectionOf(view, key);
+  return !!s && (s.state === "done" || s.optional);
+};
+
+/** The numbered steps across the top, and the light filling up to where you are. */
+function Stepper({ view, at, reach, onPick }: { view: SetupView | null; at: number; reach: number; onPick(i: number): void }) {
+  return (
+    <div className="mb-6">
+      <ol className="flex items-start gap-2">
+        {STEPS.map((key, i) => {
+          const s = sectionOf(view, key);
+          const done = key !== "start" && s?.state === "done";
+          const failing = s?.state === "failing";
+          const current = i === at;
+          const hue = key === "start" ? "var(--color-accent)" : HUE[key];
+          const style = done ? { background: hue, color: "var(--color-bg)" } : current ? { boxShadow: `inset 0 0 0 2px ${hue}`, color: hue } : failing ? { boxShadow: "inset 0 0 0 1px var(--color-danger)", color: "var(--color-danger)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)", color: "var(--color-dim)" };
+          return (
+            <li key={key} className="min-w-0 flex-1">
+              <button type="button" disabled={i > reach} onClick={() => onPick(i)} className="flex w-full flex-col items-center gap-2 text-center disabled:cursor-default" aria-current={current ? "step" : undefined}>
+                <span className="step-dot" style={style}>
+                  {done ? "✓" : i + 1}
+                </span>
+                <span className={`text-12 normal-case max-md:hidden ${current ? "font-medium" : ""}`} style={{ color: current ? hue : done ? "var(--color-muted)" : "var(--color-dim)" }}>
+                  {key === "start" && current ? <span className="flow-text">{NAMES[key]}</span> : NAMES[key]}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="mt-4 h-0.5 overflow-hidden rounded-full bg-border">
+        <div className="flow-bar h-full transition-[width] duration-150" style={{ width: `${(at / (STEPS.length - 1)) * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** Back at left, what holds you at the middle, next at right. */
+function Nav({ onBack, hint, children }: { onBack: (() => void) | null; hint?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-3 max-md:px-4 max-md:pb-6">
+      {onBack ? (
+        <Button variant="ghost" onClick={onBack}>
+          ← back
+        </Button>
+      ) : (
+        <span />
+      )}
+      <span className="min-w-0 flex-1 text-right text-12 text-muted">{hint}</span>
+      {children}
+    </div>
+  );
+}
 
 /**
- * A project that was never started: every part configured on one page, in order, then Start,
- * which takes it live. Nothing runs until then.
+ * A project that was never started: one step at a time (what it needs, the tracker, the agent,
+ * the phone), then Start, which takes it live. Nothing runs until then.
  */
 export function Setup({ state, onError, onStarted }: { state: State; onError(e: string): void; onStarted(): void }) {
   const [view, setView] = useState<SetupView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [bump, setBump] = useState(0);
+  const [at, setAt] = useState(0);
+  const [moving, setMoving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const placed = useRef(false);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
+  const fetchView = () => get<SetupView>(scoped("/setup"));
   useEffect(() => {
     let alive = true;
-    get<SetupView>(scoped("/setup"))
+    fetchView()
       .then((v) => {
         if (!alive) return;
         setView(v);
         setFailed(null);
+        // The first read opens on the first step that still needs you.
+        if (!placed.current) {
+          placed.current = true;
+          const first = STEPS.findIndex((k) => k !== "start" && !passed(v, k));
+          setAt(first === -1 ? STEPS.length - 1 : first);
+        }
       })
       .catch((e: Error) => alive && setFailed(e.message));
     return () => {
       alive = false;
     };
   }, [state.project, state.mode, state.started, state.settings.permissions, state.plan?.at, queue, bump]);
+
+  /** How far you may jump: every step up to the first one that still needs you. */
+  const firstOpen = STEPS.findIndex((k) => k !== "start" && !passed(view, k));
+  const reach = Math.max(at, firstOpen === -1 ? STEPS.length - 1 : firstOpen);
+  const key = STEPS[at]!;
+  const back = at > 0 ? () => setAt(at - 1) : null;
+
+  /** Saves the step when it has changes, then goes on if it is now behind you. */
+  const next = async (c: SectionControls) => {
+    if (key === "start") return;
+    setMoving(true);
+    try {
+      if (c.dirty(key) && !(await c.save(key))) return;
+      const v = await fetchView();
+      setView(v);
+      if (passed(v, key)) setAt(at + 1);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setMoving(false);
+    }
+  };
 
   const start = () => {
     setStarting(true);
@@ -79,66 +159,108 @@ export function Setup({ state, onError, onStarted }: { state: State; onError(e: 
   };
 
   const heads: Partial<Record<SetupSection["key"], Head>> = {};
-  for (const key of ORDER) {
-    const s = view?.sections.find((x) => x.key === key);
-    heads[key] = {
+  for (const k of STEPS) {
+    if (k === "start") continue;
+    const s = sectionOf(view, k);
+    heads[k] = {
       title: (
-        <>
-          {TITLES[key]}
-          {(s?.optional ?? key === "phone") && <span className="ml-3 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 align-middle text-11 font-normal lowercase text-dim">optional</span>}
-        </>
+        <span className="flex flex-wrap items-center gap-x-3">
+          <span style={{ color: HUE[k] }}>{NAMES[k]}</span>
+          {k === "phone" && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-dim">optional</span>}
+        </span>
       ),
-      ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span>, mark: <Mark state={s.state} /> } : {}),
+      ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span> } : {}),
     };
   }
   const blockers = view?.blockers ?? [];
 
   return (
-    <div className="mx-auto max-w-[880px] px-6 py-6 max-md:px-0 max-md:py-0">
+    <div className="mx-auto max-w-[880px] px-6 py-8 max-md:px-0 max-md:py-0">
       <div className="mb-6 max-md:mb-4 max-md:px-4 max-md:pt-5">
-        <h1 className="text-20 font-semibold normal-case">
-          Set up <span className="verbatim">{state.project}</span>
+        <div className="text-12 text-muted">
+          step {at + 1} of {STEPS.length}
+        </div>
+        <h1 className="mt-1 text-20 font-semibold normal-case">
+          Set up <span className="flow-text verbatim">{state.project}</span>
         </h1>
-        <p className="mt-1 text-13 text-muted">configure each part, then start. nothing runs until you do.</p>
+        <p className="mt-1 text-13 text-muted">one part at a time, then start. nothing runs until you do.</p>
       </div>
 
-      <Settings state={state} tab={null} onError={onError} layout="stacked" sections={ORDER} heads={heads} onSaved={() => setBump((n) => n + 1)} />
+      <div className="max-md:px-4">
+        <Stepper view={view} at={at} reach={reach} onPick={setAt} />
+      </div>
 
-      <div className="mt-4 max-md:pb-6">
-        <Panel id="setup-start" title="5 · Start" about="go live: agents start on the issues that are ready, and on each one that becomes ready">
-          {!view ? (
-            <div className={`px-6 py-4 max-md:px-4 ${failed ? "verbatim text-danger" : "text-dim"}`}>{failed ?? "reading the setup"}</div>
-          ) : blockers.length ? (
-            <div className="px-6 py-4 max-md:px-4">
-              <div className="text-13 text-muted">before you can start:</div>
-              <ul className="mt-2">
-                {blockers.map((b, i) => (
-                  <li key={i} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-2 last:border-b-0">
-                    <span className="flex min-w-0 items-center gap-3">
-                      <span className="dot" style={{ background: "var(--color-danger)" }} />
-                      <span className="verbatim min-w-0 text-text">{b.detail}</span>
-                    </span>
-                    <Button variant="ghost" onClick={() => scrollTo(b.section)}>
-                      {TITLES[b.section].replace(/^\d · /, "").toLowerCase()} ↑
-                    </Button>
-                  </li>
-                ))}
-              </ul>
+      <div key={key} className="step-in">
+        {key !== "start" ? (
+          <Settings
+            state={state}
+            tab={null}
+            onError={onError}
+            layout="stacked"
+            sections={[key]}
+            heads={heads}
+            onSaved={() => setBump((n) => n + 1)}
+            footer={(c) => {
+              const s = sectionOf(view, key);
+              const dirty = c.dirty(key);
+              const ok = dirty || passed(view, key);
+              const skip = !dirty && s?.optional && s.state !== "done";
+              return (
+                <Nav onBack={back} hint={!ok ? (s?.state === "failing" ? "fix this to go on" : "finish this step to go on") : dirty ? "your changes are saved as you go on" : undefined}>
+                  <Button variant={ok ? "primary" : "secondary"} disabled={!ok || moving || c.saving} onClick={() => void next(c)}>
+                    {moving || c.saving ? "saving" : dirty ? "save and next →" : skip ? "skip →" : "next →"}
+                  </Button>
+                </Nav>
+              );
+            }}
+          />
+        ) : (
+          <>
+            <Panel id="setup-start" title={<span className="flow-text">Start</span>} about="go live: agents start on the issues that are ready, and on each one that becomes ready">
+              {!view ? (
+                <div className={`px-6 py-4 max-md:px-4 ${failed ? "verbatim text-danger" : "text-dim"}`}>{failed ?? "reading the setup"}</div>
+              ) : blockers.length ? (
+                <div className="px-6 py-4 max-md:px-4">
+                  <div className="text-13 text-muted">before you can start:</div>
+                  <ul className="mt-2">
+                    {blockers.map((b, i) => (
+                      <li key={i} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-2 last:border-b-0">
+                        <span className="flex min-w-0 items-center gap-3">
+                          <span className="dot" style={{ background: "var(--color-danger)" }} />
+                          <span className="verbatim min-w-0 text-text">{b.detail}</span>
+                        </span>
+                        <Button variant="ghost" onClick={() => setAt(STEPS.indexOf(b.section))}>
+                          {NAMES[b.section].toLowerCase()} ←
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <div className="px-6 py-6 max-md:px-4">
+                  <div className="verbatim text-15 text-text">{preview(view, state.settings.readyLabel)}</div>
+                  {view.preview.error && <div className="verbatim mt-1 text-13 text-danger">{view.preview.error}</div>}
+                  <div className="mt-4 flex flex-wrap gap-2 text-12">
+                    {(view.sections.filter((s) => s.state === "done") ?? []).map((s) => (
+                      <span key={s.key} className="rounded-[2px] border px-2 py-0.5" style={{ borderColor: HUE[s.key], color: HUE[s.key] }}>
+                        {NAMES[s.key].toLowerCase()} ✓
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="border-t border-border bg-bg px-6 py-3 text-12 text-dim max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · pause starts any time</div>
+              {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
+            </Panel>
+            <div className="mt-4">
+              <Nav onBack={back} hint={blockers.length ? "finish the steps above first" : undefined}>
+                <button type="button" disabled={!view || blockers.length > 0 || starting} onClick={start} className={`h-10 rounded-[2px] px-6 text-15 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${view && !blockers.length ? "flow-bar cursor-pointer text-bg" : "cursor-default border border-border text-dim"}`}>
+                  {starting ? "starting" : "start →"}
+                </button>
+              </Nav>
             </div>
-          ) : (
-            <div className="px-6 py-4 max-md:px-4">
-              <div className="verbatim text-15 text-text">{preview(view, state.settings.readyLabel)}</div>
-              {view.preview.error && <div className="verbatim mt-1 text-13 text-danger">{view.preview.error}</div>}
-            </div>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-bg px-6 py-3 max-md:px-4">
-            <span className="text-12 text-dim">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · pause starts any time</span>
-            <Button variant={view && !blockers.length ? "primary" : "secondary"} disabled={!view || blockers.length > 0 || starting} onClick={start} className="ml-auto">
-              {starting ? "starting" : "start"}
-            </Button>
-          </div>
-          {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
-        </Panel>
+          </>
+        )}
       </div>
     </div>
   );
