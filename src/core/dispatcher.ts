@@ -1,4 +1,4 @@
-import { issueOrder } from "./outcome.ts";
+import { issueOrder, issueRef } from "./outcome.ts";
 import type { Issue, Run } from "./types.ts";
 
 export type Mode = "dry" | "live";
@@ -59,6 +59,13 @@ export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIM
   return null;
 }
 
+/** Why a ready issue may not be built yet: an open issue blocks it, or it has open sub-issues. Null when nothing holds it. */
+export function waitsFor(issue: Issue): string | null {
+  if (issue.blockedBy?.length) return `waits for ${issue.blockedBy.map(issueRef).join(", ")}`;
+  if (issue.openChildren?.length) return `waits for its sub-issues (${issue.openChildren.map(issueRef).join(", ")})`;
+  return null;
+}
+
 /** Decides which ready issues, and issues to plan, take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
@@ -67,8 +74,12 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const ready = new Set(input.ready.map((i) => i.id));
   const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
   const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.id), waiting: [], free, held };
+  const planning = new Set(plan.planning);
   for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
+    // Only building waits on other issues: a plan can be written in any order.
+    const waits = planning.has(issue.id) ? null : waitsFor(issue);
     if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
+    else if (waits) plan.waiting.push({ issue, reason: waits });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {

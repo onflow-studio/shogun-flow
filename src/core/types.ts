@@ -8,6 +8,10 @@ export interface Issue {
   body: string;
   url: string;
   labels: string[];
+  /** Open issues that block this one, by id; left out when the tracker does not say. */
+  blockedBy?: string[];
+  /** Its open sub-issues, by id; left out when the tracker does not say. */
+  openChildren?: string[];
 }
 
 export type Checks = "green" | "red" | "pending" | "none";
@@ -36,7 +40,7 @@ export interface Tracker {
   readonly kind: string;
   /** Makes what the tracker needs (labels); returns what it created. */
   setup(): Promise<string[]>;
-  /** Issues marked ready, oldest first. */
+  /** Issues marked ready, oldest first, each with what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
   ready(): Promise<Issue[]>;
   /** Issues marked to be planned, oldest first. */
   toPlan(): Promise<Issue[]>;

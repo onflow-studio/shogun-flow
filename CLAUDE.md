@@ -26,7 +26,7 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | --- | --- |
 | `src/core/types.ts` | The interfaces (Tracker, CodeHost, Agent, Workspace, Notifier), plus Sessions, and the Run / Card / signal types |
 | `src/core/runs.ts` | `RunManager`: start, what the agent reports (`onSignal`), cards, answers, the monitor, the review (one round of changes at most), the hand-over, the opt-in merge (`keptForOwner`), the ci-fixer for a handed-over pull request that turns red (one run a day at most, and only when there is a free place), the planner and its build-it card |
-| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap; `shareCap` (pure): the machine's cap shared fairly between the projects' plans |
+| `src/core/dispatcher.ts` | `planDispatch` (pure): which ready issues, and issues to plan, take the free places under the cap, holding an issue an open one blocks or one with open sub-issues (`waitsFor`); `shareCap` (pure): the machine's cap shared fairly between the projects' plans |
 | `src/core/outcome.ts` | The final message (`READY PR n`, `BLOCKED: …`, `REVIEW OK`, `REVIEW CHANGES: …`, `PLAN READY`, `PLAN BLOCKED: …`), the choices on a screen, branch names, how issue ids are shown and ordered |
 | `src/core/roles.ts`, `roles/*.md` | Roles (`builder`, `reviewer`, `ci-fixer`, `planner`): frontmatter and prompt; the content hash is the version |
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript), the one-time import of a repository's own database |
