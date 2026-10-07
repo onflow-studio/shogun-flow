@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, type Check, type Config, type ConfigView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
-import { Button, Section } from "./ui.tsx";
+import { Button } from "./ui.tsx";
 
 const MODES = [
   { value: "auto", title: "prompts off", text: "agents act on their own inside their worktree. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: an agent can run anything else your user can." },
@@ -45,14 +45,41 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 
+/** What each section is for, under its title. */
+const ABOUT: Record<Tab, string> = {
+  tracker: "where issues come from, and what a run says on them",
+  agent: "what does the work, on which model, and how far it may go on its own",
+  roles: "who reads a pull request before you, and whether shogun-flow merges it",
+  phone: "a push to your phone when a card blocks a run",
+  dispatch: "how many agents work at once, and when the machine is too busy for one more",
+  labels: "the labels shogun-flow reads and writes where issues live",
+  checks: "what this machine needs before agents can start",
+};
+
+/** A section of the settings: a raised panel with its title and what it is for. */
+function Panel({ title, about, right, children }: { title: string; about: string; right?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
+      <header className="flex items-start justify-between gap-4 border-b border-border px-6 py-5 max-md:px-4">
+        <div className="min-w-0">
+          <h2 className="text-15 font-medium">{title}</h2>
+          <p className="mt-1 text-12 text-muted">{about}</p>
+        </div>
+        {right}
+      </header>
+      {children}
+    </section>
+  );
+}
+
 function Line({ label, hint, error, children }: { label: string; hint?: React.ReactNode; error?: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-3 py-2">
-      <div className="w-56 flex-none max-md:w-full">
-        <div className={/^[A-Z_]+$/.test(label) ? "verbatim" : undefined}>{label}</div>
-        {hint && <div className="text-11 text-dim">{hint}</div>}
+    <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] max-md:px-4">
+      <div className="min-w-0">
+        <div className={`font-medium ${/^[A-Z_]+$/.test(label) ? "verbatim" : ""}`}>{label}</div>
+        {hint && <div className="mt-1 text-12 leading-relaxed text-muted">{hint}</div>}
       </div>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 self-center">
         {children}
         {error && <div className="w-full text-12 text-danger">{error}</div>}
       </div>
@@ -60,33 +87,38 @@ function Line({ label, hint, error, children }: { label: string; hint?: React.Re
   );
 }
 
-function Def({ value }: { value: unknown }) {
+/** One of a few values, as joined buttons. */
+function Choice<T extends string | boolean>({ value, options, onChange, label }: { value: T; options: ReadonlyArray<readonly [T, string]>; onChange(next: T): void; label: string }) {
   return (
-    <>
-      default <span className="verbatim text-muted">{value === null || value === undefined ? "none" : String(value)}</span>
-    </>
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={String(v)} type="button" aria-pressed={value === v} onClick={() => onChange(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
   );
 }
 
-function OnOff({ on, onChange, disabled }: { on: boolean; onChange(next: boolean): void; disabled?: boolean }) {
+function Def({ value }: { value: unknown }) {
   return (
-    <>
-      {[true, false].map((v) => (
-        <Button key={String(v)} variant={on === v ? "secondary" : "ghost"} aria-pressed={on === v} disabled={disabled} onClick={() => onChange(v)}>
-          {v ? "on" : "off"}
-        </Button>
-      ))}
-    </>
+    <span className="ml-1 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 text-dim">
+      default <span className="verbatim text-muted">{value === null || value === undefined ? "none" : String(value)}</span>
+    </span>
   );
+}
+
+function OnOff({ on, onChange, label }: { on: boolean; onChange(next: boolean): void; label: string }) {
+  return <Choice label={label} value={on} options={[[true, "on"], [false, "off"]]} onChange={onChange} />;
 }
 
 function CheckRows({ checks }: { checks: Check[] }) {
   return (
     <>
       {checks.map((c) => (
-        <div key={c.name} className="flex flex-wrap gap-x-3 border-b border-border px-3 py-2">
+        <div key={c.name} className="flex flex-wrap gap-x-4 gap-y-1 border-b border-border px-6 py-3 last:border-b-0 max-md:px-4">
           <span className={`w-10 flex-none ${c.ok ? "text-accent" : "text-danger"}`}>{c.ok ? "ok" : "fail"}</span>
-          <span className="w-40 flex-none">{c.name}</span>
+          <span className="w-44 flex-none font-medium">{c.name}</span>
           <span className="verbatim min-w-0 flex-1 text-muted max-md:basis-full">
             {c.detail}
             {!c.ok && c.fix && <span className="block text-text">{c.fix}</span>}
@@ -105,17 +137,12 @@ function Text({ path, label, hint, def, wide, value, error, onChange }: { path: 
       hint={
         <>
           {hint}
-          {def !== undefined && (
-            <>
-              {" · "}
-              <Def value={def} />
-            </>
-          )}
+          {def !== undefined && <Def value={def} />}
         </>
       }
       error={error}
     >
-      <input className={`field ${wide ? "w-72" : "w-48"} max-md:w-full`} aria-label={label} inputMode={NUMBERS.has(path) ? "decimal" : undefined} value={String(value ?? "")} placeholder={def === undefined || def === null ? "" : String(def)} onChange={(e) => onChange(path, e.target.value)} />
+      <input className={`field ${wide ? "w-full max-w-md" : "w-56"} max-md:w-full`} aria-label={label} inputMode={NUMBERS.has(path) ? "decimal" : undefined} value={String(value ?? "")} placeholder={def === undefined || def === null ? "" : String(def)} onChange={(e) => onChange(path, e.target.value)} />
     </Line>
   );
 }
@@ -154,7 +181,7 @@ function Secret({ secret, onChange, onError }: { secret: SecretView | undefined;
           if (value.trim()) void send(value.trim());
         }}
       >
-        <input className="field verbatim w-64 max-md:w-full" type="password" autoComplete="off" spellCheck={false} aria-label={secret.name} value={value} onChange={(e) => setValue(e.target.value)} placeholder={secret.source === "board" ? "replace it" : "paste it here"} />
+        <input className="field verbatim w-full max-w-sm" type="password" autoComplete="off" spellCheck={false} aria-label={secret.name} value={value} onChange={(e) => setValue(e.target.value)} placeholder={secret.source === "board" ? "replace it" : "paste it here"} />
         <Button type="submit" disabled={!value.trim()}>
           {secret.source === "board" ? "replace" : "set"}
         </Button>
@@ -271,15 +298,19 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
     }
   };
 
+  /** The foot of a section: what it is about or its own actions at left, its note and save at right. */
   const Footer = ({ section, children }: { section: SectionName; children?: React.ReactNode }) => {
     const note = notes[section];
     return (
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-        <Button variant={dirty(section) ? "primary" : "secondary"} disabled={!dirty(section) || saving !== null} onClick={() => void save(section)}>
-          {saving === section ? "saving" : "save"}
-        </Button>
-        {children}
-        {note && <span className={`text-12 ${note.tone === "ok" ? "text-muted" : note.tone === "warning" ? "text-warning" : "text-danger"}`}>{note.text}</span>}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-bg px-6 py-3 max-md:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+        <div className="flex flex-wrap items-center gap-3">
+          {note && <span className={`text-12 ${note.tone === "ok" ? "text-muted" : note.tone === "warning" ? "text-warning" : "text-danger"}`}>{note.text}</span>}
+          {!note && dirty(section) && <span className="text-12 text-warning">not saved</span>}
+          <Button variant={dirty(section) ? "primary" : "secondary"} disabled={!dirty(section) || saving !== null} onClick={() => void save(section)}>
+            {saving === section ? "saving" : "save"}
+          </Button>
+        </div>
       </div>
     );
   };
@@ -288,210 +319,208 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
   const codex = d("agent.kind") === "codex";
   const secret = (name: SecretView["name"]) => <Secret secret={secrets.find((s) => s.name === name)} onChange={setSecrets} onError={onError} />;
   const defaults = view.defaults;
+  const hint = (text: React.ReactNode) => <span className="text-12 text-dim">{text}</span>;
 
   return (
-    <div className="mx-auto max-w-[960px] overflow-auto pb-8">
-      <nav className="flex flex-wrap gap-2 border-b border-border px-3 py-2 text-12" aria-label="settings sections">
-        {TABS.map((t) => {
-          const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
-          const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
-          return (
-            <a key={t} href={link(`/settings/${t}`)} className="chip no-underline" aria-current={tab === t ? "page" : undefined}>
-              {t === "checks" ? "what it needs" : t}
-              {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
-              {failing > 0 && <span className="text-danger">{failing}</span>}
-            </a>
-          );
-        })}
-      </nav>
+    <div className="h-full overflow-auto">
+      <div className="mx-auto grid max-w-[1120px] gap-x-8 gap-y-4 px-6 py-6 md:grid-cols-[176px_minmax(0,1fr)] max-md:px-0 max-md:py-0">
+        <nav className="flex gap-1 max-md:overflow-x-auto max-md:border-b max-md:border-border max-md:px-3 max-md:py-2 md:sticky md:top-0 md:flex-col md:self-start" aria-label="settings sections">
+          {TABS.map((t) => {
+            const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
+            const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
+            return (
+              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-current={tab === t ? "page" : undefined}>
+                <span className="flex-1">{t === "checks" ? "what it needs" : t}</span>
+                {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
+                {failing > 0 && <span className="text-12 text-danger">{failing}</span>}
+              </a>
+            );
+          })}
+        </nav>
 
-      {tab === "tracker" && (
-        <Section title="tracker">
-          <Line label="issues come from" hint="pull requests stay on github either way" error={errors["tracker.kind"]}>
-            {(["github", "linear"] as const).map((k) => (
-              <Button key={k} variant={d("tracker.kind") === k ? "secondary" : "ghost"} aria-pressed={d("tracker.kind") === k} onClick={() => set("tracker.kind", k)}>
-                {k}
-              </Button>
-            ))}
-          </Line>
-          {linear && (
-            <>
-              <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, as in ENG-123" />
-              <Line label="ready means" hint="what puts an issue in the queue" error={errors["tracker.readyState"]}>
-                {(["label", "state"] as const).map((k) => (
-                  <Button key={k} variant={readyBy === k ? "secondary" : "ghost"} aria-pressed={readyBy === k} onClick={() => setReadyBy(k)}>
-                    {k === "label" ? "a label" : "a state"}
-                  </Button>
-                ))}
-                {readyBy === "state" ? (
-                  <input className="field w-48 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
-                ) : (
-                  <span className="text-12 text-dim">
-                    the ready label, <span className="verbatim text-muted">{String(d("tracker.readyLabel"))}</span> (labels tab)
-                  </span>
-                )}
+        <div className="min-w-0">
+          {tab === "tracker" && (
+            <Panel title="tracker" about={ABOUT.tracker}>
+              <Line label="issues come from" hint="pull requests stay on github either way" error={errors["tracker.kind"]}>
+                <Choice label="issues come from" value={d("tracker.kind") as string} options={[["github", "github"], ["linear", "linear"]]} onChange={(k) => set("tracker.kind", k)} />
               </Line>
-              <Text path="tracker.workingState" value={d("tracker.workingState")} error={errors["tracker.workingState"]} onChange={set} label="in progress state" hint="where a claimed issue moves" def={STATE_DEFAULTS["tracker.workingState"]} />
-              <Text path="tracker.reviewState" value={d("tracker.reviewState")} error={errors["tracker.reviewState"]} onChange={set} label="in review state" hint="where an issue moves when its pull request is handed over" def={STATE_DEFAULTS["tracker.reviewState"]} />
-              {secret("LINEAR_API_KEY")}
-            </>
+              {linear && (
+                <>
+                  <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, as in ENG-123" />
+                  <Line label="ready means" hint="what puts an issue in the queue" error={errors["tracker.readyState"]}>
+                    <Choice label="ready means" value={readyBy} options={[["label", "a label"], ["state", "a state"]]} onChange={(k) => setReadyBy(k as "label" | "state")} />
+                    {readyBy === "state" ? (
+                      <input className="field w-56 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
+                    ) : (
+                      hint(
+                        <>
+                          the ready label, <span className="verbatim text-muted">{String(d("tracker.readyLabel"))}</span>, set under labels
+                        </>,
+                      )
+                    )}
+                  </Line>
+                  <Text path="tracker.workingState" value={d("tracker.workingState")} error={errors["tracker.workingState"]} onChange={set} label="in progress state" hint="where a claimed issue moves" def={STATE_DEFAULTS["tracker.workingState"]} />
+                  <Text path="tracker.reviewState" value={d("tracker.reviewState")} error={errors["tracker.reviewState"]} onChange={set} label="in review state" hint="where an issue moves when its pull request is handed over" def={STATE_DEFAULTS["tracker.reviewState"]} />
+                  {secret("LINEAR_API_KEY")}
+                </>
+              )}
+              <Line label="comment on issues" hint={<>say on the issue when a run starts and ends <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
+                <OnOff label="comment on issues" on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
+              </Line>
+              {linear && trackerChecks === "checking" && <div className="border-b border-border px-6 py-3 text-dim max-md:px-4">checking the key, the team and its states</div>}
+              {linear && Array.isArray(trackerChecks) && (
+                <div className="border-b border-border">
+                  <CheckRows checks={trackerChecks} />
+                </div>
+              )}
+              <Footer section="tracker">
+                {linear && (
+                  <Button
+                    disabled={trackerChecks === "checking" || dirty("tracker")}
+                    title={dirty("tracker") ? "save first" : undefined}
+                    onClick={() => {
+                      setTrackerChecks("checking");
+                      post<{ checks: Check[] }>(scoped("/tracker/check"))
+                        .then((r) => setTrackerChecks(r.checks))
+                        .catch((e: Error) => setTrackerChecks([{ name: "linear", ok: false, detail: e.message }]));
+                    }}
+                  >
+                    {trackerChecks === "checking" ? "checking" : "check linear"}
+                  </Button>
+                )}
+              </Footer>
+            </Panel>
           )}
-          <Line label="comment on issues" hint={<>say on the issue when a run starts and ends · <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
-            <OnOff on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
-          </Line>
-          <Footer section="tracker">
-            {linear && (
-              <Button
-                variant="ghost"
-                disabled={trackerChecks === "checking" || dirty("tracker")}
-                title={dirty("tracker") ? "save first" : undefined}
-                onClick={() => {
-                  setTrackerChecks("checking");
-                  post<{ checks: Check[] }>(scoped("/tracker/check"))
-                    .then((r) => setTrackerChecks(r.checks))
-                    .catch((e: Error) => setTrackerChecks([{ name: "linear", ok: false, detail: e.message }]));
-                }}
+
+          {tab === "agent" && (
+            <Panel title="agent" about={ABOUT.agent}>
+              <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
+                <Choice label="agent" value={d("agent.kind") as string} options={[["claude", "claude code"], ["codex", "codex"]]} onChange={(k) => set("agent.kind", k)} />
+              </Line>
+              <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
+              {codex && secret("OPENAI_API_KEY")}
+              <div className="border-b border-border px-6 py-4 max-md:px-4">
+                <div className="font-medium">how agents may act</div>
+                <div className="mt-1 text-12 text-muted">{d("agent.permissions") ? "you can change this at any time; it applies to runs that start after it" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
+                <div className="mt-4 grid gap-3 md:grid-cols-2">
+                  {MODES.map((m) => (
+                    <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
+                      <span className="dot mt-1.5 flex-none" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                      <span className="min-w-0">
+                        <span className="block font-medium">{m.title}</span>
+                        <span className="mt-1 block text-12 leading-relaxed text-muted">{m.text}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <Footer section="agent">{hint("applies to runs that start after it")}</Footer>
+            </Panel>
+          )}
+
+          {tab === "roles" && (
+            <Panel title="roles" about={ABOUT.roles}>
+              <Line label="review" hint={<>a reviewer reads each green pull request first <Def value="on" /></>}>
+                <OnOff label="review" on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
+              </Line>
+              <Line label="plan" hint={<>an issue with the plan label starts a planner <Def value="on" /></>}>
+                <OnOff label="plan" on={!!d("roles.plan")} onChange={(v) => set("roles.plan", v)} />
+              </Line>
+              <Line label="ci fixer" hint={<>takes a handed-over pull request that turns red <Def value="on" /></>}>
+                <OnOff label="ci fixer" on={!!d("roles.ciFixer")} onChange={(v) => set("roles.ciFixer", v)} />
+              </Line>
+              <Line
+                label="merge on its own"
+                hint={
+                  <>
+                    once the reviewer said <span className="verbatim">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim">{saved.tracker.holdLabel}</span> keeps a pull request for you; agents never merge <Def value="off" />
+                  </>
+                }
               >
-                {trackerChecks === "checking" ? "checking" : "check"}
-              </Button>
-            )}
-          </Footer>
-          {linear && trackerChecks === "checking" && <div className="px-3 py-2 text-dim">checking the key, the team and its states</div>}
-          {linear && Array.isArray(trackerChecks) && <CheckRows checks={trackerChecks} />}
-        </Section>
-      )}
+                <OnOff label="merge on its own" on={!!d("merge.auto")} onChange={(v) => set("merge.auto", v)} />
+              </Line>
+              <Line label="merge method" hint={<>how a pull request is merged <Def value={defaults.merge.method} /></>}>
+                <Choice label="merge method" value={d("merge.method") as string} options={METHODS.map((m) => [m, m] as const)} onChange={(m) => set("merge.method", m)} />
+              </Line>
+              <Footer section="roles" />
+            </Panel>
+          )}
 
-      {tab === "agent" && (
-        <Section title="agent">
-          <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
-            {(["claude", "codex"] as const).map((k) => (
-              <Button key={k} variant={d("agent.kind") === k ? "secondary" : "ghost"} aria-pressed={d("agent.kind") === k} onClick={() => set("agent.kind", k)}>
-                {k === "claude" ? "claude code" : "codex"}
-              </Button>
-            ))}
-          </Line>
-          <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
-          {codex && secret("OPENAI_API_KEY")}
-          <div className="border-b border-border">
-            <div className="px-3 pt-2">how agents may act</div>
-            {!d("agent.permissions") && <div className="px-3 py-1 text-warning">nothing is chosen yet. agents do not start until you choose.</div>}
-            {MODES.map((m) => (
-              <button key={m.value} type="button" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)} className={`row focusable w-full items-start border-b-0 py-3 text-left ${d("agent.permissions") === m.value ? "focused" : ""}`}>
-                <span className="dot mt-1.5" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{m.title}</span>
-                  <span className="block max-w-[80ch] text-12 text-muted">{m.text}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-          <Footer section="agent">
-            <span className="text-11 text-dim">applies to runs that start after it.</span>
-          </Footer>
-        </Section>
-      )}
+          {tab === "phone" && (
+            <Panel title="phone" about={ABOUT.phone}>
+              <Line label="notifications" hint={<>cards that block a run, through ntfy <Def value="on" /></>}>
+                <OnOff label="notifications" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
+              </Line>
+              <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
+              {secret("SHOGUN_NTFY_TOPIC")}
+              <Footer section="phone">
+                <Button
+                  disabled={dirty("phone")}
+                  title={dirty("phone") ? "save first" : undefined}
+                  onClick={() => {
+                    setPhoneNote(null);
+                    post(scoped("/phone/test"))
+                      .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
+                      .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
+                  }}
+                >
+                  send a test
+                </Button>
+                {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
+              </Footer>
+            </Panel>
+          )}
 
-      {tab === "roles" && (
-        <Section title="roles">
-          <Line label="review" hint={<>a reviewer reads each green pull request first · <Def value="on" /></>}>
-            <OnOff on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
-          </Line>
-          <Line label="plan" hint={<>an issue with the plan label starts a planner · <Def value="on" /></>}>
-            <OnOff on={!!d("roles.plan")} onChange={(v) => set("roles.plan", v)} />
-          </Line>
-          <Line label="ci fixer" hint={<>takes a handed-over pull request that turns red · <Def value="on" /></>}>
-            <OnOff on={!!d("roles.ciFixer")} onChange={(v) => set("roles.ciFixer", v)} />
-          </Line>
-          <Line label="merge on its own" hint={<>off = every pull request waits for you · <Def value="off" /></>}>
-            <OnOff on={!!d("merge.auto")} onChange={(v) => set("merge.auto", v)} />
-          </Line>
-          <Line label="merge method" hint={<Def value={defaults.merge.method} />}>
-            {METHODS.map((m) => (
-              <Button key={m} variant={d("merge.method") === m ? "secondary" : "ghost"} aria-pressed={d("merge.method") === m} onClick={() => set("merge.method", m)}>
-                {m}
-              </Button>
-            ))}
-          </Line>
-          <div className="max-w-[90ch] px-3 py-2 text-11 text-dim">
-            when on, shogun-flow merges a pull request from a run once the reviewer said <span className="verbatim text-muted">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim text-muted">{saved.tracker.holdLabel}</span> on a pull request keeps it for you. agents never merge.
-          </div>
-          <Footer section="roles" />
-        </Section>
-      )}
+          {tab === "dispatch" && (
+            <Panel title="dispatch" about={ABOUT.dispatch}>
+              <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
+              <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
+                <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
+              </Line>
+              <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
+              <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
+              <Footer section="dispatch">
+                {hint(
+                  <>
+                    base branch <span className="verbatim text-muted">{state.baseBranch}</span>
+                  </>,
+                )}
+              </Footer>
+            </Panel>
+          )}
 
-      {tab === "phone" && (
-        <Section title="phone">
-          <Line label="notifications" hint={<>cards that block a run, through ntfy · <Def value="on" /></>}>
-            <OnOff on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
-          </Line>
-          <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
-          {secret("SHOGUN_NTFY_TOPIC")}
-          <Footer section="phone">
-            <Button
-              variant="ghost"
-              disabled={dirty("phone")}
-              title={dirty("phone") ? "save first" : undefined}
-              onClick={() => {
-                setPhoneNote(null);
-                post(scoped("/phone/test"))
-                  .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
-                  .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
-              }}
+          {tab === "labels" && (
+            <Panel title="labels" about={ABOUT.labels}>
+              <Text path="tracker.readyLabel" value={d("tracker.readyLabel")} error={errors["tracker.readyLabel"]} onChange={set} label="ready" hint="an open issue with it joins the queue" def={defaults.tracker.readyLabel} />
+              <Text path="tracker.planLabel" value={d("tracker.planLabel")} error={errors["tracker.planLabel"]} onChange={set} label="plan" hint="an issue with it gets a planner first" def={defaults.tracker.planLabel} />
+              <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
+              <Text path="tracker.reviewLabel" value={d("tracker.reviewLabel")} error={errors["tracker.reviewLabel"]} onChange={set} label="review" hint="on an issue whose pull request is handed over" def={defaults.tracker.reviewLabel} />
+              <Text path="tracker.holdLabel" value={d("tracker.holdLabel")} error={errors["tracker.holdLabel"]} onChange={set} label="hold" hint="a pull request with it is never merged on its own" def={defaults.tracker.holdLabel} />
+              <Footer section="labels">{hint("a new label is made where issues live")}</Footer>
+            </Panel>
+          )}
+
+          {tab === "checks" && (
+            <Panel
+              title="what it needs"
+              about={ABOUT.checks}
+              right={
+                <Button variant="ghost" onClick={loadChecks}>
+                  check again
+                </Button>
+              }
             >
-              send a test
-            </Button>
-            {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
-          </Footer>
-        </Section>
-      )}
+              {checks === null ? <div className="px-6 py-4 text-dim max-md:px-4">checking</div> : <CheckRows checks={checks} />}
+            </Panel>
+          )}
 
-      {tab === "dispatch" && (
-        <Section title="dispatch">
-          <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
-          <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 · <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
-            <input className="field w-48 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
-          </Line>
-          <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
-          <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
-          <Footer section="dispatch">
-            <span className="text-11 text-dim">
-              base branch <span className="verbatim text-muted">{state.baseBranch}</span>
-            </span>
-          </Footer>
-        </Section>
-      )}
-
-      {tab === "labels" && (
-        <Section title="labels">
-          <Text path="tracker.readyLabel" value={d("tracker.readyLabel")} error={errors["tracker.readyLabel"]} onChange={set} label="ready" hint="an open issue with it joins the queue" def={defaults.tracker.readyLabel} />
-          <Text path="tracker.planLabel" value={d("tracker.planLabel")} error={errors["tracker.planLabel"]} onChange={set} label="plan" hint="an issue with it gets a planner first" def={defaults.tracker.planLabel} />
-          <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
-          <Text path="tracker.reviewLabel" value={d("tracker.reviewLabel")} error={errors["tracker.reviewLabel"]} onChange={set} label="review" hint="on an issue whose pull request is handed over" def={defaults.tracker.reviewLabel} />
-          <Text path="tracker.holdLabel" value={d("tracker.holdLabel")} error={errors["tracker.holdLabel"]} onChange={set} label="hold" hint="a pull request with it is never merged on its own" def={defaults.tracker.holdLabel} />
-          <Footer section="labels">
-            <span className="text-11 text-dim">a new label is made where issues live.</span>
-          </Footer>
-        </Section>
-      )}
-
-      {tab !== "checks" && (
-        <div className="px-3 pb-6 text-11 text-dim">
-          sections save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
+          {tab !== "checks" && (
+            <p className="mt-3 px-1 text-11 leading-relaxed text-dim max-md:px-4 max-md:pb-6">
+              settings save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
+            </p>
+          )}
         </div>
-      )}
-
-      {tab === "checks" && (
-        <Section
-          title="what shogun-flow needs"
-          right={
-            <Button variant="ghost" onClick={loadChecks}>
-              check again
-            </Button>
-          }
-        >
-          {checks === null ? <div className="px-3 py-2 text-dim">checking</div> : <CheckRows checks={checks} />}
-        </Section>
-      )}
+      </div>
     </div>
   );
 }
