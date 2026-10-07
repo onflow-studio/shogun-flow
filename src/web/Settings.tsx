@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, type Check, type Config, type ConfigView, get, post, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
 import { Button, Section } from "./ui.tsx";
 
 const MODES = [
@@ -19,6 +19,9 @@ const SECTIONS = {
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
+/** One tab per section, then what shogun-flow needs. The open one is in the address: `#/settings/<tab>`. */
+const TABS = [...(Object.keys(SECTIONS) as SectionName[]), "checks"] as const;
+type Tab = (typeof TABS)[number];
 
 const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"]);
 /** Linear's states when they are not named. */
@@ -165,7 +168,8 @@ function Secret({ secret, onChange, onError }: { secret: SecretView | undefined;
   );
 }
 
-export function Settings({ state, onError }: { state: State; onError(e: string): void }) {
+export function Settings({ state, tab: asked, onError }: { state: State; tab: string | null; onError(e: string): void }) {
+  const tab: Tab = (TABS as readonly string[]).includes(asked ?? "") ? (asked as Tab) : "tracker";
   const [view, setView] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<Config | null>(null);
   const [cap, setCap] = useState("");
@@ -287,177 +291,205 @@ export function Settings({ state, onError }: { state: State; onError(e: string):
 
   return (
     <div className="mx-auto max-w-[960px] overflow-auto pb-8">
-      <Section title="tracker">
-        <Line label="issues come from" hint="pull requests stay on github either way" error={errors["tracker.kind"]}>
-          {(["github", "linear"] as const).map((k) => (
-            <Button key={k} variant={d("tracker.kind") === k ? "secondary" : "ghost"} aria-pressed={d("tracker.kind") === k} onClick={() => set("tracker.kind", k)}>
-              {k}
-            </Button>
-          ))}
-        </Line>
-        {linear && (
-          <>
-            <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, as in ENG-123" />
-            <Line label="ready means" hint="what puts an issue in the queue" error={errors["tracker.readyState"]}>
-              {(["label", "state"] as const).map((k) => (
-                <Button key={k} variant={readyBy === k ? "secondary" : "ghost"} aria-pressed={readyBy === k} onClick={() => setReadyBy(k)}>
-                  {k === "label" ? "a label" : "a state"}
-                </Button>
-              ))}
-              {readyBy === "state" ? (
-                <input className="field w-48 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
-              ) : (
-                <span className="text-12 text-dim">
-                  the ready label, <span className="verbatim text-muted">{String(d("tracker.readyLabel"))}</span> (labels, below)
-                </span>
-              )}
-            </Line>
-            <Text path="tracker.workingState" value={d("tracker.workingState")} error={errors["tracker.workingState"]} onChange={set} label="in progress state" hint="where a claimed issue moves" def={STATE_DEFAULTS["tracker.workingState"]} />
-            <Text path="tracker.reviewState" value={d("tracker.reviewState")} error={errors["tracker.reviewState"]} onChange={set} label="in review state" hint="where an issue moves when its pull request is handed over" def={STATE_DEFAULTS["tracker.reviewState"]} />
-            {secret("LINEAR_API_KEY")}
-          </>
-        )}
-        <Line label="comment on issues" hint={<>say on the issue when a run starts and ends · <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
-          <OnOff on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
-        </Line>
-        <Footer section="tracker">
+      <nav className="flex flex-wrap gap-2 border-b border-border px-3 py-2 text-12" aria-label="settings sections">
+        {TABS.map((t) => {
+          const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
+          const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
+          return (
+            <a key={t} href={link(`/settings/${t}`)} className="chip no-underline" aria-current={tab === t ? "page" : undefined}>
+              {t === "checks" ? "what it needs" : t}
+              {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
+              {failing > 0 && <span className="text-danger">{failing}</span>}
+            </a>
+          );
+        })}
+      </nav>
+
+      {tab === "tracker" && (
+        <Section title="tracker">
+          <Line label="issues come from" hint="pull requests stay on github either way" error={errors["tracker.kind"]}>
+            {(["github", "linear"] as const).map((k) => (
+              <Button key={k} variant={d("tracker.kind") === k ? "secondary" : "ghost"} aria-pressed={d("tracker.kind") === k} onClick={() => set("tracker.kind", k)}>
+                {k}
+              </Button>
+            ))}
+          </Line>
           {linear && (
+            <>
+              <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, as in ENG-123" />
+              <Line label="ready means" hint="what puts an issue in the queue" error={errors["tracker.readyState"]}>
+                {(["label", "state"] as const).map((k) => (
+                  <Button key={k} variant={readyBy === k ? "secondary" : "ghost"} aria-pressed={readyBy === k} onClick={() => setReadyBy(k)}>
+                    {k === "label" ? "a label" : "a state"}
+                  </Button>
+                ))}
+                {readyBy === "state" ? (
+                  <input className="field w-48 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
+                ) : (
+                  <span className="text-12 text-dim">
+                    the ready label, <span className="verbatim text-muted">{String(d("tracker.readyLabel"))}</span> (labels tab)
+                  </span>
+                )}
+              </Line>
+              <Text path="tracker.workingState" value={d("tracker.workingState")} error={errors["tracker.workingState"]} onChange={set} label="in progress state" hint="where a claimed issue moves" def={STATE_DEFAULTS["tracker.workingState"]} />
+              <Text path="tracker.reviewState" value={d("tracker.reviewState")} error={errors["tracker.reviewState"]} onChange={set} label="in review state" hint="where an issue moves when its pull request is handed over" def={STATE_DEFAULTS["tracker.reviewState"]} />
+              {secret("LINEAR_API_KEY")}
+            </>
+          )}
+          <Line label="comment on issues" hint={<>say on the issue when a run starts and ends · <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
+            <OnOff on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
+          </Line>
+          <Footer section="tracker">
+            {linear && (
+              <Button
+                variant="ghost"
+                disabled={trackerChecks === "checking" || dirty("tracker")}
+                title={dirty("tracker") ? "save first" : undefined}
+                onClick={() => {
+                  setTrackerChecks("checking");
+                  post<{ checks: Check[] }>(scoped("/tracker/check"))
+                    .then((r) => setTrackerChecks(r.checks))
+                    .catch((e: Error) => setTrackerChecks([{ name: "linear", ok: false, detail: e.message }]));
+                }}
+              >
+                {trackerChecks === "checking" ? "checking" : "check"}
+              </Button>
+            )}
+          </Footer>
+          {linear && trackerChecks === "checking" && <div className="px-3 py-2 text-dim">checking the key, the team and its states</div>}
+          {linear && Array.isArray(trackerChecks) && <CheckRows checks={trackerChecks} />}
+        </Section>
+      )}
+
+      {tab === "agent" && (
+        <Section title="agent">
+          <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
+            {(["claude", "codex"] as const).map((k) => (
+              <Button key={k} variant={d("agent.kind") === k ? "secondary" : "ghost"} aria-pressed={d("agent.kind") === k} onClick={() => set("agent.kind", k)}>
+                {k === "claude" ? "claude code" : "codex"}
+              </Button>
+            ))}
+          </Line>
+          <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
+          {codex && secret("OPENAI_API_KEY")}
+          <div className="border-b border-border">
+            <div className="px-3 pt-2">how agents may act</div>
+            {!d("agent.permissions") && <div className="px-3 py-1 text-warning">nothing is chosen yet. agents do not start until you choose.</div>}
+            {MODES.map((m) => (
+              <button key={m.value} type="button" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)} className={`row focusable w-full items-start border-b-0 py-3 text-left ${d("agent.permissions") === m.value ? "focused" : ""}`}>
+                <span className="dot mt-1.5" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{m.title}</span>
+                  <span className="block max-w-[80ch] text-12 text-muted">{m.text}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <Footer section="agent">
+            <span className="text-11 text-dim">applies to runs that start after it.</span>
+          </Footer>
+        </Section>
+      )}
+
+      {tab === "roles" && (
+        <Section title="roles">
+          <Line label="review" hint={<>a reviewer reads each green pull request first · <Def value="on" /></>}>
+            <OnOff on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
+          </Line>
+          <Line label="plan" hint={<>an issue with the plan label starts a planner · <Def value="on" /></>}>
+            <OnOff on={!!d("roles.plan")} onChange={(v) => set("roles.plan", v)} />
+          </Line>
+          <Line label="ci fixer" hint={<>takes a handed-over pull request that turns red · <Def value="on" /></>}>
+            <OnOff on={!!d("roles.ciFixer")} onChange={(v) => set("roles.ciFixer", v)} />
+          </Line>
+          <Line label="merge on its own" hint={<>off = every pull request waits for you · <Def value="off" /></>}>
+            <OnOff on={!!d("merge.auto")} onChange={(v) => set("merge.auto", v)} />
+          </Line>
+          <Line label="merge method" hint={<Def value={defaults.merge.method} />}>
+            {METHODS.map((m) => (
+              <Button key={m} variant={d("merge.method") === m ? "secondary" : "ghost"} aria-pressed={d("merge.method") === m} onClick={() => set("merge.method", m)}>
+                {m}
+              </Button>
+            ))}
+          </Line>
+          <div className="max-w-[90ch] px-3 py-2 text-11 text-dim">
+            when on, shogun-flow merges a pull request from a run once the reviewer said <span className="verbatim text-muted">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim text-muted">{saved.tracker.holdLabel}</span> on a pull request keeps it for you. agents never merge.
+          </div>
+          <Footer section="roles" />
+        </Section>
+      )}
+
+      {tab === "phone" && (
+        <Section title="phone">
+          <Line label="notifications" hint={<>cards that block a run, through ntfy · <Def value="on" /></>}>
+            <OnOff on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
+          </Line>
+          <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
+          {secret("SHOGUN_NTFY_TOPIC")}
+          <Footer section="phone">
             <Button
               variant="ghost"
-              disabled={trackerChecks === "checking" || dirty("tracker")}
-              title={dirty("tracker") ? "save first" : undefined}
+              disabled={dirty("phone")}
+              title={dirty("phone") ? "save first" : undefined}
               onClick={() => {
-                setTrackerChecks("checking");
-                post<{ checks: Check[] }>(scoped("/tracker/check"))
-                  .then((r) => setTrackerChecks(r.checks))
-                  .catch((e: Error) => setTrackerChecks([{ name: "linear", ok: false, detail: e.message }]));
+                setPhoneNote(null);
+                post(scoped("/phone/test"))
+                  .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
+                  .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
               }}
             >
-              {trackerChecks === "checking" ? "checking" : "check"}
+              send a test
             </Button>
-          )}
-        </Footer>
-        {linear && trackerChecks === "checking" && <div className="px-3 py-2 text-dim">checking the key, the team and its states</div>}
-        {linear && Array.isArray(trackerChecks) && <CheckRows checks={trackerChecks} />}
-      </Section>
+            {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
+          </Footer>
+        </Section>
+      )}
 
-      <Section title="agent">
-        <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
-          {(["claude", "codex"] as const).map((k) => (
-            <Button key={k} variant={d("agent.kind") === k ? "secondary" : "ghost"} aria-pressed={d("agent.kind") === k} onClick={() => set("agent.kind", k)}>
-              {k === "claude" ? "claude code" : "codex"}
-            </Button>
-          ))}
-        </Line>
-        <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
-        {codex && secret("OPENAI_API_KEY")}
-        <div className="border-b border-border">
-          <div className="px-3 pt-2">how agents may act</div>
-          {!d("agent.permissions") && <div className="px-3 py-1 text-warning">nothing is chosen yet. agents do not start until you choose.</div>}
-          {MODES.map((m) => (
-            <button key={m.value} type="button" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)} className={`row focusable w-full items-start border-b-0 py-3 text-left ${d("agent.permissions") === m.value ? "focused" : ""}`}>
-              <span className="dot mt-1.5" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{m.title}</span>
-                <span className="block max-w-[80ch] text-12 text-muted">{m.text}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-        <Footer section="agent">
-          <span className="text-11 text-dim">applies to runs that start after it.</span>
-        </Footer>
-      </Section>
+      {tab === "dispatch" && (
+        <Section title="dispatch">
+          <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
+          <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 · <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
+            <input className="field w-48 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
+          </Line>
+          <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
+          <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
+          <Footer section="dispatch">
+            <span className="text-11 text-dim">
+              base branch <span className="verbatim text-muted">{state.baseBranch}</span>
+            </span>
+          </Footer>
+        </Section>
+      )}
 
-      <Section title="roles">
-        <Line label="review" hint={<>a reviewer reads each green pull request first · <Def value="on" /></>}>
-          <OnOff on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
-        </Line>
-        <Line label="plan" hint={<>an issue with the plan label starts a planner · <Def value="on" /></>}>
-          <OnOff on={!!d("roles.plan")} onChange={(v) => set("roles.plan", v)} />
-        </Line>
-        <Line label="ci fixer" hint={<>takes a handed-over pull request that turns red · <Def value="on" /></>}>
-          <OnOff on={!!d("roles.ciFixer")} onChange={(v) => set("roles.ciFixer", v)} />
-        </Line>
-        <Line label="merge on its own" hint={<>off = every pull request waits for you · <Def value="off" /></>}>
-          <OnOff on={!!d("merge.auto")} onChange={(v) => set("merge.auto", v)} />
-        </Line>
-        <Line label="merge method" hint={<Def value={defaults.merge.method} />}>
-          {METHODS.map((m) => (
-            <Button key={m} variant={d("merge.method") === m ? "secondary" : "ghost"} aria-pressed={d("merge.method") === m} onClick={() => set("merge.method", m)}>
-              {m}
-            </Button>
-          ))}
-        </Line>
-        <div className="max-w-[90ch] px-3 py-2 text-11 text-dim">
-          when on, shogun-flow merges a pull request from a run once the reviewer said <span className="verbatim text-muted">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim text-muted">{saved.tracker.holdLabel}</span> on a pull request keeps it for you. agents never merge.
-        </div>
-        <Footer section="roles" />
-      </Section>
-
-      <Section title="phone">
-        <Line label="notifications" hint={<>cards that block a run, through ntfy · <Def value="on" /></>}>
-          <OnOff on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
-        </Line>
-        <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
-        {secret("SHOGUN_NTFY_TOPIC")}
-        <Footer section="phone">
-          <Button
-            variant="ghost"
-            disabled={dirty("phone")}
-            title={dirty("phone") ? "save first" : undefined}
-            onClick={() => {
-              setPhoneNote(null);
-              post(scoped("/phone/test"))
-                .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
-                .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
-            }}
-          >
-            send a test
-          </Button>
-          {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
-        </Footer>
-      </Section>
-
-      <Section title="dispatch">
-        <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
-        <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 · <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
-          <input className="field w-48 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
-        </Line>
-        <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
-        <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
-        <Footer section="dispatch">
-          <span className="text-11 text-dim">
-            base branch <span className="verbatim text-muted">{state.baseBranch}</span>
-          </span>
-        </Footer>
-      </Section>
-
-      <Section title="labels">
-        <Text path="tracker.readyLabel" value={d("tracker.readyLabel")} error={errors["tracker.readyLabel"]} onChange={set} label="ready" hint="an open issue with it joins the queue" def={defaults.tracker.readyLabel} />
-        <Text path="tracker.planLabel" value={d("tracker.planLabel")} error={errors["tracker.planLabel"]} onChange={set} label="plan" hint="an issue with it gets a planner first" def={defaults.tracker.planLabel} />
-        <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
-        <Text path="tracker.reviewLabel" value={d("tracker.reviewLabel")} error={errors["tracker.reviewLabel"]} onChange={set} label="review" hint="on an issue whose pull request is handed over" def={defaults.tracker.reviewLabel} />
-        <Text path="tracker.holdLabel" value={d("tracker.holdLabel")} error={errors["tracker.holdLabel"]} onChange={set} label="hold" hint="a pull request with it is never merged on its own" def={defaults.tracker.holdLabel} />
-        <Footer section="labels">
-          <span className="text-11 text-dim">a new label is made where issues live.</span>
-        </Footer>
-      </Section>
+      {tab === "labels" && (
+        <Section title="labels">
+          <Text path="tracker.readyLabel" value={d("tracker.readyLabel")} error={errors["tracker.readyLabel"]} onChange={set} label="ready" hint="an open issue with it joins the queue" def={defaults.tracker.readyLabel} />
+          <Text path="tracker.planLabel" value={d("tracker.planLabel")} error={errors["tracker.planLabel"]} onChange={set} label="plan" hint="an issue with it gets a planner first" def={defaults.tracker.planLabel} />
+          <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
+          <Text path="tracker.reviewLabel" value={d("tracker.reviewLabel")} error={errors["tracker.reviewLabel"]} onChange={set} label="review" hint="on an issue whose pull request is handed over" def={defaults.tracker.reviewLabel} />
+          <Text path="tracker.holdLabel" value={d("tracker.holdLabel")} error={errors["tracker.holdLabel"]} onChange={set} label="hold" hint="a pull request with it is never merged on its own" def={defaults.tracker.holdLabel} />
+          <Footer section="labels">
+            <span className="text-11 text-dim">a new label is made where issues live.</span>
+          </Footer>
+        </Section>
+      )}
 
       <div className="px-3 pb-6 text-11 text-dim">
         sections save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
       </div>
 
-      <Section
-        title="what shogun-flow needs"
-        right={
-          <Button variant="ghost" onClick={loadChecks}>
-            check again
-          </Button>
-        }
-      >
-        {checks === null ? <div className="px-3 py-2 text-dim">checking</div> : <CheckRows checks={checks} />}
-      </Section>
+      {tab === "checks" && (
+        <Section
+          title="what shogun-flow needs"
+          right={
+            <Button variant="ghost" onClick={loadChecks}>
+              check again
+            </Button>
+          }
+        >
+          {checks === null ? <div className="px-3 py-2 text-dim">checking</div> : <CheckRows checks={checks} />}
+        </Section>
+      )}
     </div>
   );
 }

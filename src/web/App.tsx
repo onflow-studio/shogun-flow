@@ -172,7 +172,7 @@ export function App() {
           {view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
-          {view === "settings" && <Settings state={state} onError={onError} />}
+          {view === "settings" && <Settings state={state} tab={id} onError={onError} />}
         </main>
       </div>
 
