@@ -45,6 +45,14 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 
+/** Each section's name: a place, so in sentence case, as the rail's are. */
+export const SECTION_NAMES: Record<Tab, string> = { tracker: "Tracker", agent: "Agent", roles: "Roles", phone: "Phone", dispatch: "Dispatch", labels: "Labels", checks: "What it needs" };
+
+/** The section a settings address opens: the one it names, else the first. */
+export function settingsTab(asked: string | null): Tab {
+  return (TABS as readonly string[]).includes(asked ?? "") ? (asked as Tab) : "tracker";
+}
+
 /** What each section is for, under its title. */
 const ABOUT: Record<Tab, string> = {
   tracker: "where issues come from, and what a run says on them",
@@ -62,7 +70,7 @@ function Panel({ title, about, right, children }: { title: string; about: string
     <section className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
       <header className="flex items-start justify-between gap-4 border-b border-border bg-raised px-6 py-5 max-md:px-4">
         <div className="min-w-0">
-          <h2 className="text-20 font-semibold">{title}</h2>
+          <h2 className="text-20 font-semibold normal-case">{title}</h2>
           <p className="mt-1 text-13 text-muted">{about}</p>
         </div>
         {right}
@@ -196,7 +204,7 @@ function Secret({ secret, onChange, onError }: { secret: SecretView | undefined;
 }
 
 export function Settings({ state, tab: asked, onError }: { state: State; tab: string | null; onError(e: string): void }) {
-  const tab: Tab = (TABS as readonly string[]).includes(asked ?? "") ? (asked as Tab) : "tracker";
+  const tab = settingsTab(asked);
   const [view, setView] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<Config | null>(null);
   const [cap, setCap] = useState("");
@@ -330,7 +338,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
             const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
             return (
               <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-current={tab === t ? "page" : undefined}>
-                <span className="flex-1">{t === "checks" ? "what it needs" : t}</span>
+                <span className="flex-1">{SECTION_NAMES[t]}</span>
                 {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
                 {failing > 0 && <span className="text-12 text-danger">{failing}</span>}
               </a>
@@ -340,7 +348,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
 
         <div className="min-w-0">
           {tab === "tracker" && (
-            <Panel title="tracker" about={ABOUT.tracker}>
+            <Panel title={SECTION_NAMES.tracker} about={ABOUT.tracker}>
               <Line label="issues come from" hint="pull requests stay on github either way" error={errors["tracker.kind"]}>
                 <Choice label="issues come from" value={d("tracker.kind") as string} options={[["github", "github"], ["linear", "linear"]]} onChange={(k) => set("tracker.kind", k)} />
               </Line>
@@ -393,7 +401,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
           )}
 
           {tab === "agent" && (
-            <Panel title="agent" about={ABOUT.agent}>
+            <Panel title={SECTION_NAMES.agent} about={ABOUT.agent}>
               <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
                 <Choice label="agent" value={d("agent.kind") as string} options={[["claude", "claude code"], ["codex", "codex"]]} onChange={(k) => set("agent.kind", k)} />
               </Line>
@@ -419,7 +427,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
           )}
 
           {tab === "roles" && (
-            <Panel title="roles" about={ABOUT.roles}>
+            <Panel title={SECTION_NAMES.roles} about={ABOUT.roles}>
               <Line label="review" hint={<>a reviewer reads each green pull request first <Def value="on" /></>}>
                 <OnOff label="review" on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
               </Line>
@@ -447,7 +455,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
           )}
 
           {tab === "phone" && (
-            <Panel title="phone" about={ABOUT.phone}>
+            <Panel title={SECTION_NAMES.phone} about={ABOUT.phone}>
               <Line label="notifications" hint={<>cards that block a run, through ntfy <Def value="on" /></>}>
                 <OnOff label="notifications" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
               </Line>
@@ -472,7 +480,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
           )}
 
           {tab === "dispatch" && (
-            <Panel title="dispatch" about={ABOUT.dispatch}>
+            <Panel title={SECTION_NAMES.dispatch} about={ABOUT.dispatch}>
               <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
               <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
                 <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
@@ -490,7 +498,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
           )}
 
           {tab === "labels" && (
-            <Panel title="labels" about={ABOUT.labels}>
+            <Panel title={SECTION_NAMES.labels} about={ABOUT.labels}>
               <Text path="tracker.readyLabel" value={d("tracker.readyLabel")} error={errors["tracker.readyLabel"]} onChange={set} label="ready" hint="an open issue with it joins the queue" def={defaults.tracker.readyLabel} />
               <Text path="tracker.planLabel" value={d("tracker.planLabel")} error={errors["tracker.planLabel"]} onChange={set} label="plan" hint="an issue with it gets a planner first" def={defaults.tracker.planLabel} />
               <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
@@ -502,7 +510,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
 
           {tab === "checks" && (
             <Panel
-              title="what it needs"
+              title={SECTION_NAMES.checks}
               about={ABOUT.checks}
               right={
                 <Button variant="ghost" onClick={loadChecks}>
