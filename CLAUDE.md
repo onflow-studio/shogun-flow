@@ -33,6 +33,7 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | `src/adapters/` | `github.ts` (the GitHub tracker and code host, through `gh`), `linear.ts` (the Linear tracker), `trackers.ts` (picks them from the config), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
 | `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), the built board |
+| `src/setup.ts` | `setupView` (pure): the getting-started checklist on a new project's Home, from the checks, the config, the plan, the runs and the mode; `/api/p/:project/setup` gathers the inputs |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
 | `src/secrets.ts` | The known secrets and their store, `~/.shogun/secrets.json` (mode 600, refused otherwise); the environment wins |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |

@@ -20,6 +20,7 @@ import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { WEB_DIR } from "../paths.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
+import { setupView } from "../setup.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -108,6 +109,38 @@ export function makeApi(d: ApiDeps): Hono {
     if (e instanceof NotFound) return c.json({ error: e.message }, 404);
     return c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400);
   });
+
+  /** What shogun-flow needs, without the phone: it shells out to gh, so the getting-started list keeps it 60 s, or until the config changes. */
+  const checksCache = new Map<string, { at: number; checks: Promise<Check[]> }>();
+  const cachedChecks = (p: Served): Promise<Check[]> => {
+    const hit = checksCache.get(p.project);
+    if (hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
+    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets);
+    checksCache.set(p.project, { at: Date.now(), checks });
+    checks.catch(() => checksCache.delete(p.project));
+    return checks;
+  };
+  const setup = async (p: Served) => {
+    let linearKey = { set: false, error: null as string | null };
+    if (p.config.tracker.kind === "linear") {
+      try {
+        linearKey = { set: !!d.secrets.get("LINEAR_API_KEY"), error: null };
+      } catch (e) {
+        linearKey = { set: false, error: (e as Error).message };
+      }
+    }
+    return setupView({
+      config: p.config,
+      mode: d.mode(p.project),
+      plan: p.plan,
+      runs: db.runCount(p.project),
+      merged: db.hasMerged(p.project),
+      dismissed: db.setting(`${p.project}:setup`) === "dismissed",
+      checks: await cachedChecks(p),
+      phone: p.phone.check(),
+      linearKey,
+    });
+  };
 
   const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
 
@@ -283,6 +316,18 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ mode: next });
   });
 
+  /** The getting-started checklist: each step reads what is already true. */
+  app.get("/api/p/:project/setup", async (c) => c.json(await setup(served(c))));
+
+  app.post("/api/p/:project/setup", async (c) => {
+    const p = served(c);
+    const { dismissed } = z.object({ dismissed: z.boolean() }).parse(await c.req.json());
+    db.setSetting(`${p.project}:setup`, dismissed ? "dismissed" : "shown");
+    db.addEvent(p.project, null, "owner", "setup", dismissed ? "hid the getting-started list" : "showed the getting-started list again");
+    d.changed();
+    return c.json(await setup(p));
+  });
+
   app.post("/api/p/:project/dispatch", async (c) => {
     const p = served(c);
     await d.dispatch();
@@ -301,6 +346,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/config", async (c) => {
     const p = served(c);
     const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
+    checksCache.delete(p.project);
     const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
     if (!parsed.success) {
       const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
@@ -406,6 +452,8 @@ export function makeApi(d: ApiDeps): Hono {
 }
 
 class NotFound extends Error {}
+
+const CHECKS_TTL_MS = 60_000;
 
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
 

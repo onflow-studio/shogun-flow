@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, type Check, type Config, type ConfigView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, get, link, post, scoped, type SecretView, type SetupView, type State } from "./api.ts";
 import { Button } from "./ui.tsx";
 
 const MODES = [
@@ -216,6 +216,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
   const [trackerChecks, setTrackerChecks] = useState<Check[] | null | "checking">(null);
   const [phoneNote, setPhoneNote] = useState<Note | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
+  const [listHidden, setListHidden] = useState(false);
 
   const load = () => {
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
@@ -238,6 +239,12 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
     load();
     loadChecks();
   }, [state.project]);
+  useEffect(() => {
+    if (tab !== "checks") return;
+    get<SetupView>(scoped("/setup"))
+      .then((v) => setListHidden(v.dismissed && !v.done))
+      .catch(() => setListHidden(false));
+  }, [tab, state.project]);
 
   if (!view || !draft) return <div className="px-3 py-2 text-dim">loading settings</div>;
   const saved = view.config;
@@ -519,6 +526,21 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
               }
             >
               {checks === null ? <div className="px-6 py-4 text-dim max-md:px-4">checking</div> : <CheckRows checks={checks} />}
+              {listHidden && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
+                  <span className="text-13 text-muted">the getting-started list is hidden on home</span>
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      post<SetupView>(scoped("/setup"), { dismissed: false })
+                        .then(() => setListHidden(false))
+                        .catch((e: Error) => onError(e.message))
+                    }
+                  >
+                    show it again
+                  </Button>
+                </div>
+              )}
             </Panel>
           )}
 

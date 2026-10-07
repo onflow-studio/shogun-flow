@@ -1,5 +1,6 @@
-import { ago, issueRef, link, tokens, useNow, type FinishedRun, type State, type TokenStats, type TouchStats } from "./api.ts";
-import { Empty, Section, StatusDot } from "./ui.tsx";
+import { useEffect, useState } from "react";
+import { ago, get, issueRef, link, post, scoped, tokens, useNow, type FinishedRun, type SetupStep, type SetupView, type State, type TokenStats, type TouchStats } from "./api.ts";
+import { Button, Empty, Section, StatusDot } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -67,6 +68,89 @@ function FinishedRow({ run, now }: { run: FinishedRun; now: number }) {
   );
 }
 
+/** Each step's name on the board: what it is about, not a command. */
+const STEP_NAMES: Record<SetupStep["key"], string> = {
+  checks: "What it needs",
+  permissions: "How agents may act",
+  tracker: "Where issues come from",
+  issue: "A first issue",
+  "dry-run": "Look at the dry run",
+  live: "Go live",
+  phone: "Phone notifications",
+};
+
+function StepMark({ state }: { state: SetupStep["state"] }) {
+  if (state === "done")
+    return (
+      <svg aria-label="done" viewBox="0 0 12 12" className="size-3 flex-none" fill="none" stroke="var(--color-accent)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 6.5 L5 9.2 L10 3" />
+      </svg>
+    );
+  return <span className="dot mx-0.5" aria-label={state} style={state === "failing" ? { background: "var(--color-danger)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />;
+}
+
+function StepRow({ step, next }: { step: SetupStep; next: boolean }) {
+  const done = step.state === "done";
+  return (
+    <a href={link(step.href)} className={`flex items-center gap-4 border-b border-border px-6 py-4 no-underline transition-colors duration-80 last:border-b-0 hover:bg-raised max-md:px-4 ${next ? "bg-raised" : ""}`}>
+      <span className="flex w-3 flex-none justify-center">
+        <StepMark state={step.state} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block text-15 font-medium normal-case ${done ? "text-muted" : "text-text"}`}>
+          {STEP_NAMES[step.key]}
+          {step.optional && <span className="ml-2 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 align-middle text-11 font-normal lowercase text-dim">optional</span>}
+        </span>
+        <span className="verbatim mt-1 block text-13 text-muted">{step.detail}</span>
+      </span>
+      <span className={`flex-none text-12 ${next ? "text-accent" : "text-muted"}`}>{step.state === "failing" ? "fix →" : done ? "→" : "open →"}</span>
+    </a>
+  );
+}
+
+/** The getting-started list at the top of a new project's home, until a pull request from a run merges or it is hidden. */
+function GetStarted({ state }: { state: State }) {
+  const [view, setView] = useState<SetupView | null>(null);
+  const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
+  useEffect(() => {
+    let alive = true;
+    get<SetupView>(scoped("/setup"))
+      .then((v) => alive && setView(v))
+      .catch(() => alive && setView(null));
+    return () => {
+      alive = false;
+    };
+  }, [state.project, state.mode, state.settings.permissions, queue, state.runs.length, state.recent.length]);
+
+  if (!view || view.dismissed || view.done) return null;
+  const counted = view.steps.filter((s) => !s.optional);
+  const done = counted.filter((s) => s.state === "done").length;
+  const next = view.steps.find((s) => !s.optional && s.state !== "done");
+  const hide = () =>
+    post<SetupView>(scoped("/setup"), { dismissed: true })
+      .then(setView)
+      .catch(() => setView({ ...view, dismissed: true }));
+
+  return (
+    <section className="mt-4 mb-6 overflow-hidden rounded-[4px] border border-border bg-surface max-md:mt-0 max-md:rounded-none max-md:border-x-0">
+      <header className="flex items-start justify-between gap-4 border-b border-border bg-raised px-6 py-5 max-md:px-4">
+        <div className="min-w-0">
+          <h2 className="text-20 font-semibold normal-case">Get started</h2>
+          <p className="mt-1 text-13 text-muted">
+            {done} of {counted.length} done{next ? <> · next, {STEP_NAMES[next.key].toLowerCase()}</> : " · the list goes away when a pull request from a run merges"}
+          </p>
+        </div>
+        <Button variant="ghost" onClick={hide} className="flex-none">
+          hide
+        </Button>
+      </header>
+      {view.steps.map((s) => (
+        <StepRow key={s.key} step={s} next={s === next} />
+      ))}
+    </section>
+  );
+}
+
 export function Home({ state }: { state: State }) {
   const now = useNow(10_000);
   const needs = state.cards.length;
@@ -74,6 +158,7 @@ export function Home({ state }: { state: State }) {
 
   return (
     <div className="mx-auto max-w-[960px]">
+      <GetStarted state={state} />
       <Section title="your touches per merged pull request">
         <div className="flex gap-px border-b border-border bg-border">
           {state.touches.map((s) => (

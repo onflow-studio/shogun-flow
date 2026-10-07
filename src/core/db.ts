@@ -94,6 +94,16 @@ export class Db {
       .all(...LIVE, project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
   }
 
+  /** How many runs the project has had, live or finished. */
+  runCount(project: string): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM runs WHERE project = ?").get(project) as { n: number }).n);
+  }
+
+  /** Whether a pull request from one of the project's runs has merged. */
+  hasMerged(project: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM runs WHERE project = ? AND merged_at IS NOT NULL LIMIT 1").get(project);
+  }
+
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(project?: string): Run[] {
     return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
