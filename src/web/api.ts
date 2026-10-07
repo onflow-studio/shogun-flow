@@ -82,6 +82,29 @@ export interface ConfigView {
   homeDefaults: { maxAgents: number };
 }
 
+/** One step of getting a project started, worked out from its state at each read. */
+export interface SetupStep {
+  key: "checks" | "permissions" | "tracker" | "issue" | "dry-run" | "live" | "phone";
+  /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
+  state: "done" | "todo" | "failing";
+  /** Nothing waits on it: phone notifications. */
+  optional: boolean;
+  /** One line: what is true now, or exactly what to do. Never a secret's value. */
+  detail: string;
+  /** The board page that does it, without the project prefix: `/settings/checks`, `/runs`. The board passes it through `link`. */
+  href: string;
+}
+
+/** `GET /api/p/:project/setup`: the getting-started checklist. */
+export interface SetupView {
+  /** The owner hid the checklist (`POST /api/p/:project/setup` with `{ dismissed: true }`; false shows it again). */
+  dismissed: boolean;
+  /** A pull request from one of the project's runs has merged: the project is started, and the checklist is no longer shown. */
+  done: boolean;
+  /** In this order: checks, permissions, tracker, issue, dry-run, live, phone. */
+  steps: SetupStep[];
+}
+
 /** Where a secret comes from; the board never sees its value. */
 export interface SecretView {
   name: "LINEAR_API_KEY" | "SHOGUN_NTFY_TOPIC" | "OPENAI_API_KEY";
