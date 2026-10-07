@@ -170,9 +170,10 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
 
 /**
  * The board's state, refetched whenever the daemon says something changed or the page asks for
- * another project. With more than one project it brings the overview too. `tick` moves with it.
+ * another project. With more than one project it brings the overview too. `tick` moves with it;
+ * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number; reload(): void } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
@@ -226,7 +227,8 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   useEffect(() => {
     if (wanted && wanted !== current) reload.current();
   }, [wanted]);
-  return { state, overview, projects, offline, empty, tick };
+  const again = useRef(() => reload.current()).current;
+  return { state, overview, projects, offline, empty, tick, reload: again };
 }
 
 export function ago(ts: number, now = Date.now()): string {

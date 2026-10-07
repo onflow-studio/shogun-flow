@@ -1,18 +1,21 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Phone } from "../src/adapters/ntfy.ts";
-import type { Check } from "../src/checks.ts";
+import { runChecks, type Check } from "../src/checks.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { Mode } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import type { CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { setupView, type SetupInput, type SetupView } from "../src/setup.ts";
+import { isStarted, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
+
+// The checks shell out to git, gh and tmux: answered here, so the tests see what they set.
+vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn() }));
 
 const KEY = "lin_api_sample_5e1a7c39";
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-setup-"));
@@ -23,90 +26,103 @@ const PHONE_OFF: Check = { name: "phone (ntfy)", ok: true, detail: "off: to turn
 
 function input(over: Partial<SetupInput> & { configIn?: unknown } = {}): SetupInput {
   const { configIn, ...rest } = over;
-  return { config: ConfigSchema.parse(configIn ?? {}), mode: "dry", plan: null, runs: 0, merged: false, dismissed: false, checks: CHECKS, phone: PHONE_OFF, linearKey: { set: false, error: null }, ...rest };
+  return { config: ConfigSchema.parse(configIn ?? {}), plan: null, checks: CHECKS, phone: PHONE_OFF, linearKey: { set: false, error: null }, started: false, ...rest };
 }
-const step = (v: SetupView, key: string) => v.steps.find((s) => s.key === key)!;
+const section = (v: SetupView, key: string) => v.sections.find((s) => s.key === key)!;
 
-describe("the getting-started list", () => {
-  it("lists every step in order, for a fresh project", () => {
+describe("the setup page", () => {
+  it("lists every section in order, and blocks a fresh project on how agents may act", () => {
     const v = setupView(input());
-    expect(v.steps.map((s) => s.key)).toEqual(["checks", "permissions", "tracker", "issue", "dry-run", "live", "phone"]);
-    expect(v).toMatchObject({ dismissed: false, done: false });
-    expect(step(v, "checks")).toMatchObject({ state: "done", detail: "git, gh, tmux and claude are ready", href: "/settings/checks" });
-    expect(step(v, "permissions")).toMatchObject({ state: "todo", detail: "choose how agents may act; nothing starts until you do" });
-    expect(step(v, "tracker")).toMatchObject({ state: "done", detail: "issues come from github: an issue labelled ready joins the queue" });
-    expect(step(v, "issue")).toMatchObject({ state: "todo", detail: "label an issue ready, or shogun:plan for a rough one" });
-    expect(step(v, "dry-run")).toMatchObject({ state: "todo", detail: "once an issue is ready, the queue shows what would start" });
-    expect(step(v, "live")).toMatchObject({ state: "todo", detail: "choose how agents may act first" });
-    expect(v.steps.filter((s) => s.optional).map((s) => s.key)).toEqual(["phone"]);
+    expect(v.sections.map((s) => s.key)).toEqual(["checks", "tracker", "agent", "phone"]);
+    expect(v.started).toBe(false);
+    expect(section(v, "checks")).toMatchObject({ state: "done", optional: false, detail: "git, gh, tmux and claude are ready" });
+    expect(section(v, "tracker")).toMatchObject({ state: "done", detail: "issues come from github: an issue labelled ready joins the queue" });
+    expect(section(v, "agent")).toMatchObject({ state: "todo", detail: "choose how agents may act" });
+    expect(v.sections.filter((s) => s.optional).map((s) => s.key)).toEqual(["phone"]);
+    expect(v.blockers).toEqual([{ section: "agent", detail: "choose how agents may act" }]);
+    expect(v.preview).toEqual({ builds: [], plans: [], waiting: 0, error: null });
   });
 
-  it("names the issues going live would start, in a dry run with a queue", () => {
-    const plan = { start: [issue("3"), issue("7"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("2"), reason: "already has a run" }], planning: ["9"], error: null };
-    const v = setupView(input({ configIn: { agent: { permissions: "auto" } }, plan }));
-    expect(step(v, "permissions")).toMatchObject({ state: "done", detail: "prompts off: agents act on their own behind the guard" });
-    expect(step(v, "issue")).toMatchObject({ state: "done", detail: "4 in the queue" });
-    expect(step(v, "dry-run")).toMatchObject({ state: "todo", detail: "the queue shows what would start: #3 and #7 would start now, #9 would be planned" });
-    expect(step(v, "live")).toMatchObject({ state: "todo", detail: "going live starts #3, #7 and #9 at once; 1 more waits (see the queue)" });
+  it("names the agent, its model and the prompts", () => {
+    expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent")).toMatchObject({ state: "done", detail: "claude code, prompts off" });
+    expect(section(setupView(input({ configIn: { agent: { permissions: "auto", model: "opus" } } })), "agent").detail).toBe("claude code on opus, prompts off");
+    expect(section(setupView(input({ configIn: { agent: { kind: "codex", permissions: "ask" } } })), "agent").detail).toBe("codex, prompts on");
+    expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });
 
-  it("says going live starts nothing on an empty queue", () => {
-    const v = setupView(input({ configIn: { agent: { permissions: "ask" } }, plan: { start: [], waiting: [], planning: [], error: null } }));
-    expect(step(v, "permissions").detail).toBe("prompts on: every command they want to run is a card");
-    expect(step(v, "live").detail).toBe("going live starts nothing yet: the queue is empty");
-  });
-
-  it("ticks the runs off once live, and counts the runs so far", () => {
-    const v = setupView(input({ configIn: { agent: { permissions: "auto" } }, mode: "live", runs: 2, plan: { start: [], waiting: [], planning: [], error: null } }));
-    expect(step(v, "issue")).toMatchObject({ state: "done", detail: "2 runs so far" });
-    expect(step(v, "dry-run").state).toBe("done");
-    expect(step(v, "live")).toMatchObject({ state: "done", detail: "live: ready issues start as places free up" });
-  });
-
-  it("shows the first failing check with its fix", () => {
+  it("shows the first failing check with its fix, as a blocker", () => {
     const checks = [...CHECKS.slice(0, 5), { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux)" }, { name: "claude", ok: false, detail: "claude is not installed" }];
-    expect(step(setupView(input({ checks })), "checks")).toMatchObject({ state: "failing", detail: "tmux: install it (macOS: brew install tmux)" });
+    const v = setupView(input({ checks, configIn: { agent: { permissions: "auto" } } }));
+    expect(section(v, "checks")).toMatchObject({ state: "failing", detail: "tmux: install it (macOS: brew install tmux)" });
+    expect(v.blockers).toEqual([{ section: "checks", detail: "tmux: install it (macOS: brew install tmux)" }]);
   });
 
-  it("says what Linear is missing, and fails on a tracker it cannot read", () => {
+  it("says what Linear is missing, and fails on a store it cannot read or a tracker it cannot read", () => {
     const linear = { tracker: { kind: "linear", team: "WID" } };
-    expect(step(setupView(input({ configIn: linear })), "tracker")).toMatchObject({ state: "todo", detail: "set linear's key: issues come from linear" });
-    expect(step(setupView(input({ configIn: linear, linearKey: { set: true, error: null } })), "tracker")).toMatchObject({ state: "done", detail: "issues come from linear: an issue in WID labelled ready joins the queue" });
-    expect(step(setupView(input({ configIn: linear, linearKey: { set: false, error: "secrets.json can be read by others" } })), "tracker")).toMatchObject({ state: "failing", detail: "secrets.json can be read by others" });
+    expect(section(setupView(input({ configIn: linear })), "tracker")).toMatchObject({ state: "todo", detail: "set linear's key: issues come from linear" });
+    expect(section(setupView(input({ configIn: linear, linearKey: { set: true, error: null } })), "tracker")).toMatchObject({ state: "done", detail: "issues come from linear: an issue in WID labelled ready joins the queue" });
+    expect(section(setupView(input({ configIn: { tracker: { kind: "linear", team: "WID", readyState: "Todo" } }, linearKey: { set: true, error: null } })), "tracker").detail).toBe("issues come from linear: an issue in WID moved to Todo joins the queue");
+    const refused = setupView(input({ configIn: linear, linearKey: { set: false, error: "secrets.json can be read by others" } }));
+    expect(section(refused, "tracker")).toMatchObject({ state: "failing", detail: "secrets.json can be read by others" });
+    expect(refused.blockers.map((b) => b.section)).toEqual(["tracker", "agent"]);
     const plan = { start: [], waiting: [], planning: [], error: "gh: could not resolve host" };
-    expect(step(setupView(input({ plan })), "tracker")).toMatchObject({ state: "failing", detail: "could not read the issues: gh: could not resolve host" });
+    const unread = setupView(input({ plan }));
+    expect(section(unread, "tracker")).toMatchObject({ state: "failing", detail: "could not read the issues: gh: could not resolve host" });
+    expect(unread.preview.error).toBe("gh: could not resolve host");
   });
 
   it("keeps the phone optional, and done only when it would notify", () => {
-    expect(step(setupView(input()), "phone")).toMatchObject({ state: "todo", optional: true, detail: "a push to your phone when a card blocks a run: set a topic and send a test" });
+    expect(section(setupView(input()), "phone")).toMatchObject({ state: "todo", optional: true, detail: "a push to your phone when a card blocks a run" });
     const on = { name: "phone (ntfy)", ok: true, detail: "on, through https://ntfy.sh" };
-    expect(step(setupView(input({ phone: on })), "phone").state).toBe("done");
-    expect(step(setupView(input({ phone: on, configIn: { notify: { ntfy: { enabled: false } } } })), "phone").state).toBe("todo");
+    expect(section(setupView(input({ phone: on })), "phone")).toMatchObject({ state: "done", detail: "on, through https://ntfy.sh" });
+    expect(section(setupView(input({ phone: on, configIn: { notify: { ntfy: { enabled: false } } } })), "phone").state).toBe("todo");
+    const broken = setupView(input({ phone: { name: "phone (ntfy)", ok: false, detail: "the topic is too short" }, configIn: { agent: { permissions: "auto" } } }));
+    expect(section(broken, "phone")).toMatchObject({ state: "failing", detail: "the topic is too short" });
+    expect(broken.blockers).toEqual([]);
   });
 
-  it("is done after a merged pull request", () => {
-    expect(setupView(input({ merged: true })).done).toBe(true);
+  it("previews what starting would do, leaving out issues that already have a run", () => {
+    const plan = { start: [issue("3"), issue("7"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("2"), reason: "already has a run" }], planning: ["9"], error: null };
+    expect(setupView(input({ plan })).preview).toEqual({ builds: ["3", "7"], plans: ["9"], waiting: 1, error: null });
   });
 });
 
-describe("the getting-started list through the API", () => {
-  // The checks ask Linear about the key: answered here, so nothing leaves the machine.
-  afterEach(() => vi.unstubAllGlobals());
-  function setup() {
+describe("whether a project was started", () => {
+  it("reads the setting, and falls back on having gone live before", () => {
+    const db = new Db(":memory:");
+    expect(isStarted(db, "acme/widgets")).toBe(false);
+    db.addEvent("acme/widgets", null, "owner", "mode", "back to a dry run");
+    expect(isStarted(db, "acme/widgets")).toBe(false);
+    db.addEvent("acme/gadgets", null, "owner", "mode", "went live");
+    expect(isStarted(db, "acme/widgets")).toBe(false);
+    db.addEvent("acme/widgets", null, "owner", "mode", "went live");
+    expect(isStarted(db, "acme/widgets")).toBe(true);
+    db.setSetting("acme/widgets:started", "no");
+    expect(isStarted(db, "acme/widgets")).toBe(false);
+    db.setSetting("acme/gadgets:started", "yes");
+    expect(isStarted(db, "acme/gadgets")).toBe(true);
+  });
+});
+
+describe("the setup page through the API", () => {
+  beforeEach(() => vi.mocked(runChecks).mockReset().mockResolvedValue(CHECKS));
+
+  function setup(configIn: unknown = { agent: { permissions: "auto" } }) {
     const home = tmp();
     const repo = tmp();
     const db = new Db(":memory:");
-    const config = ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } });
+    const config = ConfigSchema.parse(configIn);
     saveConfig(repo, config);
     saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
     const store = secretStore({}, home);
-    const mode: Mode = "dry";
+    let mode: Mode = "dry";
+    const dispatched = { n: 0 };
     const project: Served = {
       project: "acme/widgets",
       repo,
       baseBranch: "main",
       config,
-      tracker: { kind: "linear" } as unknown as Tracker,
+      tracker: { kind: config.tracker.kind } as unknown as Tracker,
       codeHost: {} as CodeHost,
       runs: {} as RunManager,
       roles: () => [],
@@ -120,52 +136,103 @@ describe("the getting-started list through the API", () => {
       projects: () => [project],
       problems: () => [],
       mode: () => mode,
-      setMode: () => {},
+      setMode: (_p, next) => void (mode = next),
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => loadHome(home).maxAgents,
       home: () => loadHome(home),
       saveHome: (c) => saveHome(c, home),
       reserve: async () => {},
       secrets: store,
-      dispatch: async () => {},
+      dispatch: async () => void dispatched.n++,
       reload: async () => {},
       changed: () => {},
       listeners: new Set(),
     });
     const host = { host: "127.0.0.1:4700" };
-    const get = (path: string) => app.request(path, { headers: host });
-    const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
-    return { db, store, get, post, p };
-  }
-
-  it("answers the list, hides it, shows it again, and never says a secret", async () => {
-    vi.stubGlobal("fetch", async () => Response.json({ data: { viewer: { id: "u-1" }, teams: { nodes: [{ id: "t", key: "WID", name: "Widgets", states: { nodes: [{ id: "s1", name: "In Progress" }, { id: "s2", name: "In Review" }] } }] } } }));
-    const { db, store, get, post, p } = setup();
-    store.set("LINEAR_API_KEY", KEY);
     const answers: string[] = [];
-    const view = async (r: Response) => {
+    const answer = async (r: Response) => {
       const text = await r.text();
       answers.push(text);
-      expect(r.status).toBe(200);
-      return JSON.parse(text) as SetupView;
+      return { status: r.status, body: JSON.parse(text) };
     };
-    const first = await view(await get(`${p}/setup`));
-    expect(first).toMatchObject({ dismissed: false, done: false });
-    expect(first.steps.map((s) => s.key)).toEqual(["checks", "permissions", "tracker", "issue", "dry-run", "live", "phone"]);
-    expect(first.steps.find((s) => s.key === "tracker")).toMatchObject({ state: "done" });
+    const get = async (path: string) => answer(await app.request(path, { headers: host }));
+    const post = async (path: string, body: unknown = {}) => answer(await app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
+    return { db, store, get, post, p, mode: () => mode, dispatched, answers };
+  }
 
-    expect((await view(await post(`${p}/setup`, { dismissed: true }))).dismissed).toBe(true);
-    expect((await view(await get(`${p}/setup`))).dismissed).toBe(true);
-    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("hid the getting-started list");
-    expect((await view(await post(`${p}/setup`, { dismissed: false }))).dismissed).toBe(false);
-    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("showed the getting-started list again");
-    expect((await post(`${p}/setup`, { dismissed: "yes" })).status).toBe(400);
+  it("refuses to start while something blocks it, and stays a dry run", async () => {
+    const { db, get, post, p, mode, dispatched } = setup({});
+    const first = await get(`${p}/setup`);
+    expect(first.status).toBe(200);
+    expect((first.body as SetupView).blockers).toEqual([{ section: "agent", detail: "choose how agents may act" }]);
+    const refused = await post(`${p}/setup/start`);
+    expect(refused).toEqual({ status: 400, body: { error: "finish setup first: choose how agents may act" } });
+    expect(mode()).toBe("dry");
+    expect(dispatched.n).toBe(0);
+    expect(db.setting("acme/widgets:started")).toBeNull();
+    expect((await get(`${p}/state`)).body.started).toBe(false);
+  });
 
-    db.insertRun({ id: "bbbb0001", project: "acme/widgets", issue: "WID-4", title: "issue 4", url: "", role: "builder", role_version: "v1", agent: "claude", status: "done", stage: null, pr: 12, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: "ready", started_at: Date.now(), ended_at: Date.now(), last_event_at: Date.now(), cleaned_at: null, merged_at: Date.now(), pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null } as Run);
-    const after = await view(await get(`${p}/setup`));
-    expect(after.done).toBe(true);
-    expect(after.steps.find((s) => s.key === "issue")).toMatchObject({ state: "done", detail: "1 run so far" });
+  it("runs the checks again to start, and refuses on a check that now fails", async () => {
+    const { get, post, p, mode } = setup();
+    await get(`${p}/setup`);
+    expect(vi.mocked(runChecks)).toHaveBeenCalledTimes(1);
+    await get(`${p}/setup`);
+    expect(vi.mocked(runChecks)).toHaveBeenCalledTimes(1);
+    vi.mocked(runChecks).mockResolvedValue([...CHECKS.slice(0, 5), { name: "tmux", ok: false, detail: "tmux is not installed" }]);
+    const refused = await post(`${p}/setup/start`);
+    expect(refused).toEqual({ status: 400, body: { error: "finish setup first: tmux: tmux is not installed" } });
+    expect(mode()).toBe("dry");
+  });
+
+  it("starts: the project goes live, and setup can run again", async () => {
+    const { db, get, post, p, mode, dispatched } = setup();
+    expect((await post(`${p}/mode`, { mode: "live" }))).toEqual({ status: 400, body: { error: "finish setup and press start first" } });
+    expect((await post(`${p}/mode`, { mode: "dry" })).status).toBe(200);
+    expect((await get("/api/overview")).body.projects[0].started).toBe(false);
+
+    const before = dispatched.n;
+    const started = await post(`${p}/setup/start`);
+    expect(started.status).toBe(200);
+    expect(started.body as SetupView).toMatchObject({ started: true, blockers: [] });
+    expect(mode()).toBe("live");
+    expect(dispatched.n).toBe(before + 1);
+    expect(db.setting("acme/widgets:started")).toBe("yes");
+    const summaries = db.events(10, "acme/widgets").map((e) => `${e.type}: ${e.summary}`);
+    expect(summaries).toContain("mode: went live");
+    expect(summaries).toContain("setup: started: the project went live");
+    expect((await get(`${p}/state`)).body.started).toBe(true);
+    expect((await get("/api/overview")).body.projects[0].started).toBe(true);
+    expect((await post(`${p}/mode`, { mode: "dry" })).status).toBe(200);
+    expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(200);
+
+    const again = await post(`${p}/setup/again`);
+    expect(again.status).toBe(200);
+    expect((again.body as SetupView).started).toBe(false);
+    expect(mode()).toBe("dry");
+    expect(db.setting("acme/widgets:started")).toBe("no");
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("back to setup: a dry run until started again");
+    // Going live before does not count once setup runs again.
+    expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(400);
+  });
+
+  it("counts a project that went live before the setup page as started", async () => {
+    const { db, get, p } = setup();
+    db.addEvent("acme/widgets", null, "owner", "mode", "went live");
+    expect((await get(`${p}/setup`)).body.started).toBe(true);
+    expect((await get(`${p}/state`)).body.started).toBe(true);
+  });
+
+  it("never says a secret", async () => {
+    const { store, get, post, p, answers } = setup({ tracker: { kind: "linear", team: "WID" }, agent: { permissions: "auto" } });
+    store.set("LINEAR_API_KEY", KEY);
+    const view = (await get(`${p}/setup`)).body as SetupView;
+    expect(section(view, "tracker")).toMatchObject({ state: "done" });
+    expect((await post(`${p}/setup/start`)).status).toBe(200);
+    await post(`${p}/setup/again`);
+    await get(`${p}/state`);
+    await get("/api/overview");
     for (const a of answers) expect(a).not.toContain(KEY);
-  }, 30_000);
+  });
 });

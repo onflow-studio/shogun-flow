@@ -1,55 +1,55 @@
-// The getting-started checklist on a new project's Home: each step reads what is already true
-// (the checks, the config, the queue, the runs, the mode), so the list ticks itself off. Pure:
-// the API gathers the inputs. It names the trackers, so it lives outside the core.
+// The setup page a project shows until it is started: each section reads what is already true
+// (the checks, the config, the secrets, the phone), and Start goes live once nothing blocks it.
+// Pure, but for `isStarted`: the API gathers the inputs. It names the trackers and the agents, so
+// it lives outside the core.
 import type { Check } from "./checks.ts";
 import type { Config } from "./config.ts";
-import type { Mode } from "./core/dispatcher.ts";
-import { issueRef } from "./core/outcome.ts";
+import type { Db } from "./core/db.ts";
 import type { Issue } from "./core/types.ts";
 
-/** One step, as the board's `SetupStep`. */
-export interface SetupStep {
-  key: "checks" | "permissions" | "tracker" | "issue" | "dry-run" | "live" | "phone";
+/** One section, as the board's `SetupSection`. */
+export interface SetupSection {
+  key: "checks" | "tracker" | "agent" | "phone";
   /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
   state: "done" | "todo" | "failing";
-  /** Nothing waits on it: phone notifications. */
+  /** Nothing waits on it: the phone. */
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
-  /** The board page that does it, without the project prefix. */
-  href: string;
 }
 
 /** `GET /api/p/:project/setup`, as the board's `SetupView`. */
 export interface SetupView {
-  dismissed: boolean;
-  /** A pull request from one of the project's runs has merged. */
-  done: boolean;
-  /** In this order: checks, permissions, tracker, issue, dry-run, live, phone. */
-  steps: SetupStep[];
+  started: boolean;
+  /** In this order: checks, tracker, agent, phone. */
+  sections: SetupSection[];
+  /** What must be done before Start: every section that is not optional and not done. */
+  blockers: Array<{ section: SetupSection["key"]; detail: string }>;
+  /** What starting now would do, from the latest dry run. */
+  preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
 
 export interface SetupInput {
   config: Config;
-  mode: Mode;
   /** The latest dispatch plan, null before the first one. `error`: why the tracker could not be read. */
   plan: { start: Issue[]; waiting: Array<{ issue: Issue; reason: string }>; planning: string[]; error: string | null } | null;
-  /** How many runs the project has had, live or finished. */
-  runs: number;
-  /** Whether a pull request from one of its runs has merged. */
-  merged: boolean;
-  dismissed: boolean;
   /** What shogun-flow needs, without the phone. */
   checks: Check[];
   phone: Check;
   /** Whether Linear's key can be read; `error` when the secret store refused. Unused for GitHub. */
   linearKey: { set: boolean; error: string | null };
+  started: boolean;
 }
 
-/** `#3`, `#3 and #7`, `#3, #7 and #9`. */
-function refs(ids: string[]): string {
-  const r = ids.map(issueRef);
-  return r.length < 2 ? (r[0] ?? "") : `${r.slice(0, -1).join(", ")} and ${r.at(-1)}`;
+/**
+ * Whether the project was started from its setup page: the setting `<project>:started` says so,
+ * and without it a project that ever went live before the setup page existed counts as started.
+ */
+export function isStarted(db: Db, project: string): boolean {
+  const set = db.setting(`${project}:started`);
+  if (set === "yes") return true;
+  if (set === "no") return false;
+  return db.everLive(project);
 }
 
 const and = (items: string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
@@ -65,71 +65,54 @@ function tools(checks: Check[]): string[] {
   return out;
 }
 
+const AGENT_NAMES: Record<string, string> = { claude: "claude code", codex: "codex" };
+
 export function setupView(i: SetupInput): SetupView {
   const { config, plan } = i;
   const tracker = config.tracker;
-  const permissions = config.agent.permissions;
-  const live = i.mode === "live";
-  const started = i.runs > 0;
-  // An issue that already has a run is not waiting to start, as on the board's queue; one blocked or over the cap is.
-  const waiting = plan?.waiting.filter((w) => w.reason !== "already has a run").length ?? 0;
-  const queued = (plan?.start.length ?? 0) + waiting;
-  const steps: SetupStep[] = [];
-  const step = (key: SetupStep["key"], state: SetupStep["state"], detail: string, href: string, optional = false) => steps.push({ key, state, optional, detail, href });
+  const sections: SetupSection[] = [];
+  const section = (key: SetupSection["key"], state: SetupSection["state"], detail: string, optional = false) => sections.push({ key, state, optional, detail });
 
   const failing = i.checks.find((c) => !c.ok);
-  if (failing) step("checks", "failing", `${failing.name}: ${failing.fix ?? failing.detail}`, "/settings/checks");
+  if (failing) section("checks", "failing", `${failing.name}: ${failing.fix ?? failing.detail}`);
   else {
     const names = tools(i.checks);
-    step("checks", "done", names.length ? `${and(names)} ${names.length > 1 ? "are" : "is"} ready` : "everything shogun-flow needs is here", "/settings/checks");
+    section("checks", "done", names.length ? `${and(names)} ${names.length > 1 ? "are" : "is"} ready` : "everything shogun-flow needs is here");
   }
-
-  if (permissions === "auto") step("permissions", "done", "prompts off: agents act on their own behind the guard", "/settings/agent");
-  else if (permissions === "ask") step("permissions", "done", "prompts on: every command they want to run is a card", "/settings/agent");
-  else step("permissions", "todo", "choose how agents may act; nothing starts until you do", "/settings/agent");
 
   const ready = tracker.kind === "linear" && tracker.readyState ? `moved to ${tracker.readyState}` : `labelled ${tracker.readyLabel}`;
-  if (plan?.error) step("tracker", "failing", `could not read the issues: ${plan.error}`, "/settings/tracker");
-  else if (tracker.kind === "github") step("tracker", "done", `issues come from github: an issue ${ready} joins the queue`, "/settings/tracker");
-  else if (i.linearKey.error) step("tracker", "failing", i.linearKey.error, "/settings/tracker");
+  if (plan?.error) section("tracker", "failing", `could not read the issues: ${plan.error}`);
+  else if (tracker.kind === "github") section("tracker", "done", `issues come from github: an issue ${ready} joins the queue`);
+  else if (i.linearKey.error) section("tracker", "failing", i.linearKey.error);
   else {
     const missing = [...(i.linearKey.set ? [] : ["set linear's key"]), ...(tracker.team ? [] : ["name the team"])];
-    if (missing.length) step("tracker", "todo", `${missing.join(" and ")}: issues come from linear`, "/settings/tracker");
-    else step("tracker", "done", `issues come from linear: an issue in ${tracker.team} ${ready} joins the queue`, "/settings/tracker");
+    if (missing.length) section("tracker", "todo", `${missing.join(" and ")}: issues come from linear`);
+    else section("tracker", "done", `issues come from linear: an issue in ${tracker.team} ${ready} joins the queue`);
   }
 
-  if (queued) step("issue", "done", `${queued} in the queue`, "/runs");
-  else if (started) step("issue", "done", `${i.runs} ${i.runs === 1 ? "run" : "runs"} so far`, "/runs");
-  else {
-    const mark = tracker.kind === "linear" && tracker.readyState ? `move an issue to ${tracker.readyState}` : `label an issue ${tracker.readyLabel}`;
-    step("issue", "todo", `${mark}, or ${tracker.planLabel} for a rough one`, "/runs");
-  }
-
-  const planning = new Set(plan?.planning ?? []);
-  const builds = (plan?.start ?? []).filter((x) => !planning.has(x.id)).map((x) => x.id);
-  const plans = (plan?.start ?? []).filter((x) => planning.has(x.id)).map((x) => x.id);
-  /** What starts now: `#3 and #7 would start now, #9 would be planned`. */
-  const now = [...(builds.length ? [`${refs(builds)} would start now`] : []), ...(plans.length ? [`${refs(plans)} would be planned`] : [])].join(", ");
-  if (live || started) step("dry-run", "done", live ? "the queue showed what would start" : "the queue shows what would start", "/runs");
-  else if (now) step("dry-run", "todo", `the queue shows what would start: ${now}`, "/runs");
-  else if (queued) step("dry-run", "todo", `the queue shows what would start: ${waiting} waiting, none would start now`, "/runs");
-  else step("dry-run", "todo", "once an issue is ready, the queue shows what would start", "/runs");
-
-  if (live) step("live", "done", "live: ready issues start as places free up", "/runs");
-  else if (!permissions) step("live", "todo", "choose how agents may act first", "/runs");
-  else {
-    const starts = plan?.start.map((x) => x.id) ?? [];
-    const more = waiting ? `; ${waiting} more ${waiting === 1 ? "waits" : "wait"} (see the queue)` : "";
-    if (starts.length) step("live", "todo", `going live starts ${refs(starts)} at once${more}`, "/runs");
-    else if (waiting) step("live", "todo", `going live starts nothing yet: ${waiting} ${waiting === 1 ? "waits" : "wait"} (see the queue)`, "/runs");
-    else step("live", "todo", "going live starts nothing yet: the queue is empty", "/runs");
-  }
+  const permissions = config.agent.permissions;
+  if (permissions) {
+    const name = AGENT_NAMES[config.agent.kind] ?? config.agent.kind;
+    const model = config.agent.model ? ` on ${config.agent.model}` : "";
+    section("agent", "done", `${name}${model}, prompts ${permissions === "auto" ? "off" : "on"}`);
+  } else section("agent", "todo", "choose how agents may act");
 
   // The phone's check is ok when it is off, too: only "on" means a card would reach the phone.
   const on = i.phone.ok && config.notify.ntfy.enabled && !i.phone.detail.startsWith("off");
-  if (!i.phone.ok) step("phone", "failing", i.phone.detail, "/settings/phone", true);
-  else if (on) step("phone", "done", `on: a push to your phone through ${config.notify.ntfy.server} when a card blocks a run`, "/settings/phone", true);
-  else step("phone", "todo", "a push to your phone when a card blocks a run: set a topic and send a test", "/settings/phone", true);
+  if (!i.phone.ok) section("phone", "failing", i.phone.detail, true);
+  else if (on) section("phone", "done", `on, through ${config.notify.ntfy.server}`, true);
+  else section("phone", "todo", "a push to your phone when a card blocks a run", true);
 
-  return { dismissed: i.dismissed, done: i.merged, steps };
+  const blockers = sections.filter((s) => !s.optional && s.state !== "done").map((s) => ({ section: s.key, detail: s.detail }));
+
+  const planning = new Set(plan?.planning ?? []);
+  const preview = {
+    builds: (plan?.start ?? []).filter((x) => !planning.has(x.id)).map((x) => x.id),
+    plans: (plan?.start ?? []).filter((x) => planning.has(x.id)).map((x) => x.id),
+    // An issue that already has a run is not waiting to start, as on the board's queue; one blocked or over the cap is.
+    waiting: plan?.waiting.filter((w) => w.reason !== "already has a run").length ?? 0,
+    error: plan?.error ?? null,
+  };
+
+  return { started: i.started, sections, blockers, preview };
 }

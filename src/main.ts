@@ -133,7 +133,7 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
   }
   const daemon = await startDaemon({ port });
   const lines = daemon.projects.map((p) =>
-    p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: a dry run, it shows which issues it would start and starts nothing`,
+    !p.started ? `  ${p.project}: being set up, finish on the board and press start` : p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: a dry run, it shows which issues it would start and starts nothing`,
   );
   const problems = daemon.problems.map((p) => `  ${p.repo}: ${p.error}`);
   console.log(`
@@ -141,7 +141,7 @@ the board is at ${daemon.url}
 
 ${lines.length ? lines.join("\n") : "  no repository is served yet: run shogun-flow inside one"}
 ${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
-label an issue ready, look at the plan, then go live from the board. at most ${loadHome().maxAgents} agents
+a new repository opens on its setup page: finish it, then press start. at most ${loadHome().maxAgents} agents
 work at once over every repository ("maxAgents" in ${homePaths().config}).
 agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
 `);

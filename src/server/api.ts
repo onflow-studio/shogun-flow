@@ -20,7 +20,7 @@ import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { WEB_DIR } from "../paths.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { setupView } from "../setup.ts";
+import { isStarted, setupView } from "../setup.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -110,17 +110,17 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400);
   });
 
-  /** What shogun-flow needs, without the phone: it shells out to gh, so the getting-started list keeps it 60 s, or until the config changes. */
+  /** What shogun-flow needs, without the phone: it shells out to gh, so the setup page keeps it 60 s, or until the config changes. `fresh` runs them again. */
   const checksCache = new Map<string, { at: number; checks: Promise<Check[]> }>();
-  const cachedChecks = (p: Served): Promise<Check[]> => {
+  const cachedChecks = (p: Served, fresh = false): Promise<Check[]> => {
     const hit = checksCache.get(p.project);
-    if (hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
+    if (!fresh && hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
     const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets);
     checksCache.set(p.project, { at: Date.now(), checks });
     checks.catch(() => checksCache.delete(p.project));
     return checks;
   };
-  const setup = async (p: Served) => {
+  const setup = async (p: Served, fresh = false) => {
     let linearKey = { set: false, error: null as string | null };
     if (p.config.tracker.kind === "linear") {
       try {
@@ -129,17 +129,7 @@ export function makeApi(d: ApiDeps): Hono {
         linearKey = { set: false, error: (e as Error).message };
       }
     }
-    return setupView({
-      config: p.config,
-      mode: d.mode(p.project),
-      plan: p.plan,
-      runs: db.runCount(p.project),
-      merged: db.hasMerged(p.project),
-      dismissed: db.setting(`${p.project}:setup`) === "dismissed",
-      checks: await cachedChecks(p),
-      phone: p.phone.check(),
-      linearKey,
-    });
+    return setupView({ config: p.config, plan: p.plan, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project) });
   };
 
   const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
@@ -192,6 +182,7 @@ export function makeApi(d: ApiDeps): Hono {
         held: p.plan?.held ?? null,
         touches: db.touchStats(30, now, p.project),
         tokensToday: tokens.get(p.project),
+        started: isStarted(db, p.project),
       })),
       problems: d.problems(),
       cards: inbox(),
@@ -251,6 +242,7 @@ export function makeApi(d: ApiDeps): Hono {
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
+      started: isStarted(db, p.project),
     });
   });
 
@@ -308,6 +300,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/mode", async (c) => {
     const p = served(c);
     const { mode: next } = z.object({ mode: z.enum(["dry", "live"]) }).parse(await c.req.json());
+    if (next === "live" && !isStarted(db, p.project)) throw new Error("finish setup and press start first");
     if (next === "live" && !p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
     d.setMode(p.project, next);
     db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "back to a dry run");
@@ -316,14 +309,29 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ mode: next });
   });
 
-  /** The getting-started checklist: each step reads what is already true. */
+  /** The setup page a project shows until it is started: each section reads what is already true. */
   app.get("/api/p/:project/setup", async (c) => c.json(await setup(served(c))));
 
-  app.post("/api/p/:project/setup", async (c) => {
+  /** Start: the project goes live, once nothing blocks it. The checks run again for this decision. */
+  app.post("/api/p/:project/setup/start", async (c) => {
     const p = served(c);
-    const { dismissed } = z.object({ dismissed: z.boolean() }).parse(await c.req.json());
-    db.setSetting(`${p.project}:setup`, dismissed ? "dismissed" : "shown");
-    db.addEvent(p.project, null, "owner", "setup", dismissed ? "hid the getting-started list" : "showed the getting-started list again");
+    const view = await setup(p, true);
+    if (view.blockers.length) return c.json({ error: `finish setup first: ${view.blockers.map((b) => b.detail).join("; ")}` }, 400);
+    db.setSetting(`${p.project}:started`, "yes");
+    d.setMode(p.project, "live");
+    db.addEvent(p.project, null, "owner", "mode", "went live");
+    db.addEvent(p.project, null, "owner", "setup", "started: the project went live");
+    void d.dispatch();
+    d.changed();
+    return c.json(await setup(p));
+  });
+
+  /** Back to the setup page: a dry run until it is started again. Running sessions go on. */
+  app.post("/api/p/:project/setup/again", async (c) => {
+    const p = served(c);
+    db.setSetting(`${p.project}:started`, "no");
+    d.setMode(p.project, "dry");
+    db.addEvent(p.project, null, "owner", "setup", "back to setup: a dry run until started again");
     d.changed();
     return c.json(await setup(p));
   });

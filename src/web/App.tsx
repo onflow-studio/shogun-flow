@@ -6,6 +6,7 @@ import { Overview } from "./Overview.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
+import { Setup } from "./Setup.tsx";
 import { Button, Empty, Ninja, ProjectName, typing } from "./ui.tsx";
 
 type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings";
@@ -17,6 +18,8 @@ const ICONS: Record<View, string> = {
   roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
 };
+/** The setup's place in the rail: a list with its first item checked. */
+const SETUP_ICON = "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17";
 const Icon = ({ view }: { view: View }) => (
   <svg viewBox="0 0 20 20" aria-hidden="true">
     <path d={ICONS[view]} />
@@ -51,7 +54,7 @@ function useRoute(): { project: string | null; view: View | null; id: string | n
 
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, tick } = useBoard(route.project);
+  const { state, overview, projects, offline, empty, tick, reload } = useBoard(route.project);
   const many = projects.length > 1;
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
@@ -110,13 +113,16 @@ export function App() {
     );
 
   const live = state.mode === "live";
+  // A project never started shows its setup in place of every page of its own but the settings.
+  const settingUp = !state.started && !across;
+  const setup = settingUp && view !== "settings" && view !== "overview";
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
   };
   const wouldStart = state.plan?.start.length ?? 0;
   const run = view === "runs" && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
-  const crumbs: Array<{ label: string; href?: string }> = [
+  const crumbs: Array<{ label: string; href?: string }> = setup ? [{ label: "Setup" }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
@@ -138,7 +144,7 @@ export function App() {
         )}
         <Crumbs trail={crumbs} />
         <span className="flex-1" />
-        {across ? null : confirmLive ? (
+        {across || settingUp ? null : confirmLive ? (
           <>
             <span className="text-12 text-muted max-md:hidden">
               {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {state.settings.permissions === "auto" ? "prompts off" : "prompts on"}
@@ -163,7 +169,21 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
-          {(many ? [{ view: "overview" as View, label: "Overview", key: "a" }, ...VIEWS] : VIEWS).map((v) => (
+          {many && (
+            <a href="#/" className="rail-row no-underline" aria-current={view === "overview" ? "page" : undefined} title="Overview">
+              <Icon view="overview" />
+              <span className="flex-1 max-[1100px]:hidden">Overview</span>
+            </a>
+          )}
+          {settingUp && (
+            <a href={link("/home")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d={SETUP_ICON} />
+              </svg>
+              <span className="flex-1 max-[1100px]:hidden">Setup</span>
+            </a>
+          )}
+          {!settingUp && VIEWS.map((v) => (
             <a key={v.view} href={v.view === "overview" ? "#/" : v.view === "inbox" && many ? "#/inbox" : link(`/${v.view}`)} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
               <Icon view={v.view} />
               <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
@@ -180,16 +200,17 @@ export function App() {
 
         <main className="min-w-0 flex-1 overflow-auto">
           {view === "overview" && overview && <Overview data={overview} />}
-          {view === "home" && <Home state={state} />}
-          {view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-          {view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
-          {view === "settings" && <Settings state={state} tab={id} onError={onError} />}
+          {setup && <Setup state={state} onError={onError} onStarted={reload} />}
+          {!setup && view === "home" && <Home state={state} />}
+          {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
+          {!setup && view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+          {!setup && view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
+          {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
         </main>
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
+        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
         <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">

@@ -46,7 +46,9 @@ The first time it:
 2. asks how agents may act (see below): there is no default;
 3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
 4. adds the repository to your list of projects;
-5. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
+5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, and your phone (optional), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
+
+Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
 
 Everything else (issues from Linear and its key, the agent, roles, phone notifications, caps and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. `shogun-flow doctor` runs the checks again at any time.
 
@@ -170,7 +172,8 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## The board
 
-- **Home**: a new project's Home starts with a getting-started list that ticks itself off as you go (the checks, how agents may act, the tracker, a first issue, the dry run, going live, and the phone, which is optional) until every step but the phone is done, or you hide it. Then: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
+- **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the phone, which is optional) until you press Start, which goes live.
+- **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.

@@ -34,7 +34,7 @@ function Row({ row }: { row: ProjectRow }) {
       <span className={`w-32 flex-none text-right text-12 max-md:w-auto ${row.touches.merged ? "text-muted" : "text-dim"}`} title={`last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}`}>
         {perPr(row)} per pr
       </span>
-      <span className={`w-16 flex-none text-right text-12 max-md:ml-auto ${live ? "text-accent" : "text-warning"}`}>{live ? "live" : "dry run"}</span>
+      <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "dry run"}</span>
     </a>
   );
 }

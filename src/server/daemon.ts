@@ -20,6 +20,7 @@ import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
+import { isStarted } from "../setup.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -32,8 +33,8 @@ const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 
 export interface Daemon {
   url: string;
-  /** The projects served, with their dispatch mode; a new one starts as a dry run. */
-  projects: Array<{ project: string; repo: string; mode: Mode }>;
+  /** The projects served, with their dispatch mode and whether they were started; a new one is set up on the board first. */
+  projects: Array<{ project: string; repo: string; mode: Mode; started: boolean }>;
   /** Repositories on the list that could not be served, and why. */
   problems: Array<{ repo: string; error: string }>;
   stop(): Promise<void>;
@@ -282,7 +283,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
 
   return {
     url: `http://127.0.0.1:${port}`,
-    projects: [...served.values()].map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project) })),
+    projects: [...served.values()].map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
     problems,
     stop: async () => {
       for (const t of timers) clearInterval(t);
