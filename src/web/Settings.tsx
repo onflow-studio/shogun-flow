@@ -407,8 +407,8 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
                     <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
                       <span className="dot mt-1.5 flex-none" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                       <span className="min-w-0">
-                        <span className="block font-medium">{m.title}</span>
-                        <span className="mt-1 block text-12 leading-relaxed text-muted">{m.text}</span>
+                        <span className="block text-15 font-medium">{m.title}</span>
+                        <span className="mt-1 block text-13 leading-relaxed text-muted">{m.text}</span>
                       </span>
                     </button>
                   ))}
