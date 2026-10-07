@@ -40,18 +40,24 @@ export function parseEnv(text) {
   return { vars, errors };
 }
 
+/** Why a file others can read is refused, with what to do, or null when it is private. Throws when it is missing. */
+export function modeRefusal(file) {
+  const mode = statSync(file).mode & 0o777;
+  return mode & 0o077 ? `${file} can be read by others (mode ${mode.toString(8)}): run chmod 600 ${file}, then retry` : null;
+}
+
 /**
  * Reads an environment file for sessions. Throws, with what to do, when it is missing, readable by
  * others or does not parse. `reserved`: names besides `SHOGUN_*` it may not set; they are ignored.
  */
 export function readEnvFile(file, reserved = []) {
-  let mode;
+  let refusal;
   try {
-    mode = statSync(file).mode & 0o777;
+    refusal = modeRefusal(file);
   } catch {
     throw new Error(`${file} does not exist: create it, or clear agent.envFile`);
   }
-  if (mode & 0o077) throw new Error(`${file} can be read by others (mode ${mode.toString(8)}): run chmod 600 ${file}, then retry`);
+  if (refusal) throw new Error(refusal);
   const { vars, errors } = parseEnv(readFileSync(file, "utf8"));
   if (errors.length) throw new Error(`${file}: ${errors.join("; ")}`);
   const out = {};

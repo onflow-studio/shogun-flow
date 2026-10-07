@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,10 +14,11 @@ import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Sessions, Tracker, Workspace } from "../src/core/types.ts";
-import { envFileLaunch, envFilePath, envFileView } from "../src/envfile.ts";
+import { envFileLaunch, envFilePath, envFileView, tildePath } from "../src/envfile.ts";
 import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
+import type { EnvChange } from "../src/web/api.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-env-"));
 
@@ -158,49 +159,63 @@ describe("sessions of two projects on one daemon", () => {
   });
 });
 
+/** The API over one project, `acme/widgets`, with its own repository and daemon home. */
+function board() {
+  const home = tmp();
+  const repo = tmp();
+  mkdirSync(join(repo, ".shogun"), { recursive: true });
+  const db = new Db(":memory:");
+  const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
+  saveConfig(repo, config);
+  saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
+  const store = secretStore({}, home);
+  const served: Served = {
+    project: "acme/widgets",
+    repo,
+    baseBranch: "main",
+    config,
+    tracker: { kind: "github", setup: async () => {} } as unknown as Tracker,
+    codeHost: { setup: async () => {} } as unknown as CodeHost,
+    runs: {} as RunManager,
+    roles: () => [],
+    rolesDir: "",
+    phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
+    plan: null,
+  };
+  let changes = 0;
+  const app = makeApi({
+    db,
+    sessions: { capture: async () => "", attachCommand: () => "" } as unknown as Sessions,
+    projects: () => [served],
+    problems: () => [],
+    mode: () => "dry",
+    setMode: () => {},
+    machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+    maxAgents: () => loadHome(home).maxAgents,
+    home: () => loadHome(home),
+    saveHome: (c) => saveHome(c, home),
+    homeDir: home,
+    reserve: async () => {},
+    secrets: store,
+    dispatch: async () => {},
+    reload: async () => {},
+    changed: () => void changes++,
+    listeners: new Set(),
+  });
+  const headers = { host: "127.0.0.1:4700", "content-type": "application/json" };
+  const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
+  const env = async (change: EnvChange) => {
+    const r = await app.request(`${p}/env`, { method: "POST", headers, body: JSON.stringify(change) });
+    return { status: r.status, text: await r.text() };
+  };
+  return { app, db, home, repo, config, headers, p, env, changes: () => changes };
+}
+
+const TRICKY = { SPACED: "two words here", HASH: "a#b # c", QUOTES: `say "hi" and 'bye'`, BACKSLASH: "C:\\path\\n\\", DOLLAR: "$HOME and ${PATH}", EQUALS: "a=b==c", LEADING: "  padded  ", TAB: "a\tb", EMPTY: "", PLAIN: "eu-west-1" };
+
 describe("the board", () => {
   it("shows the file's path and names, never a value, and saves the path", async () => {
-    const home = tmp();
-    const repo = tmp();
-    mkdirSync(join(repo, ".shogun"), { recursive: true });
-    const db = new Db(":memory:");
-    const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
-    saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
-    const store = secretStore({}, home);
-    const served: Served = {
-      project: "acme/widgets",
-      repo,
-      baseBranch: "main",
-      config,
-      tracker: { kind: "github", setup: async () => {} } as unknown as Tracker,
-      codeHost: { setup: async () => {} } as unknown as CodeHost,
-      runs: {} as RunManager,
-      roles: () => [],
-      rolesDir: "",
-      phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
-      plan: null,
-    };
-    const app = makeApi({
-      db,
-      sessions: { capture: async () => "", attachCommand: () => "" } as unknown as Sessions,
-      projects: () => [served],
-      problems: () => [],
-      mode: () => "dry",
-      setMode: () => {},
-      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
-      maxAgents: () => loadHome(home).maxAgents,
-      home: () => loadHome(home),
-      saveHome: (c) => saveHome(c, home),
-      reserve: async () => {},
-      secrets: store,
-      dispatch: async () => {},
-      reload: async () => {},
-      changed: () => {},
-      listeners: new Set(),
-    });
-    const headers = { host: "127.0.0.1:4700", "content-type": "application/json" };
-    const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
+    const { app, repo, headers, p } = board();
     const file = envFile("AWS_PROFILE=widgets-agent\nTOKEN=sample-secret-value\n");
 
     expect(((await (await app.request(`${p}/config`, { headers })).json()) as { envFile: unknown }).envFile).toBeNull();
@@ -211,5 +226,96 @@ describe("the board", () => {
     expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")).agent.envFile).toBe(file);
     const answers = [body, await (await app.request(`${p}/config`, { headers })).text(), await (await app.request(`${p}/activity`, { headers })).text()];
     for (const a of answers) expect(a).not.toContain("sample-secret-value");
+  });
+
+  it("makes the file in the daemon's home when there is none, private, and points the config at it", async () => {
+    const { db, home, repo, config, env, changes } = board();
+    const r = await env({ set: { AWS_PROFILE: "widgets-agent", TOKEN: "sample-secret-value" } });
+    expect(r.status).toBe(200);
+    const file = join(home, "env", "acme__widgets.env");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(join(home, "env")).mode & 0o777).toBe(0o700);
+    expect(readEnvFile(file).vars).toEqual({ AWS_PROFILE: "widgets-agent", TOKEN: "sample-secret-value" });
+    // A temporary home is outside the user's: the path is kept absolute.
+    expect(config.agent.envFile).toBe(file);
+    expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")).agent.envFile).toBe(file);
+    expect(JSON.parse(r.text).envFile).toMatchObject({ path: file, file, names: ["AWS_PROFILE", "TOKEN"], error: null });
+    const events = db.events(10, "acme/widgets").map((e) => [e.type, e.summary]);
+    expect(events).toContainEqual(["settings", `agent.envFile=${file}`]);
+    expect(events).toContainEqual(["env", "set AWS_PROFILE, TOKEN"]);
+    expect(changes()).toBe(1);
+    expect(JSON.stringify([r.text, db.events(100, "acme/widgets")])).not.toContain("sample-secret-value");
+  });
+
+  it("writes a path under the user's home with ~/", () => {
+    expect(tildePath("/home/sample/.shogun/env/acme__widgets.env", "/home/sample")).toBe("~/.shogun/env/acme__widgets.env");
+    expect(tildePath("/srv/shogun/env/acme__widgets.env", "/home/sample")).toBe("/srv/shogun/env/acme__widgets.env");
+    expect(tildePath("/home/sampler/x.env", "/home/sample")).toBe("/home/sampler/x.env");
+  });
+
+  it("edits an existing file in place: comments and order kept, lines replaced, removed and appended", async () => {
+    const { db, config, env } = board();
+    const file = envFile(["# the agent's own profile", "AWS_PROFILE=widgets-agent", "", "export REGION = eu-west-1 # where", "TOKEN=sample-secret-value", "# the end"].join("\n") + "\n");
+    config.agent.envFile = file;
+    const r = await env({ set: { REGION: "us-east-1", NEW_ONE: "fresh" }, remove: ["TOKEN"] });
+    expect(r.status).toBe(200);
+    expect(readFileSync(file, "utf8")).toBe(["# the agent's own profile", "AWS_PROFILE=widgets-agent", "", "REGION=us-east-1", "# the end", "NEW_ONE=fresh", ""].join("\n"));
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(config.agent.envFile).toBe(file);
+    expect(db.events(10, "acme/widgets").map((e) => [e.type, e.summary])).toEqual([["env", "set REGION, NEW_ONE; removed TOKEN"]]);
+    expect(JSON.parse(r.text).envFile.names).toEqual(["AWS_PROFILE", "REGION", "NEW_ONE"]);
+  });
+
+  it("writes tricky values that read back the same", async () => {
+    const { config, env } = board();
+    const file = envFile("# kept\n");
+    config.agent.envFile = file;
+    expect((await env({ set: TRICKY })).status).toBe(200);
+    expect(readEnvFile(file).vars).toEqual(TRICKY);
+    // And again over the lines it wrote.
+    const again = Object.fromEntries(Object.entries(TRICKY).map(([k, v]) => [k, `${v}\\"#`]));
+    expect((await env({ set: again })).status).toBe(200);
+    expect(readEnvFile(file).vars).toEqual(again);
+    expect(readFileSync(file, "utf8").startsWith("# kept\n")).toBe(true);
+  });
+
+  it("refuses names and values it cannot write, writes nothing, and never echoes a value", async () => {
+    const { db, config, env } = board();
+    const text = "AWS_PROFILE=widgets-agent\n";
+    const file = envFile(text);
+    config.agent.envFile = file;
+    const cases: Array<[EnvChange, Record<string, string>]> = [
+      [{ set: { "9LIVES": "sample-secret-value" } }, { "env.new": '"9LIVES" is not a variable name' }],
+      [{ set: { SHOGUN_PROJECT: "sample-secret-value" } }, { "env.SHOGUN_PROJECT": expect.stringMatching(/shogun-flow's own/) as unknown as string }],
+      [{ remove: ["CLAUDECODE"] }, { "env.CLAUDECODE": expect.stringMatching(/running inside another/) as unknown as string }],
+      [{ set: { TOKEN: "sample-secret-value" }, remove: ["TOKEN"] }, { "env.TOKEN": "TOKEN is both set and removed" }],
+      [{ set: { OK: "fine", TOKEN: "sample-secret-value\nEVIL=1" } }, { "env.TOKEN": expect.stringMatching(/line break/) as unknown as string }],
+      [{ set: { TOKEN: "sample-secret-value\0" } }, { "env.TOKEN": expect.stringMatching(/NUL/) as unknown as string }],
+      [{ set: { TOKEN: "x".repeat(4097) } }, { "env.TOKEN": expect.stringMatching(/4096/) as unknown as string }],
+    ];
+    for (const [change, fields] of cases) {
+      const r = await env(change);
+      expect(r.status, JSON.stringify(change).slice(0, 80)).toBe(400);
+      expect(JSON.parse(r.text)).toEqual({ error: "check the variables marked", fields });
+      expect(r.text).not.toContain("sample-secret-value");
+    }
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect(db.events(100, "acme/widgets")).toEqual([]);
+  });
+
+  it("refuses a file others can read, or one inside the repository", async () => {
+    const { db, repo, config, env } = board();
+    const file = envFile("TOKEN=sample-secret-value\n", 0o644);
+    config.agent.envFile = file;
+    const r = await env({ set: { TOKEN: "other-sample-value" } });
+    expect(r.status).toBe(400);
+    expect(JSON.parse(r.text).error).toBe(`${file} can be read by others (mode 644): run chmod 600 ${file}, then retry`);
+    expect(readFileSync(file, "utf8")).toBe("TOKEN=sample-secret-value\n");
+    config.agent.envFile = "agent.env";
+    const inside = await env({ set: { TOKEN: "other-sample-value" } });
+    expect(inside.status).toBe(400);
+    expect(JSON.parse(inside.text).error).toMatch(/is inside the repository/);
+    expect(existsSync(join(repo, "agent.env"))).toBe(false);
+    expect(JSON.stringify([r.text, inside.text, db.events(100, "acme/widgets")])).not.toMatch(/sample-secret-value|other-sample-value/);
   });
 });

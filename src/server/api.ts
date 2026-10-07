@@ -11,14 +11,14 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
 import { runChecks, type Check } from "../checks.ts";
 import { ConfigSchema, saveConfig, type Config } from "../config.ts";
-import { envFileView } from "../envfile.ts";
+import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
-import { HomeConfigSchema, type HomeConfig } from "../home.ts";
+import { homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { WEB_DIR } from "../paths.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { isStarted, setupView } from "../setup.ts";
@@ -55,6 +55,8 @@ export interface ApiDeps {
   /** The machine's settings, `~/.shogun/config.json`. */
   home(): HomeConfig;
   saveHome(config: HomeConfig): void;
+  /** The daemon's home, `~/.shogun/` or `$SHOGUN_HOME`: where a project's environment file is made when it has none. */
+  homeDir?: string;
   /** Serves a project again from its config, keeping its sessions. */
   reserve(project: string): Promise<void>;
   secrets: SecretStore;
@@ -394,6 +396,45 @@ export function makeApi(d: ApiDeps): Hono {
     d.changed();
     const config = now?.config ?? parsed.data;
     return c.json({ config, changed, reserved, warning, envFile: envFileView(config.agent.envFile, p.repo) });
+  });
+
+  /**
+   * Changes the project's environment file by key. Values go into the file, never out: no answer,
+   * event or error holds one. With no `agent.envFile`, the file is made in the daemon's home and
+   * the config points at it.
+   */
+  app.post("/api/p/:project/env", async (c) => {
+    const p = served(c);
+    const body = z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional() }).parse(await c.req.json());
+    const set = body.set ?? {};
+    const remove = [...new Set(body.remove ?? [])];
+    const fields: Record<string, string> = {};
+    for (const key of [...Object.keys(set), ...remove]) {
+      const problem = envNameProblem(key);
+      if (problem) fields[/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `env.${key}` : "env.new"] ??= problem;
+    }
+    for (const key of remove) if (Object.hasOwn(set, key)) fields[`env.${key}`] ??= `${key} is both set and removed`;
+    for (const [key, value] of Object.entries(set)) {
+      const problem = envValueProblem(value);
+      if (problem) fields[`env.${key}`] ??= problem;
+    }
+    if (Object.keys(fields).length) return c.json({ error: "check the variables marked", fields }, 400);
+    if (!Object.keys(set).length && !remove.length) return c.json({ envFile: envFileView(p.config.agent.envFile, p.repo) });
+
+    const made = !p.config.agent.envFile;
+    const file = made ? defaultEnvFile(d.homeDir ?? homeDir(), p.project) : envFilePath(p.config.agent.envFile!, p.repo);
+    editEnvFile(file, p.repo, set, remove);
+    if (made) {
+      // In place, as the config endpoint does: the run manager reads the config through this object.
+      p.config.agent.envFile = tildePath(file);
+      saveConfig(p.repo, p.config);
+      checksCache.delete(p.project);
+      db.addEvent(p.project, null, "owner", "settings", `agent.envFile=${p.config.agent.envFile}`);
+    }
+    const what = [Object.keys(set).length ? `set ${Object.keys(set).join(", ")}` : "", remove.length ? `removed ${remove.join(", ")}` : ""].filter(Boolean).join("; ");
+    db.addEvent(p.project, null, "owner", "env", what);
+    d.changed();
+    return c.json({ envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
   /** The tracker's own checks: for Linear, the key, the team and its states. */

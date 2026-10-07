@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { ApiError, type Check, type Config, type ConfigView, type EnvFileView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
 import { Button, Orb } from "./ui.tsx";
 
 const MODES = [
@@ -142,16 +142,164 @@ function CheckRows({ checks }: { checks: Check[] }) {
   );
 }
 
-/** What the environment file sets, by name only: its values never reach the board. */
-function EnvFile({ env }: { env: EnvFileView }) {
+/** One variable of the environment file as the board edits it. A saved one's value is never read back: it can be replaced or removed. */
+type EnvRow = { id: number; key: string; value: string; saved: boolean; replacing: boolean; removed: boolean };
+let envRowId = 0;
+const envRows = (env: EnvFileView | null): EnvRow[] => (env?.names ?? []).map((key) => ({ id: ++envRowId, key, value: "", saved: true, replacing: false, removed: false }));
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** What the rows change in the file, or null when nothing. */
+function envChangeOf(rows: EnvRow[]): EnvChange | null {
+  const set: Record<string, string> = {};
+  const remove: string[] = [];
+  for (const r of rows) {
+    if (r.saved && r.removed) remove.push(r.key);
+    else if (!r.removed && (!r.saved || r.replacing) && (r.key.trim() || r.value)) set[r.key.trim()] = r.value;
+  }
+  return Object.keys(set).length || remove.length ? { set, remove } : null;
+}
+
+/** What is wrong with each row before anything is sent, by `envrow.<id>`. The daemon checks again. */
+function envRowErrors(rows: EnvRow[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (r.removed || (r.saved && !r.replacing)) {
+      if (!r.removed) seen.add(r.key);
+      continue;
+    }
+    const key = r.key.trim();
+    if (!key && !r.value) continue;
+    if (!key) out[`envrow.${r.id}`] = "name the variable";
+    else if (!ENV_NAME.test(key)) out[`envrow.${r.id}`] = "a name is letters, digits and _, not starting with a digit";
+    else if (key.startsWith("SHOGUN_")) out[`envrow.${r.id}`] = "shogun-flow sets SHOGUN_ variables itself";
+    else if (seen.has(key)) out[`envrow.${r.id}`] = `${key} is already in the list`;
+    else if (/[\r\n\0]/.test(r.value)) out[`envrow.${r.id}`] = "a value is one line";
+    else if (r.value.length > 4096) out[`envrow.${r.id}`] = "a value is at most 4096 characters";
+    if (key) seen.add(key);
+  }
+  return out;
+}
+
+/** The variables sessions start with: one row each, add and remove. Values go to the file, never back. */
+function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileView | null; rows: EnvRow[]; setRows(f: (rows: EnvRow[]) => EnvRow[]): void; errors: Record<string, string>; path: string; onPath(path: string): void }) {
+  const [other, setOther] = useState(false);
+  const edit = (id: number, patch: Partial<EnvRow>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const fieldError = (r: EnvRow) => errors[`envrow.${r.id}`] ?? errors[`env.${r.key.trim()}`];
   return (
-    <div className="grid gap-x-8 gap-y-1 border-b border-border px-6 py-3 text-12 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] max-md:px-4">
-      <div className="text-muted">sessions start with</div>
-      <div className="verbatim min-w-0">
-        {env.error ? <span className="text-danger">{env.error}</span> : env.names.length ? <span className="flex flex-wrap gap-1.5">{env.names.map((n) => <span key={n} className="rounded-[2px] border border-border bg-bg px-1.5 text-muted">{n}</span>)}</span> : <span className="text-dim">no variables</span>}
-        {env.ignored.length > 0 && <span className="mt-1 block text-warning">ignored, shogun-flow sets these itself: {env.ignored.join(" ")}</span>}
+    <Line
+      label="environment"
+      hint={
+        <>
+          variables every session of this project starts with: a cloud profile, another claude code config dir, a tool's settings. values are write-only: once saved, they can be replaced or removed, never shown.
+        </>
+      }
+      error={errors["env.new"]}
+    >
+      <div className="grid w-full gap-2">
+        {rows.map((r) =>
+          r.removed ? (
+            <div key={r.id} className="flex items-center gap-2 text-13">
+              <span className="verbatim min-w-0 flex-1 truncate text-dim line-through">{r.key}</span>
+              <span className="text-12 text-warning">removed on save</span>
+              <Button variant="ghost" onClick={() => edit(r.id, { removed: false })}>
+                undo
+              </Button>
+            </div>
+          ) : (
+            <div key={r.id} className="grid gap-1">
+              <div className="flex items-center gap-2 max-md:flex-wrap">
+                {r.saved ? (
+                  <span className="field verbatim flex w-52 flex-none items-center max-md:w-full">{r.key}</span>
+                ) : (
+                  <input className="field verbatim w-52 flex-none max-md:w-full" aria-label="variable name" placeholder="AWS_PROFILE" spellCheck={false} autoComplete="off" value={r.key} onChange={(e) => edit(r.id, { key: e.target.value })} />
+                )}
+                {r.saved && !r.replacing ? (
+                  <span className="field flex min-w-0 flex-1 items-center justify-between text-dim">
+                    •••• set
+                    <button type="button" className="text-12 text-muted hover:text-text" onClick={() => edit(r.id, { replacing: true })}>
+                      replace
+                    </button>
+                  </span>
+                ) : (
+                  <input className="field verbatim min-w-0 flex-1" aria-label={`${r.key || "variable"} value`} placeholder={r.saved ? "the new value" : "value"} spellCheck={false} autoComplete="off" value={r.value} onChange={(e) => edit(r.id, { value: e.target.value })} />
+                )}
+                <Button variant="ghost" aria-label={`remove ${r.key || "this variable"}`} onClick={() => (r.saved ? edit(r.id, { removed: true }) : setRows((rs) => rs.filter((x) => x.id !== r.id)))}>
+                  ✕
+                </Button>
+              </div>
+              {fieldError(r) && <div className="text-12 text-danger">{fieldError(r)}</div>}
+            </div>
+          ),
+        )}
+        <div>
+          <Button variant="ghost" onClick={() => setRows((rs) => [...rs, { id: ++envRowId, key: "", value: "", saved: false, replacing: false, removed: false }])}>
+            + add a variable
+          </Button>
+        </div>
+        {env?.error && <div className="verbatim text-12 text-danger">{env.error}</div>}
+        {env && env.ignored.length > 0 && <div className="text-12 text-warning">ignored, shogun-flow sets these itself: {env.ignored.join(" ")}</div>}
+        <div className="text-12 text-dim">
+          {env ? (
+            <>
+              kept in <span className="verbatim text-muted">{env.path}</span>, readable by you only.{" "}
+            </>
+          ) : (
+            <>
+              kept in <span className="verbatim text-muted">~/.shogun/env/</span>, readable by you only, made when you first save one.{" "}
+            </>
+          )}
+          <button type="button" className="text-muted underline decoration-dim underline-offset-2 hover:text-text" onClick={() => setOther((o) => !o)}>
+            {other ? "keep it there" : "use another file"}
+          </button>
+        </div>
+        {other && <input className="field verbatim w-full max-w-md" aria-label="environment file" placeholder="~/.config/acme/widgets.env" value={path} onChange={(e) => onPath(e.target.value)} />}
       </div>
-    </div>
+    </Line>
+  );
+}
+
+/** Models each agent takes by name; anything else is typed in. */
+const MODELS: Record<string, Array<[string, string]>> = {
+  claude: [
+    ["opus", "opus, the latest"],
+    ["sonnet", "sonnet, the latest"],
+    ["haiku", "haiku, the latest"],
+    ["claude-opus-5-5", "claude-opus-5-5"],
+    ["claude-sonnet-5-5", "claude-sonnet-5-5"],
+    ["claude-haiku-4-5", "claude-haiku-4-5"],
+    ["claude-fable-5-1", "claude-fable-5-1"],
+  ],
+  codex: [],
+};
+
+/** The model: the agent's default, one it takes by name, or another typed in. */
+function ModelPick({ kind, value, error, onChange }: { kind: string; value: string; error?: string; onChange(v: string): void }) {
+  const known = MODELS[kind] ?? [];
+  const [typing, setTyping] = useState(() => !!value && !known.some(([v]) => v === value));
+  const custom = typing || (!!value && !known.some(([v]) => v === value));
+  return (
+    <Line label="model" hint="which model the agent runs on; its default when none is picked" error={error}>
+      <select
+        className="field w-64 max-md:w-full"
+        aria-label="model"
+        value={custom ? "__other" : value}
+        onChange={(e) => {
+          const v = e.target.value;
+          setTyping(v === "__other");
+          onChange(v === "__other" || v === "" ? "" : v);
+        }}
+      >
+        <option value="">the agent's default</option>
+        {known.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+        <option value="__other">other…</option>
+      </select>
+      {custom && <input className="field verbatim w-56 max-md:w-full" aria-label="model name" placeholder={kind === "codex" ? "a codex model" : "claude-…"} value={value} onChange={(e) => onChange(e.target.value)} />}
+    </Line>
   );
 }
 
@@ -249,6 +397,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [trackerChecks, setTrackerChecks] = useState<Check[] | null | "checking">(null);
   const [phoneNote, setPhoneNote] = useState<Note | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
+  const [env, setEnv] = useState<EnvRow[]>([]);
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
 
   const load = () => {
@@ -259,6 +408,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         setCap(String(v.home.maxAgents));
         setReadyBy(v.config.tracker.readyState ? "state" : "label");
         setSecrets(s.secrets);
+        setEnv(envRows(v.envFile));
       })
       .catch((e: Error) => onError(e.message));
   };
@@ -300,15 +450,24 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     return n ? patch : null;
   };
   const capChanged = cap.trim() !== String(view.home.maxAgents);
-  const dirty = (section: SectionName) => !!patchOf(section) || (section === "dispatch" && capChanged) || (section === "tracker" && readyBy === "state" && !d("tracker.readyState"));
+  const envChange = envChangeOf(env);
+  const dirty = (section: SectionName) => !!patchOf(section) || (section === "dispatch" && capChanged) || (section === "tracker" && readyBy === "state" && !d("tracker.readyState")) || (section === "agent" && !!envChange);
 
   const save = async (section: SectionName): Promise<boolean> => {
     if (section === "tracker" && readyBy === "state" && !String(d("tracker.readyState") ?? "").trim()) {
       setErrors((e) => ({ ...e, "tracker.readyState": "name the state that means ready" }));
       return false;
     }
+    const cleared = Object.fromEntries(Object.entries(errors).filter(([k]) => !(SECTIONS[section] as readonly string[]).includes(k) && !(section === "dispatch" && k === "home.maxAgents") && !(section === "agent" && k.startsWith("env"))));
+    if (section === "agent") {
+      const wrong = envRowErrors(env);
+      if (Object.keys(wrong).length) {
+        setErrors({ ...cleared, ...wrong });
+        setNotes((n) => ({ ...n, agent: { text: "not saved: check the variables marked", tone: "danger" } }));
+        return false;
+      }
+    }
     setSaving(section);
-    const cleared = Object.fromEntries(Object.entries(errors).filter(([k]) => !(SECTIONS[section] as readonly string[]).includes(k) && !(section === "dispatch" && k === "home.maxAgents")));
     try {
       let home = view.home;
       if (section === "dispatch" && capChanged) {
@@ -319,11 +478,18 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       const patch = patchOf(section);
       const r = patch ? await post<{ config: Config; reserved: boolean; warning: string | null; envFile: EnvFileView | null }>(scoped("/config"), { patch }) : null;
       const config = r?.config ?? saved;
-      setView({ ...view, config, home, envFile: r ? r.envFile : view.envFile });
+      let envFile = r ? r.envFile : view.envFile;
+      // The variables go after the config, so a new file path is where they land.
+      if (section === "agent" && envChange) {
+        envFile = (await post<{ envFile: EnvFileView | null }>(scoped("/env"), envChange)).envFile;
+        setEnv(envRows(envFile));
+      }
+      const configNow = section === "agent" && envChange && envFile && !config.agent.envFile ? { ...config, agent: { ...config.agent, envFile: envFile.path } } : config;
+      setView({ ...view, config: configNow, home, envFile });
       setCap(String(home.maxAgents));
       setDraft((cur) => {
         const next = structuredClone(cur!) as unknown as Tree;
-        for (const path of SECTIONS[section]) nest(next, path, at(config, path));
+        for (const path of SECTIONS[section]) nest(next, path, at(configNow, path));
         return next as unknown as Config;
       });
       setErrors(cleared);
@@ -438,12 +604,20 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     agent: () => (
       <Panel {...head("agent")}>
         <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
-          <Choice label="agent" value={d("agent.kind") as string} options={[["claude", "claude code"], ["codex", "codex"]]} onChange={(k) => set("agent.kind", k)} />
+          <Choice
+            label="agent"
+            value={d("agent.kind") as string}
+            options={[["claude", "claude code"], ["codex", "codex"]]}
+            onChange={(k) => {
+              // A model is one agent's: another agent starts on its own default.
+              if (k !== d("agent.kind")) set("agent.model", null);
+              set("agent.kind", k);
+            }}
+          />
         </Line>
-        <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
+        <ModelPick key={String(d("agent.kind"))} kind={String(d("agent.kind"))} value={String(d("agent.model") ?? "")} error={errors["agent.model"]} onChange={(v) => set("agent.model", v)} />
         {codex && secret("OPENAI_API_KEY")}
-        <Text path="agent.envFile" value={d("agent.envFile")} error={errors["agent.envFile"]} onChange={set} label="environment file" hint="variables every session of this project starts with: KEY=value lines, outside the repository, chmod 600. empty = none" wide />
-        {view.envFile && <EnvFile env={view.envFile} />}
+        <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">
           <div className="text-15 font-medium">how agents may act</div>
           <div className="mt-1 text-13 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>

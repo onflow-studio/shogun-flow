@@ -264,6 +264,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     maxAgents: () => home().maxAgents,
     home,
     saveHome: (config) => saveHome(config, homeFiles.home),
+    homeDir: homeFiles.home,
     reserve: async (project) => {
       await reserve(project);
       void dispatch();
