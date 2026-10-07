@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { type Head, Panel, type SectionControls, Settings } from "./Settings.tsx";
-import { Button, HUES } from "./ui.tsx";
+import { Button, HUES, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
 
@@ -237,7 +237,9 @@ export function Setup({ state, onError, onStarted }: { state: State; onError(e: 
                   </ul>
                 </div>
               ) : (
-                <div className="px-6 py-6 max-md:px-4">
+                <div className="flex items-start gap-6 px-6 py-6 max-md:px-4">
+                  <Orb state={starting ? "connecting" : "breathing"} size={64} label={starting ? "starting" : "ready to start"} />
+                  <div className="min-w-0 flex-1">
                   <div className="verbatim text-15 text-text">{preview(view, state.settings.readyLabel)}</div>
                   {view.preview.error && <div className="verbatim mt-1 text-13 text-danger">{view.preview.error}</div>}
                   <div className="mt-4 flex flex-wrap gap-2 text-12">
@@ -246,6 +248,7 @@ export function Setup({ state, onError, onStarted }: { state: State; onError(e: 
                         {NAMES[s.key].toLowerCase()} ✓
                       </span>
                     ))}
+                  </div>
                   </div>
                 </div>
               )}

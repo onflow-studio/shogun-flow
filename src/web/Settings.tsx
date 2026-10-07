@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { ApiError, type Check, type Config, type ConfigView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
-import { Button } from "./ui.tsx";
+import { Button, Orb } from "./ui.tsx";
 
 const MODES = [
   { value: "auto", title: "prompts off", text: "agents act on their own inside their worktree. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: an agent can run anything else your user can." },
@@ -539,7 +539,12 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           </Button>
         }
       >
-        {checks === null ? <div className="px-6 py-4 text-dim max-md:px-4">checking</div> : <CheckRows checks={layout === "stacked" && sections.includes("phone") ? checks.filter((c) => !c.name.startsWith("phone")) : checks} />}
+        {checks === null ? (
+          <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">
+            <Orb state="searching" label="checking" />
+            checking
+          </div>
+        ) : <CheckRows checks={layout === "stacked" && sections.includes("phone") ? checks.filter((c) => !c.name.startsWith("phone")) : checks} />}
         {state.started && (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
             <span className="text-13 text-muted">set this project up again: a dry run and the setup page until you press start again</span>

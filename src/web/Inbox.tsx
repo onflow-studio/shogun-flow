@@ -155,7 +155,7 @@ export function Inbox({ cards: every, projects, filter, working, dry, roleIndex,
       {cards.length ? (
         cards.map((card, i) => <CardView key={card.id} card={card} focused={i === at} roleIndex={roleIndex(card.run?.role ?? "")} onFocus={() => setFocus(i)} onError={onError} fresh={fresh.has(card.id)} named={many && !filter} />)
       ) : (
-        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: this is a dry run" : "nothing running"} />
+        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: this is a dry run" : "nothing running"} {...(working ? { orb: "working" as const } : {})} />
       )}
     </div>
   );

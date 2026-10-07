@@ -7,7 +7,7 @@ import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup } from "./Setup.tsx";
-import { Button, Empty, Ninja, ProjectName, typing } from "./ui.tsx";
+import { Button, Empty, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
 
 type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings";
 const ICONS: Record<View, string> = {
@@ -211,6 +211,7 @@ export function App() {
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
         {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
+        {(across && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
         <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">

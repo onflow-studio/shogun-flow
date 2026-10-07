@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
-import { Button, Empty, RoleSquare, Section, StatusDot, statusLabel } from "./ui.tsx";
+import { Button, Empty, RoleSquare, RunMark, Section, statusLabel } from "./ui.tsx";
 
 function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
   const live = run.ended_at === null;
   return (
     <a href={link(`/runs/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
-      <StatusDot status={run.status} />
+      <span className="flex w-5 flex-none justify-center">
+        <RunMark run={run} />
+      </span>
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <span className={`verbatim min-w-0 flex-1 truncate ${live ? "font-medium" : "text-muted"}`}>{run.title}</span>
       <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{live ? (run.stage ?? statusLabel(run)) : (run.outcome ?? run.status)}</span>
@@ -69,7 +71,7 @@ function RunPanel({ project, id, tick, roleIndex, onError }: { project: string; 
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-b border-border px-4 py-3">
         <div className="flex items-center gap-2 text-12 text-muted">
-          <StatusDot status={run.status} />
+          <RunMark run={run} />
           <span>{statusLabel(run)}</span>
           <span className="text-dim">·</span>
           <RoleSquare index={roleIndex(run.role)} />
