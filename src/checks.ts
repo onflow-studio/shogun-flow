@@ -4,6 +4,7 @@ import { exec } from "./adapters/exec.ts";
 import type { LinearTracker } from "./adapters/linear.ts";
 import { makeTracker } from "./adapters/trackers.ts";
 import type { Config } from "./config.ts";
+import { envFileView } from "./envfile.ts";
 import type { Agent } from "./core/types.ts";
 import { secretStore, type Secrets } from "./secrets.ts";
 
@@ -49,6 +50,12 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
   }
 
   if (linear) checks.push(...(await (makeTracker(root ?? cwd, config, secrets) as LinearTracker).checks().catch((e: Error) => [{ name: "linear key", ok: false, detail: e.message }])));
+
+  const env = config && envFileView(config.agent.envFile, root ?? cwd);
+  if (env) {
+    const ignored = env.ignored.length ? ` · ignored: ${env.ignored.join(", ")}` : "";
+    checks.push(env.error ? { name: "environment file", ok: false, detail: env.error, fix: "fix the file, or clear agent.envFile in shogun.config.json" } : { name: "environment file", ok: true, detail: `${env.file} · ${env.names.length ? env.names.join(", ") : "no variables"}${ignored}` });
+  }
 
   const tmux = await exec("tmux", ["-V"]);
   checks.push(tmux.code === 0 ? { name: "tmux", ok: true, detail: first(tmux.stdout) } : { name: "tmux", ok: false, detail: "tmux is not installed", fix: "install it (macOS: brew install tmux, Debian: apt install tmux)" });

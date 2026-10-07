@@ -2,6 +2,8 @@
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RULES = [
@@ -11,16 +13,30 @@ const RULES = [
   [/\bsudo\b/, "sudo is refused"],
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*["']?(\/|~|\$HOME|\.\.)(["'\s/]|$)/, "that rm reaches outside the worktree"],
   [/(~|\$HOME|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused"],
-  [/\.shogun\/secrets\.json|\bshogun-secret\b/, "reading shogun-flow's secrets is refused"],
+  [/\.shogun\/secrets\.json|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused"],
   [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/, "piping a download into a shell is refused"],
   [/\bgit\s+(worktree\s+remove|branch\s+-D|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run"],
 ];
 
-/** Why a command is refused, or null when it may run. A read-only session may not push at all. */
-export function refusal(command, baseBranch = "", readOnly = false) {
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether a command names a file: its path, the same under `~` or `$HOME`, or its name on its own. */
+export function names(command, file, home = homedir()) {
+  const forms = [file];
+  if (home && file.startsWith(`${home}/`)) for (const h of ["~", "$HOME", "${HOME}"]) forms.push(`${h}${file.slice(home.length)}`);
+  if (forms.some((f) => command.includes(f))) return true;
+  return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
+}
+
+/**
+ * Why a command is refused, or null when it may run. A read-only session may not push at all.
+ * `envFile`: the project's environment file, which no command may name.
+ */
+export function refusal(command, baseBranch = "", readOnly = false, envFile = "") {
   for (const [re, why] of RULES) if (re.test(command)) return why;
+  if (envFile && names(command, envFile)) return "reading the project's environment file is refused";
   if (readOnly && /\bgit\s+push\b/.test(command)) return "this session only reads: pushing is refused";
-  const base = baseBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const base = esc(baseBranch);
   if (base && new RegExp(`\\bgit\\s+push\\b[^|;&]*[\\s:]${base}(\\s|$)`).test(command)) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
   return null;
 }
@@ -34,7 +50,7 @@ if (direct) {
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     // Claude Code hands the command over as a string; Codex may as an argv list.
     const command = payload?.tool_input?.command;
-    why = refusal(Array.isArray(command) ? command.join(" ") : String(command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1");
+    why = refusal(Array.isArray(command) ? command.join(" ") : String(command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1", process.env.SHOGUN_ENV_FILE);
   } catch {
     /* an unreadable payload is not a reason to stop the agent */
   }
