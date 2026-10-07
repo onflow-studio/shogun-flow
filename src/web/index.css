@@ -370,7 +370,8 @@ textarea {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: 38px;
+  font-size: 15px;
   padding: 0 12px;
   border-radius: 2px;
   color: var(--color-muted);

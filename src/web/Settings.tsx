@@ -60,10 +60,10 @@ const ABOUT: Record<Tab, string> = {
 function Panel({ title, about, right, children }: { title: string; about: string; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
-      <header className="flex items-start justify-between gap-4 border-b border-border px-6 py-5 max-md:px-4">
+      <header className="flex items-start justify-between gap-4 border-b border-border bg-raised px-6 py-5 max-md:px-4">
         <div className="min-w-0">
-          <h2 className="text-15 font-medium">{title}</h2>
-          <p className="mt-1 text-12 text-muted">{about}</p>
+          <h2 className="text-20 font-semibold">{title}</h2>
+          <p className="mt-1 text-13 text-muted">{about}</p>
         </div>
         {right}
       </header>
@@ -76,8 +76,8 @@ function Line({ label, hint, error, children }: { label: string; hint?: React.Re
   return (
     <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] max-md:px-4">
       <div className="min-w-0">
-        <div className={`font-medium ${/^[A-Z_]+$/.test(label) ? "verbatim" : ""}`}>{label}</div>
-        {hint && <div className="mt-1 text-12 leading-relaxed text-muted">{hint}</div>}
+        <div className={`text-15 font-medium ${/^[A-Z_]+$/.test(label) ? "verbatim" : ""}`}>{label}</div>
+        {hint && <div className="mt-1 text-13 leading-relaxed text-muted">{hint}</div>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2 self-center">
         {children}
@@ -400,8 +400,8 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
               <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
               {codex && secret("OPENAI_API_KEY")}
               <div className="border-b border-border px-6 py-4 max-md:px-4">
-                <div className="font-medium">how agents may act</div>
-                <div className="mt-1 text-12 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
+                <div className="text-15 font-medium">how agents may act</div>
+                <div className="mt-1 text-13 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
                 <div className="mt-4 grid gap-3 md:grid-cols-2">
                   {MODES.map((m) => (
                     <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
