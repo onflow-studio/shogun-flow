@@ -474,9 +474,11 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
         </Section>
       )}
 
-      <div className="px-3 pb-6 text-11 text-dim">
-        sections save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
-      </div>
+      {tab !== "checks" && (
+        <div className="px-3 pb-6 text-11 text-dim">
+          sections save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
+        </div>
+      )}
 
       {tab === "checks" && (
         <Section
