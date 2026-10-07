@@ -99,7 +99,7 @@ export interface SetupStep {
 export interface SetupView {
   /** The owner hid the checklist (`POST /api/p/:project/setup` with `{ dismissed: true }`; false shows it again). */
   dismissed: boolean;
-  /** A pull request from one of the project's runs has merged: the project is started, and the checklist is no longer shown. */
+  /** A pull request from one of the project's runs has merged. The board shows the list until every counted step is done, whatever this says. */
   done: boolean;
   /** In this order: checks, permissions, tracker, issue, dry-run, live, phone. */
   steps: SetupStep[];

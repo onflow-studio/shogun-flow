@@ -108,7 +108,7 @@ function StepRow({ step, next }: { step: SetupStep; next: boolean }) {
   );
 }
 
-/** The getting-started list at the top of a new project's home, until a pull request from a run merges or it is hidden. */
+/** The getting-started list at the top of a project's home, until every step that counts is done or it is hidden. */
 function GetStarted({ state }: { state: State }) {
   const [view, setView] = useState<SetupView | null>(null);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
@@ -122,8 +122,10 @@ function GetStarted({ state }: { state: State }) {
     };
   }, [state.project, state.mode, state.settings.permissions, queue, state.runs.length, state.recent.length]);
 
-  if (!view || view.dismissed || view.done) return null;
+  if (!view || view.dismissed) return null;
   const counted = view.steps.filter((s) => !s.optional);
+  // It stays until every step that counts is done: a project with merged runs that never went live still has one to go.
+  if (counted.every((s) => s.state === "done")) return null;
   const done = counted.filter((s) => s.state === "done").length;
   const next = view.steps.find((s) => !s.optional && s.state !== "done");
   const hide = () =>
@@ -137,7 +139,7 @@ function GetStarted({ state }: { state: State }) {
         <div className="min-w-0">
           <h2 className="text-20 font-semibold normal-case">Get started</h2>
           <p className="mt-1 text-13 text-muted">
-            {done} of {counted.length} done{next ? <> · next, {STEP_NAMES[next.key].toLowerCase()}</> : " · the list goes away when a pull request from a run merges"}
+            {done} of {counted.length} done{next && <> · next, {STEP_NAMES[next.key].toLowerCase()}</>}
           </p>
         </div>
         <Button variant="ghost" onClick={hide} className="flex-none">

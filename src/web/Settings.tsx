@@ -242,7 +242,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
   useEffect(() => {
     if (tab !== "checks") return;
     get<SetupView>(scoped("/setup"))
-      .then((v) => setListHidden(v.dismissed && !v.done))
+      .then((v) => setListHidden(v.dismissed && v.steps.some((s) => !s.optional && s.state !== "done")))
       .catch(() => setListHidden(false));
   }, [tab, state.project]);
 
