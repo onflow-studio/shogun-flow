@@ -74,7 +74,7 @@ function Panel({ title, about, right, children }: { title: string; about: string
 
 function Line({ label, hint, error, children }: { label: string; hint?: React.ReactNode; error?: string; children: React.ReactNode }) {
   return (
-    <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] max-md:px-4">
+    <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] max-md:px-4">
       <div className="min-w-0">
         <div className={`font-medium ${/^[A-Z_]+$/.test(label) ? "verbatim" : ""}`}>{label}</div>
         {hint && <div className="mt-1 text-12 leading-relaxed text-muted">{hint}</div>}
@@ -401,7 +401,7 @@ export function Settings({ state, tab: asked, onError }: { state: State; tab: st
               {codex && secret("OPENAI_API_KEY")}
               <div className="border-b border-border px-6 py-4 max-md:px-4">
                 <div className="font-medium">how agents may act</div>
-                <div className="mt-1 text-12 text-muted">{d("agent.permissions") ? "you can change this at any time; it applies to runs that start after it" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
+                <div className="mt-1 text-12 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
                 <div className="mt-4 grid gap-3 md:grid-cols-2">
                   {MODES.map((m) => (
                     <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
