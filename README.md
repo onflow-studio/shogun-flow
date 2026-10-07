@@ -137,6 +137,22 @@ What Codex does not report, so it works differently from Claude Code:
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
 
+### An environment for sessions
+
+A project can name an environment file whose variables every one of its sessions starts with (builder, reviewer, CI fixer and planner), so its agents can use their own cloud credentials profile, another Claude Code config dir (so another account) or their own tool settings, without touching the daemon's environment or the other projects':
+
+```json
+{ "agent": { "envFile": "~/.config/shogun/widgets.env" } }
+```
+
+```sh
+# ~/.config/shogun/widgets.env
+AWS_PROFILE=widgets-agent
+CLAUDE_CONFIG_DIR=~/.claude-widgets
+```
+
+It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, optional quotes), `~` is your home directory, and it stays outside the repository: a path inside it is refused. It is read when each session starts, so a change applies to the next run without a restart, and its values are never written to the run's directory. Its variables go on top of what a session already gets; Shogun Flow's own (`SHOGUN_*`) always win, and the variables that mark a session as running inside another (`CLAUDECODE` and the like) are ignored. It is treated like the secrets: a file anyone else may read is refused until you `chmod 600` it (a run that would start with it fails with that message), the board shows only its path and the names it sets, and the guard refuses shell commands that name it, while a Claude Code session may not open it with its own tools. Set it on the board under **Settings → agent**; `shogun-flow doctor` checks it exists, is private and parses.
+
 ### Roles
 
 A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.

@@ -38,6 +38,8 @@ export const ConfigSchema = z.object({
       model: z.string().nullable().default(null),
       /** "auto": prompts off behind the guard. "ask": every permission request becomes a card. */
       permissions: z.enum(["auto", "ask"]).optional(),
+      /** A dotenv file, outside the repository, whose variables every session of this project starts with; `~` is the home directory. */
+      envFile: z.string().trim().min(1).nullable().default(null),
     })
     .prefault({}),
   workspace: z

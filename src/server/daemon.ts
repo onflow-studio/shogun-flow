@@ -18,6 +18,7 @@ import { issueRef } from "../core/outcome.ts";
 import { loadRoles } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
+import { envFileLaunch } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
 import { isStarted } from "../setup.ts";
@@ -150,6 +151,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
         guardCommand: `${node} ${shq(GUARD_BIN)}`,
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
+        envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: homeFiles.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),
         changed,
       }),

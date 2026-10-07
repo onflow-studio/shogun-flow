@@ -24,3 +24,12 @@ export async function exec(cmd: string, args: string[], cwd?: string, timeoutMs 
 export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
+
+/**
+ * The lines a launch script starts with for the project's environment file: its variables are
+ * exported before the run's own, and the script stops when the file cannot be read.
+ */
+export function envFileLines(req: { envFile?: { command: string } }): string[] {
+  if (!req.envFile) return [];
+  return [`__shogun_env="$(${req.envFile.command})" || exit 1`, 'eval "$__shogun_env"', "unset __shogun_env"];
+}
