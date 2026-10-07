@@ -6,10 +6,12 @@ import { Overview } from "./Overview.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
-import { Setup } from "./Setup.tsx";
+import { Setup, setupStepName } from "./Setup.tsx";
 import { Button, Empty, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
 
-type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings";
+type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings" | "setup";
+/** The setup's place in the rail: a list with its first item checked. */
+const SETUP_ICON = "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17";
 const ICONS: Record<View, string> = {
   overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
   home: "M3 16V9l3 3 4-6 3 4 4-5v11z",
@@ -17,9 +19,8 @@ const ICONS: Record<View, string> = {
   runs: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
   roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
+  setup: SETUP_ICON,
 };
-/** The setup's place in the rail: a list with its first item checked. */
-const SETUP_ICON = "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17";
 const Icon = ({ view }: { view: View }) => (
   <svg viewBox="0 0 20 20" aria-hidden="true">
     <path d={ICONS[view]} />
@@ -103,6 +104,13 @@ export function App() {
     document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
   }, [needs]);
 
+  // A project being set up lives at its setup's address; a started one has no setup to show.
+  useEffect(() => {
+    if (!state || across || (route.project && state.project !== route.project)) return;
+    if (!state.started && view !== "settings" && view !== "setup" && view !== "overview") location.replace(link("/setup"));
+    else if (state.started && view === "setup") location.replace(link("/home"));
+  }, [state?.started, state?.project, view, across, route.project]);
+
   // After a switch, the old project's state stays until the new one arrives: show loading instead.
   const stale = !!state && !!route.project && projects.includes(route.project) && state.project !== route.project;
   if (!state || stale)
@@ -113,7 +121,8 @@ export function App() {
     );
 
   const live = state.mode === "live";
-  // A project never started shows its setup in place of every page of its own but the settings.
+  // A project never started shows its setup (`#/setup/step-N`) in place of every page of its own but
+  // the settings; the effect above moves the address there, and a started project's setup to its home.
   const settingUp = !state.started && !across;
   const setup = settingUp && view !== "settings" && view !== "overview";
   const setMode = (mode: "dry" | "live") => {
@@ -122,7 +131,7 @@ export function App() {
   };
   const wouldStart = state.plan?.start.length ?? 0;
   const run = view === "runs" && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
-  const crumbs: Array<{ label: string; href?: string }> = setup ? [{ label: "Setup" }] : [
+  const crumbs: Array<{ label: string; href?: string }> = setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
@@ -176,7 +185,7 @@ export function App() {
             </a>
           )}
           {settingUp && (
-            <a href={link("/home")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
+            <a href={link("/setup")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <path d={SETUP_ICON} />
               </svg>
@@ -200,7 +209,7 @@ export function App() {
 
         <main className="min-w-0 flex-1 overflow-auto">
           {view === "overview" && overview && <Overview data={overview} />}
-          {setup && <Setup state={state} onError={onError} onStarted={reload} />}
+          {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
           {!setup && view === "home" && <Home state={state} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
@@ -229,7 +238,7 @@ export function App() {
 
 /** The header's project switcher: every project with what needs you in it, and the overview. */
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", runs: "Runs", roles: "Roles", settings: "Settings" };
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", runs: "Runs", roles: "Roles", settings: "Settings", setup: "Setup" };
 
 /** Where you are, after the project: the view, then what is open in it. The last one is not a link. */
 function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { type Head, Panel, type SectionControls, Settings } from "./Settings.tsx";
 import { Button, HUES, Orb } from "./ui.tsx";
@@ -29,6 +29,24 @@ function preview(view: SetupView, readyLabel: string): React.ReactNode {
   const what = builds.length ? `picks up ${refs(builds)}${plans.length ? ` and plans ${refs(plans)}` : ""}` : `plans ${refs(plans)}`;
   return `starting now ${what}${waiting ? `; ${waiting} more ${waiting === 1 ? "waits" : "wait"} in the queue` : ""}`;
 }
+
+/** The step an address names: `step-3` is the third. Null for none or a step that does not exist. */
+function stepOf(id: string | null): number | null {
+  const n = Number(/^step-(\d+)$/.exec(id ?? "")?.[1]);
+  return Number.isInteger(n) && n >= 1 && n <= STEPS.length ? n - 1 : null;
+}
+
+/** The breadcrumb's name for a setup address: `Step 3 · The agent`. */
+export function setupStepName(id: string | null): string {
+  const i = stepOf(id);
+  return i === null ? "Step 1" : `Step ${i + 1} · ${NAMES[STEPS[i]!]}`;
+}
+
+const goTo = (i: number, replace = false) => {
+  const to = link(`/setup/step-${i + 1}`);
+  if (replace) location.replace(to);
+  else location.hash = to;
+};
 
 const sectionOf = (view: SetupView | null, key: Step) => (key === "start" ? undefined : view?.sections.find((s) => s.key === key));
 /** A step is behind you when it is done, or optional. */
@@ -91,15 +109,13 @@ function Nav({ onBack, hint, children }: { onBack: (() => void) | null; hint?: R
  * A project that was never started: one step at a time (what it needs, the tracker, the agent,
  * the phone), then Start, which takes it live. Nothing runs until then.
  */
-export function Setup({ state, onError, onStarted }: { state: State; onError(e: string): void; onStarted(): void }) {
+export function Setup({ state, step, onError, onStarted }: { state: State; step: string | null; onError(e: string): void; onStarted(): void }) {
   const [view, setView] = useState<SetupView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [bump, setBump] = useState(0);
-  const [at, setAt] = useState(0);
   const [moving, setMoving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
-  const placed = useRef(false);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
   const fetchView = () => get<SetupView>(scoped("/setup"));
@@ -110,12 +126,6 @@ export function Setup({ state, onError, onStarted }: { state: State; onError(e: 
         if (!alive) return;
         setView(v);
         setFailed(null);
-        // The first read opens on the first step that still needs you.
-        if (!placed.current) {
-          placed.current = true;
-          const first = STEPS.findIndex((k) => k !== "start" && !passed(v, k));
-          setAt(first === -1 ? STEPS.length - 1 : first);
-        }
       })
       .catch((e: Error) => alive && setFailed(e.message));
     return () => {
@@ -123,9 +133,16 @@ export function Setup({ state, onError, onStarted }: { state: State; onError(e: 
     };
   }, [state.project, state.mode, state.started, state.settings.permissions, state.plan?.at, queue, bump]);
 
-  /** How far you may jump: every step up to the first one that still needs you. */
+  /** How far you may go: every step up to the first one that still needs you. */
   const firstOpen = STEPS.findIndex((k) => k !== "start" && !passed(view, k));
-  const reach = Math.max(at, firstOpen === -1 ? STEPS.length - 1 : firstOpen);
+  const reach = firstOpen === -1 ? STEPS.length - 1 : firstOpen;
+  const asked = stepOf(step);
+  // An address without a step, or past where you may go, opens on the first step that still needs you.
+  const at = asked === null || (view && asked > reach) ? (view ? reach : 0) : asked;
+  useEffect(() => {
+    if (view && at !== asked) goTo(at, true);
+  }, [view, at, asked]);
+  const setAt = (i: number) => goTo(i);
   const key = STEPS[at]!;
   const back = at > 0 ? () => setAt(at - 1) : null;
 
