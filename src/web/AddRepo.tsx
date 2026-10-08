@@ -164,7 +164,9 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
           ) : !repos ? (
             <div className="flex items-center gap-3 px-3 py-4 text-dim">
               <Orb state="searching" label="reading the repositories" />
-              reading <span className="verbatim">{owner}</span>'s repositories
+              <span>
+                reading <span className="verbatim">{owner}</span>'s repositories
+              </span>
             </div>
           ) : !shown.length ? (
             <div className="px-3 py-4 text-muted">{repos.length ? `no repository matches ${filter.trim()}` : `${owner} has no repository yet`}</div>
