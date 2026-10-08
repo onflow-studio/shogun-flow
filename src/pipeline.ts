@@ -2,7 +2,7 @@
 // latest dispatch plan, the live runs, the open cards, the handed-over and merged pull requests).
 // Nothing is kept for it and the tracker carries no stage. Pure: the API gathers the inputs.
 import type { Config } from "./config.ts";
-import type { DispatchPlan, Mode } from "./core/dispatcher.ts";
+import { waitsFor, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 
 export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
@@ -18,6 +18,8 @@ export interface PipelineItem {
   pr: number | null;
   /** Why it does not move: the cap, a blocking issue, a card waiting for the owner. Null when it moves. */
   held: string | null;
+  /** When it is held by other issues: the ones it waits for, and whether they are its sub-issues. */
+  waitsOn?: { ids: string[]; sub: boolean };
   /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
   at: number | null;
 }
@@ -76,7 +78,11 @@ export function pipelineView(i: PipelineInput): PipelineView {
   const cardFor = new Map<string, Card>();
   for (const c of i.cards) if (!cardFor.has(c.run_id)) cardFor.set(c.run_id, c);
 
-  const issueItem = (issue: Issue, held: string | null): PipelineItem => ({ issue: issue.id, title: issue.title, url: issue.url, run: null, role: null, pr: null, held, at: null });
+  const issueItem = (issue: Issue, held: string | null): PipelineItem => {
+    const item: PipelineItem = { issue: issue.id, title: issue.title, url: issue.url, run: null, role: null, pr: null, held, at: null };
+    if (held != null && held === waitsFor(issue)) item.waitsOn = issue.blockedBy?.length ? { ids: issue.blockedBy, sub: false } : { ids: issue.openChildren!, sub: true };
+    return item;
+  };
   const runItem = (r: Run, at = r.started_at): PipelineItem => {
     const card = cardFor.get(r.id);
     const held = card && BLOCKING.includes(card.kind) ? `waits for you: ${firstLine(card.question)}` : null;

@@ -2,6 +2,7 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
+import { issueRef } from "./core/outcome.ts";
 import type { Card, Run } from "./core/types.ts";
 import type { PipelineStage, PipelineView, StageKey } from "./pipeline.ts";
 
@@ -106,19 +107,31 @@ export function attentionView(i: AttentionInput): AttentionView {
   }
 
   const stopped: StoppedItem[] = [];
-  // Ready issues that cannot start, and why.
+  const idleFor = i.lastChange == null ? null : i.now - i.lastChange;
+  const idle = idleFor != null && idleFor >= PLACE_IDLE_MS;
+  // Issues on their way: queued, being planned, at work, under review or handed over.
+  const moving = new Set(i.pipeline.stages.filter((s) => s.key !== "merged").flatMap((s) => s.items.map((x) => x.issue)));
+  // Ready issues that cannot start and that nothing will move, and why. Waiting for an issue on its
+  // way, or for a place while places change hands, is the plan working.
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
     const quiet = forAPlace(x.held!);
-    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason: quiet ? `only waits for a place: ${x.held}` : x.held!, quiet, run: null, pr: null, page: "/planning", since: null });
+    if (quiet && !idle) continue;
+    let reason = quiet ? `only waits for a place: ${x.held}` : x.held!;
+    if (x.waitsOn) {
+      const still = x.waitsOn.ids.filter((id) => !moving.has(id));
+      if (!still.length) continue;
+      const refs = still.map(issueRef).join(", ");
+      reason = `${x.waitsOn.sub ? `waits for its sub-issues (${refs})` : `waits for ${refs}`}, which ${still.length === 1 ? "isn't" : "aren't"} queued`;
+    }
+    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null });
   }
 
   // A place idle while issues wait.
   const waiting = stage("waiting").filter((x) => !x.run).length;
-  const idleFor = i.lastChange == null ? null : i.now - i.lastChange;
-  if (waiting && (i.mode === "dry" || i.free > 0) && idleFor != null && idleFor >= PLACE_IDLE_MS) {
+  if (waiting && (i.mode === "dry" || i.free > 0) && idle) {
     const places = i.mode === "dry" ? "every place" : count(i.free, "place", "places");
     const why = i.mode === "dry" ? "the project is paused: nothing starts until it is live" : "none of the waiting issues can start";
-    stopped.push({ kind: "place", issue: null, title: `${places} idle for ${duration(idleFor)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but ${why}`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
+    stopped.push({ kind: "place", issue: null, title: `${places} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but ${why}`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
   }
 
   // Pull requests red for hours that nobody is on.

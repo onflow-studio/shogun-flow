@@ -16,7 +16,7 @@ import { parseRoute, STAGES } from "../src/web/route.ts";
 const NOW = Date.UTC(2026, 9, 8, 12);
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const issue = (id: string): Issue => ({ id, title: `issue ${id}`, body: "", url: `https://example.com/acme/widgets/issues/${id}`, labels: ["ready"] });
+const issue = (id: string, extra: Partial<Issue> = {}): Issue => ({ id, title: `issue ${id}`, body: "", url: `https://example.com/acme/widgets/issues/${id}`, labels: ["ready"], ...extra });
 let n = 0;
 const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   id: `r${++n}`,
@@ -87,13 +87,53 @@ describe("needs you", () => {
 
 describe("stopped", () => {
   it("names why a ready issue cannot start, and says when it only waits for a place", () => {
-    const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "waits for #1" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
-    const v = view({ plan });
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "labelled blocked" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
+    const v = view({ plan }, { lastChange: NOW - 45 * MIN });
     expect(v.stopped.map((x) => [x.issue, x.reason, x.quiet, x.page])).toEqual([
-      ["3", "waits for #1", false, "/planning"],
+      ["3", "labelled blocked", false, "/planning"],
       ["4", "only waits for a place: the cap of 2 is reached", true, "/planning"],
     ]);
     expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
+  });
+
+  it("leaves an issue waiting for a place out while places change hands", () => {
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("4"), reason: "the cap of 2 is reached" }] };
+    expect(view({ plan, live: [run("1")] }, { lastChange: NOW - 10 * MIN }).stopped).toEqual([]);
+  });
+
+  it("leaves a dependent out while what it waits for is on its way", () => {
+    const plan = {
+      start: [],
+      planning: [],
+      waiting: [
+        { issue: issue("69", { blockedBy: ["68"] }), reason: "waits for #68" },
+        { issue: issue("70", { blockedBy: ["69"] }), reason: "waits for #69" },
+        { issue: issue("80", { openChildren: ["81"] }), reason: "waits for its sub-issues (#81)" },
+        { issue: issue("81", { labels: ["shogun:plan"] }), reason: "the cap of 2 is reached" },
+      ],
+    };
+    const v = view({ plan, live: [run("68")] }, { lastChange: NOW - 5 * MIN });
+    expect(v.stopped).toEqual([]);
+    expect(v.headline).toBe("Nothing needs you, nothing has stopped.");
+  });
+
+  it("stops a dependent whose blocker isn't queued, and names it", () => {
+    const plan = {
+      start: [],
+      planning: [],
+      waiting: [
+        { issue: issue("332", { blockedBy: ["331"] }), reason: "waits for #331" },
+        { issue: issue("333", { blockedBy: ["68", "331"] }), reason: "waits for #68, #331" },
+        { issue: issue("340", { openChildren: ["341", "342"] }), reason: "waits for its sub-issues (#341, #342)" },
+      ],
+    };
+    const v = view({ plan, live: [run("68")] });
+    expect(v.stopped.map((x) => [x.issue, x.reason, x.quiet])).toEqual([
+      ["332", "waits for #331, which isn't queued", false],
+      ["333", "waits for #331, which isn't queued", false],
+      ["340", "waits for its sub-issues (#341, #342), which aren't queued", false],
+    ]);
+    expect(v.headline).toBe("Nothing needs you, 3 things have stopped.");
   });
 
   it("finds a place idle for 30 minutes while issues wait", () => {
