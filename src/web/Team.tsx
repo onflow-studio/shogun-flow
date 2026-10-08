@@ -20,7 +20,7 @@ function roleState(r: RoleCard): { text: string; className: string } {
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <dt className="text-11 text-dim">{label}</dt>
+      <dt className="whitespace-nowrap text-11 text-dim">{label}</dt>
       <dd className="verbatim truncate text-12 text-text">{value}</dd>
     </div>
   );
@@ -39,14 +39,15 @@ function Card({ role, open }: { role: RoleCard; open: boolean }) {
         <span className="min-w-0 flex-1 truncate font-medium text-text">{role.title}</span>
         <span className={`text-11 ${state.className}`}>{state.text}</span>
       </span>
-      <span className="mt-0.5 block truncate text-12 text-muted">{role.when}</span>
-      <dl className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1">
+      <span className="mt-0.5 block text-12 text-muted">{role.when}</span>
+      {/* The three numbers sit on one line at the narrowest card the chart allows. */}
+      <dl className="mt-2 grid grid-cols-[repeat(3,auto)] justify-start gap-x-4 gap-y-1">
         <Stat label="runs" value={String(role.runs)} />
         <Stat label="success" value={percent(role.success)} />
         <Stat label="touches/run" value={perRun(role.touchesPerRun)} />
         <div className="col-span-3 min-w-0">
           <dt className="sr-only">agent and model</dt>
-          <dd className="verbatim truncate text-11 text-muted">
+          <dd className="verbatim break-words text-11 text-muted">
             {role.agent}
             {role.model ? ` · ${role.model}` : ""}
           </dd>
@@ -74,7 +75,7 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
       </section>
       {/* The connectors: from the owner down to a bar over the groups, a stub to each group, and a line along each group's cards. */}
       <div className="mx-auto h-4 w-px bg-border" aria-hidden="true" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-x-4 border-t border-border">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-x-4 border-t border-border">
         {team.groups.map((g) => (
           <section key={g.key} aria-label={g.name} className="min-w-0">
             <div className="ml-2 h-3 w-px bg-border" aria-hidden="true" />
@@ -245,25 +246,28 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
   const role = openRole ? roles.find((r) => r.name === openRole) : undefined;
 
   return (
-    // The feed keeps a fixed width; HR's chat sits at its right, always open.
+    // HR's chat sits at the right, always open. From 1400px the feed is a column of its own between
+    // the chart and HR; below it the feed goes under the chart, so the chart keeps the width a card needs.
     <div className="flex h-full min-h-0 max-lg:flex-col max-lg:overflow-auto">
-      <div className="min-w-0 flex-1 lg:overflow-auto">
-        <div className="flex h-8 items-center justify-between border-b border-border px-3">
-          <span className="label-caps whitespace-nowrap">team · {roles.length} {roles.length === 1 ? "role" : "roles"}</span>
-          <button type="button" className="whitespace-nowrap text-12 text-muted hover:text-text" aria-expanded={feedShown} aria-controls="team-feed" title="what the agents are doing" onClick={toggle}>
-            {feedShown ? "hide the feed" : "show the feed"}
-          </button>
-        </div>
-        <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" />}</div>
-      </div>
-      {feedShown && (
-        <aside id="team-feed" aria-label="what the agents are doing" className="flex-none border-border lg:w-[380px] lg:overflow-auto lg:border-l max-lg:border-t">
-          <div className="flex h-8 items-center border-b border-border px-3">
-            <span className="label-caps">what the agents are doing</span>
+      <div className="min-w-0 flex-1 lg:min-w-[320px] lg:overflow-auto min-[1400px]:flex min-[1400px]:overflow-visible">
+        <div className="min-w-0 min-[1400px]:min-w-[320px] min-[1400px]:flex-1 min-[1400px]:overflow-auto">
+          <div className="flex h-8 items-center justify-between gap-3 border-b border-border px-3">
+            <span className="label-caps min-w-0 truncate whitespace-nowrap">team · {roles.length} {roles.length === 1 ? "role" : "roles"}</span>
+            <button type="button" className="flex-none whitespace-nowrap text-12 text-muted hover:text-text" aria-expanded={feedShown} aria-controls="team-feed" title="what the agents are doing" onClick={toggle}>
+              {feedShown ? "hide the feed" : "show the feed"}
+            </button>
           </div>
-          <Feed feed={team.feed} roles={roles} now={now} />
-        </aside>
-      )}
+          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" />}</div>
+        </div>
+        {feedShown && (
+          <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">
+            <div className="flex h-8 items-center border-b border-border px-3">
+              <span className="label-caps">what the agents are doing</span>
+            </div>
+            <Feed feed={team.feed} roles={roles} now={now} />
+          </aside>
+        )}
+      </div>
       <Hr project={project} tick={tick} />
     </div>
   );
