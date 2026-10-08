@@ -1,5 +1,6 @@
 ---
 name: ci-fixer
+on: red
 title: CI fixer
 description: Brings a handed-over pull request that turned red or no longer merges back to green, on its own branch.
 ---

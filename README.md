@@ -105,7 +105,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
-  "roles": { "review": true, "ciFixer": true, "plan": true },
+  "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
   "merge": { "auto": false, "method": "squash" }
 }
@@ -163,7 +163,21 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+
+`on` says when a role runs, a place in the pipeline or a schedule:
+
+| `on` | Runs | Built-in |
+| --- | --- | --- |
+| `plan` | on an issue labelled to be planned | planner |
+| `before-build` | on a ready issue, before the builder; the builder starts with its report | |
+| `build` | on a ready issue, ending on a pull request | builder |
+| `after-build` | on the builder's green pull request, next to the reviewer | reviewer |
+| `red` | on a handed-over pull request that turns red or stops merging | ci-fixer |
+| `after-merge` | on a pull request once it is merged, within a day | |
+| `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
+
+`plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 

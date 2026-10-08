@@ -9,7 +9,7 @@ import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, findPr, screenChoices } from "../src/core/outcome.ts";
-import { fillPrompt, parseRole } from "../src/core/roles.ts";
+import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -252,7 +252,7 @@ describe("adapters and config", () => {
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);
-    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false, plan: true });
+    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false, plan: true, off: [] });
     expect(c.tracker.planLabel).toBe("shogun:plan");
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
@@ -278,6 +278,38 @@ describe("adapters and config", () => {
     expect(role).toMatchObject({ name: "builder", title: "Builder", model: "opus", source: "built-in" });
     expect(fillPrompt(role.prompt, { number: 4, repo: "acme/widgets" })).toBe("Work on #4 of acme/widgets. {{unknown}}");
     expect(parseRole("x.md", "just a prompt", "repository")).toMatchObject({ name: "x", prompt: "just a prompt" });
+  });
+
+  it("reads when a role runs: a place in the pipeline or a schedule", () => {
+    const on = (trigger: string) => parseRole("audit.md", `---\nname: audit\non: ${trigger}\n---\nAudit`, "repository");
+    expect(on("after-build").trigger).toEqual({ kind: "place", place: "after-build" });
+    expect(on("After-Merge").trigger).toEqual({ kind: "place", place: "after-merge" });
+    expect(on("every 30m").trigger).toEqual({ kind: "every", ms: 1_800_000, text: "every 30m" });
+    expect(on("every 2 hours").trigger).toEqual({ kind: "every", ms: 7_200_000, text: "every 2h" });
+    expect(triggerText(on("every 90 minutes").trigger)).toBe("every 90m");
+    // A built-in role keeps its place when a repository file replacing it names none.
+    expect(parseRole("reviewer.md", "---\nname: reviewer\n---\nReview", "repository").trigger).toEqual({ kind: "place", place: "after-build" });
+    // Any other role without one is listed and never runs.
+    expect(parseRole("notes.md", "Notes", "repository")).toMatchObject({ trigger: null, error: null });
+  });
+
+  it("refuses a role whose trigger it does not know, saying what it knows", () => {
+    const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
+    expect(role.trigger).toBeNull();
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge) or a schedule (every 30m, every 2h)');
+    expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
+  });
+
+  it("refuses a second role on a step of the pipeline one role holds", () => {
+    const builtIn = mkdtempSync(join(tmpdir(), "shogun-roles-"));
+    const repo = mkdtempSync(join(tmpdir(), "shogun-roles-"));
+    writeFileSync(join(builtIn, "builder.md"), "---\nname: builder\non: build\n---\nBuild");
+    writeFileSync(join(repo, "fast-builder.md"), "---\nname: fast-builder\non: build\n---\nBuild fast");
+    writeFileSync(join(repo, "security.md"), "---\nname: security\non: after-build\n---\nRead");
+    const roles = loadRoles(builtIn, repo);
+    expect(roles.find((r) => r.name === "builder")!.error).toBeNull();
+    expect(roles.find((r) => r.name === "fast-builder")!.error).toContain("on: build is builder's place");
+    expect(roles.find((r) => r.name === "security")!.error).toBeNull();
   });
 });
 

@@ -88,6 +88,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as Row[]).map(run);
   }
 
+  /** Every run on an issue, oldest first. */
+  issueRuns(project: string, issue: string): Run[] {
+    return (this.db.prepare("SELECT * FROM runs WHERE project = ? AND issue = ? ORDER BY started_at").all(project, issue) as Row[]).map(run);
+  }
+
   recentRuns(limit = 30, project?: string): FinishedRun[] {
     return (this.db
       .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR r.project = ?) ORDER BY r.ended_at DESC LIMIT ?`)

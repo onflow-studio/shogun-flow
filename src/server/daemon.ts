@@ -11,11 +11,11 @@ import { Phone } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
-import { ensureDataDir, loadConfig } from "../config.ts";
+import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
 import { issueRef } from "../core/outcome.ts";
-import { loadRoles } from "../core/roles.ts";
+import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { envFileLaunch } from "../envfile.ts";
@@ -145,9 +145,10 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         sessions,
         notifiers: [phone],
         roles,
-        settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, review: config.roles.review, ciFixer: config.roles.ciFixer, merge: config.merge }),
-        // A run the monitor starts is a new start like the dispatcher's: same mode, same caps (the
-        // project's and the machine's), same machine guard. It waits while a dispatch runs.
+        settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, off: rolesOff(config), merge: config.merge }),
+        // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
+        // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
+        // guard. It waits while a dispatch runs.
         mayStart: (): boolean => !dispatching && mode(project) === "live" && holds(self) < config.dispatch.maxAgents && holdsAll() < home().maxAgents && heldReason(gauge.last(), limits(self)) === null,
         hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
         guardCommand: `${node} ${shq(GUARD_BIN)}`,
@@ -206,7 +207,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         p.dispatchedAt = now;
         try {
           const ready = await p.tracker.ready();
-          const toPlan = p.config.roles.plan ? await p.tracker.toPlan() : [];
+          const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
           const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
           own.push({ project: p.project, live: holds(p), plan });
