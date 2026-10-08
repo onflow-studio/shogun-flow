@@ -482,7 +482,7 @@ export function makeApi(d: ApiDeps): Hono {
     const repos = await reposCache(owner.toLowerCase(), () => githubRepos(gh, owner));
     const local = await clones();
     const served = servedSlugs();
-    return c.json({ repos: repos.map((r) => ({ ...r, local: local.get(r.slug.toLowerCase()) ?? null, served: served.has(r.slug.toLowerCase()) })), cloneDir: cloneDir(local, userHome) });
+    return c.json({ repos: repos.map((r) => ({ ...r, local: local.get(r.slug.toLowerCase()) ?? null, served: served.has(r.slug.toLowerCase()) })), cloneDir: cloneDir(local, userHome, owner) });
   });
 
   /**

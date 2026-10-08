@@ -77,6 +77,8 @@ describe("the clone scan", () => {
   it("puts a new clone where most clones are, else in ~/code", () => {
     expect(cloneDir(new Map(), "/home/sam")).toBe("/home/sam/code");
     expect(cloneDir(new Map([["a/x", "/home/sam/src/x"], ["a/y", "/home/sam/code/y"], ["a/z", "/home/sam/code/z"]]), "/home/sam")).toBe("/home/sam/code");
+    // An owner's own clones decide where its next one goes.
+    expect(cloneDir(new Map([["acme/x", "/home/sam/acme/x"], ["other/y", "/home/sam/code/y"], ["other/z", "/home/sam/code/z"]]), "/home/sam", "Acme")).toBe("/home/sam/acme");
   });
 
   it("takes paths inside the home directory only", () => {

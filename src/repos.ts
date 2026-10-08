@@ -114,10 +114,15 @@ export function scanClones(roots: string[], depth = SCAN_DEPTH, maxDirs = SCAN_M
   return found;
 }
 
-/** The folder a new clone goes into by default: the most common parent of the clones found, else `<home>/code`. */
-export function cloneDir(clones: Map<string, string>, home: string): string {
+/**
+ * The folder a new clone goes into by default: the most common parent of the owner's clones found,
+ * else of every clone found, else `<home>/code`.
+ */
+export function cloneDir(clones: Map<string, string>, home: string, owner?: string): string {
+  const own = owner ? [...clones].filter(([slug]) => slug.startsWith(`${owner.toLowerCase()}/`)) : [];
+  const paths = own.length ? own.map(([, path]) => path) : [...clones.values()];
   const counts = new Map<string, number>();
-  for (const path of clones.values()) counts.set(dirname(path), (counts.get(dirname(path)) ?? 0) + 1);
+  for (const path of paths) counts.set(dirname(path), (counts.get(dirname(path)) ?? 0) + 1);
   let best: string | null = null;
   for (const [dir, n] of counts) if (best === null || n > counts.get(best)!) best = dir;
   return best ?? join(home, "code");
