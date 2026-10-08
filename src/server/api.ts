@@ -26,6 +26,7 @@ import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } f
 import { repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
+import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
@@ -275,6 +276,15 @@ export function makeApi(d: ApiDeps): Hono {
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
       started: isStarted(db, p.project),
     });
+  });
+
+  /** Which stage each piece of the project's work is in, from the plan, the runs, the cards and the pull requests. */
+  app.get("/api/p/:project/pipeline", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    const live = db.liveRuns(p.project);
+    const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
+    return c.json(pipelineView({ config: p.config, mode: d.mode(p.project), plan: p.plan, live, cards, handed: db.followedRuns(p.project), merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }));
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
