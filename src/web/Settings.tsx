@@ -287,6 +287,11 @@ function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; top
   const [fresh, setFresh] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [sure, setSure] = useState(false);
+  // The code is for the topic made here: once the stored topic is another one, it would mislead.
+  const stale = !!fresh && (topic?.source !== "board" || (!!topic.last4 && !fresh.endsWith(topic.last4)));
+  useEffect(() => {
+    if (stale) setFresh(null);
+  }, [stale]);
   const fromEnv = topic?.source === "env";
   const replaces = topic?.source === "board" && !fresh;
   const base = (server || "https://ntfy.sh").replace(/\/+$/, "");
@@ -765,16 +770,18 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         {secret("SHOGUN_NTFY_TOPIC")}
         <Footer section="phone">
           <Button
-            disabled={dirty("phone")}
-            title={dirty("phone") ? "save first" : undefined}
-            onClick={() => {
+            disabled={saving !== null}
+            title={dirty("phone") ? "saves the section first" : undefined}
+            onClick={async () => {
               setPhoneNote(null);
+              // The test goes out with the saved settings: unsaved changes are saved first.
+              if (dirty("phone") && !(await save("phone"))) return;
               post(scoped("/phone/test"))
                 .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
                 .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
             }}
           >
-            send a test
+            {dirty("phone") ? "save and send a test" : "send a test"}
           </Button>
           {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
         </Footer>
