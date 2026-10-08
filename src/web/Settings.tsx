@@ -834,7 +834,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         ) : <CheckRows checks={layout === "stacked" ? checks.filter((c) => !c.name.startsWith("phone")) : checks} />}
         {state.started && (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
-            <span className="text-13 text-muted">set this project up again: a dry run and the setup page until you press start again</span>
+            <span className="text-13 text-muted">set this project up again: off, and the setup page until you press start again</span>
             {again === "idle" ? (
               <Button variant="ghost" onClick={() => setAgain("confirm")}>
                 run setup again
