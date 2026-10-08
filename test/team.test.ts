@@ -3,8 +3,8 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import type { Run } from "../src/core/types.ts";
-import { FEED_TYPES, feedView, groupOf, teamView } from "../src/team.ts";
-import { filterFeed, togglePick, updateKind } from "../src/web/team.ts";
+import { FEED_PER_RUN, FEED_TYPES, feedItems, feedView, groupOf, sumTools, teamView, whenText } from "../src/team.ts";
+import { filterFeed, foldItems, togglePick } from "../src/web/team.ts";
 
 const P = "acme/widgets";
 
@@ -49,7 +49,7 @@ describe("teamView", () => {
     expect(card("builder")).toMatchObject({ live: 1, runs: 4, finished: 3, success: 2 / 3, touchesPerRun: 3 / 4, agent: "claude", model: "sonnet" });
     expect(card("reviewer")).toMatchObject({ live: 0, runs: 1, finished: 1, success: 0, touchesPerRun: 0, model: "opus" });
     expect(card("planner")).toMatchObject({ live: 0, runs: 0, success: null, touchesPerRun: null, model: null });
-    expect(card("audit")).toMatchObject({ agent: "codex", when: "every 1h" });
+    expect(card("audit")).toMatchObject({ agent: "codex", when: "every hour", on: "every 1h" });
     expect(card("notes").off).toBe(true);
     expect(card("builder").off).toBe(false);
   });
@@ -69,21 +69,59 @@ describe("teamView", () => {
 });
 
 describe("the feed", () => {
-  it("brings the live and recent runs with their latest updates, newest first", () => {
+  it("brings the live and recent runs with what they said and did, newest first", () => {
     const db = fixture();
     db.insertRun(run("old1", "builder", { ended_at: Date.now() - 3 * 86_400_000, last_event_at: Date.now() - 3 * 86_400_000 }));
+    db.addEvent(P, "b4", "shogun", "status", "starting → working");
+    db.addEvent(P, "b4", "agent", "prompt", "<task-notification> a background task finished");
+    db.addEvent(P, "b4", "agent", "tool", "Read: src/app.ts");
+    db.addEvent(P, "b4", "agent", "tool", "Edit: src/app.ts");
+    db.addEvent(P, "b4", "agent", "tool", "Edit: src/api.ts");
     db.addEvent(P, "b4", "agent", "tool", "Bash: pnpm test");
     db.addEvent(P, "b4", "agent", "note", "writing the tests");
     db.addEvent(P, "b4", "agent", "pr", "pull request #12");
     db.addEvent(P, "b4", "owner", "mode", "went live");
-    const feed = feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES));
+    const feed = feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN));
     expect(feed[0]!.run.id).toBe("b4");
-    expect(feed[0]!.events.map((e) => e.type)).toEqual(["pr", "note", "tool"]);
+    expect(feed[0]!.items.map((e) => [e.kind, e.text])).toEqual([
+      ["opened", "pull request #12"],
+      ["note", "writing the tests"],
+      ["tools", "read 1 file, edited 2 files, ran the tests"],
+    ]);
     expect(feed.map((f) => f.run.id)).not.toContain("old1");
     expect(feed.map((f) => f.run.id)).not.toContain("x1");
     // Updates written later show on the next read.
-    db.addEvent(P, "b4", "agent", "tool", "Edit: src/app.ts");
-    expect(feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES))[0]!.events[0]!.summary).toBe("Edit: src/app.ts");
+    db.addEvent(P, "b4", "agent", "turn.end", "READY PR 12");
+    expect(feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN))[0]!.items[0]).toMatchObject({ kind: "handed over", text: "pull request #12" });
+  });
+
+  it("reads like the agent's words: no plumbing, questions and pull requests in plain words", () => {
+    const e = (id: number, type: string, summary: string) => ({ id, ts: id * 1000, type, summary });
+    const items = feedItems([
+      e(9, "pr.merged", "pull request #12 merged (squash): the review passed, green, no conflicts"),
+      e(8, "turn.end", "REVIEW CHANGES: the empty state is missing"),
+      e(7, "turn.end", "<task-notification>done</task-notification>"),
+      e(6, "card", "ask: which endpoint, the old one or the new one?"),
+      e(5, "card", "idle: the session is quiet"),
+      e(4, "tool", "Bash: git push"),
+      e(3, "tool", "Bash: git commit -m fix"),
+      e(2, "turn.end", "I added the empty state and its test.\nMore below."),
+      e(1, "status", "starting → working"),
+    ]);
+    expect(items.map((i) => [i.kind, i.text])).toEqual([
+      ["merged", "pull request #12"],
+      ["sent back", "the empty state is missing"],
+      ["asked", "which endpoint, the old one or the new one?"],
+      ["tools", "committed, pushed"],
+      ["said", "I added the empty state and its test.\nMore below."],
+    ]);
+    expect(FEED_TYPES).not.toContain("status");
+    expect(FEED_TYPES).not.toContain("prompt");
+  });
+
+  it("sums tool calls up", () => {
+    expect(sumTools(["Bash: pnpm typecheck", "Grep: feedView", "Read: a.ts", "Read: b.ts", "Read: a.ts"])).toBe("read 2 files, searched the code, ran the checks");
+    expect(sumTools(["Bash: ls", "Bash: cat x", "WebFetch: https://example.com"])).toBe("looked on the web, ran 2 commands");
   });
 
   it("filters by the picked role chips", () => {
@@ -92,6 +130,19 @@ describe("the feed", () => {
     expect(filterFeed(feed, []).length).toBe(feed.length);
     expect(filterFeed(feed, ["reviewer"]).map((f) => f.run.id)).toEqual(["r1"]);
     expect(togglePick(togglePick([], "reviewer"), "reviewer")).toEqual([]);
-    expect(updateKind("card")).toBe("question");
+    const items = [1, 2, 3, 4, 5];
+    expect(foldItems(items, false)).toEqual({ shown: [1, 2, 3], folded: 2 });
+    expect(foldItems(items, true)).toEqual({ shown: items, folded: 0 });
+  });
+});
+
+describe("when a role runs", () => {
+  it("says it in plain words from its trigger", () => {
+    const team = teamView({ roles: ROLES, off: [], config: ConfigSchema.parse({}), stats: [] });
+    const when = Object.fromEntries(team.groups.flatMap((g) => g.roles).map((r) => [r.name, r.when]));
+    expect(when).toEqual({ planner: "plans the issues marked to plan", builder: "takes ready issues", reviewer: "after the builder", "ci-fixer": "when a pull request turns red", notes: "after merge", audit: "every hour" });
+    expect(whenText(null)).toBe("on demand");
+    expect(whenText({ kind: "every", ms: 1_800_000, text: "every 30m" })).toBe("every 30 minutes");
+    expect(whenText({ kind: "every", ms: 7_200_000, text: "every 2h" })).toBe("every 2 hours");
   });
 });

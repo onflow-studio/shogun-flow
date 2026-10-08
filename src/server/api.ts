@@ -31,7 +31,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
-import { FEED_TYPES, feedView, teamView } from "../team.ts";
+import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -738,7 +738,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: p.config, stats: db.roleStats(p.project) });
     // The runs live now or ended in the last day, with their latest updates.
-    return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES)) });
+    return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN)) });
   });
   // ---- HR: the chat on the Team page ----
 

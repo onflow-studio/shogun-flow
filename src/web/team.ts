@@ -1,6 +1,6 @@
-// The Team page's feed: which runs show under the role chips, what each update is called, and
+// The Team page's feed: which runs show under the role chips, how a run's lines fold, and
 // whether the feed is shown, kept in this browser.
-import type { FeedRun } from "../team.ts";
+import type { FeedItem, FeedRun } from "../team.ts";
 
 const FEED_KEY = "shogun.team.feed";
 
@@ -14,9 +14,20 @@ export function togglePick(picked: string[], role: string): string[] {
   return picked.includes(role) ? picked.filter((r) => r !== role) : [...picked, role];
 }
 
-/** What an update is, in the feed's words. */
-export function updateKind(type: string): string {
-  return ({ tool: "tool", note: "note", prompt: "prompt", card: "question", answer: "answer", reply: "reply", pr: "pull request", "turn.end": "said", "pr.merged": "merged", "pr.red": "red", "pr.green": "green", status: "status" } as Record<string, string>)[type] ?? type;
+/** How many of a run's lines show before "N earlier updates" folds the rest. */
+export const FEED_SHOWN = 3;
+
+/** A run's lines: the newest shown, the rest folded until opened. */
+export function foldItems<T>(items: T[], open: boolean, shown = FEED_SHOWN): { shown: T[]; folded: number } {
+  return open || items.length <= shown ? { shown: items, folded: 0 } : { shown: items.slice(0, shown), folded: items.length - shown };
+}
+
+/** The color a line's kind takes: questions call for the owner, pull requests are the work. */
+export function kindClass(kind: FeedItem["kind"]): string {
+  if (kind === "asked") return "text-signal";
+  if (kind === "sent back") return "text-warning";
+  if (kind === "opened" || kind === "handed over" || kind === "merged" || kind === "passed") return "text-accent";
+  return "text-dim";
 }
 
 /** Whether the feed is shown: yes until the owner hides it in this browser. */
