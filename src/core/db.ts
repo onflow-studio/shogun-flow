@@ -94,6 +94,11 @@ export class Db {
       .all(...LIVE, project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
   }
 
+  /** Whether the project ever went live, from its events. */
+  everLive(project: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM events WHERE project = ? AND type = 'mode' AND summary = 'went live' LIMIT 1").get(project);
+  }
+
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(project?: string): Run[] {
     return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);

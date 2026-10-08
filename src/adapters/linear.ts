@@ -19,6 +19,8 @@ export interface LinearOptions {
   states: { working: string; review: string };
   /** Whether a run's start and end are also written as comments on the issue. */
   comments: boolean;
+  /** The label that queues an issue to be planned, when the board marks one; made in the team when missing. */
+  plan?: string;
 }
 
 export const LINEAR_STATES = { working: "In Progress", review: "In Review" };
@@ -36,6 +38,13 @@ interface LinearIssue {
   team?: { key: string };
 }
 
+/** An issue as `open()` reads it: what blocks it, and its sub-issues, with whether each is still open. */
+interface LinearOpenIssue extends LinearIssue {
+  state: { type: string };
+  children: { nodes: Array<{ identifier: string; state: { type: string } }> };
+  inverseRelations: { nodes: Array<{ type: string; issue: { identifier: string; state: { type: string } } }> };
+}
+
 interface LinearTeam {
   id: string;
   key: string;
@@ -46,6 +55,11 @@ interface LinearTeam {
 const ISSUE = "id identifier number title description url labels { nodes { id name } }";
 /** Issues that are done or cancelled never come back to the queue. */
 const OPEN = { type: { nin: ["completed", "canceled"] } };
+
+const DONE = new Set(["completed", "canceled"]);
+/** Per page of `open()`, and per issue's sub-issues and relations: small enough for Linear's query complexity limit. */
+const OPEN_PAGE = 50;
+const LINKED = 25;
 
 function toIssue(i: LinearIssue): Issue {
   return { id: i.identifier, title: i.title, body: i.description ?? "", url: i.url, labels: i.labels.nodes.map((l) => l.name) };
@@ -121,13 +135,22 @@ export class LinearTracker implements Tracker {
     const o = this.opts();
     const team = await this.team();
     await this.checkStates();
-    if (!("label" in o.ready) || (await this.labelId(o.ready.label))) return [];
+    await this.team();
+    await this.checkStates();
+    if (!("label" in o.ready)) return [];
+    return (await this.ensureLabel(o.ready.label, "#00E1FF", "Ready for an agent: shogun-flow starts a run on it")) ? [o.ready.label] : [];
+  }
+
+  /** Makes the label in the team when neither the team nor the workspace has it; true when it was made. */
+  private async ensureLabel(name: string, color: string, description: string): Promise<boolean> {
+    if (await this.labelId(name)) return false;
+    const team = await this.team();
     const d = await this.gql<{ issueLabelCreate: { success: boolean; issueLabel: { id: string } | null } }>(
       `mutation Label($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success issueLabel { id } } }`,
-      { input: { name: o.ready.label, teamId: team.id, color: "#00E1FF", description: "Ready for an agent: shogun-flow starts a run on it" } },
+      { input: { name, teamId: team.id, color, description } },
     );
-    if (d.issueLabelCreate.issueLabel) this.labelIds.set(o.ready.label.toLowerCase(), d.issueLabelCreate.issueLabel.id);
-    return [o.ready.label];
+    if (d.issueLabelCreate.issueLabel) this.labelIds.set(name.toLowerCase(), d.issueLabelCreate.issueLabel.id);
+    return true;
   }
 
   async ready(): Promise<Issue[]> {
@@ -138,6 +161,51 @@ export class LinearTracker implements Tracker {
     // The first 50 on purpose: the dispatcher starts a few at a time, and the rest wait for the next pass.
     const d = await this.gql<{ issues: { nodes: LinearIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} } } }`, { filter });
     return d.issues.nodes.sort((a, b) => a.number - b.number).map(toIssue);
+  }
+
+  /**
+   * Every open issue of the team (not done, cancelled or a duplicate), oldest first, a page of 50
+   * at a time. An issue waits for the open issues that block it (Linear's "blocks" relations, read
+   * from the blocked side) and for its open sub-issues; only the first 25 of each are read.
+   */
+  async open(): Promise<Issue[]> {
+    const linked = "identifier state { type }";
+    const query = `query Open($filter: IssueFilter, $after: String) { issues(filter: $filter, first: ${OPEN_PAGE}, after: $after) { nodes { ${ISSUE} state { type } children(first: ${LINKED}) { nodes { ${linked} } } inverseRelations(first: ${LINKED}) { nodes { type issue { ${linked} } } } } pageInfo { hasNextPage endCursor } } }`;
+    const filter = { team: { key: { eq: this.opts().team } }, state: OPEN };
+    const found: LinearOpenIssue[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const d: { issues: { nodes: LinearOpenIssue[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } = await this.gql(query, { filter, after });
+      found.push(...d.issues.nodes);
+      if (!d.issues.pageInfo.hasNextPage || !d.issues.pageInfo.endCursor) break;
+      after = d.issues.pageInfo.endCursor;
+    }
+    const open = (s: { type: string }) => !DONE.has(s.type);
+    return found
+      .filter((i) => open(i.state))
+      .sort((a, b) => a.number - b.number)
+      .map((i) => ({
+        ...toIssue(i),
+        blockedBy: i.inverseRelations.nodes.filter((r) => r.type === "blocks" && open(r.issue.state)).map((r) => r.issue.identifier),
+        openChildren: i.children.nodes.filter((c) => open(c.state)).map((c) => c.identifier),
+      }));
+  }
+
+  /**
+   * To build: the ready state when ready means one, else the ready label; the plan label goes. To
+   * plan: the plan label, made in the team when missing. The planner works through the GitHub CLI,
+   * so a Linear issue marked to plan waits for that to change.
+   */
+  async mark(issue: string, as: "ready" | "plan", note: string): Promise<void> {
+    const o = this.opts();
+    const plan = o.plan ? [o.plan] : [];
+    if (as === "ready") {
+      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: plan } : { state: o.ready.state, remove: plan }, note);
+      return;
+    }
+    if (!o.plan) throw new Error("linear: no plan label is set (tracker.planLabel)");
+    await this.ensureLabel(o.plan, "#B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides");
+    await this.update(issue, { add: o.plan, remove: this.readyLabel() }, note);
   }
 
   /** The planner writes its plan through the GitHub CLI: with Linear, nothing is planned. */
@@ -170,7 +238,7 @@ export class LinearTracker implements Tracker {
     const added = change.add ? await this.labelId(change.add) : null;
     if (change.add && !added) throw new Error(`linear: there is no label "${change.add}" in the team ${this.opts().team}`);
     const labels = added && !kept.includes(added) ? [...kept, added] : kept;
-    if (labels.length !== issue.labels.nodes.length) input.labelIds = labels;
+    if (labels.length !== issue.labels.nodes.length || labels.some((l, i) => l !== issue.labels.nodes[i]!.id)) input.labelIds = labels;
     if (Object.keys(input).length) await this.gql(`mutation Update($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id: issue.id, input });
     if (this.opts().comments) await this.gql(`mutation Comment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId: issue.id, body: note } });
   }
@@ -226,6 +294,9 @@ export class LinearTracker implements Tracker {
     for (const name of [o.states.working, o.states.review, ...("state" in o.ready ? [o.ready.state] : [])]) await this.stateId(name);
   }
 }
+
+/** 20 pages of 50: a backlog beyond 1000 open issues is audited in part. */
+const MAX_PAGES = 20;
 
 const KEY_FIX = `create a personal API key in Linear (Settings, Security & access) and set it on the board's settings, or export it as ${LINEAR_API_KEY_ENV}`;
 

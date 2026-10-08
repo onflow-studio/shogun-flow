@@ -66,6 +66,16 @@ describe("planDispatch", () => {
     ]);
   });
 
+  it("starts no issue carrying a skip label, to build or to plan, and says which label holds it", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [issue(1), { ...issue(2), labels: ["ready", "Blocked"] }], toPlan: [{ ...issue(3), labels: ["shogun:plan", "on hold"] }, issue(4)], live: [], skipLabels: ["blocked", "On Hold"] });
+    expect(plan.start.map((i) => Number(i.id))).toEqual([1, 4]);
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
+      [2, "labelled Blocked"],
+      [3, "labelled on hold"],
+    ]);
+    expect(planDispatch({ mode: "live", cap: 5, ready: [{ ...issue(2), labels: ["blocked"] }], live: [] }).start.map((i) => i.id)).toEqual(["2"]);
+  });
+
   it("counts starts still preparing as taken places", () => {
     const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: ["9"], starting: 1 });
     expect(plan.start).toEqual([]);
@@ -246,6 +256,13 @@ describe("adapters and config", () => {
     expect(c.tracker.planLabel).toBe("shogun:plan");
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
+  });
+
+  it("skips no label by default, and takes a list of them", () => {
+    expect(ConfigSchema.parse({}).tracker.skipLabels).toEqual([]);
+    expect(ConfigSchema.parse({ tracker: { skipLabels: ["blocked", " on hold "] } }).tracker.skipLabels).toEqual(["blocked", "on hold"]);
+    expect(ConfigSchema.safeParse({ tracker: { skipLabels: [""] } }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ tracker: { skipLabels: "blocked" } }).success).toBe(false);
   });
 
   it("defaults the machine limits and checks what is set", () => {

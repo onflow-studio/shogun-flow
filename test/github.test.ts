@@ -150,6 +150,42 @@ describe("GitHub Issues as the tracker", () => {
     ]);
   });
 
+  it("lists every open issue, oldest first, asking what they wait for 50 issues at a time", async () => {
+    const numbers = Array.from({ length: 120 }, (_, i) => 120 - i);
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
+      calls.push(args);
+      if (args[0] === "api") {
+        const asked = [...args.at(-1)!.matchAll(/i(\d+): issue/g)].map((m) => Number(m[1]));
+        const repository = Object.fromEntries([["nameWithOwner", "acme/widgets"], ...asked.map((n) => [`i${n}`, { blockedBy: { nodes: n === 77 ? [linked(3), linked(4, "CLOSED")] : [] }, subIssues: { nodes: n === 101 ? [linked(102)] : [] } }])]);
+        return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+      }
+      return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: number === 5 ? null : "Done when it works.", url: `https://github.com/acme/widgets/issues/${number}`, labels: number === 9 ? [{ name: "blocked" }] : [] }))), stderr: "" };
+    });
+    const open = await t.open();
+    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels"]);
+    expect(open.map((i) => Number(i.id))).toEqual([...numbers].reverse());
+    const graphql = calls.filter((c) => c[1] === "graphql");
+    expect(graphql.map((c) => [...c.at(-1)!.matchAll(/i\d+: issue/g)].length)).toEqual([50, 50, 20]);
+    expect(open.find((i) => i.id === "77")).toMatchObject({ blockedBy: ["3"], openChildren: [] });
+    expect(open.find((i) => i.id === "101")).toMatchObject({ blockedBy: [], openChildren: ["102"] });
+    expect(open.find((i) => i.id === "5")).toMatchObject({ body: "", labels: [] });
+    expect(open.find((i) => i.id === "9")!.labels).toEqual(["blocked"]);
+  });
+
+  it("marks an issue to build or to plan, one queue at a time, commenting when told to", async () => {
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => true, async (args) => (calls.push(args), { code: 0, stdout: "", stderr: "" }));
+    await t.mark("9", "ready", "queued to build");
+    await t.mark("12", "plan", "queued to plan");
+    expect(calls).toEqual([
+      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
+      ["issue", "comment", "9", "--body", "queued to build"],
+      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready"],
+      ["issue", "comment", "12", "--body", "queued to plan"],
+    ]);
+  });
+
   it("takes an issue off both queues when a run claims it", async () => {
     const { t, calls } = tracker({});
     await t.claim("9", "started");

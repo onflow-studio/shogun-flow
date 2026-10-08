@@ -48,7 +48,13 @@ The first time it:
 2. asks how agents may act (see below): there is no default;
 3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
 4. adds the repository to your list of projects;
-5. opens the board as a **dry run**: it shows which issues it would start, and starts nothing until you press go live.
+5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, your issues (optional) and your phone (optional), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
+
+The issues step audits the backlog: every open issue, where it stands (queued to build or to plan, at work, handed over, skipped), what it waits for, and what would stall a builder on it (no "done when" or acceptance criteria in its description, too large for one pull request, a parent of other issues). It suggests labels that look like a hold (`blocked`, `on hold`, `wip`, `question`...) to add to `skipLabels`, and queues the first batch: to build (the ready label, or Linear's ready state) or to plan first.
+
+Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
+
+Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
 Everything else (issues from Linear and its key, the agent, roles, phone notifications, caps and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. `shogun-flow doctor` runs the checks again at any time.
 
@@ -57,14 +63,14 @@ Everything else (issues from Linear and its key, the agent, roles, phone notific
 One daemon serves every repository on your list, with one database and one inbox. It lives in `~/.shogun/` (or `$SHOGUN_HOME`): its port and pid, the database, and `config.json` with the list.
 
 ```
-shogun-flow                 # inside a repository: set it up, add it, open the board
+shogun-flow                 # inside a repository: set it up, add it, open the board; elsewhere: open the board to add one
 shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
-shogun-flow start           # serve every repository on the list
+shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
 ```
 
-While the daemon runs, adding or removing a repository tells it, so there is nothing to restart.
+While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
 
 Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and dry run or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 
@@ -95,7 +101,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 
 ```json
 {
-  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true },
+  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
@@ -104,6 +110,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "merge": { "auto": false, "method": "squash" }
 }
 ```
+
+An issue carrying one of `skipLabels` (say `["blocked", "on hold"]`, whatever their case) never starts, to be built or planned, even when it is labelled `ready`: the queue shows it waiting, "labelled blocked".
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
@@ -117,7 +125,7 @@ Issues can come from Linear while the code and its pull requests stay on GitHub.
 }
 ```
 
-An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. `shogun-flow doctor` checks the key, the team and its states.
+An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. The issues audit can still queue a Linear issue to plan (it gets the plan label, made in the team when missing), but it waits there until the planner can work with Linear. `shogun-flow doctor` checks the key, the team and its states.
 
 ### Agents
 
@@ -151,7 +159,7 @@ AWS_PROFILE=widgets-agent
 CLAUDE_CONFIG_DIR=~/.claude-widgets
 ```
 
-It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, optional quotes), `~` is your home directory, and it stays outside the repository: a path inside it is refused. It is read when each session starts, so a change applies to the next run without a restart, and its values are never written to the run's directory. Its variables go on top of what a session already gets; Shogun Flow's own (`SHOGUN_*`) always win, and the variables that mark a session as running inside another (`CLAUDECODE` and the like) are ignored. It is treated like the secrets: a file anyone else may read is refused until you `chmod 600` it (a run that would start with it fails with that message), the board shows only its path and the names it sets, and the guard refuses shell commands that name it, while a Claude Code session may not open it with its own tools. Set it on the board under **Settings → agent**; `shogun-flow doctor` checks it exists, is private and parses.
+It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, optional quotes), `~` is your home directory, and it stays outside the repository: a path inside it is refused. It is read when each session starts, so a change applies to the next run without a restart, and its values are never written to the run's directory. Its variables go on top of what a session already gets; Shogun Flow's own (`SHOGUN_*`) always win, and the variables that mark a session as running inside another (`CLAUDECODE` and the like) are ignored. It is treated like the secrets: a file anyone else may read is refused until you `chmod 600` it (a run that would start with it fails with that message), the board shows only its path and the names it sets, and the guard refuses shell commands that name it, while a Claude Code session may not open it with its own tools. Set it on the board under **Settings → agent**; `shogun-flow doctor` checks it exists, is private and parses. The board can also edit its variables by name: values are write-only, so it never shows one back, and it keeps the file's comments and order. With no file yet, the board makes one for you at `~/.shogun/env/<owner>__<name>.env` (mode 600) and points `agent.envFile` at it.
 
 ### Roles
 
@@ -188,6 +196,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## The board
 
+- **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
@@ -196,7 +205,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan. The board shows agents at work with Jakub Antalik's [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) (MIT).
 
 ```
 pnpm dev          # run from source

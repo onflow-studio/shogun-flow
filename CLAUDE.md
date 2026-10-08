@@ -32,10 +32,13 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | `src/core/db.ts` | SQLite (`node:sqlite`): runs, events, cards, settings, the touch counts, the tokens per run (`run_usage`, one row per transcript), the one-time import of a repository's own database |
 | `src/adapters/` | `github.ts` (the GitHub tracker and code host, through `gh`), `linear.ts` (the Linear tracker), `trackers.ts` (picks them from the config), `claude.ts` and `codex.ts` (launch script, hooks to signals, tokens from the transcript; `agents.ts` names them for the config and the roles' `agent:`), `worktree.ts`, `tmux.ts`, `ntfy.ts` (phone notifications for cards that block a run) |
 | `src/server/daemon.ts` | Wiring: the projects on the list, the dispatch and monitor loops, reloading the list |
-| `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), the built board |
+| `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), adding a repository (`/api/github/...`, `/api/projects/add`), the built board |
+| `src/setup.ts` | `setupView` (pure): the setup page a project shows until it is started (checks, tracker, agent, issues, phone; the blockers; what starting would do), from the checks, the config, the plan, the live runs and the secrets; `isStarted`: the setting `<project>:started`, or, without it, having gone live before. `/api/p/:project/setup` gathers the inputs, `setup/start` goes live, `setup/again` goes back to setup |
+| `src/audit.ts` | `auditIssues` (pure): the issues audit, every open issue's state for shogun-flow, what it waits for, its flags (no "done when", large, parent) and the findings (nothing queued, labels that look like a hold, vague or large issues). `GET /api/p/:project/issues/audit` reads `Tracker.open()` (kept 30 s), `POST /api/p/:project/issues/mark` queues issues through `Tracker.mark()` |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
+| `src/repos.ts` | Adding a repository from the board: gh's owners and repositories, the clones on this machine (found by reading `.git/config` under the usual folders, no shell), where one may be added from (inside the home directory) |
 | `src/secrets.ts` | The known secrets and their store, `~/.shogun/secrets.json` (mode 600, refused otherwise); the environment wins |
-| `src/envfile.ts` | A project's environment file (`agent.envFile`): its path, the checks (outside the repository, mode 600, parses), and the view the board gets (names, never values) |
+| `src/envfile.ts` | A project's environment file (`agent.envFile`): its path, the checks (outside the repository, mode 600, parses), the view the board gets (names, never values), and the board's edits by key (`POST /api/p/:project/env`: values go in, never out; lines kept in place; made at `~/.shogun/env/` when there is none) |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
 | `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs`, `bin/shogun-secret.mjs`, `bin/shogun-env.mjs` | Plain scripts a session runs: the hook forwarder, the command guard, the reader a Codex launch script gets `OPENAI_API_KEY` from, and the reader every launch script gets the project's environment file from |
 | `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md). With more than one project: the overview, the switcher, every project's inbox, a project's pages under `#/p/<owner>/<name>/...` |
@@ -49,7 +52,9 @@ The first run must work with no file written by hand:
 1. Check what is needed (`git`, `gh` logged in, `tmux`, the agent's CLI) and say exactly what to install or run when something is missing.
 2. Set the repository up: create the labels, write `shogun.config.json`, make `.shogun/`.
 3. Ask how agents may act (see Permissions). There is no default.
-4. Open the board in dry-run mode: it shows which issues it would start and starts nothing until the owner goes live.
+4. Open the board on the project's setup page (checks, tracker, agent, phone), a dry run that starts nothing: Start goes live once nothing blocks it, and going live any other way is refused until then. Settings can send the project back to setup.
+
+The board can add another repository the same way (`POST /api/projects/add`): the owner picks the GitHub owner and the repository, a clone on this machine is found by its origin or `gh` clones it into a folder inside the home directory, and it is set up as above without the question, so its setup page asks how agents may act.
 
 `shogun-flow doctor` runs the checks again at any time.
 
@@ -58,7 +63,7 @@ The first run must work with no file written by hand:
 Three layers, each optional:
 
 1. Defaults that work with no file.
-2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, the environment file sessions start with (`agent.envFile`, mode 600, outside the repository), phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, the labels that keep an issue from starting (`tracker.skipLabels`), how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, the environment file sessions start with (`agent.envFile`, mode 600, outside the repository), phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
 Secrets (`LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, `OPENAI_API_KEY`) come from the environment or the store the board writes, `~/.shogun/secrets.json`, never from the config file; what uses one reads it at each use, so a change applies without a restart. The API never returns a value, and no event, error, log line or card holds one. A setting changed on the board is written back to the config file, so the two never disagree.

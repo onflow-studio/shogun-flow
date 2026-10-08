@@ -1,26 +1,32 @@
 // The API the board talks to, scoped by project: `/api/projects`, then `/api/p/:project/...`
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
-import { existsSync, readFileSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, extname, join, normalize } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { agentsInUse } from "../adapters/agents.ts";
+import { auditIssues, type IssueAudit } from "../audit.ts";
+import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
+import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check } from "../checks.ts";
-import { ConfigSchema, saveConfig, type Config } from "../config.ts";
-import { envFileView } from "../envfile.ts";
+import { ConfigSchema, ensureDataDir, loadConfig, saveConfig, type Config } from "../config.ts";
+import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
-import { HomeConfigSchema, type HomeConfig } from "../home.ts";
-import { WEB_DIR } from "../paths.ts";
+import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
+import { repoPaths, WEB_DIR } from "../paths.ts";
+import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
+import { isStarted, setupView } from "../setup.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -54,6 +60,8 @@ export interface ApiDeps {
   /** The machine's settings, `~/.shogun/config.json`. */
   home(): HomeConfig;
   saveHome(config: HomeConfig): void;
+  /** The daemon's home, `~/.shogun/` or `$SHOGUN_HOME`: where a project's environment file is made when it has none. */
+  homeDir?: string;
   /** Serves a project again from its config, keeping its sessions. */
   reserve(project: string): Promise<void>;
   secrets: SecretStore;
@@ -64,6 +72,10 @@ export interface ApiDeps {
   listeners: Set<() => void>;
   /** The board's origin while it runs from vite. */
   devOrigin?: string;
+  /** Runs `gh` for the GitHub endpoints and a new project's labels; tests pass a fake. */
+  gh?: GhRun;
+  /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
+  userHome?: string;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -107,8 +119,49 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.onError((e, c) => {
     if (e instanceof NotFound) return c.json({ error: e.message }, 404);
+    if (e instanceof FieldError) return c.json({ error: e.message, fields: { [e.field]: e.message } }, 400);
     return c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400);
   });
+
+  /** What shogun-flow needs, without the phone: it shells out to gh, so the setup page keeps it 60 s, or until the config changes. `fresh` runs them again. */
+  const checksCache = new Map<string, { at: number; checks: Promise<Check[]> }>();
+  const cachedChecks = (p: Served, fresh = false): Promise<Check[]> => {
+    const hit = checksCache.get(p.project);
+    if (!fresh && hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
+    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets);
+    checksCache.set(p.project, { at: Date.now(), checks });
+    checks.catch(() => checksCache.delete(p.project));
+    return checks;
+  };
+  const setup = async (p: Served, fresh = false) => {
+    let linearKey = { set: false, error: null as string | null };
+    if (p.config.tracker.kind === "linear") {
+      try {
+        linearKey = { set: !!d.secrets.get("LINEAR_API_KEY"), error: null };
+      } catch (e) {
+        linearKey = { set: false, error: (e as Error).message };
+      }
+    }
+    const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project) });
+  };
+
+  /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
+  const auditCache = new Map<string, { at: number; audit: Promise<IssueAudit> }>();
+  const audit = (p: Served): Promise<IssueAudit> => {
+    const hit = auditCache.get(p.project);
+    if (hit && Date.now() - hit.at < AUDIT_TTL_MS) return hit.audit;
+    const t = p.config.tracker;
+    const made = (async () => {
+      // Linear's ready state is not a label: what the tracker calls ready says which issues are in it.
+      const [issues, ready] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([])]);
+      // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
+      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear" });
+    })();
+    auditCache.set(p.project, { at: Date.now(), audit: made });
+    made.catch(() => auditCache.delete(p.project));
+    return made;
+  };
 
   const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
 
@@ -160,6 +213,7 @@ export function makeApi(d: ApiDeps): Hono {
         held: p.plan?.held ?? null,
         touches: db.touchStats(30, now, p.project),
         tokensToday: tokens.get(p.project),
+        started: isStarted(db, p.project),
       })),
       problems: d.problems(),
       cards: inbox(),
@@ -219,6 +273,7 @@ export function makeApi(d: ApiDeps): Hono {
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
+      started: isStarted(db, p.project),
     });
   });
 
@@ -276,12 +331,77 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/mode", async (c) => {
     const p = served(c);
     const { mode: next } = z.object({ mode: z.enum(["dry", "live"]) }).parse(await c.req.json());
+    if (next === "live" && !isStarted(db, p.project)) throw new Error("finish setup and press start first");
     if (next === "live" && !p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
     d.setMode(p.project, next);
     db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "back to a dry run");
     void d.dispatch();
     d.changed();
     return c.json({ mode: next });
+  });
+
+  /** The setup page a project shows until it is started: each section reads what is already true. */
+  app.get("/api/p/:project/setup", async (c) => c.json(await setup(served(c))));
+
+  /** Start: the project goes live, once nothing blocks it. The checks run again for this decision. */
+  app.post("/api/p/:project/setup/start", async (c) => {
+    const p = served(c);
+    const view = await setup(p, true);
+    if (view.blockers.length) return c.json({ error: `finish setup first: ${view.blockers.map((b) => b.detail).join("; ")}` }, 400);
+    db.setSetting(`${p.project}:started`, "yes");
+    d.setMode(p.project, "live");
+    db.addEvent(p.project, null, "owner", "mode", "went live");
+    db.addEvent(p.project, null, "owner", "setup", "started: the project went live");
+    void d.dispatch();
+    d.changed();
+    return c.json(await setup(p));
+  });
+
+  /** Back to the setup page: a dry run until it is started again. Running sessions go on. */
+  app.post("/api/p/:project/setup/again", async (c) => {
+    const p = served(c);
+    db.setSetting(`${p.project}:started`, "no");
+    d.setMode(p.project, "dry");
+    db.addEvent(p.project, null, "owner", "setup", "back to setup: a dry run until started again");
+    d.changed();
+    return c.json(await setup(p));
+  });
+
+  /** Every open issue and what in the backlog would stall a run. A tracker that cannot be read answers 400. */
+  app.get("/api/p/:project/issues/audit", async (c) => c.json(await audit(served(c))));
+
+  /** Queues issues from the audit: to build (the ready label, or Linear's ready state) or to plan first. */
+  app.post("/api/p/:project/issues/mark", async (c) => {
+    const p = served(c);
+    const ids = z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(MARK_MAX, `at most ${MARK_MAX} issues at a time`);
+    const body = z.object({ ready: ids.optional(), plan: ids.optional() }).parse(await c.req.json());
+    const ready = [...new Set(body.ready ?? [])];
+    const plan = [...new Set(body.plan ?? [])];
+    if (!ready.length && !plan.length) throw new Error("choose the issues to queue");
+    if (plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
+    if (ready.length + plan.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
+    const both = ready.filter((id) => plan.includes(id));
+    if (both.length) throw new Error(`${both.map(issueRef).join(", ")}: to build or to plan, not both`);
+    auditCache.delete(p.project);
+    const done: { ready: string[]; plan: string[] } = { ready: [], plan: [] };
+    let failed: string | null = null;
+    for (const [as, list] of [["ready", ready], ["plan", plan]] as const) {
+      for (const id of list) {
+        if (failed) break;
+        try {
+          await p.tracker.mark(id, as, as === "ready" ? "The owner queued this issue to build from shogun-flow's board." : "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.");
+          done[as].push(id);
+        } catch (e) {
+          failed = `${issueRef(id)}: ${(e as Error).message}`;
+        }
+      }
+    }
+    const what = [done.ready.length ? `${done.ready.map(issueRef).join(", ")} to build` : "", done.plan.length ? `${done.plan.map(issueRef).join(", ")} to plan` : ""].filter(Boolean).join("; ");
+    if (what) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${what}`);
+    if (what) void d.dispatch();
+    d.changed();
+    if (failed) return c.json({ error: what ? `queued ${what}, then stopped: ${failed}` : failed }, 400);
+    return c.json(await audit(p));
   });
 
   app.post("/api/p/:project/dispatch", async (c) => {
@@ -302,6 +422,8 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/config", async (c) => {
     const p = served(c);
     const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
+    checksCache.delete(p.project);
+    auditCache.delete(p.project);
     const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
     if (!parsed.success) {
       const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
@@ -342,6 +464,45 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ config, changed, reserved, warning, envFile: envFileView(config.agent.envFile, p.repo) });
   });
 
+  /**
+   * Changes the project's environment file by key. Values go into the file, never out: no answer,
+   * event or error holds one. With no `agent.envFile`, the file is made in the daemon's home and
+   * the config points at it.
+   */
+  app.post("/api/p/:project/env", async (c) => {
+    const p = served(c);
+    const body = z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional() }).parse(await c.req.json());
+    const set = body.set ?? {};
+    const remove = [...new Set(body.remove ?? [])];
+    const fields: Record<string, string> = {};
+    for (const key of [...Object.keys(set), ...remove]) {
+      const problem = envNameProblem(key);
+      if (problem) fields[/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? `env.${key}` : "env.new"] ??= problem;
+    }
+    for (const key of remove) if (Object.hasOwn(set, key)) fields[`env.${key}`] ??= `${key} is both set and removed`;
+    for (const [key, value] of Object.entries(set)) {
+      const problem = envValueProblem(value);
+      if (problem) fields[`env.${key}`] ??= problem;
+    }
+    if (Object.keys(fields).length) return c.json({ error: "check the variables marked", fields }, 400);
+    if (!Object.keys(set).length && !remove.length) return c.json({ envFile: envFileView(p.config.agent.envFile, p.repo) });
+
+    const made = !p.config.agent.envFile;
+    const file = made ? defaultEnvFile(d.homeDir ?? homeDir(), p.project) : envFilePath(p.config.agent.envFile!, p.repo);
+    editEnvFile(file, p.repo, set, remove);
+    if (made) {
+      // In place, as the config endpoint does: the run manager reads the config through this object.
+      p.config.agent.envFile = tildePath(file);
+      saveConfig(p.repo, p.config);
+      checksCache.delete(p.project);
+      db.addEvent(p.project, null, "owner", "settings", `agent.envFile=${p.config.agent.envFile}`);
+    }
+    const what = [Object.keys(set).length ? `set ${Object.keys(set).join(", ")}` : "", remove.length ? `removed ${remove.join(", ")}` : ""].filter(Boolean).join("; ");
+    db.addEvent(p.project, null, "owner", "env", what);
+    d.changed();
+    return c.json({ envFile: envFileView(p.config.agent.envFile, p.repo) });
+  });
+
   /** The tracker's own checks: for Linear, the key, the team and its states. */
   app.post("/api/p/:project/tracker/check", async (c) => {
     const p = served(c);
@@ -355,6 +516,87 @@ export function makeApi(d: ApiDeps): Hono {
     await p.phone.test();
     db.addEvent(p.project, null, "owner", "phone.test", "sent a test to the phone");
     return c.json({ ok: true });
+  });
+
+  // ---- adding a repository ----
+
+  const gh: GhRun = d.gh ?? ((args, cwd, timeoutMs) => exec("gh", args, cwd, timeoutMs));
+  const userHome = d.userHome ?? homedir();
+  const ownersCache = cached<string, GithubOwner[]>(OWNERS_TTL_MS);
+  const reposCache = cached<string, Array<Omit<RepoChoice, "local" | "served">>>(REPOS_TTL_MS);
+  const scanCache = cached<string, Map<string, string>>(SCAN_TTL_MS);
+  /** This machine's clones by lowercased slug, kept 60 s: the usual folders and the parents of the repositories on the list. */
+  const clones = (): Promise<Map<string, string>> => {
+    const roots = scanRoots(userHome, d.home().projects);
+    return scanCache(roots.join("\n"), async () => scanClones(roots));
+  };
+  const servedSlugs = () => new Set(d.projects().map((p) => p.project.toLowerCase()));
+
+  app.get("/api/github/owners", async (c) => c.json({ owners: await ownersCache("", () => githubOwners(gh)) }));
+
+  app.get("/api/github/repos", async (c) => {
+    const owner = c.req.query("owner") ?? "";
+    const repos = await reposCache(owner.toLowerCase(), () => githubRepos(gh, owner));
+    const local = await clones();
+    const served = servedSlugs();
+    return c.json({ repos: repos.map((r) => ({ ...r, local: local.get(r.slug.toLowerCase()) ?? null, served: served.has(r.slug.toLowerCase()) })), cloneDir: cloneDir(local, userHome, owner) });
+  });
+
+  /**
+   * Puts a repository on the list, set up as `shogun-flow init` does but without asking: how agents
+   * may act stays unset, so its setup page asks. With `clone`, gh clones it first. It is served at
+   * once, as a dry run, and not started.
+   */
+  app.post("/api/projects/add", async (c) => {
+    const body = z.object({ slug: z.string().regex(SLUG, "slug: owner/name"), path: z.string().min(1, "path: choose a folder").max(1024), clone: z.boolean().optional() }).parse(await c.req.json());
+    const slug = body.slug;
+    const expanded = expandPath(body.path, userHome);
+    if (!expanded) throw new FieldError("path", "the path must be absolute, or start with ~/");
+    const home = realish(userHome);
+    const path = realish(expanded);
+    if (!insideHome(path, home)) throw new FieldError("path", "the folder must be inside your home directory");
+    if (servedSlugs().has(slug.toLowerCase()) || d.home().projects.includes(path)) throw new FieldError("path", `${slug} is already on the list`);
+
+    if (body.clone) {
+      if (existsSync(path)) throw new FieldError("path", "that folder exists already: choose a new one to clone into, or use the clone that is there");
+      if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new FieldError("path", `${dirname(path)} does not exist`);
+      const r = await gh(["repo", "clone", slug, path], dirname(path), CLONE_TIMEOUT_MS);
+      if (r.code !== 0) throw new FieldError("path", `gh could not clone ${slug}: ${ghProblem(r)}`);
+    }
+    if (!existsSync(path)) throw new FieldError("path", "that folder does not exist");
+    const kind = gitKind(path);
+    if (kind === "worktree") throw new FieldError("path", "that folder is a git worktree: choose the clone itself");
+    if (kind !== "clone") throw new FieldError("path", "that folder is not a git repository");
+    const origin = cloneSlug(path);
+    if (!origin) throw new FieldError("path", "that folder has no GitHub origin");
+    if (origin.toLowerCase() !== slug.toLowerCase()) throw new FieldError("path", `that folder's origin is ${origin}, not ${slug}`);
+    const old = aliveDaemon(repoPaths(path).daemon);
+    if (old) throw new FieldError("path", `an older shogun-flow still serves that folder on port ${old.port} (pid ${old.pid}): stop it first`);
+
+    // As `shogun-flow init` does, without the question: the setup page asks how agents may act.
+    const { config, exists } = loadConfig(path);
+    ensureDataDir(path);
+    if (!exists) saveConfig(path, config);
+    let warning: string | null = null;
+    try {
+      await makeTracker(path, config, d.secrets, gh).setup();
+      await makeCodeHost(path, config, gh).setup();
+    } catch (e) {
+      warning = `added, but the labels could not be made: ${(e as Error).message}`;
+    }
+    if (!addProject(path, d.homeDir ?? homeDir())) throw new FieldError("path", `${slug} is already on the list`);
+    // Adding starts nothing: a dry run until its setup page is finished and started.
+    d.setMode(slug, "dry");
+    await d.reload();
+    // The project is named as GitHub names it, whatever case the form used.
+    const now = d.projects().find((p) => p.project.toLowerCase() === slug.toLowerCase());
+    const project = now?.project ?? slug;
+    if (project !== slug) d.setMode(project, "dry");
+    db.addEvent(project, null, "owner", "project.add", `added from the board: ${path}${body.clone ? " (cloned)" : ""}`);
+    if (!now) warning = `on the list, but not served: ${d.problems().find((p) => p.repo === path)?.error ?? "it could not be read"}`;
+    if (warning) db.addEvent(project, null, "shogun", "settings.warning", warning);
+    d.changed();
+    return c.json({ project, warning });
   });
 
   // ---- the machine ----
@@ -408,6 +650,28 @@ export function makeApi(d: ApiDeps): Hono {
 }
 
 class NotFound extends Error {}
+
+/** A refusal that points at one field of the form. */
+class FieldError extends Error {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const OWNERS_TTL_MS = 5 * 60_000;
+const REPOS_TTL_MS = 60_000;
+const SCAN_TTL_MS = 60_000;
+const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+const CHECKS_TTL_MS = 60_000;
+const AUDIT_TTL_MS = 30_000;
+/** Issues one mark may queue. */
+const MARK_MAX = 50;
+/** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
+const ISSUE_ID = /^[\w-]{1,64}$/;
 
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
 

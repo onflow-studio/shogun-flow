@@ -49,6 +49,10 @@ export interface Tracker {
   claim(issue: string, note: string): Promise<void>;
   /** The owner chose to build a plan: the issue joins the ready queue. */
   markReady(issue: string, note: string): Promise<void>;
+  /** Every open issue, oldest first, with its labels, its description and what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
+  open(): Promise<Issue[]>;
+  /** The owner queued the issue from the board: to be built (it joins the ready queue) or to be planned first. */
+  mark(issue: string, as: "ready" | "plan", note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */

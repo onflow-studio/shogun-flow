@@ -3,11 +3,15 @@
 import type { Config } from "../config.ts";
 import type { CodeHost, Tracker } from "../core/types.ts";
 import { secretStore, type Secrets } from "../secrets.ts";
+import type { ExecResult } from "./exec.ts";
 import { GithubCodeHost, GithubTracker } from "./github.ts";
 import { LINEAR_API_KEY_ENV, LINEAR_STATES, LinearTracker } from "./linear.ts";
 
-export function makeCodeHost(repo: string, config: Config): CodeHost {
-  return new GithubCodeHost(repo, () => config.tracker.holdLabel);
+/** `run` runs gh; tests pass a fake. */
+type GhRun = (args: string[], cwd: string) => Promise<ExecResult>;
+
+export function makeCodeHost(repo: string, config: Config, run?: GhRun): CodeHost {
+  return new GithubCodeHost(repo, () => config.tracker.holdLabel, run);
 }
 
 /**
@@ -15,7 +19,7 @@ export function makeCodeHost(repo: string, config: Config): CodeHost {
  * applies at once. A missing key does not stop the project from being served: the tracker says so
  * when it is used, and the board is where the key gets set.
  */
-export function makeTracker(repo: string, config: Config, secrets: Secrets = secretStore()): Tracker {
+export function makeTracker(repo: string, config: Config, secrets: Secrets = secretStore(), run?: GhRun): Tracker {
   const t = () => config.tracker;
   if (t().kind === "linear") {
     return new LinearTracker(() => secrets.get(LINEAR_API_KEY_ENV), () => ({
@@ -23,7 +27,8 @@ export function makeTracker(repo: string, config: Config, secrets: Secrets = sec
       ready: t().readyState ? { state: t().readyState! } : { label: t().readyLabel },
       states: { working: t().workingState ?? LINEAR_STATES.working, review: t().reviewState ?? LINEAR_STATES.review },
       comments: t().comment,
+      plan: t().planLabel,
     }));
   }
-  return new GithubTracker(repo, () => ({ ready: t().readyLabel, plan: t().planLabel, working: t().workingLabel, review: t().reviewLabel }), () => t().comment);
+  return new GithubTracker(repo, () => ({ ready: t().readyLabel, plan: t().planLabel, working: t().workingLabel, review: t().reviewLabel }), () => t().comment, run);
 }

@@ -21,6 +21,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { envFileLaunch } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
+import { isStarted } from "../setup.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -33,8 +34,8 @@ const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 
 export interface Daemon {
   url: string;
-  /** The projects served, with their dispatch mode; a new one starts as a dry run. */
-  projects: Array<{ project: string; repo: string; mode: Mode }>;
+  /** The projects served, with their dispatch mode and whether they were started; a new one is set up on the board first. */
+  projects: Array<{ project: string; repo: string; mode: Mode; started: boolean }>;
   /** Repositories on the list that could not be served, and why. */
   problems: Array<{ repo: string; error: string }>;
   stop(): Promise<void>;
@@ -100,7 +101,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     if (old) throw new Error(moveHint(repo, old));
     if (!existsSync(repo)) throw new Error("the folder is gone: shogun-flow remove it, or put it back");
     const { config, exists } = loadConfig(repo);
-    if (!exists || !config.agent.permissions) throw new Error(`not set up: run shogun-flow init in ${repo}`);
+    // How agents may act may still be unset (a repository added from the board): its setup page asks, and nothing starts before.
+    if (!exists) throw new Error(`not set up: run shogun-flow init in ${repo}`);
     const paths = repoPaths(repo);
     ensureDataDir(repo);
     const tracker = makeTracker(repo, config, secrets);
@@ -206,7 +208,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
           const ready = await p.tracker.ready();
           const toPlan = p.config.roles.plan ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), starting, machine, limits: limits(p) });
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.
@@ -263,6 +265,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     maxAgents: () => home().maxAgents,
     home,
     saveHome: (config) => saveHome(config, homeFiles.home),
+    homeDir: homeFiles.home,
     reserve: async (project) => {
       await reserve(project);
       void dispatch();
@@ -284,7 +287,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
 
   return {
     url: `http://127.0.0.1:${port}`,
-    projects: [...served.values()].map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project) })),
+    projects: [...served.values()].map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
     problems,
     stop: async () => {
       for (const t of timers) clearInterval(t);

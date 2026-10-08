@@ -1,8 +1,9 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { type OrbState, ThinkingOrb } from "thinking-orbs";
 import { projectIndex, type Run } from "./api.ts";
 
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
-const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
+export const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
 
 /** The mark: a ninja hood whose eye slit is the >_, the knot's tails flying off the side (DESIGN.md). */
 export function Ninja({ className = "size-5" }: { className?: string }) {
@@ -84,9 +85,33 @@ export function Section({ title, right, children }: { title: string; right?: Rea
   );
 }
 
-export function Empty({ title, hint }: { title: string; hint?: string }) {
+/** An agent at work, as a dotted orb (thinking-orbs): light ink, since the board is dark only. */
+export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 64; label?: string }) {
+  return <ThinkingOrb state={state} size={size} theme="dark" aria-label={label} className="flex-none" />;
+}
+
+/** What a live run is doing, as an orb: each role thinks in its own way. Null when the run is not at work. */
+export function runOrb(run: Pick<Run, "status" | "role">): OrbState | null {
+  if (run.status === "starting") return "connecting";
+  if (run.status === "checking") return "breathing";
+  if (run.status !== "working") return null;
+  return ({ reviewer: "searching", planner: "composing", "ci-fixer": "solving" } as Record<string, OrbState>)[run.role] ?? "working";
+}
+
+/** A run's status: its orb while it works, else its dot. */
+export function RunMark({ run }: { run: Run }) {
+  const orb = runOrb(run);
+  return orb ? <Orb state={orb} label={statusLabel(run)} /> : <StatusDot status={run.status} />;
+}
+
+export function Empty({ title, hint, orb }: { title: string; hint?: string; orb?: OrbState }) {
   return (
-    <div className="px-3 py-8 text-center">
+    <div className="flex flex-col items-center px-3 py-8 text-center">
+      {orb && (
+        <div className="mb-3">
+          <Orb state={orb} size={64} />
+        </div>
+      )}
       <div className="text-muted">{title}</div>
       {hint && <div className="mt-1 text-12 text-dim">{hint}</div>}
     </div>

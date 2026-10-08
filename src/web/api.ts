@@ -32,6 +32,8 @@ export interface State {
   touches: TouchStats[];
   tokens: TokenStats[];
   cards: BoardCard[];
+  /** False until the project is started from its setup page: the board shows setup instead of home. */
+  started: boolean;
 }
 
 /** One project's row on the overview. */
@@ -45,6 +47,8 @@ export interface ProjectRow {
   held: string | null;
   touches: TouchStats;
   tokensToday: Usage;
+  /** False while the project is being set up. */
+  started: boolean;
 }
 
 export interface Overview {
@@ -83,6 +87,17 @@ export interface ConfigView {
   envFile: EnvFileView | null;
 }
 
+/**
+ * `POST /api/p/:project/env`: changes the project's environment file by key. Values go in, never
+ * out. With no `agent.envFile` yet, the file is made at `~/.shogun/env/<owner>__<name>.env` (mode
+ * 600) and the config points at it. Answers `{ envFile: EnvFileView }`, or 400 with `fields` keyed
+ * `env.<KEY>` (`env.new` for a key that is not a variable name).
+ */
+export interface EnvChange {
+  set?: Record<string, string>;
+  remove?: string[];
+}
+
 /** The project's environment file as the board sees it: its path and the names it sets, never a value. */
 export interface EnvFileView {
   path: string;
@@ -90,6 +105,115 @@ export interface EnvFileView {
   names: string[];
   ignored: string[];
   error: string | null;
+}
+
+/** `GET /api/github/owners`: the account `gh` is logged in as (first), then its organizations. 400 `{ error }` when gh is not logged in. */
+export interface GithubOwner {
+  login: string;
+  kind: "user" | "org";
+}
+
+/**
+ * One of an owner's repositories, from `GET /api/github/repos?owner=<login>`, which answers
+ * `{ repos: RepoChoice[], cloneDir: string }`: most recently pushed first, and `cloneDir` the folder a
+ * clone goes into by default (where this machine's other clones are, else `~/code`).
+ */
+export interface RepoChoice {
+  /** `owner/name`. */
+  slug: string;
+  description: string | null;
+  private: boolean;
+  archived: boolean;
+  /** GitHub's issues are on: needed unless issues come from Linear. */
+  hasIssues: boolean;
+  /** ISO time of the last push, or null. */
+  pushedAt: string | null;
+  /** A clone of it on this machine (its origin is this repository), or null. */
+  local: string | null;
+  /** Already on the list of projects. */
+  served: boolean;
+}
+
+/**
+ * `POST /api/projects/add`: puts a repository on the list, set up as `shogun-flow init` does (the
+ * labels, `shogun.config.json`, `.shogun/`), not started. `path` is the clone to use, or with `clone`
+ * the folder to clone into (it must not exist yet). Answers `{ project }` (the slug now served), or
+ * 400 `{ error, fields? }` with `fields.path` for a path problem.
+ */
+export interface AddRepo {
+  slug: string;
+  path: string;
+  clone?: boolean;
+}
+
+/** One open issue as the audit sees it. */
+export interface AuditIssue {
+  id: string;
+  title: string;
+  url: string;
+  labels: string[];
+  /** Where it stands for shogun-flow: queued to build, to plan, at work, handed over, kept out by a skip label, or just open. */
+  state: "ready" | "plan" | "working" | "review" | "skipped" | "open";
+  /** Why it would not start yet (`waits for #3`, `waits for its sub-issues (#4, #5)`), or null. */
+  waits: string | null;
+  /** What could stall a builder on it: no "done when" in its description, too large for one pull request, a parent of other issues. */
+  flags: Array<"no-done-when" | "large" | "parent">;
+}
+
+/** Something in the backlog that would stall shogun-flow, with what fixes it. */
+export interface AuditFinding {
+  kind: "nothing-ready" | "skip-label" | "no-done-when" | "large";
+  /** One line, lowercase, in the board's voice. */
+  detail: string;
+  /** The issues it is about, by id. */
+  issues: string[];
+  /** For `skip-label`: the label to add to `tracker.skipLabels` so issues carrying it never start. */
+  label?: string;
+}
+
+/**
+ * `GET /api/p/:project/issues/audit`: the open issues and what in them would stall a run. Answers
+ * `IssueAudit`, or 400 `{ error }` when the tracker cannot be read. `POST /api/p/:project/issues/mark`
+ * with `{ ready?: string[], plan?: string[] }` queues issues to build or to plan (a label, or Linear's
+ * ready state) and answers the new audit.
+ */
+export interface IssueAudit {
+  counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };
+  findings: AuditFinding[];
+  /** Every open issue, oldest first. */
+  issues: AuditIssue[];
+  /** The labels that keep an issue from starting (`tracker.skipLabels`). */
+  skipLabels: string[];
+  /** Whether issues can be queued to plan: the planner writes through GitHub, so not with Linear yet. */
+  canPlan: boolean;
+}
+
+/** A section of the setup page, as it stands now. */
+export interface SetupSection {
+  key: "checks" | "tracker" | "agent" | "issues" | "phone";
+  /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
+  state: "done" | "todo" | "failing";
+  /** Nothing waits on it: the phone. */
+  optional: boolean;
+  /** One line: what is true now, or exactly what to do. Never a secret's value. */
+  detail: string;
+}
+
+/**
+ * `GET /api/p/:project/setup`. A project that was never started shows the setup page instead of
+ * its home. `POST /api/p/:project/setup/start` starts it (it goes live) and answers this view, or
+ * 400 with the blockers' details; `POST /api/p/:project/setup/again` puts it back into setup (a
+ * dry run, the setup page) and answers this view.
+ */
+export interface SetupView {
+  /** Started once: going live from setup. A project that ever went live before this existed counts as started. */
+  started: boolean;
+  /** In this order: checks, tracker, agent, issues (optional), phone (optional). */
+  sections: SetupSection[];
+  /** What must be done before Start, each with the section that does it. Empty when it may start. */
+  blockers: Array<{ section: SetupSection["key"]; detail: string }>;
+  /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
+  preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
 
 /** Where a secret comes from; the board never sees its value. */
@@ -148,9 +272,10 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
 
 /**
  * The board's state, refetched whenever the daemon says something changed or the page asks for
- * another project. With more than one project it brings the overview too. `tick` moves with it.
+ * another project. With more than one project it brings the overview too. `tick` moves with it;
+ * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number; reload(): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
@@ -159,7 +284,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   const [tick, setTick] = useState(0);
   const want = useRef(wanted);
   want.current = wanted;
-  const reload = useRef<() => void>(() => {});
+  const reload = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -183,7 +308,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         if (alive) setOffline(true);
       }
     };
-    reload.current = () => void load();
+    reload.current = load;
     // The machine's figures move without an event: the overview is asked again every 30 s.
     const timer = setInterval(() => {
       if (names.length > 1)
@@ -202,9 +327,10 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     };
   }, []);
   useEffect(() => {
-    if (wanted && wanted !== current) reload.current();
+    if (wanted && wanted !== current) void reload.current();
   }, [wanted]);
-  return { state, overview, projects, offline, empty, tick };
+  const again = useRef(() => reload.current()).current;
+  return { state, overview, projects, offline, empty, tick, reload: again };
 }
 
 export function ago(ts: number, now = Date.now()): string {

@@ -1,0 +1,292 @@
+import { type ReactNode, useEffect, useState } from "react";
+import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, post, scoped } from "./api.ts";
+import { Panel } from "./Settings.tsx";
+import { Button, Orb } from "./ui.tsx";
+
+type Filter = "all" | "open" | "queued" | "skipped" | "flagged";
+const FILTERS: Filter[] = ["all", "open", "queued", "skipped", "flagged"];
+const SHOWN: Record<Filter, (i: AuditIssue) => boolean> = {
+  all: () => true,
+  open: (i) => i.state === "open",
+  queued: (i) => i.state === "ready" || i.state === "plan",
+  skipped: (i) => i.state === "skipped",
+  flagged: (i) => i.flags.length > 0,
+};
+
+/** Issues at work, handed over or kept out are not shogun-flow's to queue. */
+const selectable = (i: AuditIssue) => i.state === "open" || i.state === "ready" || i.state === "plan";
+
+const STATE: Record<AuditIssue["state"], { text: string; className: string } | null> = {
+  ready: { text: "ready", className: "border-accent text-accent" },
+  plan: { text: "plan", className: "border-info text-info" },
+  working: { text: "working", className: "border-accent-dim bg-accent-dim text-text" },
+  review: { text: "review", className: "border-info/40 text-info/70" },
+  skipped: { text: "skipped", className: "border-border text-dim line-through" },
+  open: null,
+};
+const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };
+
+const MARK: Record<AuditFinding["kind"], string> = { "nothing-ready": "var(--color-muted)", "skip-label": "var(--color-warning)", "no-done-when": "var(--color-warning)", large: "var(--color-warning)" };
+
+const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+function Badge({ className, children }: { className: string; children: ReactNode }) {
+  return <span className={`inline-block flex-none whitespace-nowrap rounded-[2px] border px-1.5 text-11 leading-4 ${className}`}>{children}</span>;
+}
+
+/**
+ * The open issues and what in them would stall a run (`GET issues/audit`): the counts, the findings
+ * with what fixes each, and the list, where issues are queued to build or to plan. `onChanged` hears
+ * every change, `onAudit` every audit read. The selection bar sticks above `--pinned` (a pinned bar under the panel, as setup's).
+ */
+export function IssuesPanel({ title = "Issues", about = "the open issues, and what in them would stall an agent", onChanged, onAudit, onError }: { title?: ReactNode; about?: ReactNode; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
+  const [audit, setAudit] = useState<IssueAudit | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const show = (a: IssueAudit) => {
+    setAudit(a);
+    setFailed(null);
+    onAudit?.(a);
+  };
+  const load = () => {
+    setFailed(null);
+    return get<IssueAudit>(scoped("/issues/audit"))
+      .then(show)
+      .catch((e: Error) => setFailed(e.message));
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+
+  /** Runs an action that changes the issues, then reads them again and tells the page. */
+  const act = async (what: string, run: () => Promise<IssueAudit | void>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      const a = await run();
+      if (a) show(a);
+      else await load();
+      setPicked(new Set());
+      onChanged?.();
+    } catch (e) {
+      setError((e as Error).message);
+      onError?.((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const mark = (body: { ready?: string[]; plan?: string[] }) => act(body.ready ? "ready" : "plan", () => post<IssueAudit>(scoped("/issues/mark"), body));
+  const skip = (label: string) => act(`skip:${label}`, async () => void (await post(scoped("/config"), { patch: { tracker: { skipLabels: [...(audit?.skipLabels ?? []), label] } } })));
+
+  if (!audit)
+    return (
+      <Panel title={title} about={about}>
+        {failed ? (
+          <div className="flex flex-wrap items-center gap-3 px-6 py-4 max-md:px-4">
+            <span className="verbatim min-w-0 flex-1 text-13 text-danger">{failed}</span>
+            <Button onClick={() => void load()}>retry</Button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">
+            <Orb state="searching" label="reading the issues" />
+            <span>reading the issues</span>
+          </div>
+        )}
+      </Panel>
+    );
+
+  const byId = new Map(audit.issues.map((i) => [i.id, i]));
+  const shown = audit.issues.filter(SHOWN[filter]);
+  const open = shown.filter(selectable);
+  const all = open.length > 0 && open.every((i) => picked.has(i.id));
+  const chosen = [...picked].filter((id) => byId.has(id));
+  const unplanned = chosen.filter((id) => byId.get(id)!.flags.includes("no-done-when")).length;
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  return (
+    <Panel title={title} about={about}>
+      <Counts counts={audit.counts} />
+
+      {audit.findings.length > 0 && (
+        <ul className="border-b border-border">
+          {audit.findings.map((f, i) => (
+            <Finding key={`${f.kind}:${f.label ?? i}`} finding={f} busy={busy} canPlan={audit.canPlan} onSkip={skip} onPlan={(ids) => mark({ plan: ids })} />
+          ))}
+        </ul>
+      )}
+
+      {!audit.issues.length ? (
+        <div className="px-6 py-4 text-muted max-md:px-4">no open issues: open one that says when it is done, queue it here, and an agent picks it up</div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-6 py-3 max-md:px-4">
+            <div className="seg max-md:w-full" role="group" aria-label="show">
+              {FILTERS.map((f) => (
+                <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
+                  {f} <span className={`max-md:hidden ${filter === f ? "text-muted" : "text-dim"}`}>{audit.issues.filter(SHOWN[f]).length}</span>
+                </button>
+              ))}
+            </div>
+            <label className={`ml-auto flex items-center gap-2 text-12 ${open.length ? "cursor-pointer text-muted" : "text-dim"}`}>
+              <input type="checkbox" className="size-3.5 accent-accent" disabled={!open.length} checked={all} onChange={() => setPicked((p) => new Set(all ? [...p].filter((id) => !open.some((i) => i.id === id)) : [...p, ...open.map((i) => i.id)]))} />
+              select all shown
+            </label>
+          </div>
+          <ul className="md:max-h-[min(52vh,440px)] md:overflow-auto">
+            {shown.map((i) => (
+              <IssueRow key={i.id} issue={i} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
+            ))}
+            {!shown.length && <li className="px-6 py-4 text-dim max-md:px-4">nothing here</li>}
+          </ul>
+        </>
+      )}
+
+      {chosen.length > 0 && (
+        <div className="sticky bottom-[var(--pinned,0px)] z-[5] flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
+          <span className="text-13 font-medium text-text">{chosen.length} selected</span>
+          <span className="min-w-0 flex-1 text-12 text-muted max-md:basis-full max-md:order-last">{unplanned ? `${many(unplanned, "has", "have")} no done when: ${audit.canPlan ? "better planned first" : "write one first"}` : audit.canPlan ? "an issue with no done when is better planned first" : "an issue with no done when stalls a builder"}</span>
+          <Button variant="ghost" disabled={!!busy} onClick={() => setPicked(new Set())}>
+            clear
+          </Button>
+          {audit.canPlan && (
+            <Button disabled={!!busy} onClick={() => void mark({ plan: chosen })}>
+              {busy === "plan" ? "queuing…" : "plan first"}
+            </Button>
+          )}
+          <Button variant="primary" disabled={!!busy} onClick={() => void mark({ ready: chosen })}>
+            {busy === "ready" ? "queuing…" : "queue to build"}
+          </Button>
+        </div>
+      )}
+      {error && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{error}</div>}
+    </Panel>
+  );
+}
+
+/** The backlog in numbers: a row of stat chips. */
+function Counts({ counts }: { counts: IssueAudit["counts"] }) {
+  const stats: Array<[number, string, string?]> = [
+    [counts.open, "open"],
+    [counts.ready, "queued to build", "text-accent"],
+    [counts.plan, "to plan", "text-info"],
+    [counts.working + counts.review, "at work"],
+    [counts.skipped, "skipped"],
+    [counts.waiting, "waiting"],
+  ];
+  return (
+    <div className="flex flex-wrap gap-2 border-b border-border px-6 py-4 max-md:px-4">
+      {stats.map(([n, label, hue]) => (
+        <div key={label} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5">
+          <span className={`text-15 font-medium ${n ? (hue ?? "text-text") : "text-dim"}`}>{n}</span>
+          <span className="text-12 text-muted">{label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One thing that would stall a run, its issues on demand, and what fixes it. */
+/** What an issue waits for, short enough for its row: past three issues, a count; the whole line shows on hover. */
+function shortWaits(waits: string): string {
+  const refs = waits.match(/[\w./-]*#\d+|[A-Z]+-\d+/g) ?? [];
+  if (refs.length <= 3) return waits;
+  return waits.startsWith("waits for its sub-issues") ? `waits for ${refs.length} sub-issues` : `waits for ${refs.length} issues`;
+}
+
+function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: AuditFinding; busy: string | null; canPlan: boolean; onSkip(label: string): void; onPlan(ids: string[]): void }) {
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const plannable = canPlan && (f.kind === "no-done-when" || f.kind === "large");
+  return (
+    <li className="border-b border-border px-6 py-3 last:border-b-0 max-md:px-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+          <span className="dot mt-1.5" style={{ background: MARK[f.kind] }} />
+          <span className="min-w-0">
+            <span className="verbatim text-text">{f.detail}</span>
+            {f.issues.length > 0 && (
+              <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="ml-2 cursor-pointer whitespace-nowrap text-12 text-muted hover:text-text max-md:ml-0 max-md:block">
+                {many(f.issues.length, "issue")} {open ? "▴" : "▾"}
+              </button>
+            )}
+          </span>
+        </span>
+        {f.kind === "skip-label" && f.label && (
+          <Button className="max-md:ml-5" disabled={!!busy} onClick={() => onSkip(f.label!)}>
+            {busy === `skip:${f.label}` ? "saving…" : (
+              <>
+                skip <span className="verbatim">“{f.label}”</span>
+              </>
+            )}
+          </Button>
+        )}
+        {plannable && !confirm && (
+          <Button className="max-md:ml-5" disabled={!!busy} onClick={() => setConfirm(true)}>
+            plan these
+          </Button>
+        )}
+      </div>
+      {plannable && confirm && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 pl-5">
+          <span className="min-w-0 flex-1 basis-56 text-12 text-muted">the planner runs on each once the project is live, and asks you before anything is built</span>
+          <Button variant="ghost" disabled={busy === "plan"} onClick={() => setConfirm(false)}>
+            cancel
+          </Button>
+          <Button variant="primary" disabled={!!busy} onClick={() => onPlan(f.issues)}>
+            {busy === "plan" ? "queuing…" : `confirm: plan ${many(f.issues.length, "issue")}`}
+          </Button>
+        </div>
+      )}
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 pl-5 text-12">
+          {f.issues.map((id) => (
+            <span key={id} className="verbatim text-muted">
+              {issueRef(id)}
+            </span>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** One open issue: a checkbox when it can be queued, its ref and title, where it stands, its flags and what it waits for. */
+function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: boolean; onToggle(): void }) {
+  const can = selectable(i);
+  const state = STATE[i.state];
+  const dim = i.state === "skipped" || i.state === "working" || i.state === "review";
+  return (
+    <li>
+      <label className={`relative flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 transition-colors duration-80 max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${picked ? "focused" : can ? "cursor-pointer hover:bg-raised/50" : "cursor-default"}`}>
+        <input type="checkbox" className="size-3.5 flex-none accent-accent disabled:opacity-30" disabled={!can} checked={picked} onChange={onToggle} aria-label={`select ${issueRef(i.id)}`} />
+        <span className={`verbatim w-12 flex-none text-12 ${dim ? "text-dim" : "text-muted"}`}>{issueRef(i.id)}</span>
+        <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${i.state === "skipped" ? "text-dim line-through" : dim ? "text-muted" : "text-text"}`} title={i.title}>
+          {i.title}
+        </span>
+        <span className="flex flex-none flex-wrap items-center justify-end gap-1.5 max-md:ml-[calc(0.875rem+0.75rem)] max-md:justify-start">
+          {i.flags.map((f) => (
+            <Badge key={f} className={f === "parent" ? "border-border text-muted" : "border-warning/40 text-warning"}>
+              {FLAG[f]}
+            </Badge>
+          ))}
+          {state && <Badge className={state.className}>{state.text}</Badge>}
+          {i.waits && (
+            <span className="verbatim whitespace-nowrap text-11 text-dim" title={i.waits}>
+              {shortWaits(i.waits)}
+            </span>
+          )}
+        </span>
+      </label>
+    </li>
+  );
+}
