@@ -8,6 +8,7 @@ import { get, issueRef, link, type Overview as OverviewData, post, projectIndex,
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
+import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { openCurrent, railNames, readOpen, toggleOpen, writeOpen } from "./rail.ts";
 import { parseRoute, type Route, type View } from "./route.ts";
@@ -279,18 +280,20 @@ export function App() {
         )}
 
         <main className="min-w-0 flex-1 overflow-auto">
-          {view === "overview" && overview && <Overview data={overview} />}
-          {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
-          {!setup && view === "home" && <Home state={state} tick={tick} />}
-          {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "planning" && <Planning state={state} onError={onError} />}
-          {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
-          {!setup && view === "done" && <Done project={state.project} tick={tick} />}
-          {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
-          {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
-          {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+          <PageBoundary page={`${route.project ?? ""}/${view}/${id ?? ""}`} outdated={outdated}>
+            {view === "overview" && overview && <Overview data={overview} />}
+            {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
+            {!setup && view === "home" && <Home state={state} tick={tick} />}
+            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "planning" && <Planning state={state} onError={onError} />}
+            {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
+            {!setup && view === "done" && <Done project={state.project} tick={tick} />}
+            {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
+            {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
+            {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+          </PageBoundary>
         </main>
       </div>
 
