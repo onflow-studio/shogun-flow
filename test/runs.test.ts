@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -1331,5 +1332,92 @@ describe("the owner's merge", () => {
   it("refuses a pull request that is not waiting for the owner", async () => {
     await expect(runs.mergeByOwner(42)).rejects.toThrow("pull request #42 is not waiting for you");
     expect(merges()).toEqual([]);
+  });
+});
+
+describe("a restart of the daemon", () => {
+  const HOOK = join(import.meta.dirname, "..", "bin", "shogun-hook.mjs");
+  const runDir = (id: string) => join(deps.dataDir, "runs", id);
+  /** Runs the hook forwarder as a session would, with a daemon file that points at a port nobody listens on. */
+  const forward = (id: string, event: string, payload: Record<string, unknown>) => {
+    const daemon = join(deps.dataDir, "daemon.json");
+    writeFileSync(daemon, JSON.stringify({ port: 9 }));
+    execFileSync(process.execPath, [HOOK, event], { input: JSON.stringify(payload), env: { ...process.env, SHOGUN_RUN_ID: id, SHOGUN_DAEMON_FILE: daemon, SHOGUN_RUN_DIR: runDir(id) } });
+  };
+  /** A transcript whose last assistant message is this. */
+  const transcript = (id: string, text: string) => {
+    const path = join(runDir(id), "session.jsonl");
+    writeFileSync(path, `${JSON.stringify({ type: "user", message: { role: "user", content: "Review it" } })}\n${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } })}\n`);
+    return path;
+  };
+
+  it("gives a session the run's directory, where the forwarder keeps what it could not send", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(launchScript(run.id)).toContain(`SHOGUN_RUN_DIR='${runDir(run.id)}'`);
+  });
+
+  it("applies a turn's end sent while it was stopped, and the run ends on its outcome instead of an idle card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    forward(run.id, "Stop", { last_assistant_message: "Opened the pull request.\n\nREADY PR 41" });
+    expect(readFileSync(join(runDir(run.id), "spool.jsonl"), "utf8")).toContain("READY PR 41");
+    db.updateRun(run.id, { last_event_at: Date.now() - 200_000 });
+    sessions.screen = "────\n❯ \n────\n";
+    await new RunManager(deps).monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.openCards().map((c) => c.kind)).toEqual(["report"]);
+    expect(existsSync(join(runDir(run.id), "spool.jsonl"))).toBe(false);
+  });
+
+  it("applies the spool, in order, before a hook that arrives once it is back", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    forward(run.id, "SessionStart", { session_id: "abc" });
+    forward(run.id, "UserPromptSubmit", { prompt: "carry on" });
+    const back = new RunManager(deps);
+    await back.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", session_id: "abc" });
+    const types = db.runEvents(run.id).map((e) => e.type).reverse();
+    expect(types.indexOf("prompt")).toBeLessThan(types.indexOf("turn.end"));
+  });
+
+  it("applies a signal once, though it was delivered and spooled", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.checks = "pending";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" }, "s1");
+    writeFileSync(join(runDir(run.id), "spool.jsonl"), `${JSON.stringify({ id: "s1", event: "Stop", payload: { last_assistant_message: "READY PR 41" } })}\n`);
+    await runs.monitor();
+    expect(db.runEvents(run.id).filter((e) => e.type === "turn.end")).toHaveLength(1);
+  });
+
+  it("reads a reviewer's verdict from its transcript when the turn's end was lost, and leaves no idle card", async () => {
+    review = true;
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "SessionStart", { session_id: "rev", transcript_path: transcript(reviewer.id, "Looking at the diff.") });
+    // The reviewer ends while the daemon restarts, and its Stop hook reaches nobody.
+    transcript(reviewer.id, "The change does what the issue asks.\n\nREVIEW OK");
+    db.updateRun(reviewer.id, { last_event_at: Date.now() - 200_000 });
+    sessions.screen = "────\n❯ \n────\n";
+    const back = new RunManager(deps);
+    await back.monitor();
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.openCards().map((c) => c.kind)).toEqual(["report"]);
+    expect(db.runEvents(reviewer.id).filter((e) => e.type === "turn.end")).toHaveLength(1);
+    await back.monitor();
+    expect(db.runEvents(reviewer.id).filter((e) => e.type === "turn.end")).toHaveLength(1);
+  });
+
+  it("does not apply again a turn it already heard, nor a message without an outcome", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc", transcript_path: transcript(run.id, "BLOCKED: the issue does not say which framework") });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which framework" });
+    await new RunManager(deps).monitor();
+    expect(db.runEvents(run.id).filter((e) => e.type === "turn.end")).toHaveLength(1);
+    const other = await runs.start(OTHER, "dispatcher");
+    await runs.onHook(other.id, "SessionStart", { session_id: "def", transcript_path: transcript(other.id, "Reading the router.") });
+    await new RunManager(deps).monitor();
+    expect(status(other.id)).toBe("working");
+    expect(db.runEvents(other.id).some((e) => e.type === "turn.end")).toBe(false);
   });
 });

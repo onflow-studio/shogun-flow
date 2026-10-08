@@ -182,6 +182,8 @@ export interface Agent {
    * null otherwise. Reading again gives the same totals: nothing is counted twice.
    */
   usage?(payload: Record<string, unknown>): SessionUsage | null;
+  /** The last thing the agent said, read from its transcript (a hook payload's `transcript_path`); "" when there is none. */
+  lastMessage?(transcriptPath: string): string;
 }
 
 /** Where sessions live, so they outlive the daemon. */

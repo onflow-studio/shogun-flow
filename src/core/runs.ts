@@ -3,7 +3,7 @@
 // request that a reviewer has read, handed to the owner. A pull request that turns red while it
 // waits for the owner goes to a ci-fixer.
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
@@ -77,6 +77,8 @@ const WORK_QUIET_MS = 90_000;
 /** A working session this quiet that is not busy on its screen waits for input nobody gives it. */
 const INPUT_QUIET_MS = 180_000;
 const WAITING_FOR_INPUT = "the session is waiting for input";
+/** How many delivered signal ids are remembered, so one read again from the spool is not applied twice. */
+const HEARD_MAX = 2000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
 const MAX_NUDGES = 2;
 /** Times a run whose session died gets a new one before it fails. */
@@ -159,6 +161,14 @@ export class RunManager {
   /** Starts preparing their workspace, not yet saved as live runs. */
   private preparing = 0;
   private followedAt = 0;
+  /** The ids of the signals delivered so far, oldest first. */
+  private heard = new Set<string>();
+  /** Runs whose spool is being read. */
+  private spooling = new Set<string>();
+  /** Where each run's transcript is, as last written to its directory. */
+  private transcripts = new Map<string, string>();
+  /** Whether the first monitor pass, the one after a start of the daemon, has run. */
+  private caughtUp = false;
 
   constructor(private d: RunDeps) {}
 
@@ -284,7 +294,7 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), SHOGUN_RUN_DIR: runDir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
@@ -328,9 +338,27 @@ export class RunManager {
 
   // ---- what the agent reports ----
 
-  async onHook(runId: string, event: string, payload: Record<string, unknown>): Promise<void> {
+  /**
+   * One of the agent's hooks. `signalId` is the forwarder's id for it, the same in the spool, so a
+   * signal is applied once. What the spool kept from while the daemon was away goes first.
+   */
+  async onHook(runId: string, event: string, payload: Record<string, unknown>, signalId?: string, spooled = false): Promise<void> {
     const started = this.d.db.getRun(runId);
     if (!started) return;
+    if (signalId) {
+      if (this.heard.has(signalId)) return;
+      this.heard.add(signalId);
+      if (this.heard.size > HEARD_MAX) this.heard.delete(this.heard.values().next().value!);
+    }
+    if (!spooled) await this.readSpool(runId);
+    if (typeof payload.transcript_path === "string" && this.transcripts.get(runId) !== payload.transcript_path) {
+      this.transcripts.set(runId, payload.transcript_path);
+      try {
+        writeFileSync(join(this.d.dataDir, "runs", runId, "transcript"), payload.transcript_path);
+      } catch {
+        /* the run's directory is gone */
+      }
+    }
     const agent = this.agentOf(started.agent);
     // Kept after the run ends too: the session's last turn and its end still count.
     const usage = agent.usage?.(payload);
@@ -343,6 +371,66 @@ export class RunManager {
       if (!run || !LIVE.includes(run.status)) return;
       await this.onSignal(run, signal);
     }
+  }
+
+  /**
+   * The signals the hook forwarder kept while the daemon was down, applied in the order they were
+   * sent. The spool is moved aside before it is read, so what is appended meanwhile waits for the
+   * next read, and removed before it is applied, so nothing in it is applied twice.
+   */
+  private async readSpool(runId: string): Promise<void> {
+    if (this.spooling.has(runId)) return;
+    const dir = join(this.d.dataDir, "runs", runId);
+    const spool = join(dir, "spool.jsonl");
+    const taken = join(dir, "spool.taken.jsonl");
+    if (!existsSync(spool) && !existsSync(taken)) return;
+    this.spooling.add(runId);
+    try {
+      const lines: string[] = [];
+      // A spool taken by a daemon that stopped before reading it is older than the current one.
+      for (const _ of [taken, spool]) {
+        try {
+          if (!existsSync(taken)) renameSync(spool, taken);
+          lines.push(...readFileSync(taken, "utf8").split("\n"));
+          unlinkSync(taken);
+        } catch {
+          /* nothing (more) to read */
+        }
+      }
+      const entries = lines.flatMap((line) => {
+        try {
+          const e = JSON.parse(line) as { id?: unknown; event?: unknown; payload?: unknown };
+          return typeof e.event === "string" ? [{ id: typeof e.id === "string" ? e.id : undefined, event: e.event, payload: (e.payload ?? {}) as Record<string, unknown> }] : [];
+        } catch {
+          return [];
+        }
+      });
+      if (entries.length) this.d.db.addEvent(this.d.project, runId, "shogun", "spool.read", `${entries.length} signal${entries.length === 1 ? "" : "s"} sent while the daemon was away`);
+      for (const e of entries) await this.onHook(runId, e.event, e.payload, e.id, true);
+    } finally {
+      this.spooling.delete(runId);
+    }
+  }
+
+  /**
+   * After a start of the daemon: a turn that ended while it was away, with an outcome the run has
+   * not heard, is read from the agent's transcript and applied as that turn's end.
+   */
+  private async catchUp(run: Run): Promise<void> {
+    if (!["starting", "working", "idle"].includes(run.status)) return;
+    const agent = this.agentOf(run.agent);
+    let path: string;
+    try {
+      path = readFileSync(join(this.d.dataDir, "runs", run.id, "transcript"), "utf8").trim();
+    } catch {
+      return;
+    }
+    const message = (path && agent.lastMessage?.(path)) || "";
+    if (!message.trim() || message.slice(-4000) === run.last_message) return;
+    const outcome = run.role === REVIEWER ? classifyReview(message) : run.role === PLANNER ? classifyPlan(message) : classifyMessage(message).kind === "none" ? null : classifyMessage(message);
+    if (!outcome) return;
+    this.event(run, "shogun", "turn.recovered", "the turn ended while the daemon was away: its outcome is read from the transcript");
+    await this.onSignal(run, { kind: "turn-end", message });
   }
 
   async onSignal(run: Run, s: AgentSignal): Promise<void> {
@@ -886,8 +974,19 @@ export class RunManager {
     const now = Date.now();
     if (!this.followedAt) this.closeSettledReports();
     for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
-    for (const run of this.d.db.liveRuns(this.d.project)) {
-      if (this.launching.has(run.id)) continue;
+    const first = !this.caughtUp;
+    this.caughtUp = true;
+    for (const listed of this.d.db.liveRuns(this.d.project)) {
+      if (this.launching.has(listed.id)) continue;
+      // What the run said while the daemon was away comes before any judgement of it.
+      await this.readSpool(listed.id);
+      let run = this.d.db.getRun(listed.id);
+      if (!run || !LIVE.includes(run.status)) continue;
+      if (first && sessions.get(run.session) && !sessions.get(run.session)!.dead) {
+        await this.catchUp(run);
+        run = this.d.db.getRun(listed.id);
+        if (!run || !LIVE.includes(run.status)) continue;
+      }
       const session = sessions.get(run.session);
       if (!session || session.dead) {
         const screen = session ? screenExcerpt(await this.d.sessions.capture(run.session, 40)) : "";

@@ -255,7 +255,7 @@ export function makeApi(d: ApiDeps): Hono {
     const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const run = db.getRun(c.req.param("runId"));
     const p = run && d.projects().find((x) => x.project === run.project);
-    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload);
+    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"));
     return c.json({ ok: true });
   });
 
