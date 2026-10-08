@@ -4,19 +4,18 @@ import { Development } from "./Development.tsx";
 import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
-import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
+import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
-import { IssuesPanel } from "./Issues.tsx";
 import { Overview } from "./Overview.tsx";
+import { Planning } from "./Planning.tsx";
+import { openCurrent, readOpen, toggleOpen, writeOpen } from "./rail.ts";
 import { Roles } from "./Roles.tsx";
 import { parseRoute, type Route, type View } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
-import { Button, Empty, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
+import { Button, Empty, HUES, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
 
-/** The setup's place in the rail: a list with its first item checked. */
-const SETUP_ICON = "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17";
 const ICONS: Record<View, string> = {
   overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
   home: "M3 16V9l3 3 4-6 3 4 4-5v11z",
@@ -28,7 +27,8 @@ const ICONS: Record<View, string> = {
   history: "M4 10a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 7v3l2 2",
   roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
-  setup: SETUP_ICON,
+  // A list with its first item checked.
+  setup: "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17",
   add: "M10 4v12M4 10h12",
 };
 const Icon = ({ view }: { view: View }) => (
@@ -68,7 +68,7 @@ function useRoute(): Route {
 
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, tick, reload } = useBoard(route.project);
+  const { state, overview, projects, offline, empty, outdated, tick, reload } = useBoard(route.project);
   const many = projects.length > 1;
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
@@ -117,7 +117,7 @@ export function App() {
       const next = (n: KeyboardEvent) => {
         const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
         if (hit && !typing(n)) {
-          location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" ? "#/inbox" : link(`/${hit.view}`);
+          location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" && !parseRoute(location.hash).project ? "#/inbox" : link(`/${hit.view}`);
           n.preventDefault();
           n.stopPropagation();
         }
@@ -250,50 +250,39 @@ export function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
-          {many && (
-            <a href="#/" className="rail-row no-underline" aria-current={view === "overview" ? "page" : undefined} title="Overview">
-              <Icon view="overview" />
-              <span className="flex-1 max-[1100px]:hidden">Overview</span>
+        {many ? (
+          <ProjectsRail projects={projects} overview={overview} current={across || adding ? null : state.project} view={view} setup={setup} adding={adding} />
+        ) : (
+          <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
+            {(settingUp || (adding && !state.started)) && (
+              <a href={link("/setup")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
+                <Icon view="setup" />
+                <span className="flex-1 max-[1100px]:hidden">Setup</span>
+              </a>
+            )}
+            {!settingUp && !(adding && !state.started) && VIEWS.map((v) => (
+              <a key={v.view} href={link(`/${v.view}`)} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
+                <Icon view={v.view} />
+                <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
+                {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
+                {v.view === "development" && state.runs.length > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{state.runs.length}</span>}
+              </a>
+            ))}
+            <a href={link("/settings")} className="rail-row no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
+              <Icon view="settings" />
+              <span className="flex-1 max-[1100px]:hidden">Settings</span>
             </a>
-          )}
-          {(settingUp || (adding && !many && !state.started)) && (
-            <a href={link("/setup")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
-              <svg viewBox="0 0 20 20" aria-hidden="true">
-                <path d={SETUP_ICON} />
-              </svg>
-              <span className="flex-1 max-[1100px]:hidden">Setup</span>
-            </a>
-          )}
-          {!settingUp && !(adding && !many && !state.started) && VIEWS.map((v) => (
-            <a key={v.view} href={v.view === "overview" ? "#/" : v.view === "inbox" && many ? "#/inbox" : link(`/${v.view}`)} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
-              <Icon view={v.view} />
-              <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
-              {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
-              {v.view === "development" && state.runs.length > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{state.runs.length}</span>}
-            </a>
-          ))}
-          <span className="flex-1" />
-          <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-dim hover:text-muted"}`} aria-current={adding ? "page" : undefined} title="add a repository">
-            <Icon view="add" />
-            <span className="flex-1 max-[1100px]:hidden">add a repository</span>
-          </a>
-          <a href={link("/settings")} className="rail-row text-muted no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
-            <Icon view="settings" />
-            <span className="flex-1 max-[1100px]:hidden">Settings</span>
-          </a>
-        </nav>
+            <span className="flex-1" />
+            <AddLink adding={adding} />
+          </nav>
+        )}
 
         <main className="min-w-0 flex-1 overflow-auto">
           {view === "overview" && overview && <Overview data={overview} />}
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
           {!setup && view === "home" && <Home state={state} tick={tick} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "planning" && (
-            <div className="p-4 max-md:p-0">
-              <IssuesPanel onError={onError} />
-            </div>
-          )}
+          {!setup && view === "planning" && <Planning state={state} onError={onError} />}
           {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
@@ -315,6 +304,11 @@ export function App() {
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
         {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
+        {outdated && (
+          <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
+            a new version of the board is ready · reload
+          </button>
+        )}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
           {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g o roles · g s settings</span>
@@ -323,7 +317,113 @@ export function App() {
   );
 }
 
-/** The header's project switcher: every project with what needs you in it, and the overview. */
+/** Adding a repository: the rail's last row, quiet until it is the page. */
+function AddLink({ adding }: { adding: boolean }) {
+  return (
+    <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-dim hover:text-muted"}`} aria-current={adding ? "page" : undefined} title="add a repository">
+      <Icon view="add" />
+      <span className="flex-1 max-[1100px]:hidden">add a repository</span>
+    </a>
+  );
+}
+
+/**
+ * The rail with more than one project: Overview and every project's Inbox on top, then one group per
+ * project (its name, off or live, what needs you, the agents at work) with its pages below it, and
+ * adding a repository at the foot. Groups open and close from their row and stay as the owner left
+ * them in this browser; the project being looked at opens when it is navigated to.
+ */
+function ProjectsRail({ projects, overview, current, view, setup, adding }: { projects: string[]; overview: OverviewData | null; current: string | null; view: View; setup: boolean; adding: boolean }) {
+  const [open, setOpen] = useState<string[]>(() => {
+    const kept = readOpen();
+    return kept === null ? openCurrent([], current) : kept;
+  });
+  const seen = useRef(current);
+  useEffect(() => {
+    if (current === seen.current) return;
+    seen.current = current;
+    setOpen((o) => openCurrent(o, current));
+  }, [current]);
+  useEffect(() => writeOpen(open), [open]);
+  const cards = overview?.cards ?? [];
+  const all = cards.length;
+  return (
+    <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12" aria-label="projects">
+      <div className="rail-top">
+        <a href="#/" className="rail-row no-underline" aria-current={view === "overview" ? "page" : undefined} title="Overview">
+          <Icon view="overview" />
+          <span className="flex-1 max-[1100px]:hidden">Overview</span>
+        </a>
+        <a href="#/inbox" className="rail-row no-underline" aria-current={view === "inbox" && !current && !adding ? "page" : undefined} title="Inbox: every project">
+          <Icon view="inbox" />
+          <span className="flex-1 max-[1100px]:hidden">Inbox</span>
+          {all > 0 && <span className="rail-count text-12 font-medium text-signal">{all}</span>}
+        </a>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {projects.map((p) => (
+          <ProjectGroup
+            key={p}
+            project={p}
+            row={overview?.projects.find((r) => r.project === p) ?? null}
+            needs={cards.filter((c) => c.project === p).length}
+            open={open.includes(p)}
+            onToggle={() => setOpen((o) => toggleOpen(o, p))}
+            page={current === p ? (setup ? "setup" : view) : null}
+          />
+        ))}
+      </div>
+      <AddLink adding={adding} />
+    </nav>
+  );
+}
+
+function ProjectGroup({ project, row, needs, open, onToggle, page }: { project: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
+  const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
+  const started = row?.started ?? true;
+  const live = row?.mode === "live" && started;
+  const state = !row ? null : !started ? "setting up" : live ? "live" : "off";
+  const working = row?.runs ?? 0;
+  const name = project.split("/")[1] ?? project;
+  const pages: Array<{ view: View; label: string }> = started ? [...VIEWS, { view: "settings", label: "Settings" }] : [{ view: "setup", label: "Setup" }, { view: "settings", label: "Settings" }];
+  return (
+    <div className="rail-group">
+      <button type="button" className={`rail-row rail-head ${page ? "text-text" : "text-muted"}`} aria-expanded={open} aria-controls={id} title={`${project}${state ? `: ${state}` : ""}${needs ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}${working ? `, ${working} working` : ""}`} onClick={onToggle}>
+        <svg viewBox="0 0 10 10" className="rail-chevron max-[1100px]:hidden" aria-hidden="true">
+          <path d="M3 2l3 3-3 3" />
+        </svg>
+        <span className="rail-initial min-[1101px]:hidden" style={{ color: HUES[projectIndex(project) % HUES.length] }} aria-hidden="true">
+          {name.charAt(0)}
+        </span>
+        <ProjectName project={project} className="flex-1 max-[1100px]:hidden" />
+        {state && <span className={`rail-dot max-[1100px]:hidden ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
+        {needs > 0 && (
+          <span className="rail-count text-12 font-medium text-signal">
+            {needs}
+            <span className="sr-only"> {needs === 1 ? "needs" : "need"} you</span>
+          </span>
+        )}
+        {working > 0 && (
+          <span className="text-12 text-muted max-[1100px]:hidden">
+            {working}
+            <span className="sr-only"> working</span>
+          </span>
+        )}
+      </button>
+      <div id={id} hidden={!open}>
+        {pages.map((v) => (
+          <a key={v.view} href={v.view === "setup" ? link("/setup", project) : link(`/${v.view}`, project)} className="rail-row rail-sub no-underline" aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
+            <Icon view={v.view} />
+            <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
+            {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
+            {v.view === "development" && working > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{working}</span>}
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
 const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", roles: "Roles", settings: "Settings", setup: "Setup", add: "Repository" };
 /** Adding a repository comes before its setup. */
@@ -354,6 +454,7 @@ function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
   );
 }
 
+/** The header's project switcher: every project with what needs you in it, and the overview. */
 function Switcher({ projects, current, needs }: { projects: string[]; current: string | null; needs(project: string): number }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);

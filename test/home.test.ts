@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Phone } from "../src/adapters/ntfy.ts";
-import { attentionView, headline, type AttentionInput, type AttentionView } from "../src/attention.ts";
+import { attentionView, combinePipelines, headline, type AttentionInput, type AttentionView, type ProjectPipeline, type StageSummary } from "../src/attention.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
@@ -183,5 +183,37 @@ describe("GET /api/p/:project/home", () => {
     expect(v.stopped.map((x) => x.reason)).toEqual(["waits for #29"]);
     expect(v.headline).toBe("3 things need you, 1 has stopped.");
     expect(v.stages.map((s) => [s.key, s.count])).toEqual([["waiting", 1], ["planning", 0], ["building", 1], ["reviewing", 0], ["ready", 2], ["merged", 0]]);
+  });
+});
+
+describe("the overview's pipeline across projects", () => {
+  const st = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = `${key} ${count}`): StageSummary => ({ key, count, detail, state });
+  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stages });
+
+  it("sums needs, stopped and every stage by its key, in the strip's order", () => {
+    const widgets = row(2, 1, [st("waiting", 3, "held"), st("planning", 1), st("building", 2), st("reviewing", 0), st("ready", 1), st("merged", 4)]);
+    const gadgets = row(1, 0, [st("waiting", 2, "held"), st("building", 1), st("reviewing", 1), st("ready", 0), st("merged", 0)]);
+    const all = combinePipelines([widgets, gadgets]);
+    expect(all.needs).toBe(3);
+    expect(all.stopped).toBe(1);
+    expect(all.headline).toBe("3 things need you, 1 has stopped.");
+    expect(all.stages.map((s) => [s.key, s.count, s.state])).toEqual([
+      ["waiting", 5, "held"],
+      ["planning", 1, "moving"],
+      ["building", 3, "moving"],
+      ["reviewing", 1, "moving"],
+      ["ready", 1, "moving"],
+      ["merged", 4, "moving"],
+    ]);
+    // One project with work in a stage speaks for it; several are counted.
+    expect(all.stages.find((s) => s.key === "reviewing")!.detail).toBe("reviewing 1");
+    expect(all.stages.find((s) => s.key === "waiting")!.detail).toBe("5 across 2 projects, all held");
+  });
+
+  it("keeps a stage off the strip when no project shows it, and is quiet with nothing", () => {
+    const all = combinePipelines([row(0, 0, [st("waiting", 0), st("building", 0)])]);
+    expect(all.stages.map((s) => s.key)).toEqual(["waiting", "building"]);
+    expect(all.headline).toBe("Nothing needs you, nothing has stopped.");
+    expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, stages: [] });
   });
 });

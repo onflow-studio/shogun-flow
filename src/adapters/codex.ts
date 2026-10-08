@@ -187,6 +187,10 @@ export class CodexAgent implements Agent {
     return p.hook_event_name === "Stop" || p.hook_event_name === "SessionEnd" ? rolloutUsage(p.transcript_path) : null;
   }
 
+  lastMessage(transcriptPath: string): string {
+    return lastAgentMessage(transcriptPath);
+  }
+
   selectKeys(index: number): string[] {
     return [...Array<string>(index).fill("Down"), "Enter"];
   }

@@ -1,9 +1,10 @@
 // The API the board talks to, scoped by project: `/api/projects`, then `/api/p/:project/...`
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -26,7 +27,7 @@ import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } f
 import { repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { attentionView } from "../attention.ts";
+import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 
@@ -78,11 +79,15 @@ export interface ApiDeps {
   gh?: GhRun;
   /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
   userHome?: string;
+  /** Where the built board is served from; tests pass their own. */
+  webDir?: string;
 }
 
 export function makeApi(d: ApiDeps): Hono {
   const { db } = d;
   const app = new Hono();
+  const webDir = d.webDir ?? WEB_DIR;
+  const build = buildId(join(webDir, "index.html"));
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
@@ -171,6 +176,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/projects", (c) =>
     c.json({
+      build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
@@ -197,6 +203,7 @@ export function makeApi(d: ApiDeps): Hono {
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
+    const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homeOf(p, now))]));
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
@@ -216,7 +223,9 @@ export function makeApi(d: ApiDeps): Hono {
         touches: db.touchStats(30, now, p.project),
         tokensToday: tokens.get(p.project),
         started: isStarted(db, p.project),
+        pipeline: pipelines.get(p.project),
       })),
+      pipeline: combinePipelines([...pipelines.values()]),
       problems: d.problems(),
       cards: inbox(),
     });
@@ -252,7 +261,7 @@ export function makeApi(d: ApiDeps): Hono {
     const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const run = db.getRun(c.req.param("runId"));
     const p = run && d.projects().find((x) => x.project === run.project);
-    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload);
+    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"));
     return c.json({ ok: true });
   });
 
@@ -290,9 +299,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
   /** Home: what needs the owner, what has stopped and why, and the stage strip. */
-  app.get("/api/p/:project/home", (c) => {
-    const p = served(c);
-    const now = Date.now();
+  const homeOf = (p: Served, now: number) => {
     const { live, cards, handed, mode, view } = pipelineOf(p, now);
     const last = new Map<number, string>();
     for (const r of handed) last.set(r.pr!, r.id);
@@ -304,8 +311,9 @@ export function makeApi(d: ApiDeps): Hono {
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
     const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
-    return c.json({ ...attention, stages: view.stages });
-  });
+    return { ...attention, stages: view.stages };
+  };
+  app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
 
   /** What got merged: the counts, touches and tokens per merged pull request, and the merged pull requests, newest first. */
   app.get("/api/p/:project/done", (c) => {
@@ -415,37 +423,45 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every open issue and what in the backlog would stall a run. A tracker that cannot be read answers 400. */
   app.get("/api/p/:project/issues/audit", async (c) => c.json(await audit(served(c))));
 
-  /** Queues issues from the audit: to build (the ready label, or Linear's ready state) or to plan first. */
+  /** Queues issues from the audit or the planning page: to build (the ready label, or Linear's ready state), to plan first, or off both queues. */
   app.post("/api/p/:project/issues/mark", async (c) => {
     const p = served(c);
     const ids = z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(MARK_MAX, `at most ${MARK_MAX} issues at a time`);
-    const body = z.object({ ready: ids.optional(), plan: ids.optional() }).parse(await c.req.json());
-    const ready = [...new Set(body.ready ?? [])];
-    const plan = [...new Set(body.plan ?? [])];
-    if (!ready.length && !plan.length) throw new Error("choose the issues to queue");
-    if (plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
-    if (ready.length + plan.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
-    const both = ready.filter((id) => plan.includes(id));
-    if (both.length) throw new Error(`${both.map(issueRef).join(", ")}: to build or to plan, not both`);
+    const body = z.object({ ready: ids.optional(), plan: ids.optional(), off: ids.optional() }).parse(await c.req.json());
+    const lists = { ready: [...new Set(body.ready ?? [])], plan: [...new Set(body.plan ?? [])], off: [...new Set(body.off ?? [])] };
+    const all = [...lists.ready, ...lists.plan, ...lists.off];
+    if (!all.length) throw new Error("choose the issues to queue");
+    if (lists.plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
+    if (all.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
+    const twice = [...new Set(all.filter((id, i) => all.indexOf(id) !== i))];
+    if (twice.length) throw new Error(`${twice.map(issueRef).join(", ")}: to build, to plan or off the queue, one of them`);
     auditCache.delete(p.project);
-    const done: { ready: string[]; plan: string[] } = { ready: [], plan: [] };
+    const NOTE = {
+      ready: "The owner queued this issue to build from shogun-flow's board.",
+      plan: "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.",
+      off: "The owner took this issue off shogun-flow's queue from the board.",
+    };
+    const done: Record<keyof typeof lists, string[]> = { ready: [], plan: [], off: [] };
     let failed: string | null = null;
-    for (const [as, list] of [["ready", ready], ["plan", plan]] as const) {
-      for (const id of list) {
+    for (const as of ["ready", "plan", "off"] as const) {
+      for (const id of lists[as]) {
         if (failed) break;
         try {
-          await p.tracker.mark(id, as, as === "ready" ? "The owner queued this issue to build from shogun-flow's board." : "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.");
+          await p.tracker.mark(id, as, NOTE[as]);
           done[as].push(id);
         } catch (e) {
           failed = `${issueRef(id)}: ${(e as Error).message}`;
         }
       }
     }
-    const what = [done.ready.length ? `${done.ready.map(issueRef).join(", ")} to build` : "", done.plan.length ? `${done.plan.map(issueRef).join(", ")} to plan` : ""].filter(Boolean).join("; ");
-    if (what) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${what}`);
+    const refs = (list: string[]) => list.map(issueRef).join(", ");
+    const queued = [done.ready.length ? `${refs(done.ready)} to build` : "", done.plan.length ? `${refs(done.plan)} to plan` : ""].filter(Boolean).join("; ");
+    if (queued) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${queued}`);
+    if (done.off.length) db.addEvent(p.project, null, "owner", "issues.unmark", `took ${refs(done.off)} off the queue`);
+    const what = [queued ? `queued ${queued}` : "", done.off.length ? `took ${refs(done.off)} off the queue` : ""].filter(Boolean).join("; ");
     if (what) void d.dispatch();
     d.changed();
-    if (failed) return c.json({ error: what ? `queued ${what}, then stopped: ${failed}` : failed }, 400);
+    if (failed) return c.json({ error: what ? `${what}, then stopped: ${failed}` : failed }, 400);
     return c.json(await audit(p));
   });
 
@@ -709,13 +725,30 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("*", (c) => {
     if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
     const rel = normalize(c.req.path).replace(/^(\.\.[/\\])+/, "");
-    const file = join(WEB_DIR, rel);
-    const target = file.startsWith(WEB_DIR) && extname(file) && existsSync(file) ? file : join(WEB_DIR, "index.html");
+    const file = join(webDir, rel);
+    const target = file.startsWith(webDir) && extname(file) && existsSync(file) ? file : join(webDir, "index.html");
     if (!existsSync(target)) return c.text("the board is not built: run pnpm build", 503);
-    return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream" });
+    // The page is asked for again each time, so a new build shows on a plain reload; the files it
+    // names carry their content's hash, so they never change and are kept for good.
+    const hashed = target.startsWith(join(webDir, "assets") + sep);
+    return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
   return app;
+}
+
+/** The built board's id: the hash of its `index.html`, read again when the file changes. Null before a build. */
+function buildId(index: string): () => string | null {
+  let seen: { mtime: number; id: string } | null = null;
+  return () => {
+    try {
+      const mtime = statSync(index).mtimeMs;
+      if (seen?.mtime !== mtime) seen = { mtime, id: createHash("sha256").update(readFileSync(index)).digest("hex").slice(0, 12) };
+      return seen.id;
+    } catch {
+      return null;
+    }
+  };
 }
 
 class NotFound extends Error {}

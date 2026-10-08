@@ -178,11 +178,14 @@ describe("GitHub Issues as the tracker", () => {
     const t = new GithubTracker("/tmp/widgets", () => LABELS, () => true, async (args) => (calls.push(args), { code: 0, stdout: "", stderr: "" }));
     await t.mark("9", "ready", "queued to build");
     await t.mark("12", "plan", "queued to plan");
+    await t.mark("7", "off", "taken off");
     expect(calls).toEqual([
       ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
       ["issue", "comment", "9", "--body", "queued to build"],
       ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready"],
       ["issue", "comment", "12", "--body", "queued to plan"],
+      ["issue", "edit", "7", "--remove-label", "ready", "--remove-label", "plan"],
+      ["issue", "comment", "7", "--body", "taken off"],
     ]);
   });
 

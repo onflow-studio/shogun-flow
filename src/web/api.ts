@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AttentionView, NeedItem, StoppedItem } from "../attention.ts";
+import type { AttentionView, CombinedPipeline, NeedItem, ProjectPipeline, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -11,13 +11,14 @@ export type { Card, EventRow, FinishedRun, MergedPr, MergeItem, Mode, Run, Token
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
+export type { PipelineItem, PipelineView } from "../pipeline.ts";
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
 
 /** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
 export type HomeView = AttentionView & { stages: PipelineStage[] };
-export type { NeedItem, PipelineStage, StoppedItem };
+export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageSummary, StoppedItem };
 
 /** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
 export interface DoneView {
@@ -68,6 +69,8 @@ export interface ProjectRow {
   tokensToday: Usage;
   /** False while the project is being set up. */
   started: boolean;
+  /** What needs the owner there, what has stopped, and its own strip. */
+  pipeline: ProjectPipeline;
 }
 
 export interface Overview {
@@ -76,6 +79,8 @@ export interface Overview {
   machine: (Machine & { limits: MachineLimits }) | null;
   tokensToday: Usage;
   projects: ProjectRow[];
+  /** Every project's needs, stopped and stages added up. */
+  pipeline: CombinedPipeline;
   problems: Array<{ repo: string; error: string }>;
   cards: BoardCard[];
 }
@@ -193,8 +198,8 @@ export interface AuditFinding {
 /**
  * `GET /api/p/:project/issues/audit`: the open issues and what in them would stall a run. Answers
  * `IssueAudit`, or 400 `{ error }` when the tracker cannot be read. `POST /api/p/:project/issues/mark`
- * with `{ ready?: string[], plan?: string[] }` queues issues to build or to plan (a label, or Linear's
- * ready state) and answers the new audit.
+ * with `{ ready?: string[], plan?: string[], off?: string[] }` queues issues to build or to plan (a
+ * label, or Linear's ready state), or takes them off both queues, and answers the new audit.
  */
 export interface IssueAudit {
   counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };
@@ -305,14 +310,17 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
  * The board's state, refetched whenever the daemon says something changed or the page asks for
  * another project. With more than one project it brings the overview too. `tick` moves with it;
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
+ * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number; reload(): Promise<void> } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [tick, setTick] = useState(0);
+  const [outdated, setOutdated] = useState(false);
+  const build = useRef<string | null>(null);
   const want = useRef(wanted);
   want.current = wanted;
   const reload = useRef<() => Promise<void>>(async () => {});
@@ -320,7 +328,12 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     let alive = true;
     const load = async () => {
       try {
-        const list = await get<{ projects: Array<{ project: string }> }>("/api/projects");
+        const list = await get<{ build: string | null; projects: Array<{ project: string }> }>("/api/projects");
+        // The first build seen is this page's own; vite's dev server is never the built board.
+        if (list.build && !import.meta.env.DEV) {
+          build.current ??= list.build;
+          if (alive && list.build !== build.current) setOutdated(true);
+        }
         const served = list.projects.map((p) => p.project);
         const asked = want.current;
         current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
@@ -361,7 +374,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     if (wanted && wanted !== current) void reload.current();
   }, [wanted]);
   const again = useRef(() => reload.current()).current;
-  return { state, overview, projects, offline, empty, tick, reload: again };
+  return { state, overview, projects, offline, empty, outdated, tick, reload: again };
 }
 
 export function ago(ts: number, now = Date.now()): string {

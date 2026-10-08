@@ -32,10 +32,11 @@ interface FakeIssue {
  */
 function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } = {}) {
   const states = [
-    { id: "s-todo", name: "Todo" },
-    { id: "s-progress", name: "In Progress" },
-    { id: "s-review", name: "In Review" },
-    { id: "s-done", name: "Done" },
+    { id: "s-backlog", name: "Backlog", type: "backlog" },
+    { id: "s-todo", name: "Todo", type: "unstarted" },
+    { id: "s-progress", name: "In Progress", type: "started" },
+    { id: "s-review", name: "In Review", type: "started" },
+    { id: "s-done", name: "Done", type: "completed" },
   ];
   const labels = [
     { id: "l-ready", name: opts.readyLabel ?? "ready", team: { id: "t-wid" } },
@@ -241,6 +242,15 @@ describe("the Linear tracker", () => {
     expect(issues.find((i) => i.identifier === "WID-3")!.labels).toEqual(["shogun:plan"]);
     expect(calls.filter((c) => c.op === "Label")).toHaveLength(1);
     await expect(linear().t.mark("WID-3", "plan", "x")).rejects.toThrow("no plan label is set");
+  });
+
+  it("takes an issue off the queue: no ready or plan label, and the backlog when ready is a state", async () => {
+    const { t, issues } = linear({ plan: "shogun:plan" });
+    await t.mark("WID-12", "off", "taken off the queue");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Todo", labels: ["bug"] });
+    const byState = linear({ ready: { state: "Todo" } });
+    await byState.t.mark("WID-5", "off", "taken off the queue");
+    expect(byState.issues.find((i) => i.identifier === "WID-5")!.state).toBe("Backlog");
   });
 
   it("plans nothing: the planner works through GitHub", async () => {

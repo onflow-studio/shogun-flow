@@ -209,11 +209,21 @@ describe("the issues audit through the API", () => {
     expect(db.events(10, "acme/widgets")[0]!.summary).toBe("queued ENG-12 to plan");
   });
 
+  it("takes issues off the queue, with an event of its own", async () => {
+    const { db, post, p, marked, dispatched } = setup();
+    const r = await post(`${p}/issues/mark`, { off: ["3"], plan: ["9"] });
+    expect(r.status).toBe(200);
+    expect(marked).toEqual(["9 plan", "3 off"]);
+    expect(dispatched.n).toBe(1);
+    expect(db.events(10, "acme/widgets").map((e) => `${e.type}: ${e.summary}`).slice(0, 2)).toEqual(["issues.unmark: took #3 off the queue", "issues.mark: queued #9 to plan"]);
+    expect(await post(`${p}/issues/mark`, { off: ["3"], ready: ["3"] })).toEqual({ status: 400, body: { error: "#3: to build, to plan or off the queue, one of them" } });
+  });
+
   it("refuses ids it cannot take, an id in both lists, nothing at all, and more than 50", async () => {
     const { post, p, marked, dispatched } = setup();
     expect((await post(`${p}/issues/mark`, { ready: ["3; rm -rf"] })).status).toBe(400);
     expect((await post(`${p}/issues/mark`, { ready: ["x".repeat(65)] })).status).toBe(400);
-    expect(await post(`${p}/issues/mark`, { ready: ["3"], plan: ["3"] })).toEqual({ status: 400, body: { error: "#3: to build or to plan, not both" } });
+    expect(await post(`${p}/issues/mark`, { ready: ["3"], plan: ["3"] })).toEqual({ status: 400, body: { error: "#3: to build, to plan or off the queue, one of them" } });
     expect(await post(`${p}/issues/mark`, {})).toEqual({ status: 400, body: { error: "choose the issues to queue" } });
     const many = Array.from({ length: 30 }, (_, i) => String(i + 1));
     expect(await post(`${p}/issues/mark`, { ready: many, plan: many.map((n) => `ENG-${n}`) })).toEqual({ status: 400, body: { error: "at most 50 issues at a time" } });

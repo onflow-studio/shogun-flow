@@ -37,9 +37,11 @@ function Badge({ className, children }: { className: string; children: ReactNode
 /**
  * The open issues and what in them would stall a run (`GET issues/audit`): the counts, the findings
  * with what fixes each, and the list, where issues are queued to build or to plan. `onChanged` hears
- * every change, `onAudit` every audit read. The selection bar sticks above `--pinned` (a pinned bar under the panel, as setup's).
+ * every change, `onAudit` every audit read; a new `refresh` reads the issues again. `unqueued` lists
+ * only the issues not queued and not at work (the planning page shows the queued ones above it). The selection
+ * bar sticks above `--pinned` (a pinned bar under the panel, as setup's).
  */
-export function IssuesPanel({ title = "Issues", about = "the open issues, and what in them would stall an agent", onChanged, onAudit, onError }: { title?: ReactNode; about?: ReactNode; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
+export function IssuesPanel({ title = "Issues", about = "the open issues, and what in them would stall an agent", unqueued = false, refresh = 0, onChanged, onAudit, onError }: { title?: ReactNode; about?: ReactNode; unqueued?: boolean; refresh?: number; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
   const [audit, setAudit] = useState<IssueAudit | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -60,7 +62,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
   };
   useEffect(() => {
     void load();
-  }, []);
+  }, [refresh]);
 
   /** Runs an action that changes the issues, then reads them again and tells the page. */
   const act = async (what: string, run: () => Promise<IssueAudit | void>) => {
@@ -99,8 +101,10 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
       </Panel>
     );
 
-  const byId = new Map(audit.issues.map((i) => [i.id, i]));
-  const shown = audit.issues.filter(SHOWN[filter]);
+  const listed = unqueued ? audit.issues.filter((i) => i.state === "open" || i.state === "skipped") : audit.issues;
+  const filters = unqueued ? FILTERS.filter((f) => f !== "queued") : FILTERS;
+  const byId = new Map(listed.map((i) => [i.id, i]));
+  const shown = listed.filter(SHOWN[filter]);
   const open = shown.filter(selectable);
   const all = open.length > 0 && open.every((i) => picked.has(i.id));
   const chosen = [...picked].filter((id) => byId.has(id));
@@ -125,15 +129,15 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
         </ul>
       )}
 
-      {!audit.issues.length ? (
-        <div className="px-6 py-4 text-muted max-md:px-4">no open issues: open one that says when it is done, queue it here, and an agent picks it up</div>
+      {!listed.length ? (
+        <div className="px-6 py-4 text-muted max-md:px-4">{audit.issues.length ? "every open issue is queued or at work" : "no open issues: open one that says when it is done, queue it here, and an agent picks it up"}</div>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-6 py-3 max-md:px-4">
             <div className="seg max-md:w-full" role="group" aria-label="show">
-              {FILTERS.map((f) => (
+              {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
-                  {f} <span className={`max-md:hidden ${filter === f ? "text-muted" : "text-dim"}`}>{audit.issues.filter(SHOWN[f]).length}</span>
+                  {f} <span className={`max-md:hidden ${filter === f ? "text-muted" : "text-dim"}`}>{listed.filter(SHOWN[f]).length}</span>
                 </button>
               ))}
             </div>
