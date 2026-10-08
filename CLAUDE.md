@@ -35,8 +35,9 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | `src/server/api.ts` | The API and its guard, scoped by project (`/api/projects`, `/api/p/:project/...`, `/api/inbox`, `/api/overview`), the built board |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
 | `src/secrets.ts` | The known secrets and their store, `~/.shogun/secrets.json` (mode 600, refused otherwise); the environment wins |
+| `src/envfile.ts` | A project's environment file (`agent.envFile`): its path, the checks (outside the repository, mode 600, parses), and the view the board gets (names, never values) |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
-| `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs`, `bin/shogun-secret.mjs` | Plain scripts a session runs: the hook forwarder, the command guard, and the reader a Codex launch script gets `OPENAI_API_KEY` from |
+| `bin/shogun-hook.mjs`, `bin/shogun-guard.mjs`, `bin/shogun-secret.mjs`, `bin/shogun-env.mjs` | Plain scripts a session runs: the hook forwarder, the command guard, the reader a Codex launch script gets `OPENAI_API_KEY` from, and the reader every launch script gets the project's environment file from |
 | `src/web/` | The board (React, Tailwind v4; tokens in `index.css` from DESIGN.md). With more than one project: the overview, the switcher, every project's inbox, a project's pages under `#/p/<owner>/<name>/...` |
 
 After a change: `pnpm typecheck && pnpm test`, and `pnpm build` before running `dist/cli.js`. The dispatch mode (dry run or live) is local state in the database, never in the committed config, so cloning a repository never starts agents.
@@ -57,7 +58,7 @@ The first run must work with no file written by hand:
 Three layers, each optional:
 
 1. Defaults that work with no file.
-2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, the environment file sessions start with (`agent.envFile`, mode 600, outside the repository), phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
 Secrets (`LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, `OPENAI_API_KEY`) come from the environment or the store the board writes, `~/.shogun/secrets.json`, never from the config file; what uses one reads it at each use, so a change applies without a restart. The API never returns a value, and no event, error, log line or card holds one. A setting changed on the board is written back to the config file, so the two never disagree.

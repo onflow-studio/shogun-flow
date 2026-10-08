@@ -80,6 +80,16 @@ export interface ConfigView {
   defaults: Config;
   home: { maxAgents: number };
   homeDefaults: { maxAgents: number };
+  envFile: EnvFileView | null;
+}
+
+/** The project's environment file as the board sees it: its path and the names it sets, never a value. */
+export interface EnvFileView {
+  path: string;
+  file: string;
+  names: string[];
+  ignored: string[];
+  error: string | null;
 }
 
 /** Where a secret comes from; the board never sees its value. */

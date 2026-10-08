@@ -15,7 +15,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { shq } from "./exec.ts";
+import { envFileLines, shq } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -141,6 +141,7 @@ export class CodexAgent implements Agent {
     const script = [
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
+      ...envFileLines(req),
       `export ${Object.entries(req.env)
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,

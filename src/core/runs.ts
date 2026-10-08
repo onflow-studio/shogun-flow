@@ -43,6 +43,8 @@ export interface RunDeps {
   guardCommand: string;
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
   secretCommand?(name: string): string;
+  /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
+  envFile?(): { path: string; command: string } | null;
   env(runId: string): Record<string, string>;
   /** Called after anything the board shows has changed. */
   changed(): void;
@@ -234,6 +236,7 @@ export class RunManager {
     const readOnly = READ_ONLY.includes(run.role);
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
+    const envFile = this.d.envFile?.() ?? null;
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -243,10 +246,11 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}) },
+      env: { ...this.d.env(run.id), ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
+      ...(envFile ? { envFile } : {}),
       readOnly,
       ...(resume ? { resume } : {}),
     });

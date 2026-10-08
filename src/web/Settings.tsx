@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, type Check, type Config, type ConfigView, get, post, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvFileView, get, post, scoped, type SecretView, type State } from "./api.ts";
 import { Button, Section } from "./ui.tsx";
 
 const MODES = [
@@ -12,7 +12,7 @@ const METHODS = ["squash", "merge", "rebase"] as const;
 /** The fields each section saves, by their path in `shogun.config.json`. */
 const SECTIONS = {
   tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment"],
-  agent: ["agent.kind", "agent.model", "agent.permissions"],
+  agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled", "notify.ntfy.server"],
   dispatch: ["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"],
@@ -91,6 +91,19 @@ function CheckRows({ checks }: { checks: Check[] }) {
         </div>
       ))}
     </>
+  );
+}
+
+/** What the environment file sets, by name only: its values never reach the board. */
+function EnvFile({ env }: { env: EnvFileView }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-12">
+      <div className="w-56 flex-none text-dim max-md:w-full">sessions start with</div>
+      <div className="verbatim min-w-0 flex-1 text-muted">
+        {env.error ? <span className="text-danger">{env.error}</span> : env.names.length ? env.names.join(" ") : <span className="text-dim">no variables</span>}
+        {env.ignored.length > 0 && <span className="block text-warning">ignored, shogun-flow sets these itself: {env.ignored.join(" ")}</span>}
+      </div>
+    </div>
   );
 }
 
@@ -241,9 +254,9 @@ export function Settings({ state, onError }: { state: State; onError(e: string):
         home = (await post<{ home: { maxAgents: number } }>("/api/machine", { maxAgents: n })).home;
       }
       const patch = patchOf(section);
-      const r = patch ? await post<{ config: Config; reserved: boolean; warning: string | null }>(scoped("/config"), { patch }) : null;
+      const r = patch ? await post<{ config: Config; reserved: boolean; warning: string | null; envFile: EnvFileView | null }>(scoped("/config"), { patch }) : null;
       const config = r?.config ?? saved;
-      setView({ ...view, config, home });
+      setView({ ...view, config, home, envFile: r ? r.envFile : view.envFile });
       setCap(String(home.maxAgents));
       setDraft((cur) => {
         const next = structuredClone(cur!) as unknown as Tree;
@@ -351,6 +364,8 @@ export function Settings({ state, onError }: { state: State; onError(e: string):
         </Line>
         <Text path="agent.model" value={d("agent.model")} error={errors["agent.model"]} onChange={set} label="model" hint="empty = the agent's own default" def={defaults.agent.model} wide />
         {codex && secret("OPENAI_API_KEY")}
+        <Text path="agent.envFile" value={d("agent.envFile")} error={errors["agent.envFile"]} onChange={set} label="environment file" hint="variables every session of this project starts with: KEY=value lines, outside the repository, chmod 600 · empty = none" wide />
+        {view.envFile && <EnvFile env={view.envFile} />}
         <div className="border-b border-border">
           <div className="px-3 pt-2">how agents may act</div>
           {!d("agent.permissions") && <div className="px-3 py-1 text-warning">nothing is chosen yet. agents do not start until you choose.</div>}

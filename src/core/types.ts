@@ -132,6 +132,11 @@ export interface LaunchRequest {
   guardCommand: string;
   /** The shell command that prints a secret set on the board for sessions (`OPENAI_API_KEY`), or nothing. */
   secretCommand?(name: string): string;
+  /**
+   * The project's environment file: `command` prints its variables as `export` lines and fails
+   * when the file cannot be read. They go first, so the run's own variables win over them.
+   */
+  envFile?: { path: string; command: string };
   /** The run reads and reports only: the session gets no tool that changes files. */
   readOnly?: boolean;
   /**
