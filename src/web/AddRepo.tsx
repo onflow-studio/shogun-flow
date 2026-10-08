@@ -30,6 +30,9 @@ const held = (r: RepoChoice) => (r.served ? "on the list" : r.archived ? "archiv
  * repository, use the clone on this machine or clone it, then it opens on its setup. Nothing runs
  * until it is started there.
  */
+/** A path under a home folder, as `~/…`: shorter to read, and the daemon takes it back as written. */
+const short = (path: string) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
+
 export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(project: string, warning: string | null): void }) {
   const [owners, setOwners] = useState<GithubOwner[] | null>(null);
   const [ownersError, setOwnersError] = useState<string | null>(null);
@@ -86,7 +89,7 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
   const pick = (r: RepoChoice) => {
     if (held(r)) return;
     setPicked(r);
-    setPath(r.local ?? `${cloneDir.replace(/\/+$/, "")}/${nameOf(r.slug)}`);
+    setPath(short(r.local ?? `${cloneDir.replace(/\/+$/, "")}/${nameOf(r.slug)}`));
     setError(null);
     setPathError(null);
     requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
@@ -220,7 +223,7 @@ function RepoRow({ repo, selected, onPick }: { repo: RepoChoice; selected: boole
         <span className="verbatim min-w-0 flex-1 truncate text-muted max-md:basis-full">{repo.description || <span className="text-dim">no description</span>}</span>
         <span className="w-24 flex-none whitespace-nowrap text-right text-11 text-dim max-md:order-last max-md:w-auto">{why ?? (Number.isFinite(pushed) ? `${ago(pushed)} ago` : "")}</span>
         <span className={`w-44 flex-none truncate text-right text-12 text-dim max-md:w-auto max-md:flex-1 max-md:text-left ${repo.local ? "verbatim" : ""}`} title={repo.local ?? undefined}>
-          {repo.local ?? "not on this machine"}
+          {repo.local ? short(repo.local) : "not on this machine"}
         </span>
       </button>
     </li>
