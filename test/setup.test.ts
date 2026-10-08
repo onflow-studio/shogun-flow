@@ -103,7 +103,7 @@ describe("whether a project was started", () => {
   it("reads the setting, and falls back on having gone live before", () => {
     const db = new Db(":memory:");
     expect(isStarted(db, "acme/widgets")).toBe(false);
-    db.addEvent("acme/widgets", null, "owner", "mode", "back to a dry run");
+    db.addEvent("acme/widgets", null, "owner", "mode", "turned off");
     expect(isStarted(db, "acme/widgets")).toBe(false);
     db.addEvent("acme/gadgets", null, "owner", "mode", "went live");
     expect(isStarted(db, "acme/widgets")).toBe(false);
@@ -225,7 +225,7 @@ describe("the setup page through the API", () => {
     expect((again.body as SetupView).started).toBe(false);
     expect(mode()).toBe("dry");
     expect(db.setting("acme/widgets:started")).toBe("no");
-    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("back to setup: a dry run until started again");
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("back to setup: off until started again");
     // Going live before does not count once setup runs again.
     expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(400);
   });

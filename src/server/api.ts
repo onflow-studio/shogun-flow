@@ -19,13 +19,14 @@ import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, 
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
-import type { RunManager } from "../core/runs.ts";
+import type { MergeItem, RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
+import { attentionView } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 
@@ -279,12 +280,43 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Which stage each piece of the project's work is in, from the plan, the runs, the cards and the pull requests. */
-  app.get("/api/p/:project/pipeline", (c) => {
-    const p = served(c);
-    const now = Date.now();
+  const pipelineOf = (p: Served, now: number) => {
     const live = db.liveRuns(p.project);
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
-    return c.json(pipelineView({ config: p.config, mode: d.mode(p.project), plan: p.plan, live, cards, handed: db.followedRuns(p.project), merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }));
+    const handed = db.followedRuns(p.project);
+    const mode = d.mode(p.project);
+    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }) };
+  };
+  app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
+
+  /** Home: what needs the owner, what has stopped and why, and the stage strip. */
+  app.get("/api/p/:project/home", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    const { live, cards, handed, mode, view } = pipelineOf(p, now);
+    const last = new Map<number, string>();
+    for (const r of handed) last.set(r.pr!, r.id);
+    const redSince = new Map<number, number>();
+    for (const [pr, id] of last) {
+      const e = db.latestEvent(id, ["pr.red", "pr.green"]);
+      if (e?.type === "pr.red") redSince.set(pr, e.ts);
+    }
+    const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
+    const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
+    return c.json({ ...attention, stages: view.stages });
+  });
+
+  /** What got merged: the counts, touches and tokens per merged pull request, and the merged pull requests, newest first. */
+  app.get("/api/p/:project/done", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    return c.json({
+      merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
+      touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
+      tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
+      pullRequests: db.mergedPrs(200, p.project),
+    });
   });
 
   /** Every run of the project that ended (done, failed, stopped), newest first, with its touches. */
@@ -347,7 +379,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (next === "live" && !isStarted(db, p.project)) throw new Error("finish setup and press start first");
     if (next === "live" && !p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
     d.setMode(p.project, next);
-    db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "back to a dry run");
+    db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "turned off");
     void d.dispatch();
     d.changed();
     return c.json({ mode: next });
@@ -375,7 +407,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     db.setSetting(`${p.project}:started`, "no");
     d.setMode(p.project, "dry");
-    db.addEvent(p.project, null, "owner", "setup", "back to setup: a dry run until started again");
+    db.addEvent(p.project, null, "owner", "setup", "back to setup: off until started again");
     d.changed();
     return c.json(await setup(p));
   });
@@ -423,6 +455,28 @@ export function makeApi(d: ApiDeps): Hono {
     d.changed();
     if (failed) return c.json({ error: what ? `${what}, then stopped: ${failed}` : failed }, 400);
     return c.json(await audit(p));
+  });
+
+  /** The pull requests waiting for the owner, each as the code host has it now: kept 20 s per project, and dropped after a merge. */
+  const mergeCache = new Map<string, { at: number; items: Promise<MergeItem[]> }>();
+  app.get("/api/p/:project/merge", async (c) => {
+    const p = served(c);
+    let hit = mergeCache.get(p.project);
+    if (!hit || Date.now() - hit.at >= MERGE_TTL_MS) {
+      hit = { at: Date.now(), items: p.runs.mergeQueue() };
+      mergeCache.set(p.project, hit);
+      hit.items.catch(() => mergeCache.delete(p.project));
+    }
+    return c.json({ autoMerge: p.config.merge.auto, method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, pullRequests: await hit.items });
+  });
+
+  /** The owner's merge button: the daemon merges a green pull request without conflicts, or answers 400 with why it did not. */
+  app.post("/api/p/:project/merge/:pr", async (c) => {
+    const p = served(c);
+    const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
+    mergeCache.delete(p.project);
+    await p.runs.mergeByOwner(pr);
+    return c.json({ ok: true });
   });
 
   app.post("/api/p/:project/dispatch", async (c) => {
@@ -689,6 +743,7 @@ const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 const CHECKS_TTL_MS = 60_000;
 const AUDIT_TTL_MS = 30_000;
+const MERGE_TTL_MS = 20_000;
 /** Issues one mark may queue. */
 const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */

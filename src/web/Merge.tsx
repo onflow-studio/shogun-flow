@@ -1,0 +1,113 @@
+import { useEffect, useState } from "react";
+import { ago, get, issueRef, type MergeItem, type MergeQueue, post, scoped, useNow } from "./api.ts";
+import { Button, Empty, Section } from "./ui.tsx";
+
+const CHECKS: Record<string, { label: string; tone: string }> = {
+  green: { label: "checks green", tone: "text-accent" },
+  red: { label: "checks red", tone: "text-warning" },
+  pending: { label: "checks pending", tone: "text-muted" },
+  none: { label: "no checks", tone: "text-warning" },
+};
+
+/** One pull request: what it is, what stands between it and a merge, and the button. */
+function PrRow({ item, method, holdLabel, now, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now: number; onMerged(): void; onError(e: string): void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const checks = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", tone: "text-dim" };
+  const review = item.review.verdict === "ok" ? { label: "reviewed: ok", tone: "text-accent" } : item.review.verdict === "changes" ? { label: "reviewer asks for changes", tone: "text-warning" } : { label: "not reviewed", tone: "text-dim" };
+  const conflicts = item.mergeable === false ? { label: "conflicts", tone: "text-warning" } : item.mergeable ? { label: "no conflicts", tone: "text-accent" } : { label: "conflicts unknown", tone: "text-dim" };
+  const merge = () => {
+    setConfirm(false);
+    setBusy(true);
+    post(scoped(`/merge/${item.pr}`))
+      .then(onMerged)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="border-b border-border px-3 py-2">
+      <div className="flex min-h-8 items-center gap-3">
+        <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
+        <a className="verbatim min-w-0 flex-1 truncate font-medium no-underline" href={item.url} target="_blank" rel="noreferrer">
+          {item.title}
+        </a>
+        {item.prUrl ? (
+          <a className="flex-none text-12 text-muted" href={item.prUrl} target="_blank" rel="noreferrer">
+            pr {item.pr}
+          </a>
+        ) : (
+          <span className="flex-none text-12 text-muted">pr {item.pr}</span>
+        )}
+        <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden" title="handed over">
+          {`${ago(item.at, now)} ago`}
+        </span>
+        {item.refused ? (
+          <Button disabled title={`cannot merge: ${item.refused}`}>
+            merge
+          </Button>
+        ) : confirm ? (
+          <>
+            <Button variant="primary" onClick={merge}>
+              {`merge it (${method})`}
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirm(false)}>
+              not yet
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" disabled={busy} onClick={() => setConfirm(true)}>
+            {busy ? "merging" : "merge"}
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-15 text-12 max-md:pl-0">
+        <span className={review.tone} title={item.review.reason ?? undefined}>
+          {review.label}
+        </span>
+        <span className={checks.tone}>{checks.label}</span>
+        <span className={conflicts.tone}>{conflicts.label}</span>
+        {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
+        <span className="text-dim">{item.auto}</span>
+      </div>
+      {item.refused && <div className="verbatim pl-15 pt-1 text-12 text-warning max-md:pl-0">{`cannot merge: ${item.refused}`}</div>}
+    </div>
+  );
+}
+
+/** The pull requests waiting for the owner, and the merge button: the daemon merges a green one without conflicts. */
+export function Merge({ project, tick, onError }: { project: string; tick: number; onError(e: string): void }) {
+  const now = useNow();
+  const [queue, setQueue] = useState<MergeQueue | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [again, setAgain] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    get<MergeQueue>(scoped("/merge", project))
+      .then((d) => alive && (setQueue(d), setFailed(null)))
+      .catch((e: Error) => alive && setFailed(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [project, tick, again]);
+
+  const prs = queue?.pullRequests ?? [];
+  return (
+    <div className="h-full min-h-0 overflow-auto">
+      <Section
+        title={queue ? `merge · ${prs.length} ${prs.length === 1 ? "pull request" : "pull requests"}` : "merge"}
+        right={queue && <span className="text-11 text-dim">{queue.autoMerge ? `auto-merge on · ${queue.method}` : `auto-merge off · ${queue.method}`}</span>}
+      >
+        {failed ? (
+          <div className="verbatim px-3 py-3 text-danger">could not read the pull requests: {failed}</div>
+        ) : !queue ? (
+          <div className="px-3 py-3 text-12 text-dim">asking the code host</div>
+        ) : prs.length ? (
+          prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} now={now} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
+        ) : (
+          <Empty title="nothing waits for you to merge" hint="a pull request a run hands over shows up here" />
+        )}
+      </Section>
+    </div>
+  );
+}

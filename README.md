@@ -52,7 +52,7 @@ The first time it:
 
 The issues step audits the backlog: every open issue, where it stands (queued to build or to plan, at work, handed over, skipped), what it waits for, and what would stall a builder on it (no "done when" or acceptance criteria in its description, too large for one pull request, a parent of other issues). It suggests labels that look like a hold (`blocked`, `on hold`, `wip`, `question`...) to add to `skipLabels`, and queues the first batch: to build (the ready label, or Linear's ready state) or to plan first.
 
-Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
+Until then the repository is off: a dry run that shows what it would start and starts nothing. Once started, the switch at the top right of the board turns it off (nothing new starts; running sessions finish) or live again, which asks to confirm each time. Settings, under what it needs, can send a repository back to its setup page at any time: it is off again, and running sessions go on.
 
 Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
@@ -72,15 +72,15 @@ shogun-flow start           # serve every repository on the list; with none, the
 
 While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
 
-Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and dry run or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
+Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and off or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 
 ```json
 { "maxAgents": 3, "port": 4700, "projects": ["/path/to/widgets", "/path/to/gadgets"] }
 ```
 
-With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, dry run or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's cards, each with its name, and can be filtered to one. A switcher in the header moves between them; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
+With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, off or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's cards, each with its name, and can be filtered to one. A switcher in the header moves between them; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
 
-Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its dry run or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
+Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its off or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
 
 ## How agents may act
 
@@ -194,12 +194,17 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 
 The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. The card in your inbox then says the pull request was merged. When something keeps it from merging, or the merge fails, the pull request is handed to you as usual and the card says why.
 
+### Merging from the board
+
+The Merge page lists the pull requests handed to you: each with its issue, the reviewer's verdict, its checks, conflicts, the hold label and what auto-merge does with it. Press merge and the daemon merges it through the code host, with `merge.method`, when its checks are green and it has no conflicts; otherwise the button says why it cannot. Unlike auto-merge, your click also merges a pull request that was not reviewed, changed after the review or carries the hold label. The merge goes into the activity feed and closes the run's cards, as an auto-merge does.
+
 ## The board
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
-- **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
+- **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), and the stages, each a link to its page.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.
+- **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.

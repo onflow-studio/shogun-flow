@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type MergedPr, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -167,6 +167,23 @@ export class Db {
     return { days, merged: r.merged, input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite };
   }
 
+  /** The merged pull requests, newest first, each with its touches and tokens counted over the same runs as `touchStats` and `tokenStats`. */
+  mergedPrs(limit = 200, project?: string): MergedPr[] {
+    return (this.db
+      .prepare(
+        `SELECT r.project, r.issue, r.title, r.url, r.pr, r.merged_at, r.id AS run_id,
+           (SELECT COUNT(*) FROM events e JOIN runs p ON p.id = e.run_id
+            WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
+              AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr) AND ${TOUCH}) AS touches,
+           COALESCE(SUM(p.tokens_in), 0) AS input, COALESCE(SUM(p.tokens_out), 0) AS output, COALESCE(SUM(p.tokens_cache_read), 0) AS cacheRead, COALESCE(SUM(p.tokens_cache_write), 0) AS cacheWrite
+         FROM runs r JOIN runs p ON p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr)
+         WHERE r.merged_at IS NOT NULL AND r.pr IS NOT NULL AND (? IS NULL OR r.project = ?)
+           AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
+         GROUP BY r.id ORDER BY r.merged_at DESC LIMIT ?`,
+      )
+      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue) }));
+  }
+
   /** Tokens of the runs started since `since`, live or finished. */
   tokensSince(since: number, project?: string): Usage {
     return this.db
@@ -190,6 +207,11 @@ export class Db {
 
   runEvents(runId: string, limit = 200): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE run_id = ? ORDER BY id DESC LIMIT ?").all(runId, limit) as unknown as EventRow[];
+  }
+
+  /** The run's latest event of one of these types, or null. */
+  latestEvent(runId: string, types: string[]): EventRow | null {
+    return (this.db.prepare(`SELECT * FROM events WHERE run_id = ? AND type IN (${types.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 1`).get(runId, ...types) as unknown as EventRow | undefined) ?? null;
   }
 
   events(limit = 100, project?: string): EventRow[] {

@@ -943,9 +943,11 @@ describe("a ci-fixer", () => {
     const builder = await ready();
     await runs.monitor();
     expect(db.liveRuns()).toEqual([]);
+    expect(db.latestEvent(builder.id, ["pr.red", "pr.green"])).toBeNull();
     tracker.checks = "red";
     await runs.monitor();
     await runs.monitor();
+    expect(db.runEvents(builder.id).filter((e) => e.type === "pr.red").map((e) => e.summary)).toEqual(["checks on pull request #41 turned red"]);
     const [fixer, ...others] = db.liveRuns();
     expect(others).toEqual([]);
     expect(fixer).toMatchObject({ role: "ci-fixer", issue: "7", pr: 41, branch: builder.branch });
@@ -1139,6 +1141,19 @@ describe("touches", () => {
     expect(db.recentRuns().map((r) => [r.id, r.touches])).toEqual(expect.arrayContaining([[first.id, 1], [second.id, 1]]));
   });
 
+  it("are listed per merged pull request, newest first, as the stats count them", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    await runs.reply(first.id, "use the existing router");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.mergedPrs()).toEqual([]);
+
+    tracker.state = "merged";
+    tracker.mergedAt = Date.now() - 86_400_000;
+    await runs.monitor();
+    expect(db.mergedPrs()).toMatchObject([{ issue: ISSUE.id, pr: 41, run_id: first.id, touches: 1, merged_at: tracker.mergedAt }]);
+    expect(db.mergedPrs().reduce((n, m) => n + m.touches, 0)).toBe(db.touchStats(7).touches);
+  });
+
   it("per merged pull request cover only the window asked for", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.reply(run.id, "one");
@@ -1224,5 +1239,97 @@ describe("tokens", () => {
     tracker.state = "merged";
     await runs.monitor();
     expect(db.tokenStats(7)).toEqual({ days: 7, merged: 1, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 });
+    expect(db.mergedPrs()).toMatchObject([{ pr: 41, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 }]);
+  });
+});
+
+describe("the owner's merge", () => {
+  /** A builder run that handed pull request 41 over, as the Merge page lists it. */
+  const handed = async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    return db.getRun(run.id)!;
+  };
+  const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+
+  it("lists a handed-over pull request with its review, checks, conflicts, hold label and what auto-merge does", async () => {
+    const run = await handed();
+    tracker.held = true;
+    expect(await runs.mergeQueue()).toMatchObject([{ issue: "7", run: run.id, pr: 41, prUrl: "https://github.com/acme/widgets/pull/41", review: { verdict: "none" }, checks: "green", mergeable: true, held: true, auto: "auto-merge is off", refused: null }]);
+    merge = { auto: true, method: "squash" };
+    expect((await runs.mergeQueue())[0]!.auto).toBe("auto-merge takes only what a reviewer passed");
+  });
+
+  it("gives the reviewer's verdict, and why auto-merge left a passed one to the owner", async () => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+    tracker.held = true;
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(db.liveRuns()[0]!.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
+    expect(await runs.mergeQueue()).toMatchObject([{ role: "reviewer", review: { verdict: "ok", reason: null }, auto: "auto-merge leaves it to you: it carries the hold label", refused: null }]);
+  });
+
+  it("says why the button cannot merge a red or conflicting pull request", async () => {
+    await handed();
+    tracker.checks = "red";
+    expect((await runs.mergeQueue())[0]!.refused).toBe("its checks are red");
+    tracker.checks = "green";
+    tracker.mergeable = false;
+    expect((await runs.mergeQueue())[0]!.refused).toBe("it conflicts with its base branch");
+    tracker.silent = true;
+    expect((await runs.mergeQueue())[0]).toMatchObject({ refused: "the code host did not answer", checks: null });
+  });
+
+  it("merges a green pull request on the owner's click and closes its cards as an auto-merge does", async () => {
+    merge.method = "rebase";
+    const run = await handed();
+    expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["report"]);
+    tracker.head = "9b2e7d4";
+    await runs.mergeByOwner(41);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41", "merge 41 rebase 9b2e7d4", "merged 7 41"]);
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(db.openCards()).toEqual([]);
+    const event = db.runEvents(run.id).find((e) => e.type === "pr.merged")!;
+    expect(event).toMatchObject({ actor: "owner" });
+    expect(event.summary).toBe("pull request #41 merged (rebase) by the owner, green, no conflicts");
+    expect(await runs.mergeQueue()).toEqual([]);
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
+  });
+
+  it("merges one the hold label or a missing review keeps from auto-merge", async () => {
+    await handed();
+    tracker.held = true;
+    await runs.mergeByOwner(41);
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
+  it("refuses a red or conflicting pull request with the reason, and merges nothing", async () => {
+    const run = await handed();
+    tracker.checks = "red";
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: its checks are red");
+    tracker.checks = "pending";
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("its checks are pending");
+    tracker.checks = "green";
+    tracker.mergeable = false;
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: it conflicts with its base branch");
+    expect(merges()).toEqual([]);
+    expect(db.getRun(run.id)!.merged_at).toBeNull();
+    expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["report"]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "merge.refused")).toHaveLength(3);
+  });
+
+  it("says why when the code host refuses, and keeps the pull request waiting", async () => {
+    const run = await handed();
+    tracker.refuses = "head commit changed";
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: head commit changed");
+    expect(db.getRun(run.id)!.merged_at).toBeNull();
+    expect(db.runEvents(run.id).some((e) => e.type === "merge.failed")).toBe(true);
+    expect(await runs.mergeQueue()).toHaveLength(1);
+  });
+
+  it("refuses a pull request that is not waiting for the owner", async () => {
+    await expect(runs.mergeByOwner(42)).rejects.toThrow("pull request #42 is not waiting for you");
+    expect(merges()).toEqual([]);
   });
 });

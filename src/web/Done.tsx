@@ -1,0 +1,113 @@
+import { useEffect, useState } from "react";
+import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
+import { Empty, Section } from "./ui.tsx";
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Touches per merged pull request: one decimal, none when it is a whole number. */
+function ratio(s: TouchStats): string {
+  if (!s.merged) return "–";
+  const r = s.touches / s.merged;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+function Tile({ label, value, detail, on }: { label: string; value: string; detail: string; on: boolean }) {
+  return (
+    <div className="flex-1 bg-surface px-4 py-3">
+      <div className="text-12 text-muted">{label}</div>
+      <div className={`mt-1 text-20 font-semibold ${on ? "text-text" : "text-dim"}`}>{value}</div>
+      <div className="mt-1 text-12 text-dim">{detail}</div>
+    </div>
+  );
+}
+
+const touchTile = (s: TouchStats) => (
+  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
+);
+
+function tokenTile(s: TokenStats) {
+  const per = (n: number) => tokens(n / s.merged);
+  return (
+    <Tile
+      key={s.days}
+      label={`last ${s.days} days`}
+      value={s.merged ? `${per(s.input)} in · ${per(s.output)} out` : "–"}
+      on={s.merged > 0}
+      detail={s.merged ? `cache ${per(s.cacheRead)} read · ${per(s.cacheWrite)} written · ${plural(s.merged, "merged pull request", "merged pull requests")}` : "no merged pull request"}
+    />
+  );
+}
+
+function MergedRow({ item, now }: { item: MergedPr; now: number }) {
+  const prUrl = /\/issues\/\d+$/.test(item.url) ? item.url.replace(/\/issues\/\d+$/, `/pull/${item.pr}`) : null;
+  const used = item.input + item.output;
+  return (
+    <div className="row cursor-default max-md:flex-wrap">
+      <span className="dot" style={{ background: "var(--color-accent)" }} />
+      <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
+      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)}>
+        {item.title}
+      </a>
+      <span className="w-16 flex-none text-right text-12 text-muted">
+        {prUrl ? (
+          <a href={prUrl} target="_blank" rel="noreferrer">
+            pr {item.pr}
+          </a>
+        ) : (
+          `pr ${item.pr}`
+        )}
+      </span>
+      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-dim"}`}>{plural(item.touches, "touch", "touches")}</span>
+      <span className={`w-28 flex-none text-right text-12 max-md:hidden ${used ? "text-muted" : "text-dim"}`} title={`cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
+        {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
+      </span>
+      <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden" title="merged">
+        {ago(item.merged_at, now)} ago
+      </span>
+    </div>
+  );
+}
+
+/** What got merged: the counts and the numbers per merged pull request on top, the merged pull requests below. */
+export function Done({ project, tick }: { project: string; tick: number }) {
+  const now = useNow(30_000);
+  const [view, setView] = useState<DoneView | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    get<DoneView>(scoped("/done", project))
+      .then((v) => alive && (setView(v), setFailed(null)))
+      .catch((e: Error) => alive && setFailed(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [project, tick]);
+
+  if (!view) return failed ? <Empty title="done could not be read" hint={failed} /> : <div className="p-6 text-dim">loading</div>;
+  const prs = view.pullRequests;
+
+  return (
+    <div className="h-full min-h-0 overflow-auto">
+      <Section title="merged">
+        <div className="flex gap-px border-b border-border bg-border">
+          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} detail={plural(view.merged.day, "pull request", "pull requests")} />
+          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} detail={plural(view.merged.week, "pull request", "pull requests")} />
+        </div>
+      </Section>
+      <Section title="your touches per merged pull request">
+        <div className="flex gap-px border-b border-border bg-border">{view.touches.map(touchTile)}</div>
+      </Section>
+      <Section title="tokens per merged pull request">
+        <div className="flex gap-px border-b border-border bg-border">{view.tokens.map(tokenTile)}</div>
+      </Section>
+      <Section title={prs.length ? `merged pull requests · ${prs.length}` : "merged pull requests"}>
+        {prs.length ? (
+          prs.map((item) => <MergedRow key={`${item.pr}`} item={item} now={now} />)
+        ) : (
+          <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." />
+        )}
+      </Section>
+    </div>
+  );
+}

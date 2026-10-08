@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
+import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
+import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
@@ -216,26 +218,34 @@ export function App() {
         )}
         <Crumbs trail={crumbs} />
         <span className="flex-1" />
-        {across || settingUp || adding ? null : confirmLive ? (
+        {across || settingUp || adding ? null : (
           <>
-            <span className="text-12 text-muted max-md:hidden">
-              {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {state.settings.permissions === "auto" ? "prompts off" : "prompts on"}
-            </span>
-            <Button variant="primary" onClick={() => setMode("live")}>
-              go live
-            </Button>
-            <Button variant="ghost" onClick={() => setConfirmLive(false)}>
-              not yet
-            </Button>
+            {confirmLive && (
+              <>
+                <span className="text-12 text-muted max-md:hidden">
+                  {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {state.settings.permissions === "auto" ? "prompts off" : "prompts on"}
+                </span>
+                <Button variant="primary" onClick={() => setMode("live")}>
+                  go live
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmLive(false)}>
+                  not yet
+                </Button>
+              </>
+            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={live}
+              aria-label="live"
+              className="mode-switch"
+              title={live ? "turn off: nothing new starts; live runs finish" : "go live: ready issues start"}
+              onClick={() => (live ? setMode("dry") : state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = "#/settings"))}
+            >
+              <span data-on={!live}>off</span>
+              <span data-on={live}>live</span>
+            </button>
           </>
-        ) : live ? (
-          <Button onClick={() => setMode("dry")} title="stop starting new runs; live ones go on">
-            pause starts
-          </Button>
-        ) : (
-          <Button variant="primary" onClick={() => (state.settings.permissions ? setConfirmLive(true) : (location.hash = "#/settings"))}>
-            go live
-          </Button>
         )}
       </header>
 
@@ -277,13 +287,13 @@ export function App() {
         <main className="min-w-0 flex-1 overflow-auto">
           {view === "overview" && overview && <Overview data={overview} />}
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
-          {!setup && view === "home" && <Home state={state} />}
+          {!setup && view === "home" && <Home state={state} tick={tick} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "planning" && <Planning state={state} onError={onError} />}
           {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "merge" && <Empty title="nothing here yet" hint="pull requests ready to merge will gather here. for now, home lists the ones handed to you" />}
-          {!setup && view === "done" && <Empty title="nothing here yet" hint="merged work will gather here. for now, history lists the finished runs" />}
+          {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
+          {!setup && view === "done" && <Done project={state.project} tick={tick} />}
           {!setup && view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
           {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
           {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
@@ -291,7 +301,7 @@ export function App() {
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "dry run"}</span>}
+        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
         {(across && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
         <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
