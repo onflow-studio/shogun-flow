@@ -307,6 +307,18 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ...attention, stages: view.stages });
   });
 
+  /** What got merged: the counts, touches and tokens per merged pull request, and the merged pull requests, newest first. */
+  app.get("/api/p/:project/done", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    return c.json({
+      merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
+      touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
+      tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
+      pullRequests: db.mergedPrs(200, p.project),
+    });
+  });
+
   /** Every run of the project that ended (done, failed, stopped), newest first, with its touches. */
   app.get("/api/p/:project/history", (c) => c.json({ runs: db.recentRuns(1000, served(c).project) }));
 

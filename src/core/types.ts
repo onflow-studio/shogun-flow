@@ -260,6 +260,20 @@ export interface TouchStats {
   touches: number;
 }
 
+/** A merged pull request with the owner's touches and the tokens over the runs that led to it, as the stats count them. */
+export interface MergedPr extends Usage {
+  project: string;
+  issue: string;
+  title: string;
+  /** The issue's address. */
+  url: string;
+  pr: number;
+  merged_at: number;
+  /** The run that handed it over. */
+  run_id: string;
+  touches: number;
+}
+
 /** Tokens per merged pull request over the last `days`: the sums over the runs that led to them. */
 export interface TokenStats extends Usage {
   days: number;
