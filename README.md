@@ -59,11 +59,11 @@ Everything else (issues from Linear and its key, the agent, roles, phone notific
 One daemon serves every repository on your list, with one database and one inbox. It lives in `~/.shogun/` (or `$SHOGUN_HOME`): its port and pid, the database, and `config.json` with the list.
 
 ```
-shogun-flow                 # inside a repository: set it up, add it, open the board
+shogun-flow                 # inside a repository: set it up, add it, open the board; elsewhere: open the board to add one
 shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
-shogun-flow start           # serve every repository on the list
+shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
 ```
 
 While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).

@@ -18,7 +18,8 @@ import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from ".
 const HELP = `shogun-flow: command an army of coding agents from one inbox
 
 usage
-  shogun-flow                set up this repository on first use, add it to the list, then open the board
+  shogun-flow                inside a repository: set it up on first use, add it to the list, open the board
+                             anywhere else: open the board, where you add a repository
   shogun-flow init           set up only (and add it to the list)
   shogun-flow add <path>     add a repository that is set up to the list
   shogun-flow remove <path>  take a repository off the list (its runs go on in tmux)
@@ -139,7 +140,7 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
   console.log(`
 the board is at ${daemon.url}
 
-${lines.length ? lines.join("\n") : "  no repository is served yet: run shogun-flow inside one"}
+${lines.length ? lines.join("\n") : "  no repository on the list yet: add one on the board"}
 ${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
 a new repository opens on its setup page: finish it, then press start. at most ${loadHome().maxAgents} agents
 work at once over every repository ("maxAgents" in ${homePaths().config}).
@@ -237,11 +238,13 @@ export async function main(args: string[]): Promise<void> {
     // Inside a repository that is set up, start also puts it on the list.
     const repo = await repoRoot(process.cwd());
     if (repo && setUp(repo)) await enlist(repo);
-    if (!loadHome().projects.length) throw new Error("no repository on the list: run shogun-flow inside one, or shogun-flow add <path>");
+    // With nothing on the list the board opens on adding a repository.
     return serve(portFlag(args), open);
   }
   if (command) throw new Error(`unknown command: ${command}\n\n${HELP}`);
 
+  // Outside a repository there is nothing to set up here: the board adds one.
+  if (!(await repoRoot(process.cwd()))) return serve(portFlag(args), open);
   const repo = await check(process.cwd());
   await setup(repo, args);
   await enlist(repo);
