@@ -192,7 +192,7 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself.
 
-The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. The card in your inbox then says the pull request was merged. When something keeps it from merging, or the merge fails, the pull request is handed to you as usual and the card says why.
+The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, conflicts, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
 
 ### Merging from the board
 
