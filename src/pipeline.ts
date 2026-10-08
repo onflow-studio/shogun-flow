@@ -125,7 +125,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
     const reasons = new Map<string, number>();
     for (const x of held) reasons.set(x.held!, (reasons.get(x.held!) ?? 0) + 1);
     const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${count(held.length, "held")}: ${top} and more`) : `${moving(items.length - held.length)}${held.length ? `, ${held.length} held` : ""}`;
+    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held: ${top} and more`) : `${moving(items.length - held.length)}${held.length ? `, ${held.length} held` : ""}`;
     return { key, count: items.length, detail, state, items };
   };
   const auto = i.config.merge.auto;

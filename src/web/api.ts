@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import type { AttentionView, NeedItem, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
+import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
@@ -8,6 +10,10 @@ export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchSta
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
+
+/** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
+export type HomeView = AttentionView & { stages: PipelineStage[] };
+export type { NeedItem, PipelineStage, StoppedItem };
 
 export interface Settings {
   maxAgents: number;

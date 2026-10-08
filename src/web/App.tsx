@@ -276,7 +276,7 @@ export function App() {
         <main className="min-w-0 flex-1 overflow-auto">
           {view === "overview" && overview && <Overview data={overview} />}
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
-          {!setup && view === "home" && <Home state={state} />}
+          {!setup && view === "home" && <Home state={state} tick={tick} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "planning" && (
             <div className="p-4 max-md:p-0">

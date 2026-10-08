@@ -943,9 +943,11 @@ describe("a ci-fixer", () => {
     const builder = await ready();
     await runs.monitor();
     expect(db.liveRuns()).toEqual([]);
+    expect(db.latestEvent(builder.id, ["pr.red", "pr.green"])).toBeNull();
     tracker.checks = "red";
     await runs.monitor();
     await runs.monitor();
+    expect(db.runEvents(builder.id).filter((e) => e.type === "pr.red").map((e) => e.summary)).toEqual(["checks on pull request #41 turned red"]);
     const [fixer, ...others] = db.liveRuns();
     expect(others).toEqual([]);
     expect(fixer).toMatchObject({ role: "ci-fixer", issue: "7", pr: 41, branch: builder.branch });

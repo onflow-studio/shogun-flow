@@ -192,6 +192,11 @@ export class Db {
     return this.db.prepare("SELECT * FROM events WHERE run_id = ? ORDER BY id DESC LIMIT ?").all(runId, limit) as unknown as EventRow[];
   }
 
+  /** The run's latest event of one of these types, or null. */
+  latestEvent(runId: string, types: string[]): EventRow | null {
+    return (this.db.prepare(`SELECT * FROM events WHERE run_id = ? AND type IN (${types.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 1`).get(runId, ...types) as unknown as EventRow | undefined) ?? null;
+  }
+
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
   }

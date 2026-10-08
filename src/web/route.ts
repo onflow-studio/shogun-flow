@@ -29,3 +29,13 @@ export function parseRoute(hash: string): Route {
   const view = (VIEW_KEYS as readonly string[]).includes(name ?? "") ? (name as View) : null;
   return { project, view, id, moved: null };
 }
+
+/** Each stage's name on Home's strip, and the page that shows it. */
+export const STAGES: Record<"waiting" | "planning" | "building" | "reviewing" | "ready" | "merged", { name: string; page: `/${View}` }> = {
+  waiting: { name: "Waiting", page: "/planning" },
+  planning: { name: "Planning", page: "/planning" },
+  building: { name: "Building", page: "/development" },
+  reviewing: { name: "Reviewing", page: "/development" },
+  ready: { name: "Ready to merge", page: "/merge" },
+  merged: { name: "Merged", page: "/done" },
+};

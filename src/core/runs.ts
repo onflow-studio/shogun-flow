@@ -699,13 +699,25 @@ export class RunManager {
     const run = group.at(-1)!;
     const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
     if (!pr) return;
-    if (pr.state === "open") return this.mend(run, pr);
+    if (pr.state === "open") {
+      this.noteChecks(run, pr);
+      return this.mend(run, pr);
+    }
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
     if (pr.state === "merged") this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
     else this.event(run, "code-host", "pr.closed", `pull request #${pr.number} closed without merging`);
     for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
+  }
+
+  /** When a handed-over pull request's checks turn red or back, so Home can tell one red for hours. */
+  private noteChecks(run: Run, pr: PrState): void {
+    const red = pr.checks === "red";
+    const last = this.d.db.latestEvent(run.id, ["pr.red", "pr.green"]);
+    if (red === (last?.type === "pr.red")) return;
+    if (red) this.event(run, "code-host", "pr.red", `checks on pull request #${pr.number} turned red`);
+    else if (last) this.event(run, "code-host", "pr.green", `checks on pull request #${pr.number} are ${pr.checks}`);
   }
 
   /** A report whose pull request merged or closed needs nobody: shogun-flow answers it, so it is not a touch. */

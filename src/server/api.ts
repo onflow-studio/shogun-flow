@@ -26,6 +26,7 @@ import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } f
 import { repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
+import { attentionView } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 
@@ -279,12 +280,31 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Which stage each piece of the project's work is in, from the plan, the runs, the cards and the pull requests. */
-  app.get("/api/p/:project/pipeline", (c) => {
-    const p = served(c);
-    const now = Date.now();
+  const pipelineOf = (p: Served, now: number) => {
     const live = db.liveRuns(p.project);
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
-    return c.json(pipelineView({ config: p.config, mode: d.mode(p.project), plan: p.plan, live, cards, handed: db.followedRuns(p.project), merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }));
+    const handed = db.followedRuns(p.project);
+    const mode = d.mode(p.project);
+    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }) };
+  };
+  app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
+
+  /** Home: what needs the owner, what has stopped and why, and the stage strip. */
+  app.get("/api/p/:project/home", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    const { live, cards, handed, mode, view } = pipelineOf(p, now);
+    const last = new Map<number, string>();
+    for (const r of handed) last.set(r.pr!, r.id);
+    const redSince = new Map<number, number>();
+    for (const [pr, id] of last) {
+      const e = db.latestEvent(id, ["pr.red", "pr.green"]);
+      if (e?.type === "pr.red") redSince.set(pr, e.ts);
+    }
+    const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
+    const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
+    return c.json({ ...attention, stages: view.stages });
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
