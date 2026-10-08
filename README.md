@@ -197,7 +197,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 ## The board
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
-- **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
+- **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), and the stages, each a link to its page.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Planning**: the open issues, what in them would stall an agent, and queuing them to build or to plan.
 - **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.

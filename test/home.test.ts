@@ -1,0 +1,187 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Phone } from "../src/adapters/ntfy.ts";
+import { attentionView, headline, type AttentionInput, type AttentionView } from "../src/attention.ts";
+import { ConfigSchema } from "../src/config.ts";
+import { Db } from "../src/core/db.ts";
+import type { RunManager } from "../src/core/runs.ts";
+import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pipeline.ts";
+import { secretStore } from "../src/secrets.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+import { parseRoute, STAGES } from "../src/web/route.ts";
+
+const NOW = Date.UTC(2026, 9, 8, 12);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const issue = (id: string): Issue => ({ id, title: `issue ${id}`, body: "", url: `https://example.com/acme/widgets/issues/${id}`, labels: ["ready"] });
+let n = 0;
+const run = (issueId: string, over: Partial<Run> = {}): Run => ({
+  id: `r${++n}`,
+  project: "acme/widgets",
+  issue: issueId,
+  title: `issue ${issueId}`,
+  url: `https://example.com/acme/widgets/issues/${issueId}`,
+  role: "builder",
+  role_version: "v1",
+  agent: "claude",
+  status: "working",
+  stage: null,
+  pr: null,
+  branch: `shogun/${issueId}`,
+  workdir: "/tmp/x",
+  session: `s${n}`,
+  session_id: null,
+  resumes: 0,
+  resumed_at: null,
+  last_message: null,
+  outcome: null,
+  started_at: NOW - HOUR,
+  ended_at: null,
+  last_event_at: NOW,
+  cleaned_at: null,
+  merged_at: null,
+  pr_closed_at: null,
+  head: null,
+  tokens_in: 0,
+  tokens_out: 0,
+  tokens_cache_read: 0,
+  tokens_cache_write: 0,
+  model: null,
+  ...over,
+});
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+
+function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "pipeline">> = {}): AttentionView {
+  const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...p };
+  return attentionView({ mode: pin.mode, pipeline: pipelineView(pin), cards: pin.cards, live: pin.live, free: 0, lastChange: NOW, redSince: new Map(), now: NOW, ...a });
+}
+
+describe("home's headline", () => {
+  it("says nothing needs you when nothing does", () => {
+    expect(headline(0, 0)).toBe("Nothing needs you, nothing has stopped.");
+    expect(headline(2, 1)).toBe("2 things need you, 1 has stopped.");
+    expect(headline(1, 0)).toBe("1 thing needs you.");
+    expect(headline(0, 3)).toBe("Nothing needs you, 3 things have stopped.");
+  });
+
+  it("reads the empty state for a project with no work", () => {
+    expect(view()).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: [], stopped: [] });
+  });
+});
+
+describe("needs you", () => {
+  it("lists open cards and pull requests waiting for the owner, each once", () => {
+    const asking = run("1", { status: "waiting" });
+    const handed = run("2", { status: "done", outcome: "ready", pr: 40, ended_at: NOW - 2 * HOUR });
+    const v = view({ live: [asking], handed: [handed], cards: [card(asking, "ask", "which table holds the widgets?\nmore"), card(handed, "report", "pull request #40 is ready")] });
+    expect(v.needs.map((x) => [x.kind, x.label, x.issue, x.detail, x.page])).toEqual([
+      ["card", "ask", "1", "which table holds the widgets?", "/inbox"],
+      ["pr", "pr", "2", "pull request #40 waits for you to merge", "/merge"],
+    ]);
+    expect(v.headline).toBe("2 things need you.");
+  });
+});
+
+describe("stopped", () => {
+  it("names why a ready issue cannot start, and says when it only waits for a place", () => {
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "waits for #1" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
+    const v = view({ plan });
+    expect(v.stopped.map((x) => [x.issue, x.reason, x.quiet, x.page])).toEqual([
+      ["3", "waits for #1", false, "/planning"],
+      ["4", "only waits for a place: the cap of 2 is reached", true, "/planning"],
+    ]);
+    expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
+  });
+
+  it("finds a place idle for 30 minutes while issues wait", () => {
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("5"), reason: "labelled blocked" }] };
+    expect(view({ plan }, { free: 1, lastChange: NOW - 20 * MIN }).stopped.map((x) => x.kind)).toEqual(["issue"]);
+    const idle = view({ plan }, { free: 1, lastChange: NOW - 45 * MIN }).stopped.find((x) => x.kind === "place")!;
+    expect(idle).toMatchObject({ title: "1 place idle for 45 min", reason: "1 issue waits, but none of the waiting issues can start", page: "/planning" });
+    const paused = view({ plan: { start: [issue("6")], planning: [], waiting: [] }, mode: "dry" }, { lastChange: NOW - 2 * HOUR }).stopped.find((x) => x.kind === "place")!;
+    expect(paused).toMatchObject({ title: "every place idle for 2 hours", reason: "1 issue waits, but the project is paused: nothing starts until it is live" });
+  });
+
+  it("moves a pull request red for hours from needs you to stopped", () => {
+    const handed = run("7", { status: "done", outcome: "ready", pr: 41, ended_at: NOW - 5 * HOUR });
+    const fresh = view({ handed: [handed] }, { redSince: new Map([[41, NOW - 20 * MIN]]) });
+    expect(fresh.needs.map((x) => x.detail)).toEqual(["pull request #41 has failing checks"]);
+    expect(fresh.stopped).toEqual([]);
+    const old = view({ handed: [handed] }, { redSince: new Map([[41, NOW - 3 * HOUR]]) });
+    expect(old.needs).toEqual([]);
+    expect(old.stopped.map((x) => [x.kind, x.reason, x.page])).toEqual([["pr", "pull request #41 has been red for 3 hours", "/merge"]]);
+  });
+
+  it("finds a run quiet without an outcome, unless a card already asks the owner", () => {
+    const quiet = run("8", { status: "idle", last_event_at: NOW - 40 * MIN });
+    const v = view({ live: [quiet] });
+    expect(v.stopped.map((x) => [x.kind, x.reason, x.page])).toEqual([["run", "the builder has shown no sign of work for 40 min, without an outcome", `/development/${quiet.id}`]]);
+    const carded = view({ live: [quiet], cards: [card(quiet, "idle", "the agent stopped without saying it is done")] });
+    expect(carded.stopped).toEqual([]);
+    expect(carded.needs).toHaveLength(1);
+  });
+});
+
+describe("the stage strip", () => {
+  it("links every stage to its page", () => {
+    expect(Object.fromEntries(Object.entries(STAGES).map(([k, s]) => [k, s.page]))).toEqual({ waiting: "/planning", planning: "/planning", building: "/development", reviewing: "/development", ready: "/merge", merged: "/done" });
+    for (const s of Object.values(STAGES)) expect(parseRoute(`#${s.page}`).view).toBe(s.page.slice(1));
+  });
+});
+
+describe("GET /api/p/:project/home", () => {
+  it("answers the headline, both boxes and the stages, with a pull request red since its event", async () => {
+    const db = new Db(":memory:");
+    const config = ConfigSchema.parse({});
+    const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-home-")));
+    const now = Date.now();
+    const project: Served = {
+      project: "acme/widgets",
+      repo: "/tmp/acme-widgets",
+      baseBranch: "main",
+      config,
+      tracker: {} as Tracker,
+      codeHost: {} as CodeHost,
+      runs: {} as RunManager,
+      roles: () => [],
+      rolesDir: "",
+      phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
+      plan: { mode: "live", start: [], planning: [], waiting: [{ issue: issue("30"), reason: "waits for #29" }], free: 0, held: null, at: now, error: null },
+    };
+    const builder = run("31", { started_at: now, last_event_at: now });
+    db.insertRun(builder);
+    db.insertRun(run("32", { status: "done", outcome: "ready", pr: 70, started_at: now - HOUR, ended_at: now }));
+    const red = run("33", { status: "done", outcome: "ready", pr: 71, started_at: now - HOUR, ended_at: now });
+    db.insertRun(red);
+    db.addEvent("acme/widgets", red.id, "code-host", "pr.red", "checks on pull request #71 turned red");
+    db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "ask", question: "which table?" });
+    const app = makeApi({
+      db,
+      sessions: {} as Sessions,
+      projects: () => [project],
+      problems: () => [],
+      mode: () => "live",
+      setMode: () => {},
+      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+      maxAgents: () => 3,
+      home: () => ({ maxAgents: 3, port: 4700, projects: [] }),
+      saveHome: () => {},
+      reserve: async () => {},
+      secrets: store,
+      dispatch: async () => {},
+      reload: async () => {},
+      changed: () => {},
+      listeners: new Set(),
+    });
+    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/home`, { headers: { host: "127.0.0.1:4700" } });
+    expect(res.status).toBe(200);
+    const v = (await res.json()) as AttentionView & { stages: PipelineStage[] };
+    expect(v.needs.map((x) => x.detail)).toEqual(["which table?", "pull request #70 waits for you to merge", "pull request #71 has failing checks"]);
+    expect(v.stopped.map((x) => x.reason)).toEqual(["waits for #29"]);
+    expect(v.headline).toBe("3 things need you, 1 has stopped.");
+    expect(v.stages.map((s) => [s.key, s.count])).toEqual([["waiting", 1], ["planning", 0], ["building", 1], ["reviewing", 0], ["ready", 2], ["merged", 0]]);
+  });
+});
