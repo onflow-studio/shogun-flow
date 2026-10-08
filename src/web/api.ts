@@ -8,6 +8,7 @@ import type { MergeItem } from "../core/runs.ts";
 import type { Card, EventRow, FinishedRun, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, EventRow, FinishedRun, MergedPr, MergeItem, Mode, Role, Run, TokenStats, TouchStats, Usage };
+export type { PipelineItem, PipelineView } from "../pipeline.ts";
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
@@ -194,8 +195,8 @@ export interface AuditFinding {
 /**
  * `GET /api/p/:project/issues/audit`: the open issues and what in them would stall a run. Answers
  * `IssueAudit`, or 400 `{ error }` when the tracker cannot be read. `POST /api/p/:project/issues/mark`
- * with `{ ready?: string[], plan?: string[] }` queues issues to build or to plan (a label, or Linear's
- * ready state) and answers the new audit.
+ * with `{ ready?: string[], plan?: string[], off?: string[] }` queues issues to build or to plan (a
+ * label, or Linear's ready state), or takes them off both queues, and answers the new audit.
  */
 export interface IssueAudit {
   counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };

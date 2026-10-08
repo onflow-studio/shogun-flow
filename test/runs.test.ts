@@ -686,7 +686,7 @@ describe("auto-merge", () => {
     expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
   });
 
-  it("merges when every condition holds, with the method chosen, and the card says so", async () => {
+  it("merges when every condition holds, with the method chosen, and opens no card", async () => {
     merge.method = "rebase";
     const run = await reviewed();
     expect(tracker.log).toEqual(["claim 7", "merge 41 rebase 1f3a9c0", "merged 7 41"]);
@@ -695,11 +695,7 @@ describe("auto-merge", () => {
     const event = db.runEvents(run.id).find((e) => e.type === "pr.merged")!;
     expect(event).toMatchObject({ actor: "shogun" });
     expect(event.summary).toContain("pull request #41 merged (rebase)");
-    const cards = db.openCards();
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ kind: "report", run_id: run.id });
-    expect(cards[0]!.question).toContain("pull request #41 was merged, reviewed, nothing must change");
-    expect(cards[0]!.question).not.toContain("is ready");
+    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
     // It counts as a merged pull request at once and the tracker is not asked about it again.
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
     const asked = tracker.asked;
@@ -713,6 +709,7 @@ describe("auto-merge", () => {
     expect(merges()).toEqual([]);
     expect(tracker.log).toContain("handOver 7 41");
     expect(types(run.id)).toContain("merge.held");
+    expect(db.openCards(undefined, "acme/widgets")).toMatchObject([{ kind: "report", run_id: run.id }]);
     expect(db.openCards()[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it carries the hold label");
   });
 

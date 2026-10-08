@@ -664,7 +664,7 @@ export class RunManager {
       this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
       return this.finishReady(run, pr, url, `${why}; merging it failed: ${reason}`);
     }
-    return this.finishMerged(run, pr, url, merge.method, why);
+    return this.finishMerged(run, pr, merge.method, why);
   }
 
   /**
@@ -684,13 +684,12 @@ export class RunManager {
     this.cleanup(run);
   }
 
-  /** The daemon merged the pull request: the card tells the owner, it does not ask for a review. */
-  private async finishMerged(run: Run, pr: number, url: string, method: MergeMethod, why: string): Promise<void> {
+  /** The daemon merged the pull request: nothing is asked of the owner, so no card; the event and the Done page say so. */
+  private async finishMerged(run: Run, pr: number, method: MergeMethod, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
     await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
-    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} was merged, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
     this.cleanup(run);
   }
 

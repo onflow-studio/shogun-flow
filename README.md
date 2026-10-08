@@ -192,7 +192,7 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself.
 
-The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. The card in your inbox then says the pull request was merged. When something keeps it from merging, or the merge fails, the pull request is handed to you as usual and the card says why.
+The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, conflicts, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
 
 ### Merging from the board
 
@@ -203,7 +203,7 @@ The Merge page lists the pull requests handed to you: each with its issue, the r
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), and the stages, each a link to its page.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
-- **Planning**: the open issues, what in them would stall an agent, and queuing them to build or to plan.
+- **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.
 - **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.

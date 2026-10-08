@@ -173,11 +173,12 @@ export class GithubTracker extends Gh implements Tracker {
     await this.relabel(issue, l.ready, [l.plan], note);
   }
 
-  /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. */
-  async mark(issue: string, as: "ready" | "plan", note: string): Promise<void> {
+  /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. Off: neither. */
+  async mark(issue: string, as: "ready" | "plan" | "off", note: string): Promise<void> {
     const l = this.labels();
     if (as === "ready") await this.relabel(issue, l.ready, [l.plan], note);
-    else await this.relabel(issue, l.plan, [l.ready], note);
+    else if (as === "plan") await this.relabel(issue, l.plan, [l.ready], note);
+    else await this.relabel(issue, null, [l.ready, l.plan], note);
   }
 
   async handOver(issue: string, _pr: number, note: string): Promise<void> {
