@@ -34,11 +34,12 @@ export function RoleSquare({ index }: { index: number }) {
 }
 
 /** A project's identity: a square in its hue before its name. */
-export function ProjectName({ project, className = "" }: { project: string; className?: string }) {
+/** A project's square in its hue and its slug, or `name` when shorter is wanted (the rail). */
+export function ProjectName({ project, name = project, className = "" }: { project: string; name?: string; className?: string }) {
   return (
     <span className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
       <RoleSquare index={projectIndex(project)} />
-      <span className="verbatim truncate">{project}</span>
+      <span className="verbatim truncate">{name}</span>
     </span>
   );
 }

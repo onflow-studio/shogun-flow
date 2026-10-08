@@ -3,6 +3,27 @@
 // the page follows at once; the pipeline adds why each one is held, and the planner's runs and plans.
 import type { IssueAudit } from "./api.ts";
 import type { PipelineView } from "../pipeline.ts";
+import type { DispatchPlan } from "../core/dispatcher.ts";
+
+/** The latest dispatch plan, and the project's cap, for an issue the pipeline does not list yet. */
+export interface PlanningPlan {
+  plan: Pick<DispatchPlan, "start" | "waiting" | "free" | "held"> | null;
+  cap: number;
+}
+
+const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
+
+/** What the dispatcher says, or would say on its next pass, of a queued issue the pipeline does not list. */
+function dispatcherReason(id: string, waits: string | null, d: PlanningPlan | undefined): string {
+  const plan = d?.plan;
+  const own = plan?.waiting.find((w) => w.issue.id === id && w.reason !== "already has a run");
+  if (own) return own.reason;
+  if (plan?.start.some((i) => i.id === id)) return "next to start";
+  if (waits) return waits;
+  if (plan?.held) return plan.held;
+  if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find((w) => forAPlace(w.reason))?.reason ?? `the cap of ${d!.cap} is reached`;
+  return "queued: the next pass picks it up";
+}
 
 export interface PlanningRow {
   issue: string;
@@ -22,8 +43,8 @@ export interface Planning {
   planOn: boolean;
 }
 
-/** `live`: the issues with a live run, which are past these stages. */
-export function planningView(audit: IssueAudit, pipeline: PipelineView | null, live: string[]): Planning {
+/** `live`: the issues with a live run, which are past these stages; `dispatch`: the latest plan, for what the pipeline does not list yet. */
+export function planningView(audit: IssueAudit, pipeline: PipelineView | null, live: string[], dispatch?: PlanningPlan): Planning {
   const busy = new Set(live);
   const stage = (key: "waiting" | "planning") => pipeline?.stages.find((s) => s.key === key);
   const queued = (state: "ready" | "plan", key: "waiting" | "planning"): PlanningRow[] =>
@@ -31,7 +52,7 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
       .filter((i) => i.state === state && !busy.has(i.id))
       .map((i) => {
         const known = stage(key)?.items.find((x) => x.issue === i.id && x.run == null);
-        const why = known ? (known.held ?? (key === "waiting" ? "next to start" : "next to plan")) : (i.waits ?? "queued: the next pass picks it up");
+        const why = known ? (known.held ?? (key === "waiting" ? "next to start" : "next to plan")) : dispatcherReason(i.id, i.waits, dispatch);
         return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why };
       });
   const at = (stage("planning")?.items ?? [])

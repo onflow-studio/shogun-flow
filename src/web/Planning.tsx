@@ -39,7 +39,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
     }
   };
 
-  const view = audit ? planningView(audit, pipeline, state.runs.map((r) => r.issue)) : null;
+  const view = audit ? planningView(audit, pipeline, state.runs.map((r) => r.issue), { plan: state.plan, cap: state.settings.maxAgents }) : null;
   const canPlan = !!audit?.canPlan && !!view?.planOn;
   const reading = (
     <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">

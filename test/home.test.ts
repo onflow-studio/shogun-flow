@@ -228,7 +228,7 @@ describe("GET /api/p/:project/home", () => {
 
 describe("the overview's pipeline across projects", () => {
   const st = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = `${key} ${count}`): StageSummary => ({ key, count, detail, state });
-  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stages });
+  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stoppedItems: [], stages });
 
   it("sums needs, stopped and every stage by its key, in the strip's order", () => {
     const widgets = row(2, 1, [st("waiting", 3, "held"), st("planning", 1), st("building", 2), st("reviewing", 0), st("ready", 1), st("merged", 4)]);
@@ -247,7 +247,7 @@ describe("the overview's pipeline across projects", () => {
     ]);
     // One project with work in a stage speaks for it; several are counted.
     expect(all.stages.find((s) => s.key === "reviewing")!.detail).toBe("reviewing 1");
-    expect(all.stages.find((s) => s.key === "waiting")!.detail).toBe("5 across 2 projects, all held");
+    expect(all.stages.find((s) => s.key === "waiting")!.detail).toBe("in 2 projects · all held");
   });
 
   it("keeps a stage off the strip when no project shows it, and is quiet with nothing", () => {

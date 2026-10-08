@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type PipelineStage, type StageSummary, type State, type StoppedItem } from "./api.ts";
 import { STAGES } from "./route.ts";
-import { Empty, Section } from "./ui.tsx";
+import { Empty, ProjectName, Section } from "./ui.tsx";
 
 const STAGE_COLOR: Record<PipelineStage["state"], string> = { empty: "text-dim", moving: "text-accent", held: "text-warning" };
 
@@ -24,12 +24,14 @@ function NeedRow({ item, now }: { item: NeedItem; now: number }) {
   );
 }
 
-function StoppedRow({ item, now }: { item: StoppedItem; now: number }) {
+/** Something that stopped, with its reason in full; on the overview, `project` names it and the row opens that project's page. */
+export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
   return (
-    <a href={link(item.page)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
+    <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
       <span className="dot" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
+      {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className={`flex min-w-0 flex-1 items-center gap-3 ${item.quiet ? "text-muted" : ""}`}>{name(item)}</span>
-      <span className={`min-w-0 flex-[2] truncate text-12 max-md:basis-full max-md:pl-5 ${item.quiet ? "text-dim" : "text-muted"}`}>
+      <span className={`min-w-0 flex-[2] text-12 max-md:basis-full max-md:pl-5 ${item.quiet ? "text-dim" : "text-muted"}`}>
         {item.reason}
         {item.quiet && " · nothing to do"}
       </span>
@@ -52,7 +54,7 @@ export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: 
           <>
             <div className="text-12 text-muted">{STAGES[s.key].name}</div>
             <div className={`mt-1 text-20 font-semibold ${STAGE_COLOR[s.state]}`}>{s.count}</div>
-            <div className="mt-1 line-clamp-2 text-12 text-dim">{s.detail}</div>
+            <div className="mt-1 text-12 break-words text-dim">{s.detail}</div>
           </>
         );
         const className = `bg-surface no-underline ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;

@@ -1,5 +1,5 @@
 import { ago, issueRef, link, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
-import { Strip } from "./Home.tsx";
+import { StoppedRow, Strip } from "./Home.tsx";
 import { STAGES } from "./route.ts";
 import { Empty, ProjectName, Section } from "./ui.tsx";
 
@@ -71,6 +71,7 @@ export function Overview({ data }: { data: Data }) {
   const now = useNow(10_000);
   const { cards, machine, pipeline } = data;
   const capFull = data.live >= data.maxAgents;
+  const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
 
   return (
     <div className="mx-auto max-w-[960px]">
@@ -86,11 +87,19 @@ export function Overview({ data }: { data: Data }) {
           <div className="min-w-0 flex-1 bg-surface px-4 py-3">
             <div className="text-12 text-muted">stopped</div>
             <div className={`mt-1 text-20 font-semibold ${pipeline.stopped ? "text-warning" : "text-dim"}`}>{pipeline.stopped}</div>
-            <div className="mt-1 truncate text-12 text-dim">{pipeline.stopped ? "see each project below" : "everything started is moving"}</div>
+            <div className="mt-1 truncate text-12 text-dim">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
           </div>
         </div>
         <Strip stages={pipeline.stages} />
       </Section>
+
+      {stopped.length > 0 && (
+        <Section title="stopped" right={<span className="text-12 font-medium text-warning">{stopped.length}</span>}>
+          {stopped.map(({ project, item }, i) => (
+            <StoppedRow key={i} item={item} project={project} now={now} />
+          ))}
+        </Section>
+      )}
 
       <Section title="projects" right={<span className="text-11 text-dim max-md:hidden">touches per merged pull request, last 30 days</span>}>
         {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" />}

@@ -154,7 +154,7 @@ textarea {
 .rail-top {
   flex: none;
   padding: 4px 0;
-  background: var(--color-bg);
+  background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
 .rail-group + .rail-group {

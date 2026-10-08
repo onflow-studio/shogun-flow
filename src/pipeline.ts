@@ -93,7 +93,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
   // without what already has a run (it is in a later stage).
   const toPlan = new Set(i.plan?.planning ?? []);
   const queued: Array<{ issue: Issue; held: string | null }> = [
-    ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "off: it starts once the project is live" : null })),
+    ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "off until the project is live" : null })),
     ...(i.plan?.waiting ?? []).filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, held: w.reason })),
   ];
   const waiting = queued.filter((q) => !toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held));
@@ -131,7 +131,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
     const reasons = new Map<string, number>();
     for (const x of held) reasons.set(x.held!, (reasons.get(x.held!) ?? 0) + 1);
     const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held: ${top} and more`) : `${moving(items.length - held.length)}${held.length ? `, ${held.length} held` : ""}`;
+    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held` : ""}`;
     return { key, count: items.length, detail, state, items };
   };
   const auto = i.config.merge.auto;
@@ -139,9 +139,9 @@ export function pipelineView(i: PipelineInput): PipelineView {
     stage("waiting", waiting, (n) => `${count(n, "issue")} ${i.mode === "live" ? "starting" : "would start"}`),
     ...(planOn ? [stage("planning", planning, (n) => `${count(n, "plan")} being written`)] : []),
     stage("building", building, (n) => `${count(n, "builder")} at work`),
-    stage("reviewing", reviewing, (n) => `${count(n, "pull request")} under review or checks`),
-    stage("ready", ready, (n) => `${count(n, "pull request")} for you to merge${auto ? ": auto-merge kept them for you" : ""}`),
-    stage("merged", merged, () => `${day} in the last 24 hours, ${merged.length} in 7 days`),
+    stage("reviewing", reviewing, (n) => `${n} in review or checks`),
+    stage("ready", ready, (n) => `${n} ${auto ? "kept for you" : "for you to merge"}`),
+    stage("merged", merged, () => `${day} today · ${merged.length} this week`),
   ];
   return { stages, merged: { day, week: merged.length } };
 }
@@ -151,6 +151,6 @@ const EMPTY: Record<StageKey, string> = {
   planning: "nothing to plan",
   building: "no builder at work",
   reviewing: "nothing under review",
-  ready: "nothing waits for you to merge",
-  merged: "nothing merged in 7 days",
+  ready: "nothing to merge",
+  merged: "nothing this week",
 };

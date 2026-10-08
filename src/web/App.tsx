@@ -9,7 +9,7 @@ import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { Planning } from "./Planning.tsx";
-import { openCurrent, readOpen, toggleOpen, writeOpen } from "./rail.ts";
+import { openCurrent, railNames, readOpen, toggleOpen, writeOpen } from "./rail.ts";
 import { Roles } from "./Roles.tsx";
 import { parseRoute, type Route, type View } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
@@ -347,6 +347,7 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   useEffect(() => writeOpen(open), [open]);
   const cards = overview?.cards ?? [];
   const all = cards.length;
+  const names = railNames(projects);
   return (
     <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12" aria-label="projects">
       <div className="rail-top">
@@ -365,6 +366,7 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
           <ProjectGroup
             key={p}
             project={p}
+            name={names.get(p) ?? p}
             row={overview?.projects.find((r) => r.project === p) ?? null}
             needs={cards.filter((c) => c.project === p).length}
             open={open.includes(p)}
@@ -378,13 +380,12 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   );
 }
 
-function ProjectGroup({ project, row, needs, open, onToggle, page }: { project: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
+function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
   const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
   const started = row?.started ?? true;
   const live = row?.mode === "live" && started;
   const state = !row ? null : !started ? "setting up" : live ? "live" : "off";
   const working = row?.runs ?? 0;
-  const name = project.split("/")[1] ?? project;
   const pages: Array<{ view: View; label: string }> = started ? [...VIEWS, { view: "settings", label: "Settings" }] : [{ view: "setup", label: "Setup" }, { view: "settings", label: "Settings" }];
   return (
     <div className="rail-group">
@@ -395,7 +396,7 @@ function ProjectGroup({ project, row, needs, open, onToggle, page }: { project: 
         <span className="rail-initial min-[1101px]:hidden" style={{ color: HUES[projectIndex(project) % HUES.length] }} aria-hidden="true">
           {name.charAt(0)}
         </span>
-        <ProjectName project={project} className="flex-1 max-[1100px]:hidden" />
+        <ProjectName project={project} name={name} className="flex-1 max-[1100px]:hidden" />
         {state && <span className={`rail-dot max-[1100px]:hidden ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
         {needs > 0 && (
           <span className="rail-count text-12 font-medium text-signal">

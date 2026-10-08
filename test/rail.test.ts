@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { openCurrent, parseOpen, toggleOpen } from "../src/web/rail.ts";
+import { openCurrent, parseOpen, railNames, toggleOpen } from "../src/web/rail.ts";
 
 describe("the rail's project groups", () => {
+  it("name a project by its repository, keeping the owner where two share a name", () => {
+    const names = railNames(["acme/widgets", "acme/gadgets", "example/Widgets"]);
+    expect([...names.values()]).toEqual(["acme/widgets", "gadgets", "example/Widgets"]);
+  });
+
   it("open and close on their own", () => {
     let open = toggleOpen([], "acme/widgets");
     open = toggleOpen(open, "acme/gadgets");
