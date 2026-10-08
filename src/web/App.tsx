@@ -3,8 +3,8 @@ import { AddRepo } from "./AddRepo.tsx";
 import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
-import { IssuesPanel } from "./Issues.tsx";
 import { Overview } from "./Overview.tsx";
+import { Planning } from "./Planning.tsx";
 import { Roles } from "./Roles.tsx";
 import { parseRoute, type Route, type View } from "./route.ts";
 import { Runs } from "./Runs.tsx";
@@ -278,11 +278,7 @@ export function App() {
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
           {!setup && view === "home" && <Home state={state} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "planning" && (
-            <div className="p-4 max-md:p-0">
-              <IssuesPanel onError={onError} />
-            </div>
-          )}
+          {!setup && view === "planning" && <Planning state={state} onError={onError} />}
           {!setup && (view === "development" || view === "history") && <Runs state={state} base={view} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "merge" && <Empty title="nothing here yet" hint="pull requests ready to merge will gather here. for now, home lists the ones handed to you" />}
           {!setup && view === "done" && <Empty title="nothing here yet" hint="merged work will gather here. for now, history lists the finished runs" />}

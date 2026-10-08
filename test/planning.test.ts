@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import type { AuditIssue, IssueAudit } from "../src/web/api.ts";
+import type { PipelineItem, PipelineView } from "../src/pipeline.ts";
+import { planningView } from "../src/web/queue.ts";
+
+const issue = (id: string, state: AuditIssue["state"], waits: string | null = null): AuditIssue => ({ id, title: `issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, labels: [], state, waits, flags: [] });
+const audit = (issues: AuditIssue[]): IssueAudit => ({ counts: { open: issues.length, ready: 0, plan: 0, working: 0, review: 0, skipped: 0, waiting: 0 }, findings: [], issues, skipLabels: [], canPlan: true });
+const item = (issue: string, over: Partial<PipelineItem> = {}): PipelineItem => ({ issue, title: `issue ${issue}`, url: "", run: null, role: null, pr: null, held: null, at: null, ...over });
+const pipeline = (waiting: PipelineItem[], planning: PipelineItem[] | null): PipelineView => ({
+  stages: [
+    { key: "waiting", count: waiting.length, detail: "", state: "moving", items: waiting },
+    ...(planning ? [{ key: "planning" as const, count: planning.length, detail: "", state: "moving" as const, items: planning }] : []),
+  ],
+  merged: { day: 0, week: 0 },
+});
+
+describe("planning page", () => {
+  it("lists the queued issues from the audit, with why each waits from the pipeline", () => {
+    const a = audit([issue("3", "ready"), issue("7", "ready", "waits for #3"), issue("8", "ready"), issue("9", "plan"), issue("10", "open"), issue("11", "ready")]);
+    const p = pipeline([item("3", { held: "the cap is reached" }), item("7", { held: "waits for #3" })], [item("9")]);
+    const v = planningView(a, p, ["11"]);
+    expect(v.waiting.map((r) => [r.issue, r.why])).toEqual([
+      ["3", "the cap is reached"],
+      ["7", "waits for #3"],
+      ["8", "queued: the next pass picks it up"],
+    ]);
+    expect(v.planning.map((r) => [r.issue, r.kind, r.why])).toEqual([["9", "queued", "next to plan"]]);
+    expect(v.planOn).toBe(true);
+  });
+
+  it("shows the planner's runs and the plans waiting for the owner, once per issue", () => {
+    const a = audit([issue("9", "plan"), issue("12", "plan")]);
+    const p = pipeline([], [item("12", { run: "r1", role: "planner" }), item("14", { run: "r2", role: "planner", held: "waits for you: build it?" })]);
+    const v = planningView(a, p, []);
+    expect(v.planning.map((r) => [r.issue, r.kind, r.run])).toEqual([
+      ["9", "queued", null],
+      ["12", "run", "r1"],
+      ["14", "needs", "r2"],
+    ]);
+  });
+
+  it("knows the planner is off when the pipeline has no planning stage", () => {
+    expect(planningView(audit([]), pipeline([], null), []).planOn).toBe(false);
+    expect(planningView(audit([]), null, []).planOn).toBe(true);
+  });
+});

@@ -380,37 +380,45 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every open issue and what in the backlog would stall a run. A tracker that cannot be read answers 400. */
   app.get("/api/p/:project/issues/audit", async (c) => c.json(await audit(served(c))));
 
-  /** Queues issues from the audit: to build (the ready label, or Linear's ready state) or to plan first. */
+  /** Queues issues from the audit or the planning page: to build (the ready label, or Linear's ready state), to plan first, or off both queues. */
   app.post("/api/p/:project/issues/mark", async (c) => {
     const p = served(c);
     const ids = z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(MARK_MAX, `at most ${MARK_MAX} issues at a time`);
-    const body = z.object({ ready: ids.optional(), plan: ids.optional() }).parse(await c.req.json());
-    const ready = [...new Set(body.ready ?? [])];
-    const plan = [...new Set(body.plan ?? [])];
-    if (!ready.length && !plan.length) throw new Error("choose the issues to queue");
-    if (plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
-    if (ready.length + plan.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
-    const both = ready.filter((id) => plan.includes(id));
-    if (both.length) throw new Error(`${both.map(issueRef).join(", ")}: to build or to plan, not both`);
+    const body = z.object({ ready: ids.optional(), plan: ids.optional(), off: ids.optional() }).parse(await c.req.json());
+    const lists = { ready: [...new Set(body.ready ?? [])], plan: [...new Set(body.plan ?? [])], off: [...new Set(body.off ?? [])] };
+    const all = [...lists.ready, ...lists.plan, ...lists.off];
+    if (!all.length) throw new Error("choose the issues to queue");
+    if (lists.plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
+    if (all.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
+    const twice = [...new Set(all.filter((id, i) => all.indexOf(id) !== i))];
+    if (twice.length) throw new Error(`${twice.map(issueRef).join(", ")}: to build, to plan or off the queue, one of them`);
     auditCache.delete(p.project);
-    const done: { ready: string[]; plan: string[] } = { ready: [], plan: [] };
+    const NOTE = {
+      ready: "The owner queued this issue to build from shogun-flow's board.",
+      plan: "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.",
+      off: "The owner took this issue off shogun-flow's queue from the board.",
+    };
+    const done: Record<keyof typeof lists, string[]> = { ready: [], plan: [], off: [] };
     let failed: string | null = null;
-    for (const [as, list] of [["ready", ready], ["plan", plan]] as const) {
-      for (const id of list) {
+    for (const as of ["ready", "plan", "off"] as const) {
+      for (const id of lists[as]) {
         if (failed) break;
         try {
-          await p.tracker.mark(id, as, as === "ready" ? "The owner queued this issue to build from shogun-flow's board." : "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.");
+          await p.tracker.mark(id, as, NOTE[as]);
           done[as].push(id);
         } catch (e) {
           failed = `${issueRef(id)}: ${(e as Error).message}`;
         }
       }
     }
-    const what = [done.ready.length ? `${done.ready.map(issueRef).join(", ")} to build` : "", done.plan.length ? `${done.plan.map(issueRef).join(", ")} to plan` : ""].filter(Boolean).join("; ");
-    if (what) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${what}`);
+    const refs = (list: string[]) => list.map(issueRef).join(", ");
+    const queued = [done.ready.length ? `${refs(done.ready)} to build` : "", done.plan.length ? `${refs(done.plan)} to plan` : ""].filter(Boolean).join("; ");
+    if (queued) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${queued}`);
+    if (done.off.length) db.addEvent(p.project, null, "owner", "issues.unmark", `took ${refs(done.off)} off the queue`);
+    const what = [queued ? `queued ${queued}` : "", done.off.length ? `took ${refs(done.off)} off the queue` : ""].filter(Boolean).join("; ");
     if (what) void d.dispatch();
     d.changed();
-    if (failed) return c.json({ error: what ? `queued ${what}, then stopped: ${failed}` : failed }, 400);
+    if (failed) return c.json({ error: what ? `${what}, then stopped: ${failed}` : failed }, 400);
     return c.json(await audit(p));
   });
 
