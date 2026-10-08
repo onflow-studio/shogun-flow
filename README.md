@@ -18,6 +18,8 @@ Status: early. It runs from source; it is not on npm yet.
 
 An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
 
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
 ## What you need
@@ -46,7 +48,9 @@ The first time it:
 2. asks how agents may act (see below): there is no default;
 3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
 4. adds the repository to your list of projects;
-5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, and your phone (optional), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
+5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, your issues (optional) and your phone (optional), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
+
+The issues step audits the backlog: every open issue, where it stands (queued to build or to plan, at work, handed over, skipped), what it waits for, and what would stall a builder on it (no "done when" or acceptance criteria in its description, too large for one pull request, a parent of other issues). It suggests labels that look like a hold (`blocked`, `on hold`, `wip`, `question`...) to add to `skipLabels`, and queues the first batch: to build (the ready label, or Linear's ready state) or to plan first.
 
 Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
 
@@ -97,7 +101,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 
 ```json
 {
-  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true },
+  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
@@ -106,6 +110,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "merge": { "auto": false, "method": "squash" }
 }
 ```
+
+An issue carrying one of `skipLabels` (say `["blocked", "on hold"]`, whatever their case) never starts, to be built or planned, even when it is labelled `ready`: the queue shows it waiting, "labelled blocked".
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
@@ -119,7 +125,7 @@ Issues can come from Linear while the code and its pull requests stay on GitHub.
 }
 ```
 
-An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. `shogun-flow doctor` checks the key, the team and its states.
+An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. The issues audit can still queue a Linear issue to plan (it gets the plan label, made in the team when missing), but it waits there until the planner can work with Linear. `shogun-flow doctor` checks the key, the team and its states.
 
 ### Agents
 
@@ -190,7 +196,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 ## The board
 
-- **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the phone, which is optional) until you press Start, which goes live.
+- **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.

@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
+import { IssuesPanel } from "./Issues.tsx";
 import { type Head, Panel, type SectionControls, Settings } from "./Settings.tsx";
 import { Button, HUES, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
 
 /** The setup's steps, in order. */
-const STEPS: Step[] = ["checks", "tracker", "agent", "phone", "start"];
-const NAMES: Record<Step, string> = { checks: "What it needs", tracker: "Where issues come from", agent: "The agent", phone: "Your phone", start: "Start" };
+const STEPS: Step[] = ["checks", "tracker", "agent", "issues", "phone", "start"];
+const NAMES: Record<Step, string> = { checks: "What it needs", tracker: "Where issues come from", agent: "The agent", issues: "Your issues", phone: "Your phone", start: "Start" };
 /** Each step's hue, from the role palette; Start takes the moving light. */
-const HUE: Record<SetupSection["key"], string> = { checks: HUES[0]!, tracker: HUES[1]!, agent: HUES[2]!, phone: HUES[4]! };
+const HUE: Record<SetupSection["key"], string> = { checks: HUES[0]!, tracker: HUES[1]!, agent: HUES[2]!, issues: HUES[3]!, phone: HUES[4]! };
 
 /** `#3`, `#3 and #7`, `#3, #7 and #9`. */
 function refs(ids: string[]): string {
@@ -107,7 +108,7 @@ export function Nav({ onBack, hint, children }: { onBack: (() => void) | null; h
 
 /**
  * A project that was never started: one step at a time (what it needs, the tracker, the agent,
- * the phone), then Start, which takes it live. Nothing runs until then.
+ * the issues, the phone), then Start, which takes it live. Nothing runs until then.
  */
 export function Setup({ state, step, onError, onStarted }: { state: State; step: string | null; onError(e: string): void; onStarted(): void }) {
   const [view, setView] = useState<SetupView | null>(null);
@@ -116,6 +117,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const [moving, setMoving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [queued, setQueued] = useState(0);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
   const fetchView = () => get<SetupView>(scoped("/setup"));
@@ -148,7 +150,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
 
   /** Saves the step when it has changes, then goes on if it is now behind you. */
   const next = async (c: SectionControls) => {
-    if (key === "start") return;
+    if (key === "start" || key === "issues") return;
     setMoving(true);
     try {
       if (c.dirty(key) && !(await c.save(key))) return;
@@ -183,7 +185,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       title: (
         <span className="flex flex-wrap items-center gap-x-3">
           <span style={{ color: HUE[k] }}>{NAMES[k]}</span>
-          {k === "phone" && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-dim">optional</span>}
+          {(k === "phone" || k === "issues") && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-dim">optional</span>}
         </span>
       ),
       ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span> } : {}),
@@ -208,13 +210,22 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       </div>
 
       <div key={key} className="step-in">
-        {key !== "start" ? (
+        {key === "issues" ? (
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4" style={{ "--pinned": "57px" } as React.CSSProperties}>
+            <IssuesPanel title={heads.issues!.title} about={heads.issues!.about ?? "what the agents would pick up, and what in it would stall them"} onAudit={(a) => setQueued(a.counts.ready + a.counts.plan)} onChanged={() => setBump((n) => n + 1)} />
+            <Nav onBack={back} hint={queued ? undefined : <span className="max-md:hidden">queue issues now, or label them later</span>}>
+              <Button variant="primary" onClick={() => setAt(at + 1)}>
+                {queued ? "next →" : "skip →"}
+              </Button>
+            </Nav>
+          </div>
+        ) : key !== "start" ? (
           <Settings
             state={state}
             tab={null}
             onError={onError}
             layout="stacked"
-            sections={[key]}
+            sections={[key as Exclude<Step, "start" | "issues">]}
             heads={heads}
             onSaved={() => setBump((n) => n + 1)}
             footer={(c) => {

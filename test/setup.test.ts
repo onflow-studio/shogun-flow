@@ -33,12 +33,12 @@ const section = (v: SetupView, key: string) => v.sections.find((s) => s.key === 
 describe("the setup page", () => {
   it("lists every section in order, and blocks a fresh project on how agents may act", () => {
     const v = setupView(input());
-    expect(v.sections.map((s) => s.key)).toEqual(["checks", "tracker", "agent", "phone"]);
+    expect(v.sections.map((s) => s.key)).toEqual(["checks", "tracker", "agent", "issues", "phone"]);
     expect(v.started).toBe(false);
     expect(section(v, "checks")).toMatchObject({ state: "done", optional: false, detail: "git, gh, tmux and claude are ready" });
     expect(section(v, "tracker")).toMatchObject({ state: "done", detail: "issues come from github: an issue labelled ready joins the queue" });
     expect(section(v, "agent")).toMatchObject({ state: "todo", detail: "choose how agents may act" });
-    expect(v.sections.filter((s) => s.optional).map((s) => s.key)).toEqual(["phone"]);
+    expect(v.sections.filter((s) => s.optional).map((s) => s.key)).toEqual(["issues", "phone"]);
     expect(v.blockers).toEqual([{ section: "agent", detail: "choose how agents may act" }]);
     expect(v.preview).toEqual({ builds: [], plans: [], waiting: 0, error: null });
   });
@@ -81,9 +81,21 @@ describe("the setup page", () => {
     expect(broken.blockers).toEqual([]);
   });
 
-  it("previews what starting would do, leaving out issues that already have a run", () => {
-    const plan = { start: [issue("3"), issue("7"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("2"), reason: "already has a run" }], planning: ["9"], error: null };
+  it("previews what starting would do, leaving out issues that already have a run or carry a skip label", () => {
+    const plan = { start: [issue("3"), issue("7"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("2"), reason: "already has a run" }, { issue: issue("4"), reason: "labelled blocked" }], planning: ["9"], error: null };
     expect(setupView(input({ plan })).preview).toEqual({ builds: ["3", "7"], plans: ["9"], waiting: 1, error: null });
+  });
+
+  it("counts what is queued from the latest plan and the live runs, and never blocks on the issues", () => {
+    const empty = setupView(input({ configIn: { agent: { permissions: "auto" } } }));
+    expect(section(empty, "issues")).toEqual({ key: "issues", state: "todo", optional: true, detail: "nothing queued yet: pick a first batch" });
+    expect(empty.blockers).toEqual([]);
+    const skippedOnly = { start: [], waiting: [{ issue: issue("4"), reason: "labelled blocked" }, { issue: issue("2"), reason: "already has a run" }], planning: [], error: null };
+    expect(section(setupView(input({ plan: skippedOnly })), "issues").state).toBe("todo");
+    const plan = { start: [issue("3"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("13"), reason: "waits for #12" }], planning: ["9"], error: null };
+    expect(section(setupView(input({ plan })), "issues")).toMatchObject({ state: "done", detail: "3 queued to build, 1 to plan" });
+    expect(section(setupView(input({ plan: { ...plan, planning: ["3", "9", "12", "13"] } })), "issues").detail).toBe("4 queued to plan");
+    expect(section(setupView(input({ working: 2 })), "issues")).toMatchObject({ state: "done", detail: "2 at work" });
   });
 });
 
@@ -117,12 +129,13 @@ describe("the setup page through the API", () => {
     const store = secretStore({}, home);
     let mode: Mode = "dry";
     const dispatched = { n: 0 };
+    const opened = { n: 0 };
     const project: Served = {
       project: "acme/widgets",
       repo,
       baseBranch: "main",
       config,
-      tracker: { kind: config.tracker.kind } as unknown as Tracker,
+      tracker: { kind: config.tracker.kind, open: async () => void opened.n++ } as unknown as Tracker,
       codeHost: {} as CodeHost,
       runs: {} as RunManager,
       roles: () => [],
@@ -158,7 +171,7 @@ describe("the setup page through the API", () => {
     const get = async (path: string) => answer(await app.request(path, { headers: host }));
     const post = async (path: string, body: unknown = {}) => answer(await app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) }));
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
-    return { db, store, get, post, p, mode: () => mode, dispatched, answers };
+    return { db, store, get, post, p, mode: () => mode, dispatched, answers, opened };
   }
 
   it("refuses to start while something blocks it, and stays a dry run", async () => {
@@ -215,6 +228,13 @@ describe("the setup page through the API", () => {
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("back to setup: a dry run until started again");
     // Going live before does not count once setup runs again.
     expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(400);
+  });
+
+  it("shows the issues step from the latest plan, without reading every open issue", async () => {
+    const { get, p, opened } = setup();
+    const view = (await get(`${p}/setup`)).body as SetupView;
+    expect(view.sections.find((s) => s.key === "issues")).toEqual({ key: "issues", state: "todo", optional: true, detail: "nothing queued yet: pick a first batch" });
+    expect(opened.n).toBe(0);
   });
 
   it("counts a project that went live before the setup page as started", async () => {

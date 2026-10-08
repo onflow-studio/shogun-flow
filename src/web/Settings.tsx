@@ -68,7 +68,7 @@ const ABOUT: Record<Tab, string> = {
 /** A section of the settings: a raised panel with its title and what it is for, and at right its mark and actions. */
 export function Panel({ id, title, about, mark, right, children }: { id?: string; title: ReactNode; about: ReactNode; mark?: ReactNode; right?: ReactNode; children: ReactNode }) {
   return (
-    <section id={id} className="scroll-mt-4 overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
+    <section id={id} className="scroll-mt-4 overflow-clip rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
       <header className="flex items-start justify-between gap-4 border-b border-border bg-raised px-6 py-5 max-md:flex-wrap max-md:gap-y-2 max-md:px-4">
         <div className="min-w-0 max-md:flex-1 max-md:basis-56">
           <h2 className="text-20 font-semibold normal-case">{title}</h2>

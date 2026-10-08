@@ -27,6 +27,7 @@ export function makeTracker(repo: string, config: Config, secrets: Secrets = sec
       ready: t().readyState ? { state: t().readyState! } : { label: t().readyLabel },
       states: { working: t().workingState ?? LINEAR_STATES.working, review: t().reviewState ?? LINEAR_STATES.review },
       comments: t().comment,
+      plan: t().planLabel,
     }));
   }
   return new GithubTracker(repo, () => ({ ready: t().readyLabel, plan: t().planLabel, working: t().workingLabel, review: t().reviewLabel }), () => t().comment, run);

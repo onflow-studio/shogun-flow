@@ -8,6 +8,7 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { agentsInUse } from "../adapters/agents.ts";
+import { auditIssues, type IssueAudit } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
@@ -141,7 +142,25 @@ export function makeApi(d: ApiDeps): Hono {
         linearKey = { set: false, error: (e as Error).message };
       }
     }
-    return setupView({ config: p.config, plan: p.plan, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project) });
+    const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project) });
+  };
+
+  /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
+  const auditCache = new Map<string, { at: number; audit: Promise<IssueAudit> }>();
+  const audit = (p: Served): Promise<IssueAudit> => {
+    const hit = auditCache.get(p.project);
+    if (hit && Date.now() - hit.at < AUDIT_TTL_MS) return hit.audit;
+    const t = p.config.tracker;
+    const made = (async () => {
+      // Linear's ready state is not a label: what the tracker calls ready says which issues are in it.
+      const [issues, ready] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([])]);
+      // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
+      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear" });
+    })();
+    auditCache.set(p.project, { at: Date.now(), audit: made });
+    made.catch(() => auditCache.delete(p.project));
+    return made;
   };
 
   const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
@@ -348,6 +367,43 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(await setup(p));
   });
 
+  /** Every open issue and what in the backlog would stall a run. A tracker that cannot be read answers 400. */
+  app.get("/api/p/:project/issues/audit", async (c) => c.json(await audit(served(c))));
+
+  /** Queues issues from the audit: to build (the ready label, or Linear's ready state) or to plan first. */
+  app.post("/api/p/:project/issues/mark", async (c) => {
+    const p = served(c);
+    const ids = z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(MARK_MAX, `at most ${MARK_MAX} issues at a time`);
+    const body = z.object({ ready: ids.optional(), plan: ids.optional() }).parse(await c.req.json());
+    const ready = [...new Set(body.ready ?? [])];
+    const plan = [...new Set(body.plan ?? [])];
+    if (!ready.length && !plan.length) throw new Error("choose the issues to queue");
+    if (plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
+    if (ready.length + plan.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
+    const both = ready.filter((id) => plan.includes(id));
+    if (both.length) throw new Error(`${both.map(issueRef).join(", ")}: to build or to plan, not both`);
+    auditCache.delete(p.project);
+    const done: { ready: string[]; plan: string[] } = { ready: [], plan: [] };
+    let failed: string | null = null;
+    for (const [as, list] of [["ready", ready], ["plan", plan]] as const) {
+      for (const id of list) {
+        if (failed) break;
+        try {
+          await p.tracker.mark(id, as, as === "ready" ? "The owner queued this issue to build from shogun-flow's board." : "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.");
+          done[as].push(id);
+        } catch (e) {
+          failed = `${issueRef(id)}: ${(e as Error).message}`;
+        }
+      }
+    }
+    const what = [done.ready.length ? `${done.ready.map(issueRef).join(", ")} to build` : "", done.plan.length ? `${done.plan.map(issueRef).join(", ")} to plan` : ""].filter(Boolean).join("; ");
+    if (what) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${what}`);
+    if (what) void d.dispatch();
+    d.changed();
+    if (failed) return c.json({ error: what ? `queued ${what}, then stopped: ${failed}` : failed }, 400);
+    return c.json(await audit(p));
+  });
+
   app.post("/api/p/:project/dispatch", async (c) => {
     const p = served(c);
     await d.dispatch();
@@ -367,6 +423,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
     checksCache.delete(p.project);
+    auditCache.delete(p.project);
     const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
     if (!parsed.success) {
       const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
@@ -610,6 +667,11 @@ const SCAN_TTL_MS = 60_000;
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 const CHECKS_TTL_MS = 60_000;
+const AUDIT_TTL_MS = 30_000;
+/** Issues one mark may queue. */
+const MARK_MAX = 50;
+/** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
+const ISSUE_ID = /^[\w-]{1,64}$/;
 
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
 

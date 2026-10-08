@@ -39,6 +39,8 @@ class FakeTracker implements Tracker, CodeHost {
   release = async (n: string) => void this.log.push(`release ${n}`);
   toPlan = async () => [OTHER];
   markReady = async (n: string) => void this.log.push(`markReady ${n}`);
+  open = async () => [ISSUE, OTHER];
+  mark = async (n: string, as: string) => void this.log.push(`mark ${n} ${as}`);
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;

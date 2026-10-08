@@ -9,10 +9,10 @@ import type { Issue } from "./core/types.ts";
 
 /** One section, as the board's `SetupSection`. */
 export interface SetupSection {
-  key: "checks" | "tracker" | "agent" | "phone";
+  key: "checks" | "tracker" | "agent" | "issues" | "phone";
   /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
   state: "done" | "todo" | "failing";
-  /** Nothing waits on it: the phone. */
+  /** Nothing waits on it: the issues, the phone. */
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
@@ -21,7 +21,7 @@ export interface SetupSection {
 /** `GET /api/p/:project/setup`, as the board's `SetupView`. */
 export interface SetupView {
   started: boolean;
-  /** In this order: checks, tracker, agent, phone. */
+  /** In this order: checks, tracker, agent, issues, phone. */
   sections: SetupSection[];
   /** What must be done before Start: every section that is not optional and not done. */
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
@@ -33,6 +33,8 @@ export interface SetupInput {
   config: Config;
   /** The latest dispatch plan, null before the first one. `error`: why the tracker could not be read. */
   plan: { start: Issue[]; waiting: Array<{ issue: Issue; reason: string }>; planning: string[]; error: string | null } | null;
+  /** Issues with a live run. Left out, none. */
+  working?: number;
   /** What shogun-flow needs, without the phone. */
   checks: Check[];
   phone: Check;
@@ -97,6 +99,17 @@ export function setupView(i: SetupInput): SetupView {
     section("agent", "done", `${name}${model}, prompts ${permissions === "auto" ? "off" : "on"}`);
   } else section("agent", "todo", "choose how agents may act");
 
+  // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
+  // An issue kept out by a skip label, or one that already has a run, is not queued.
+  const queued = [...(plan?.start ?? []), ...(plan?.waiting ?? []).filter((w) => w.reason !== "already has a run" && !w.reason.startsWith("labelled ")).map((w) => w.issue)];
+  const toPlan = new Set(plan?.planning ?? []);
+  const builds = queued.filter((x) => !toPlan.has(x.id)).length;
+  const plans = queued.filter((x) => toPlan.has(x.id)).length;
+  const working = i.working ?? 0;
+  const queue = [builds ? `${builds} queued to build` : "", plans ? `${plans} ${builds ? "" : "queued "}to plan` : "", working ? `${working} at work` : ""].filter(Boolean);
+  if (queue.length) section("issues", "done", queue.join(", "), true);
+  else section("issues", "todo", "nothing queued yet: pick a first batch", true);
+
   // The phone's check is ok when it is off, too: only "on" means a card would reach the phone.
   const on = i.phone.ok && config.notify.ntfy.enabled && !i.phone.detail.startsWith("off");
   if (!i.phone.ok) section("phone", "failing", i.phone.detail, true);
@@ -109,8 +122,8 @@ export function setupView(i: SetupInput): SetupView {
   const preview = {
     builds: (plan?.start ?? []).filter((x) => !planning.has(x.id)).map((x) => x.id),
     plans: (plan?.start ?? []).filter((x) => planning.has(x.id)).map((x) => x.id),
-    // An issue that already has a run is not waiting to start, as on the board's queue; one blocked or over the cap is.
-    waiting: plan?.waiting.filter((w) => w.reason !== "already has a run").length ?? 0,
+    // An issue that already has a run, or carries a skip label, is not waiting to start; one blocked or over the cap is.
+    waiting: plan?.waiting.filter((w) => w.reason !== "already has a run" && !w.reason.startsWith("labelled ")).length ?? 0,
     error: plan?.error ?? null,
   };
 

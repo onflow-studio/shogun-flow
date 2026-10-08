@@ -1,4 +1,4 @@
-import { issueOrder } from "./outcome.ts";
+import { issueOrder, issueRef } from "./outcome.ts";
 import type { Issue, Run } from "./types.ts";
 
 export type Mode = "dry" | "live";
@@ -30,6 +30,8 @@ export interface DispatchInput {
   toPlan?: Issue[];
   /** Issues that already have a live run. */
   live: string[];
+  /** An issue carrying one of these labels (whatever its case) never starts: it waits, and says why. */
+  skipLabels?: string[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
   starting?: number;
   /** Left out, nothing is held. */
@@ -59,6 +61,19 @@ export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIM
   return null;
 }
 
+/** Why a ready issue may not be built yet: an open issue blocks it, or it has open sub-issues. Null when nothing holds it. */
+export function waitsFor(issue: Issue): string | null {
+  if (issue.blockedBy?.length) return `waits for ${issue.blockedBy.map(issueRef).join(", ")}`;
+  if (issue.openChildren?.length) return `waits for its sub-issues (${issue.openChildren.map(issueRef).join(", ")})`;
+  return null;
+}
+
+/** The first of `skip` the issue carries, whatever its case, as the issue spells it; null when it carries none. */
+export function skipLabel(issue: Issue, skip: string[] = []): string | null {
+  const wanted = new Set(skip.map((l) => l.toLowerCase()));
+  return issue.labels.find((l) => wanted.has(l.toLowerCase())) ?? null;
+}
+
 /** Decides which ready issues, and issues to plan, take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
@@ -67,8 +82,14 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const ready = new Set(input.ready.map((i) => i.id));
   const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
   const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.id), waiting: [], free, held };
+  const planning = new Set(plan.planning);
   for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
+    // Only building waits on other issues: a plan can be written in any order.
+    const waits = planning.has(issue.id) ? null : waitsFor(issue);
+    const skipped = skipLabel(issue, input.skipLabels);
     if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
+    else if (skipped) plan.waiting.push({ issue, reason: `labelled ${skipped}` });
+    else if (waits) plan.waiting.push({ issue, reason: waits });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {

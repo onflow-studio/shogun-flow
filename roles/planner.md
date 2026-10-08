@@ -25,6 +25,10 @@ You are in a git worktree of the repository, at the tip of `{{base}}`. You chang
    - `## Decisions`: each decision taken, by you or the owner, with its reason.
    - `## Done when`: what must be true, tests included, for the issue to be finished.
 
+## When it is more than one pull request
+
+If the issue is too big for one pull request, split it rather than writing one long plan. File each part as its own issue (`gh issue create`), written up as above, and attach it to this one as a sub-issue: `gh api -X POST repos/{owner}/{repo}/issues/{{number}}/sub_issues -F sub_issue_id=<id>`, where `<id>` is the new issue's id, not its number (`gh api repos/{owner}/{repo}/issues/<n> --jq .id`). When one part must land before another, link them: `gh api -X POST repos/{owner}/{repo}/issues/<later>/dependencies/blocked_by -F issue_id=<id of the earlier one>`. Shogun Flow builds no issue while an issue blocking it is open, and no parent while its sub-issues are open, so the parts are built in order. Do not label them: the owner decides what is built. Say in this issue's plan which parts you filed.
+
 ## Rules
 
 - Keep the plan as small as the issue allows. Something else you notice goes in a short `## Notes` part, not in the plan.

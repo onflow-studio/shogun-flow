@@ -208,7 +208,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
           const ready = await p.tracker.ready();
           const toPlan = p.config.roles.plan ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), starting, machine, limits: limits(p) });
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.

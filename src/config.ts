@@ -20,6 +20,8 @@ export const ConfigSchema = z.object({
       holdLabel: z.string().min(1).default("shogun:hold"),
       /** Whether a run's start and end are also written as comments on the issue. */
       comment: z.boolean().default(true),
+      /** An issue carrying any of these never starts, to be built or planned: `blocked`, `on hold`. */
+      skipLabels: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
       /** Linear: the key of the team work comes from (`ENG`). */
       team: z.string().min(1).optional(),
       /** Linear: the workflow state that means ready, instead of the ready label. */

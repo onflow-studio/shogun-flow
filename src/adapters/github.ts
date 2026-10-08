@@ -41,6 +41,18 @@ function toIssue(i: GhIssue): Issue {
 
 const ISSUE_FIELDS = "number,title,body,url,labels";
 
+interface GhLinked {
+  number: number;
+  state: string;
+  repository: { nameWithOwner: string };
+}
+
+/** The repository, with each ready issue under the alias `i<number>`. */
+type GhDependencies = { nameWithOwner: string } & Record<string, { blockedBy: { nodes: GhLinked[] }; subIssues: { nodes: GhLinked[] } } | string | null>;
+
+/** Issues per dependency query: GitHub refuses a query that asks too much at once. */
+const DEPENDENCY_CHUNK = 50;
+
 type Run = (args: string[], cwd: string) => Promise<ExecResult>;
 
 const ghRun: Run = (args, cwd) => exec("gh", args, cwd);
@@ -94,7 +106,38 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   async ready(): Promise<Issue[]> {
-    return this.labelled(this.labels().ready);
+    return this.withDependencies(await this.labelled(this.labels().ready));
+  }
+
+  /** Every open issue, oldest first, with what it waits for. The first 500: a backlog beyond that is audited in part. */
+  async open(): Promise<Issue[]> {
+    const out = await this.gh(["issue", "list", "--state", "open", "--limit", "500", "--json", ISSUE_FIELDS]);
+    return this.withDependencies((JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id)));
+  }
+
+  /**
+   * What each issue waits for, one GraphQL query per 50 issues: the open issues it is blocked by,
+   * and its open sub-issues. One in another repository is named `owner/name#N`.
+   */
+  private async withDependencies(issues: Issue[]): Promise<Issue[]> {
+    const out: Issue[] = [];
+    for (let i = 0; i < issues.length; i += DEPENDENCY_CHUNK) out.push(...(await this.dependencies(issues.slice(i, i + DEPENDENCY_CHUNK))));
+    return out;
+  }
+
+  private async dependencies(issues: Issue[]): Promise<Issue[]> {
+    const node = "nodes { number state repository { nameWithOwner } }";
+    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner ${issues
+      .map((i) => `i${i.id}: issue(number: ${i.id}) { blockedBy(first: 50) { ${node} } subIssues(first: 100) { ${node} } }`)
+      .join(" ")} } }`;
+    const out = JSON.parse(await this.gh(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `query=${query}`])) as { data?: { repository?: GhDependencies | null } };
+    const repo = out.data?.repository;
+    if (!repo) throw new Error("gh api graphql: the repository's issue dependencies did not come back");
+    const open = (nodes: GhLinked[]) => nodes.filter((n) => n.state === "OPEN").map((n) => (n.repository.nameWithOwner === repo.nameWithOwner ? String(n.number) : `${n.repository.nameWithOwner}#${n.number}`));
+    return issues.map((i) => {
+      const deps = repo[`i${i.id}`];
+      return deps && typeof deps === "object" ? { ...i, blockedBy: open(deps.blockedBy.nodes), openChildren: open(deps.subIssues.nodes) } : i;
+    });
   }
 
   async toPlan(): Promise<Issue[]> {
@@ -128,6 +171,13 @@ export class GithubTracker extends Gh implements Tracker {
   async markReady(issue: string, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, l.ready, [l.plan], note);
+  }
+
+  /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. */
+  async mark(issue: string, as: "ready" | "plan", note: string): Promise<void> {
+    const l = this.labels();
+    if (as === "ready") await this.relabel(issue, l.ready, [l.plan], note);
+    else await this.relabel(issue, l.plan, [l.ready], note);
   }
 
   async handOver(issue: string, _pr: number, note: string): Promise<void> {

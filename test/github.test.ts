@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
 import { GithubCodeHost, GithubTracker } from "../src/adapters/github.ts";
+import { planDispatch } from "../src/core/dispatcher.ts";
 
 const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review" };
 
@@ -10,6 +11,22 @@ function tracker(answer: Partial<ExecResult>) {
   const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
     calls.push(args);
     return { code: 0, stdout: "", stderr: "", ...answer };
+  });
+  return { t, calls };
+}
+
+const linked = (number: number, state = "OPEN", repo = "acme/widgets") => ({ number, state, repository: { nameWithOwner: repo } });
+
+/** A tracker whose ready issues are `numbers`, each waiting for what `waits` says (nothing when left out). */
+function deps(numbers: number[], waits: Record<number, { blockedBy: ReturnType<typeof linked>[]; subIssues: ReturnType<typeof linked>[] }>) {
+  const calls: string[][] = [];
+  const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
+    calls.push(args);
+    if (args[0] === "api") {
+      const repository = Object.fromEntries([["nameWithOwner", "acme/widgets"], ...numbers.map((n) => [`i${n}`, { blockedBy: { nodes: waits[n]?.blockedBy ?? [] }, subIssues: { nodes: waits[n]?.subIssues ?? [] } }])]);
+      return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+    }
+    return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, labels: [{ name: "ready" }] }))), stderr: "" };
   });
   return { t, calls };
 }
@@ -78,8 +95,43 @@ describe("GitHub as the code host", () => {
 
 describe("GitHub Issues as the tracker", () => {
   it("names issues by their number, as text, oldest first", async () => {
-    const { t } = tracker({ stdout: JSON.stringify([9, 3].map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, labels: [{ name: "ready" }] }))) });
+    const { t } = deps([9, 3], {});
     expect((await t.ready()).map((i) => i.id)).toEqual(["3", "9"]);
+  });
+
+  it("asks once what the ready issues wait for, in the repository and beyond it", async () => {
+    const { t, calls } = deps([5, 7], { 7: { blockedBy: [linked(3), linked(4, "CLOSED"), linked(12, "OPEN", "acme/gadgets")], subIssues: [linked(8), linked(9, "CLOSED")] } });
+    const ready = await t.ready();
+    expect(ready.map((i) => [i.id, i.blockedBy, i.openChildren])).toEqual([
+      ["5", [], []],
+      ["7", ["3", "acme/gadgets#12"], ["8"]],
+    ]);
+    const graphql = calls.filter((c) => c[1] === "graphql");
+    expect(graphql).toHaveLength(1);
+    expect(graphql[0]!.slice(0, 6)).toEqual(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]);
+    expect(graphql[0]![7]).toContain("i5: issue(number: 5)");
+  });
+
+  it("does not ask about dependencies when nothing is ready", async () => {
+    const { t, calls } = deps([], {});
+    expect(await t.ready()).toEqual([]);
+    expect(calls.some((c) => c[1] === "graphql")).toBe(false);
+  });
+
+  it("holds a blocked issue until its blocker closes, then starts it on the next pass", async () => {
+    const pass = async (state: string) => planDispatch({ mode: "live", cap: 3, ready: await deps([3, 7], { 7: { blockedBy: [linked(3, state)], subIssues: [] } }).t.ready(), live: [] });
+    const first = await pass("OPEN");
+    expect(first.start.map((i) => i.id)).toEqual(["3"]);
+    expect(first.waiting.map((w) => [w.issue.id, w.reason])).toEqual([["7", "waits for #3"]]);
+    expect((await pass("CLOSED")).start.map((i) => i.id)).toEqual(["3", "7"]);
+  });
+
+  it("holds a parent while it has open sub-issues, and builds the ready ones", async () => {
+    const pass = async (state: string) => planDispatch({ mode: "live", cap: 3, ready: await deps([10, 11], { 10: { blockedBy: [], subIssues: [linked(11, state), linked(12, state)] } }).t.ready(), live: [] });
+    const first = await pass("OPEN");
+    expect(first.start.map((i) => i.id)).toEqual(["11"]);
+    expect(first.waiting.map((w) => [w.issue.id, w.reason])).toEqual([["10", "waits for its sub-issues (#11, #12)"]]);
+    expect((await pass("CLOSED")).start.map((i) => i.id)).toEqual(["10", "11"]);
   });
 
   it("does not ask gh about an id that is not a number", async () => {
@@ -95,6 +147,42 @@ describe("GitHub Issues as the tracker", () => {
     expect(calls).toEqual([
       ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels"],
       ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
+    ]);
+  });
+
+  it("lists every open issue, oldest first, asking what they wait for 50 issues at a time", async () => {
+    const numbers = Array.from({ length: 120 }, (_, i) => 120 - i);
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
+      calls.push(args);
+      if (args[0] === "api") {
+        const asked = [...args.at(-1)!.matchAll(/i(\d+): issue/g)].map((m) => Number(m[1]));
+        const repository = Object.fromEntries([["nameWithOwner", "acme/widgets"], ...asked.map((n) => [`i${n}`, { blockedBy: { nodes: n === 77 ? [linked(3), linked(4, "CLOSED")] : [] }, subIssues: { nodes: n === 101 ? [linked(102)] : [] } }])]);
+        return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+      }
+      return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: number === 5 ? null : "Done when it works.", url: `https://github.com/acme/widgets/issues/${number}`, labels: number === 9 ? [{ name: "blocked" }] : [] }))), stderr: "" };
+    });
+    const open = await t.open();
+    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels"]);
+    expect(open.map((i) => Number(i.id))).toEqual([...numbers].reverse());
+    const graphql = calls.filter((c) => c[1] === "graphql");
+    expect(graphql.map((c) => [...c.at(-1)!.matchAll(/i\d+: issue/g)].length)).toEqual([50, 50, 20]);
+    expect(open.find((i) => i.id === "77")).toMatchObject({ blockedBy: ["3"], openChildren: [] });
+    expect(open.find((i) => i.id === "101")).toMatchObject({ blockedBy: [], openChildren: ["102"] });
+    expect(open.find((i) => i.id === "5")).toMatchObject({ body: "", labels: [] });
+    expect(open.find((i) => i.id === "9")!.labels).toEqual(["blocked"]);
+  });
+
+  it("marks an issue to build or to plan, one queue at a time, commenting when told to", async () => {
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => true, async (args) => (calls.push(args), { code: 0, stdout: "", stderr: "" }));
+    await t.mark("9", "ready", "queued to build");
+    await t.mark("12", "plan", "queued to plan");
+    expect(calls).toEqual([
+      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
+      ["issue", "comment", "9", "--body", "queued to build"],
+      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready"],
+      ["issue", "comment", "12", "--body", "queued to plan"],
     ]);
   });
 

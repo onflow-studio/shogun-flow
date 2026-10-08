@@ -8,6 +8,10 @@ export interface Issue {
   body: string;
   url: string;
   labels: string[];
+  /** Open issues that block this one, by id; left out when the tracker does not say. */
+  blockedBy?: string[];
+  /** Its open sub-issues, by id; left out when the tracker does not say. */
+  openChildren?: string[];
 }
 
 export type Checks = "green" | "red" | "pending" | "none";
@@ -36,7 +40,7 @@ export interface Tracker {
   readonly kind: string;
   /** Makes what the tracker needs (labels); returns what it created. */
   setup(): Promise<string[]>;
-  /** Issues marked ready, oldest first. */
+  /** Issues marked ready, oldest first, each with what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
   ready(): Promise<Issue[]>;
   /** Issues marked to be planned, oldest first. */
   toPlan(): Promise<Issue[]>;
@@ -45,6 +49,10 @@ export interface Tracker {
   claim(issue: string, note: string): Promise<void>;
   /** The owner chose to build a plan: the issue joins the ready queue. */
   markReady(issue: string, note: string): Promise<void>;
+  /** Every open issue, oldest first, with its labels, its description and what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
+  open(): Promise<Issue[]>;
+  /** The owner queued the issue from the board: to be built (it joins the ready queue) or to be planned first. */
+  mark(issue: string, as: "ready" | "plan", note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */
