@@ -287,6 +287,9 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(pipelineView({ config: p.config, mode: d.mode(p.project), plan: p.plan, live, cards, handed: db.followedRuns(p.project), merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }));
   });
 
+  /** Every run of the project that ended (done, failed, stopped), newest first, with its touches. */
+  app.get("/api/p/:project/history", (c) => c.json({ runs: db.recentRuns(1000, served(c).project) }));
+
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
     return c.json({ run, events: db.runEvents(run.id), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
