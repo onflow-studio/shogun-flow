@@ -109,7 +109,9 @@ export function pipelineView(i: PipelineInput): PipelineView {
     }
   }
 
-  const ready = byPr(i.handed).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }));
+  // A pull request with a live run on it (a ci-fixer on red checks) is still being worked on.
+  const working = new Set(i.live.map((r) => r.pr).filter((pr) => pr != null));
+  const ready = byPr(i.handed).filter((r) => !working.has(r.pr!)).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }));
   const merged = byPr(i.merged)
     .filter((r) => r.merged_at != null && r.merged_at >= i.now - 7 * DAY)
     .sort((a, b) => b.merged_at! - a.merged_at!)

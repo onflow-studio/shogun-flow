@@ -149,6 +149,15 @@ describe("the pipeline", () => {
     expect(stage(pipelineView(input({ handed: [other], configIn: { merge: { auto: true } } })), "ready").detail).toBe("1 pull request for you to merge: auto-merge kept them for you");
   });
 
+  it("leaves a handed-over pull request with a live ci-fixer out of ready to merge", () => {
+    const handed = run("17", { status: "done", outcome: "ready", pr: 50, ended_at: NOW - 3 * HOUR });
+    const fixer = run("17", { role: "ci-fixer", status: "working", pr: 50 });
+    const other = run("18", { status: "done", outcome: "ready", pr: 51, ended_at: NOW - 2 * HOUR });
+    const v = pipelineView(input({ live: [fixer], handed: [handed, other] }));
+    expect(stage(v, "reviewing").items.map((x) => [x.issue, x.pr])).toEqual([["17", 50]]);
+    expect(stage(v, "ready").items.map((x) => [x.issue, x.pr])).toEqual([["18", 51]]);
+  });
+
   it("counts merges in the last 24 hours and 7 days, newest first", () => {
     const merged = [
       run("19", { status: "done", outcome: "ready", pr: 60, merged_at: NOW - 2 * HOUR }),
