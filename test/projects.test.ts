@@ -157,6 +157,11 @@ describe("the API", () => {
         dismiss: (id: number) => void answered.push(`${name} dismiss ${id}`),
         stop: async (id: string) => void answered.push(`${name} stop ${id}`),
         onHook: async (id: string, event: string) => void answered.push(`${name} hook ${id} ${event}`),
+        mergeQueue: async () => [],
+        mergeByOwner: async (pr: number) => {
+          if (pr !== 41) throw new Error(`pull request #${pr} was not merged: its checks are red`);
+          answered.push(`${name} merge ${pr}`);
+        },
       } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
@@ -193,8 +198,23 @@ describe("the API", () => {
     const get = (path: string) => app.request(path, { headers: host });
     const post = (path: string, body: unknown = {}) => app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) });
     const p = (name: string) => `/api/p/${encodeURIComponent(name)}`;
-    return { db, answered, get, post, p };
+    return { db, answered, get, post, p, app, host };
   }
+
+  it("merges on the owner's click, says why it refused, and keeps its same-origin and JSON-only guard", async () => {
+    const { answered, get, post, p, app, host } = setup();
+    expect(await (await get(`${p("acme/widgets")}/merge`)).json()).toEqual({ autoMerge: false, method: "squash", holdLabel: "shogun:hold", pullRequests: [] });
+    expect((await post(`${p("acme/widgets")}/merge/41`)).status).toBe(200);
+    const red = await post(`${p("acme/widgets")}/merge/42`);
+    expect(red.status).toBe(400);
+    expect(await red.json()).toEqual({ error: "pull request #42 was not merged: its checks are red" });
+    expect((await post(`${p("acme/widgets")}/merge/abc`)).status).toBe(400);
+    const url = `${p("acme/widgets")}/merge/41`;
+    expect((await app.request(url, { method: "POST", headers: { ...host, "content-type": "application/x-www-form-urlencoded" }, body: "a=1" })).status).toBe(415);
+    expect((await app.request(url, { method: "POST", headers: { ...host, origin: "https://example.com", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
+    expect((await app.request(url, { method: "POST", headers: { host: "example.com", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
+    expect(answered).toEqual(["acme/widgets merge 41"]);
+  });
 
   it("lists the projects it serves", async () => {
     const { get } = setup();

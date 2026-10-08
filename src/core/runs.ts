@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { fillPrompt, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -101,6 +101,44 @@ export function keptForOwner(pr: PrState, reviewed: string | null): string | nul
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return "it conflicts with its base branch";
   return null;
+}
+
+/**
+ * Why the owner's merge button cannot merge a pull request; null when it may. Unlike auto-merge,
+ * the owner may merge what was not reviewed, changed after the review or carries the hold label:
+ * only red or missing checks and conflicts refuse it. One the code host cannot yet say merges
+ * cleanly is tried: the code host refuses the merge if it does not.
+ */
+export function mergeRefused(pr: PrState): string | null {
+  if (pr.state !== "open") return `it is ${pr.state}`;
+  if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
+  if (pr.mergeable === false) return "it conflicts with its base branch";
+  return null;
+}
+
+/** A pull request handed to the owner, as the Merge page shows it. */
+export interface MergeItem {
+  issue: string;
+  title: string;
+  /** The issue's address. */
+  url: string;
+  /** The run that handed it over last: it speaks for the pull request. */
+  run: string;
+  role: string;
+  pr: number;
+  /** Null when the code host did not answer. */
+  prUrl: string | null;
+  /** The last reviewer's verdict; `none` when no reviewer read it. */
+  review: { verdict: "ok" | "changes" | "none"; reason: string | null };
+  checks: Checks | null;
+  mergeable: boolean | null;
+  held: boolean;
+  /** What auto-merge does with it, in a line. */
+  auto: string;
+  /** Why the merge button cannot merge it; null when it can. */
+  refused: string | null;
+  /** When it was handed over. */
+  at: number;
 }
 
 export class RunManager {
@@ -689,6 +727,69 @@ export class RunManager {
     await this.tidy(run);
   }
 
+  // ---- the owner's merge ----
+
+  /** Every pull request handed to the owner and neither merged nor closed, oldest first, each as the code host has it now. */
+  async mergeQueue(): Promise<MergeItem[]> {
+    const groups = this.handedOver();
+    const working = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.pr).filter((pr) => pr != null));
+    const { merge } = this.d.settings();
+    return Promise.all(
+      [...groups.values()].map(async (group) => {
+        const run = group.at(-1)!;
+        const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
+        const parsed = run.role === REVIEWER ? classifyReview(run.last_message ?? "") : null;
+        const review: MergeItem["review"] = !parsed ? { verdict: "none", reason: null } : parsed.kind === "ok" ? { verdict: "ok", reason: null } : { verdict: "changes", reason: parsed.reason };
+        const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
+        const auto = !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
+        const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : mergeRefused(pr);
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, auto, refused, at: run.ended_at ?? run.started_at };
+      }),
+    );
+  }
+
+  /**
+   * The owner pressed merge: the daemon merges the pull request through the code host when it is
+   * green and has no conflicts, and closes its runs' cards as an auto-merge does. Throws with the
+   * reason when it does not.
+   */
+  async mergeByOwner(pr: number): Promise<void> {
+    const group = this.handedOver().get(pr);
+    if (!group) throw new Error(`pull request #${pr} is not waiting for you`);
+    const run = group.at(-1)!;
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr)) throw new Error(`pull request #${pr} was not merged: a run is working on it`);
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    if (!state) throw new Error(`pull request #${pr} was not merged: the code host did not answer`);
+    const refused = mergeRefused(state);
+    if (refused) {
+      this.event(run, "owner", "merge.refused", `pull request #${pr} was not merged: ${refused}`);
+      throw new Error(`pull request #${pr} was not merged: ${refused}`);
+    }
+    const { method } = this.d.settings().merge;
+    try {
+      await this.d.codeHost.merge(pr, method, state.head);
+    } catch (e) {
+      const reason = (e as Error).message;
+      this.event(run, "owner", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
+      throw new Error(`pull request #${pr} was not merged: ${reason}`);
+    }
+    const now = Date.now();
+    for (const r of group) {
+      this.d.db.updateRun(r.id, { merged_at: now });
+      this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by the owner");
+    }
+    this.event(run, "owner", "pr.merged", `pull request #${pr} merged (${method}) by the owner, green, no conflicts`);
+    await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
+    this.d.changed();
+  }
+
+  /** The runs that handed each open pull request over, by pull request, oldest first. */
+  private handedOver(): Map<number, Run[]> {
+    const byPr = new Map<number, Run[]>();
+    for (const run of this.d.db.followedRuns(this.d.project)) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
+    return byPr;
+  }
+
   // ---- the monitor ----
 
   /**
@@ -831,9 +932,7 @@ export class RunManager {
     }
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
-      const byPr = new Map<number, Run[]>();
-      for (const run of this.d.db.followedRuns(this.d.project)) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
-      for (const group of byPr.values()) await this.follow(group);
+      for (const group of this.handedOver().values()) await this.follow(group);
     }
   }
 

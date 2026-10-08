@@ -19,7 +19,7 @@ import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, 
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
-import type { RunManager } from "../core/runs.ts";
+import type { MergeItem, RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
@@ -437,6 +437,28 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(await audit(p));
   });
 
+  /** The pull requests waiting for the owner, each as the code host has it now: kept 20 s per project, and dropped after a merge. */
+  const mergeCache = new Map<string, { at: number; items: Promise<MergeItem[]> }>();
+  app.get("/api/p/:project/merge", async (c) => {
+    const p = served(c);
+    let hit = mergeCache.get(p.project);
+    if (!hit || Date.now() - hit.at >= MERGE_TTL_MS) {
+      hit = { at: Date.now(), items: p.runs.mergeQueue() };
+      mergeCache.set(p.project, hit);
+      hit.items.catch(() => mergeCache.delete(p.project));
+    }
+    return c.json({ autoMerge: p.config.merge.auto, method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, pullRequests: await hit.items });
+  });
+
+  /** The owner's merge button: the daemon merges a green pull request without conflicts, or answers 400 with why it did not. */
+  app.post("/api/p/:project/merge/:pr", async (c) => {
+    const p = served(c);
+    const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
+    mergeCache.delete(p.project);
+    await p.runs.mergeByOwner(pr);
+    return c.json({ ok: true });
+  });
+
   app.post("/api/p/:project/dispatch", async (c) => {
     const p = served(c);
     await d.dispatch();
@@ -701,6 +723,7 @@ const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 const CHECKS_TTL_MS = 60_000;
 const AUDIT_TTL_MS = 30_000;
+const MERGE_TTL_MS = 20_000;
 /** Issues one mark may queue. */
 const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
