@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { Config } from "../config.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
+import type { MergeItem } from "../core/runs.ts";
 import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, Mode, Role, Run, TokenStats, TouchStats, Usage };
+export type { Card, EventRow, FinishedRun, MergeItem, Mode, Role, Run, TokenStats, TouchStats, Usage };
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
@@ -186,6 +187,18 @@ export interface IssueAudit {
   skipLabels: string[];
   /** Whether issues can be queued to plan: the planner writes through GitHub, so not with Linear yet. */
   canPlan: boolean;
+}
+
+/**
+ * `GET /api/p/:project/merge`: the pull requests handed to the owner, as the code host has them now.
+ * `POST /api/p/:project/merge/:pr` merges one that is green and has no conflicts, or answers 400
+ * `{ error }` saying why it did not.
+ */
+export interface MergeQueue {
+  autoMerge: boolean;
+  method: "squash" | "merge" | "rebase";
+  holdLabel: string;
+  pullRequests: MergeItem[];
 }
 
 /** A section of the setup page, as it stands now. */

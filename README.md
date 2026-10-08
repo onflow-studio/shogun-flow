@@ -194,12 +194,17 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 
 The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. The card in your inbox then says the pull request was merged. When something keeps it from merging, or the merge fails, the pull request is handed to you as usual and the card says why.
 
+### Merging from the board
+
+The Merge page lists the pull requests handed to you: each with its issue, the reviewer's verdict, its checks, conflicts, the hold label and what auto-merge does with it. Press merge and the daemon merges it through the code host, with `merge.method`, when its checks are green and it has no conflicts; otherwise the button says why it cannot. Unlike auto-merge, your click also merges a pull request that was not reviewed, changed after the review or carries the hold label. The merge goes into the activity feed and closes the run's cards, as an auto-merge does.
+
 ## The board
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Planning**: the open issues, what in them would stall an agent, and queuing them to build or to plan.
+- **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
