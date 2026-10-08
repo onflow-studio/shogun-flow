@@ -150,6 +150,71 @@ textarea {
   background: var(--light);
 }
 
+/* ---- the rail with more than one project: what spans them on top, then one group per project ---- */
+.rail-top {
+  flex: none;
+  padding: 4px 0;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.rail-group + .rail-group {
+  border-top: 1px solid var(--color-border);
+}
+.rail-head {
+  font-size: 13px;
+}
+.rail-chevron {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  transition: transform 80ms cubic-bezier(0.2, 0, 0, 1);
+}
+.rail-head[aria-expanded="true"] .rail-chevron {
+  transform: rotate(90deg);
+}
+.rail-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+}
+.rail-initial {
+  width: 18px;
+  flex: none;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+}
+.rail-sub {
+  height: 32px;
+  padding-left: 30px;
+  font-size: 13px;
+}
+.rail-sub svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 1100px) {
+  .rail-sub {
+    padding-left: 15px;
+  }
+  /* Folded to icons: the count sits on the icon's corner. */
+  .rail-count {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    font-size: 11px;
+  }
+}
+@media (pointer: coarse) {
+  .rail-sub {
+    height: 44px;
+  }
+}
+
 /* ---- projects: the inbox's filter and the header's switcher ---- */
 .chip {
   display: inline-flex;

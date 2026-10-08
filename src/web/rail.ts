@@ -1,0 +1,39 @@
+// The rail's project groups: which are open, kept in this browser as the owner left them.
+
+const OPEN_KEY = "shogun.rail.open";
+
+/** The open groups as stored: a JSON list of slugs. Anything else reads as none open. */
+export function parseOpen(raw: string | null): string[] {
+  try {
+    const list: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Opens a closed group and closes an open one, leaving the others as they are. */
+export function toggleOpen(open: string[], project: string): string[] {
+  return open.includes(project) ? open.filter((p) => p !== project) : [...open, project];
+}
+
+/** The project being looked at opens; the others stay as they were. */
+export function openCurrent(open: string[], current: string | null): string[] {
+  return !current || open.includes(current) ? open : [...open, current];
+}
+
+/** The open groups kept in this browser, or null when nothing was kept yet. */
+export function readOpen(): string[] | null {
+  try {
+    const raw = localStorage.getItem(OPEN_KEY);
+    return raw === null ? null : parseOpen(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function writeOpen(open: string[]): void {
+  try {
+    localStorage.setItem(OPEN_KEY, JSON.stringify(open));
+  } catch {}
+}
