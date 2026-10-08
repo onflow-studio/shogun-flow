@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { get, link, post, type Role, scoped, useBoard } from "./api.ts";
+import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { Roles } from "./Roles.tsx";
 import { Runs } from "./Runs.tsx";
-import { Settings } from "./Settings.tsx";
+import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Button, Empty, Ninja, ProjectName, typing } from "./ui.tsx";
 
 type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings";
@@ -115,6 +115,12 @@ export function App() {
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
   };
   const wouldStart = state.plan?.start.length ?? 0;
+  const run = view === "runs" && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
+  const crumbs: Array<{ label: string; href?: string }> = [
+    { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
+    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
+  ];
+  if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
 
   return (
     <div className="flex h-full flex-col">
@@ -124,7 +130,13 @@ export function App() {
           <span className="max-md:hidden">shogun-flow</span>
         </a>
         <span className="text-dim">/</span>
-        {many ? <Switcher projects={projects} current={across ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} /> : <span className="verbatim truncate text-muted">{state.project}</span>}
+        {many && (
+          <>
+            <Switcher projects={projects} current={across ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
+            <span className="text-dim">/</span>
+          </>
+        )}
+        <Crumbs trail={crumbs} />
         <span className="flex-1" />
         {across ? null : confirmLive ? (
           <>
@@ -172,7 +184,7 @@ export function App() {
           {view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
           {view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
-          {view === "settings" && <Settings state={state} onError={onError} />}
+          {view === "settings" && <Settings state={state} tab={id} onError={onError} />}
         </main>
       </div>
 
@@ -194,6 +206,34 @@ export function App() {
 }
 
 /** The header's project switcher: every project with what needs you in it, and the overview. */
+/** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", runs: "Runs", roles: "Roles", settings: "Settings" };
+
+/** Where you are, after the project: the view, then what is open in it. The last one is not a link. */
+function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
+  return (
+    <nav className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb">
+      {trail.map((c, i) => {
+        const last = i === trail.length - 1;
+        return (
+          <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none"}`}>
+            {i > 0 && <span className="text-dim">/</span>}
+            {last || !c.href ? (
+              <span className={`truncate ${last ? "text-text" : "text-muted"}`} aria-current={last ? "page" : undefined}>
+                {c.label}
+              </span>
+            ) : (
+              <a href={c.href} className="text-muted no-underline hover:text-text">
+                {c.label}
+              </a>
+            )}
+          </span>
+        );
+      })}
+    </nav>
+  );
+}
+
 function Switcher({ projects, current, needs }: { projects: string[]; current: string | null; needs(project: string): number }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);

@@ -87,7 +87,7 @@ The board listens on `127.0.0.1` only.
 
 ## Configuration
 
-Everything works with no file. Everything below can be set on the board's **Settings** page, in sections (tracker, agent, roles, phone, dispatch, labels): each field shows its default, a value the config does not accept is marked next to its field, and a save writes to `shogun.config.json`, so you can also edit the file by hand. Commit it so your team shares the setup. The machine-wide cap goes to `~/.shogun/config.json`. Changing the tracker, its team or the agent serves the project again on save; running sessions go on.
+Everything works with no file. Everything below can be set on the board's **Settings** page, one tab per section (tracker, agent, roles, phone, dispatch, labels, and what it needs): each field shows its default, a value the config does not accept is marked next to its field, and a save writes to `shogun.config.json`, so you can also edit the file by hand. Commit it so your team shares the setup. The machine-wide cap goes to `~/.shogun/config.json`. Changing the tracker, its team or the agent serves the project again on save; running sessions go on.
 
 ### Secrets
 
@@ -192,7 +192,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
 - **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.
-- **Settings**: the whole setup in sections, the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
+- **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 
 ## How it is built
 
