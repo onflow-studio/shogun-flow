@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openCurrent, parseOpen, railNames, toggleOpen } from "../src/web/rail.ts";
+import { openCurrent, parseOpen, railNames, restoreOpen, toggleOpen } from "../src/web/rail.ts";
 
 describe("the rail's project groups", () => {
   it("name a project by its repository, keeping the owner where two share a name", () => {
@@ -18,6 +18,15 @@ describe("the rail's project groups", () => {
     expect(openCurrent([], "acme/widgets")).toEqual(["acme/widgets"]);
     expect(openCurrent(["acme/gadgets"], "acme/gadgets")).toEqual(["acme/gadgets"]);
     expect(openCurrent(["acme/gadgets"], null)).toEqual(["acme/gadgets"]);
+  });
+
+  it("open another project's group when it is navigated to, keeping the groups the owner opened", () => {
+    // The rail appears again after a switch: what was kept, plus the project now looked at.
+    expect(restoreOpen(["acme/widgets"], "acme/gadgets")).toEqual(["acme/widgets", "acme/gadgets"]);
+    expect(restoreOpen(["acme/widgets", "acme/gadgets"], "acme/gadgets")).toEqual(["acme/widgets", "acme/gadgets"]);
+    expect(restoreOpen([], "acme/gadgets")).toEqual(["acme/gadgets"]);
+    expect(restoreOpen(null, "acme/widgets")).toEqual(["acme/widgets"]);
+    expect(restoreOpen(["acme/widgets"], null)).toEqual(["acme/widgets"]);
   });
 
   it("read back what was kept, and nothing from anything else", () => {

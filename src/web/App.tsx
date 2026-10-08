@@ -10,7 +10,7 @@ import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
-import { openCurrent, railNames, readOpen, toggleOpen, writeOpen } from "./rail.ts";
+import { openCurrent, railNames, readOpen, restoreOpen, toggleOpen, writeOpen } from "./rail.ts";
 import { parseRoute, type Route, type View } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
@@ -338,10 +338,7 @@ function AddLink({ adding }: { adding: boolean }) {
  * them in this browser; the project being looked at opens when it is navigated to.
  */
 function ProjectsRail({ projects, overview, current, view, setup, adding }: { projects: string[]; overview: OverviewData | null; current: string | null; view: View; setup: boolean; adding: boolean }) {
-  const [open, setOpen] = useState<string[]>(() => {
-    const kept = readOpen();
-    return kept === null ? openCurrent([], current) : kept;
-  });
+  const [open, setOpen] = useState<string[]>(() => restoreOpen(readOpen(), current));
   const seen = useRef(current);
   useEffect(() => {
     if (current === seen.current) return;

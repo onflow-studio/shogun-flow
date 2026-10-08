@@ -30,6 +30,15 @@ export function openCurrent(open: string[], current: string | null): string[] {
   return !current || open.includes(current) ? open : [...open, current];
 }
 
+/**
+ * The open groups when the rail appears: as kept in this browser, or none, with the project being looked
+ * at open too. The rail appears again after every switch of project (the board shows loading meanwhile),
+ * so this is where arriving at another project opens its group.
+ */
+export function restoreOpen(kept: string[] | null, current: string | null): string[] {
+  return openCurrent(kept ?? [], current);
+}
+
 /** The open groups kept in this browser, or null when nothing was kept yet. */
 export function readOpen(): string[] | null {
   try {
