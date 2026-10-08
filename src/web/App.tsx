@@ -128,6 +128,11 @@ export function App() {
     else if (state.started && view === "setup") location.replace(link("/home"));
   }, [state?.started, state?.project, view, across, route.project]);
 
+  // With no repository on the list, adding one is the only place to be: the address says so too.
+  useEffect(() => {
+    if (empty && !offline && view !== "add") location.replace("#/add");
+  }, [empty, offline, view]);
+
   // After a switch, the old project's state stays until the new one arrives: show loading instead.
   const stale = !!state && !!route.project && projects.includes(route.project) && state.project !== route.project;
   // No repository served at all: the board opens on adding one, as a project being set up.
