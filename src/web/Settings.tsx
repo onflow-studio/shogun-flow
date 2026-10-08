@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type State } from "./api.ts";
 import { Button, Orb } from "./ui.tsx";
 
 const MODES = [
@@ -14,7 +14,7 @@ const METHODS = ["squash", "merge", "rebase"] as const;
 const SECTIONS = {
   tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment"],
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
-  roles: ["roles.review", "roles.plan", "roles.ciFixer", "merge.auto", "merge.method"],
+  roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled", "notify.ntfy.server"],
   dispatch: ["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
@@ -23,6 +23,9 @@ type SectionName = keyof typeof SECTIONS;
 /** One tab per section, then what shogun-flow needs. The open one is in the address: `#/settings/<tab>`. */
 const TABS = [...(Object.keys(SECTIONS) as SectionName[]), "checks"] as const;
 export type Tab = (typeof TABS)[number];
+
+/** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`. */
+const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
 const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"]);
 /** Linear's states when they are not named. */
@@ -58,7 +61,7 @@ export function settingsTab(asked: string | null): Tab {
 const ABOUT: Record<Tab, string> = {
   tracker: "where issues come from, and what a run says on them",
   agent: "what does the work, on which model, and how far it may go on its own",
-  roles: "who reads a pull request before you, and whether shogun-flow merges it",
+  roles: "which roles run and when, and whether shogun-flow merges a pull request",
   phone: "a push to your phone when a card blocks a run",
   dispatch: "how many agents work at once, and when the machine is too busy for one more",
   labels: "the labels shogun-flow reads and writes where issues live",
@@ -494,6 +497,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [env, setEnv] = useState<EnvRow[]>([]);
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
+  const [roles, setRoles] = useState<Role[]>([]);
 
   const load = () => {
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
@@ -506,6 +510,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         setEnv(envRows(v.envFile));
       })
       .catch((e: Error) => onError(e.message));
+    get<{ roles: Role[] }>(scoped("/roles"))
+      .then((r) => setRoles(r.roles))
+      .catch(() => {});
   };
   const loadChecks = () => {
     setChecks(null);
@@ -734,15 +741,35 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
     roles: () => (
       <Panel {...head("roles")}>
-        <Line label="review" hint={<>a reviewer reads each green pull request first <Def value="on" /></>}>
-          <OnOff label="review" on={!!d("roles.review")} onChange={(v) => set("roles.review", v)} />
-        </Line>
-        <Line label="plan" hint={<>an issue with the plan label starts a planner <Def value="on" /></>}>
-          <OnOff label="plan" on={!!d("roles.plan")} onChange={(v) => set("roles.plan", v)} />
-        </Line>
-        <Line label="ci fixer" hint={<>takes a handed-over pull request that turns red <Def value="on" /></>}>
-          <OnOff label="ci fixer" on={!!d("roles.ciFixer")} onChange={(v) => set("roles.ciFixer", v)} />
-        </Line>
+        {roles.map((r) => {
+          const offList = (d("roles.off") as string[] | undefined) ?? [];
+          const sw = ROLE_SWITCHES[r.name];
+          const on = sw ? !!d(sw) : !offList.includes(r.name);
+          const builds = r.trigger?.kind === "place" && r.trigger.place === "build";
+          return (
+            <Line
+              key={r.name}
+              label={r.title}
+              hint={
+                <>
+                  runs <span className="verbatim text-text">{r.when}</span>
+                  {r.description && <span className="mt-1 block text-12 text-dim">{r.description}</span>}
+                </>
+              }
+              error={r.error ?? undefined}
+            >
+              {r.error ? (
+                hint("refused, it never runs: fix the file in .shogun/roles/")
+              ) : !r.trigger ? (
+                hint("its file names no on: trigger, so nothing starts it")
+              ) : builds ? (
+                hint("always on: it builds every ready issue")
+              ) : (
+                <OnOff label={r.title} on={on} onChange={(v) => (sw ? set(sw, v) : set("roles.off", v ? offList.filter((n) => n !== r.name) : [...offList, r.name]))} />
+              )}
+            </Line>
+          );
+        })}
         <Line
           label="merge on its own"
           hint={

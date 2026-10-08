@@ -7,6 +7,7 @@ import { Phone } from "../src/adapters/ntfy.ts";
 import { makeTracker } from "../src/adapters/trackers.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
+import { parseRole } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
 import { homePaths, loadHome, saveHome } from "../src/home.ts";
@@ -213,6 +214,22 @@ describe("settings through the API", () => {
       expect((await get("/api/secrets", { host })).status).toBe(403);
       expect((await post("/api/secrets/LINEAR_API_KEY", { value: KEY }, { host })).status).toBe(403);
     }
+  });
+
+  it("shows each role's trigger, refuses one it does not know, and turns a role off for the project", async () => {
+    const { repo, get, post, p, project } = setup();
+    project.roles = () => [
+      parseRole("reviewer.md", "---\nname: reviewer\n---\nReview", "built-in"),
+      parseRole("audit.md", "---\nname: audit\non: every 6h\n---\nAudit", "repository"),
+      parseRole("lint.md", "---\nname: lint\non: whenever\n---\nLint", "repository"),
+    ];
+    const roles = async () => ((await (await get(`${p}/roles`)).json()) as { roles: Array<{ name: string; when: string; off: boolean; error: string | null }> }).roles;
+    expect((await roles()).map((r) => [r.name, r.when, r.off])).toEqual([["reviewer", "after-build", false], ["audit", "every 6h", false], ["lint", "never on its own", false]]);
+    expect((await roles())[2]!.error).toContain('on: "whenever" is not a trigger shogun-flow knows');
+
+    expect((await post(`${p}/config`, { patch: { roles: { off: ["audit"], review: false } } })).status).toBe(200);
+    expect((await roles()).map((r) => [r.name, r.off])).toEqual([["reviewer", true], ["audit", true], ["lint", false]]);
+    expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")).roles).toMatchObject({ off: ["audit"], review: false });
   });
 
   it("writes a project's sections to its shogun.config.json, the machine's to the home", async () => {

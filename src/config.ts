@@ -69,6 +69,8 @@ export const ConfigSchema = z.object({
       ciFixer: z.boolean().default(true),
       /** Whether an issue carrying the plan label starts a planner. */
       plan: z.boolean().default(true),
+      /** Roles turned off in this project, by name: their trigger never starts them. */
+      off: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
     })
     .prefault({}),
   notify: z
@@ -92,6 +94,14 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+
+/** The switches the built-in roles had before every role could be turned off by name. */
+export const ROLE_SWITCHES = { reviewer: "review", planner: "plan", "ci-fixer": "ciFixer" } as const;
+
+/** Every role the project turned off, by name: those in `roles.off`, and the built-in ones whose own switch is off. */
+export function rolesOff(config: Config): string[] {
+  return [...config.roles.off, ...Object.entries(ROLE_SWITCHES).filter(([, key]) => !config.roles[key]).map(([name]) => name)];
+}
 
 export function loadConfig(repo: string): { config: Config; exists: boolean } {
   const file = repoPaths(repo).config;

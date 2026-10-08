@@ -1,5 +1,6 @@
 ---
 name: planner
+on: plan
 title: Planner
 description: Turns a rough issue into one a builder can finish, asking the owner only what it cannot decide, and writes the plan into the issue.
 ---

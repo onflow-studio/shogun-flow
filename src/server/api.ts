@@ -15,11 +15,11 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check } from "../checks.ts";
-import { ConfigSchema, ensureDataDir, loadConfig, saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
-import type { Role } from "../core/roles.ts";
+import { triggerText, type Role } from "../core/roles.ts";
 import type { MergeItem, RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
@@ -712,7 +712,9 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/roles", (c) => {
     const p = served(c);
-    return c.json({ roles: p.roles(), dir: p.rolesDir });
+    const off = rolesOff(p.config);
+    // A role refused for its trigger says why here: the board shows it on Roles and in settings.
+    return c.json({ roles: p.roles().map((r) => ({ ...r, when: triggerText(r.trigger), off: off.includes(r.name) })), dir: p.rolesDir });
   });
   app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
   app.get("/api/p/:project/checks", async (c) => {

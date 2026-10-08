@@ -90,6 +90,8 @@ let review: boolean;
 let merge: { auto: boolean; method: MergeMethod };
 let ciFixer: boolean;
 let live: boolean;
+/** The roles turned off, from the switches above. */
+const off = () => [...(review ? [] : ["reviewer"]), ...(ciFixer ? [] : ["ci-fixer"])];
 /** Roles put ahead of the built-in ones, replacing them by name. */
 let extraRoles: ReturnType<typeof parseRole>[];
 
@@ -122,7 +124,7 @@ beforeEach(() => {
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
       parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}} from {{base}}", "built-in"),
     ],
-    settings: () => ({ permissions: "auto", model: null, review, ciFixer, merge }),
+    settings: () => ({ permissions: "auto", model: null, off: off(), merge }),
     mayStart: () => live,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
@@ -362,7 +364,7 @@ describe("a run", () => {
 describe("a role on another agent", () => {
   it("runs on the agent its frontmatter names and reads that agent's reports", async () => {
     extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
-    deps.settings = () => ({ permissions: "auto", model: "opus", review, ciFixer, merge });
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge });
     const run = await runs.start(ISSUE, "dispatcher");
     expect(run.agent).toBe("codex");
     const script = launchScript(run.id);
@@ -570,11 +572,14 @@ describe("a review", () => {
   });
 
   it("that cannot start hands the pull request over unreviewed", async () => {
-    deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}", "built-in")];
+    workspace.prepare = async (_n, _b, readOnly = false) => {
+      if (readOnly) throw new Error("git worktree add: no space left");
+      return tmpdir();
+    };
     const { builder } = await built();
     expect(builder).toMatchObject({ status: "done", outcome: "ready" });
     expect(db.openCards()[0]!.question).toContain("it was not reviewed");
-    expect(db.runEvents(builder.id).find((e) => e.type === "review.skipped")!.summary).toContain("no reviewer role");
+    expect(db.runEvents(builder.id).find((e) => e.type === "review.skipped")!.summary).toContain("reviewer did not start: git worktree add: no space left");
   });
 
   it("counts the owner's touches on every run that led to the merged pull request", async () => {
@@ -1329,6 +1334,157 @@ describe("the owner's merge", () => {
   it("refuses a pull request that is not waiting for the owner", async () => {
     await expect(runs.mergeByOwner(42)).rejects.toThrow("pull request #42 is not waiting for you");
     expect(merges()).toEqual([]);
+  });
+});
+
+describe("roles on a trigger", () => {
+  /** A fictional role of the repository's, run when `on` says. */
+  const role = (name: string, on: string) => parseRole(`${name}.md`, `---\nname: ${name}\non: ${on}\n---\nCheck #{{number}} of {{repo}} on {{branch}}`, "repository");
+  const says = (id: string, message: string) => runs.onHook(id, "Stop", { last_assistant_message: message });
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  /** A builder run on #7 that ends ready on pull request 41. */
+  const built = async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await says(run.id, "READY PR 41");
+    return run;
+  };
+  const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+
+  it("after-build: runs on the builder's green pull request next to the reviewer, read-only, and the pull request waits for both", async () => {
+    review = true;
+    extraRoles = [role("security", "after-build")];
+    await built();
+    const [security, reviewer] = db.liveRuns();
+    expect(security).toMatchObject({ role: "security", pr: 41, branch: "shogun/7-add-a-health-endpoint", head: "1f3a9c0" });
+    expect(reviewer).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(launchScript(security!.id)).toContain("SHOGUN_READ_ONLY='1'");
+    // One issue, one place: the roles reading its pull request take no new one.
+    expect(new Set(db.liveRuns().map((r) => r.issue)).size).toBe(1);
+
+    await says(security!.id, "No secrets in the diff.");
+    expect(db.getRun(security!.id)).toMatchObject({ status: "done", outcome: "report" });
+    expect(tracker.log).toEqual(["claim 7"]);
+    await says(reviewer!.id, "REVIEW OK");
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
+  });
+
+  it("after-build: REVIEW CHANGES sends the pull request back to a builder as the reviewer does", async () => {
+    extraRoles = [role("security", "after-build")];
+    await built();
+    const [security] = db.liveRuns();
+    await says(security!.id, "The key is in the code.\n\nREVIEW CHANGES: read the key from the environment");
+    expect(db.getRun(security!.id)).toMatchObject({ status: "done", outcome: "changes" });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41 });
+    expect(prompt(builder!.id)).toContain("The security role read pull request #41 and asks for changes: read the key from the environment");
+    expect(prompt(builder!.id)).toContain("The key is in the code.");
+  });
+
+  it("after-build: one that only reports hands over, and auto-merge leaves it to the owner", async () => {
+    merge = { auto: true, method: "squash" };
+    extraRoles = [role("security", "after-build")];
+    await built();
+    await says(db.liveRuns()[0]!.id, "Looked at the diff, nothing to say.");
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, read by security");
+  });
+
+  it("after-build: turned off in the project, it does not run", async () => {
+    extraRoles = [role("security", "after-build")];
+    deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "security"], merge });
+    await built();
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+  });
+
+  it("before-build: reads the issue first, then hands it to the builder with its report", async () => {
+    extraRoles = [role("scout", "before-build")];
+    const scout = await runs.start(ISSUE, "dispatcher");
+    expect(scout).toMatchObject({ role: "scout", branch: "main" });
+    await says(scout.id, "It touches src/api.ts only.");
+    expect(db.getRun(scout.id)).toMatchObject({ status: "done", outcome: "report" });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", issue: "7", branch: "shogun/7-add-a-health-endpoint" });
+    expect(prompt(builder!.id)).toContain("Before you, the scout role read this issue and reported:\n\nIt touches src/api.ts only.");
+    // The issue is claimed once.
+    expect(tracker.log).toEqual(["claim 7"]);
+  });
+
+  it("before-build: two roles run one after the other, then the builder", async () => {
+    extraRoles = [role("scout", "before-build"), role("triage", "before-build")];
+    const scout = await runs.start(ISSUE, "dispatcher");
+    expect(scout).toMatchObject({ role: "scout" });
+    await says(scout.id, "It touches src/api.ts only.");
+    const [triage] = db.liveRuns();
+    expect(triage).toMatchObject({ role: "triage", issue: "7" });
+    expect(prompt(triage!.id)).toContain("Before you, the scout role read this issue and reported:\n\nIt touches src/api.ts only.");
+    await says(triage!.id, "Small, one file.");
+    expect(db.getRun(triage!.id)).toMatchObject({ status: "done", outcome: "report" });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", issue: "7" });
+    expect(prompt(builder!.id)).toContain("Before you, the triage role read this issue and reported:\n\nSmall, one file.");
+    expect(tracker.log).toEqual(["claim 7"]);
+  });
+
+  it("on a schedule: runs on the project once per period, never on an issue", async () => {
+    extraRoles = [role("audit", "every 1h")];
+    await runs.monitor();
+    const [audit] = db.liveRuns();
+    expect(audit).toMatchObject({ role: "audit", issue: "schedule-audit", branch: "main", pr: null });
+    expect(prompt(audit!.id)).toBe("Check #schedule-audit of acme/widgets on main");
+    expect(workspace.log).toContain("prepare schedule-audit review main");
+    expect(tracker.log).toEqual([]);
+    expect(db.runEvents(audit!.id).map((e) => e.type)).toContain("trigger.start");
+    await runs.monitor();
+    expect(db.liveRuns()).toHaveLength(1);
+
+    await says(audit!.id, "Two dependencies are out of date.");
+    expect(db.getRun(audit!.id)).toMatchObject({ status: "done", outcome: "report" });
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+
+    // A period later, it runs again.
+    db.updateRun(audit!.id, { started_at: Date.now() - 3_600_001 });
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "audit", issue: "schedule-audit" }]);
+    expect(db.issueRuns("acme/widgets", "schedule-audit")).toHaveLength(2);
+  });
+
+  it("on a schedule: does not run in a dry run, nor when the cap is reached", async () => {
+    extraRoles = [role("audit", "every 1h")];
+    live = false;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    // A cap of one place, held by a builder.
+    deps.mayStart = () => new Set(db.liveRuns().map((r) => r.issue)).size < 1;
+    await runs.start(ISSUE, "dispatcher");
+    await runs.monitor();
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["builder"]);
+  });
+
+  it("after-merge: runs once on a merged pull request, and not in a dry run", async () => {
+    extraRoles = [role("notes", "after-merge")];
+    await built();
+    tracker.state = "merged";
+    live = false;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    live = true;
+    await runs.monitor();
+    const [notes] = db.liveRuns();
+    expect(notes).toMatchObject({ role: "notes", issue: "7", pr: 41, branch: "main" });
+    await says(notes!.id, "Release note written.");
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "notes")).toHaveLength(1);
+  });
+
+  it("a role it cannot place never runs", async () => {
+    extraRoles = [role("audit", "nightly")];
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
   });
 });
 

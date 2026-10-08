@@ -15,7 +15,7 @@ export function Roles({ roles, dir }: { roles: Role[]; dir: string }) {
             <span className="min-w-0 flex-1">
               <span className="block font-medium">{r.title}</span>
               <span className="block text-11 text-dim">
-                {r.source} · {r.version}
+                {r.source} · {r.version} · {r.error ? <span className="text-danger">refused</span> : r.off ? "off" : r.when}
               </span>
             </span>
           </button>
@@ -27,6 +27,14 @@ export function Roles({ roles, dir }: { roles: Role[]; dir: string }) {
       <div className="min-w-0 flex-1 overflow-auto p-4">
         <div className="text-20 font-semibold">{role.title}</div>
         {role.description && <div className="verbatim mt-1 max-w-[80ch] text-muted">{role.description}</div>}
+        {role.error ? (
+          <div className="verbatim mt-2 max-w-[80ch] text-13 text-danger">refused, it never runs: {role.error}</div>
+        ) : (
+          <div className="mt-2 text-13 text-muted">
+            runs <span className="verbatim text-text">{role.when}</span>
+            {role.off && <span className="text-warning"> · turned off in this project (settings, roles)</span>}
+          </div>
+        )}
         <pre className="screen verbatim mt-3 whitespace-pre-wrap p-3 text-muted">{role.prompt}</pre>
       </div>
     </div>

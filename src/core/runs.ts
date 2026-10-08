@@ -1,13 +1,14 @@
 // The run lifecycle, the same for every tracker, agent and workspace: start a session on an
 // issue, follow what it reports, bring what it needs to the inbox, and end on a green pull
 // request that a reviewer has read, handed to the owner. A pull request that turns red while it
-// waits for the owner goes to a ci-fixer.
+// waits for the owner goes to a ci-fixer. Which role runs at each step is the one whose trigger
+// names that place; a role on a schedule runs on the project as a whole.
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
-import { fillPrompt, type Role } from "./roles.ts";
+import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
 import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
@@ -29,11 +30,10 @@ export interface RunDeps {
   notifiers: Notifier[];
   roles(): Role[];
   /**
-   * `review`: whether a reviewer reads a green pull request before it is handed over.
+   * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
-   * `ciFixer`: whether a ci-fixer takes a handed-over pull request that turns red or stops merging.
    */
-  settings(): { permissions: Permissions; model: string | null; review: boolean; ciFixer: boolean; merge: { auto: boolean; method: MergeMethod } };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod } };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -54,15 +54,10 @@ export interface RunDeps {
   followEveryMs?: number;
 }
 
-const BUILDER = "builder";
-/** Reads a builder's pull request before the owner does. Its session changes no code. */
-const REVIEWER = "reviewer";
-/** Brings a handed-over pull request that turned red or conflicting back to green. */
-const CI_FIXER = "ci-fixer";
-/** Writes a rough issue up for a builder. Its session changes no code. */
-const PLANNER = "planner";
-/** Roles whose sessions read and report only: their own checkout, no tool that changes files, no push. */
-const READ_ONLY = [REVIEWER, PLANNER];
+/** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
+export const SCHEDULED = "schedule-";
+/** A merged pull request older than this gets no after-merge run: a role added later does not go back through the history. */
+const AFTER_MERGE_MS = 86_400_000;
 /** The choices on a plan's card: the first one labels the issue ready. */
 const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not yet", description: "the issue stays as it is" }];
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
@@ -143,6 +138,11 @@ export interface MergeItem {
   at: number;
 }
 
+/** What a run on a schedule works on: the project, named after its role. */
+export function scheduledIssue(role: Role): Issue {
+  return { id: `${SCHEDULED}${role.name}`, title: role.title, body: role.description || "(no description)", url: "", labels: [] };
+}
+
 export class RunManager {
   private lastTool = new Map<string, string>();
   private idleSince = new Map<string, number>();
@@ -156,6 +156,8 @@ export class RunManager {
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
   private fixing = new Set<number>();
+  /** Runs on a trigger being started (`role@pr`, `role` for a schedule), so two passes of the monitor never start two. */
+  private triggering = new Set<string>();
   /** Runs stopped on an API error: told to carry on once when the API answers, a card if the same error stops them again. */
   private apiErrors = new Map<string, { error: string; carriedOn: boolean }>();
   /** Starts preparing their workspace, not yet saved as live runs. */
@@ -177,17 +179,52 @@ export class RunManager {
     return (kind && kind !== this.d.agent.kind ? this.d.agents?.[kind] : null) ?? this.d.agent;
   }
 
+  // ---- roles ----
+
+  /** The role that runs at a place, unless the project turned it off; the first one listed when there are several. */
+  private roleAt(place: Place): Role | null {
+    return rolesAt(this.d.roles(), place, this.d.settings().off)[0] ?? null;
+  }
+
+  /** Where a run's role runs; a role no longer known keeps the place a built-in one of its name had. */
+  private placeOfRun(run: Run): Place | null {
+    const role = this.d.roles().find((r) => r.name === run.role);
+    if (role) return placeOf(role);
+    return BUILT_IN_PLACES[run.role] ?? null;
+  }
+
+  private readOnly(roleName: string): boolean {
+    return readsOnly(this.d.roles().find((r) => r.name === roleName), roleName);
+  }
+
+  /** A run on a schedule works on the project as a whole: no issue in the tracker is its. */
+  private onProject(run: Run): boolean {
+    return run.issue.startsWith(SCHEDULED);
+  }
+
   // ---- start ----
 
+  /** Starts on a ready issue: its before-build roles first, one after the other, then the builder. */
   async start(issue: Issue, via: string): Promise<Run> {
     if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
-    return this.launch(issue, BUILDER, via);
+    const role = this.nextBeforeBuild(issue.id) ?? this.roleAt("build");
+    if (!role) throw new Error("no role builds: give one role on: build");
+    return this.launch(issue, role.name, via);
+  }
+
+  /** The next before-build role that has not yet reported on the issue, other than the one reporting now. */
+  private nextBeforeBuild(issue: string, reporting?: string): Role | null {
+    const done = new Set(this.d.db.issueRuns(this.d.project, issue).filter((r) => r.outcome === "report").map((r) => r.role));
+    if (reporting) done.add(reporting);
+    return rolesAt(this.d.roles(), "before-build", this.d.settings().off).find((r) => !done.has(r.name)) ?? null;
   }
 
   /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
   async plan(issue: Issue, via: string): Promise<Run> {
     if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
-    return this.launch(issue, PLANNER, via);
+    const role = this.roleAt("plan");
+    if (!role) throw new Error("no role plans: give one role on: plan, or turn it on");
+    return this.launch(issue, role.name, via);
   }
 
   /** Starts that have not yet become live runs: they hold a place under the cap all the same. */
@@ -195,22 +232,26 @@ export class RunManager {
     return this.preparing;
   }
 
-  /** Starts a run in a role. `after` is set when it follows another run on the same pull request. */
-  private async launch(issue: Issue, roleName: string, via: string, after?: { branch: string; pr: number; note?: string }): Promise<Run> {
+  /**
+   * Starts a run in a role. `after` is set when it follows another run on the same issue or pull
+   * request, or works on what no run claimed (a merged pull request, the project): the issue is not claimed again.
+   */
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch?: string; pr?: number; note?: string }): Promise<Run> {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
     if (role.agent && role.agent !== this.d.agent.kind && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
     const id = randomBytes(4).toString("hex");
-    // A planner reads the base branch: there is no run branch yet.
-    const branch = after?.branch ?? (roleName === PLANNER ? this.d.baseBranch : branchFor(issue.id, issue.title));
+    const readOnly = this.readOnly(roleName);
+    // A role that reads an issue before it is built reads the base branch: there is no run branch yet.
+    const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     this.preparing++;
     let workdir: string;
     // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
     let head: string | null = null;
     try {
-      workdir = await this.d.workspace.prepare(issue.id, branch, READ_ONLY.includes(roleName));
-      if (roleName === REVIEWER) head = await this.d.workspace.head(workdir).catch(() => null);
+      workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
+      if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
     } finally {
       this.preparing--;
     }
@@ -281,7 +322,7 @@ export class RunManager {
   private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
-    const readOnly = READ_ONLY.includes(run.role);
+    const readOnly = this.readOnly(run.role);
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
     const envFile = this.d.envFile?.() ?? null;
@@ -427,7 +468,8 @@ export class RunManager {
     }
     const message = (path && agent.lastMessage?.(path)) || "";
     if (!message.trim() || message.slice(-4000) === run.last_message) return;
-    const outcome = run.role === REVIEWER ? classifyReview(message) : run.role === PLANNER ? classifyPlan(message) : classifyMessage(message).kind === "none" ? null : classifyMessage(message);
+    const place = this.placeOfRun(run);
+    const outcome = place === "after-build" ? classifyReview(message) : place === "plan" ? classifyPlan(message) : classifyMessage(message).kind === "none" ? null : classifyMessage(message);
     if (!outcome) return;
     this.event(run, "shogun", "turn.recovered", "the turn ended while the daemon was away: its outcome is read from the transcript");
     await this.onSignal(run, { kind: "turn-end", message });
@@ -509,23 +551,30 @@ export class RunManager {
   private async onTurnEnd(run: Run, message: string): Promise<void> {
     this.d.db.updateRun(run.id, { last_message: message.slice(-4000) });
     run.last_message = message.slice(-4000);
+    const place = this.placeOfRun(run);
     const outcome = classifyMessage(message);
-    const review = run.role === REVIEWER ? classifyReview(message) : null;
-    const plan = run.role === PLANNER ? classifyPlan(message) : null;
+    const review = place === "after-build" ? classifyReview(message) : null;
+    const plan = place === "plan" ? classifyPlan(message) : null;
     const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
+    // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
+    const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
     if (review) {
       await this.reviewed(run, review);
     } else if (plan) {
       await this.planned(run, plan, message);
-    } else if (outcome.kind === "ready" && !READ_ONLY.includes(run.role)) {
+    } else if (outcome.kind === "ready" && !this.readOnly(run.role)) {
       await this.verify(run, outcome.pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: message.slice(-1500) });
     } else if (apiError) {
       await this.stoppedOnApiError(run, apiError, message.slice(-1500));
+    } else if (reports && place === "after-build") {
+      await this.reviewed(run, null);
+    } else if (reports) {
+      await this.reported(run, place);
     } else {
       // A turn can end while background work goes on: the monitor opens the card if it stays quiet.
       this.setStatus(run, "idle");
@@ -540,13 +589,14 @@ export class RunManager {
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
     if (pr.state !== "open") return this.finishReady(run, pr.number, pr.url, `it is ${pr.state}`);
-    if (run.role === CI_FIXER && pr.mergeable === false) {
+    const fixer = this.placeOfRun(run) === "red";
+    if (fixer && pr.mergeable === false) {
       return this.nudge(run, `Pull request #${pr.number} still does not merge cleanly with ${this.d.baseBranch}. Merge origin/${this.d.baseBranch} into the branch, resolve the conflicts, push, wait for green, then end with READY PR ${pr.number}.`, `pull request #${pr.number} still conflicts with ${this.d.baseBranch}`);
     }
     if (pr.checks === "green" || pr.checks === "none") {
       const why = pr.checks === "none" ? "it has no checks" : "its checks are green";
       // What a ci-fixer brought back was reviewed before it was first handed over.
-      return this.d.settings().review && run.role !== CI_FIXER ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
+      return !fixer && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
     if (pr.checks === "pending") return this.setStatus(run, "checking");
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
@@ -598,16 +648,26 @@ export class RunManager {
     return (await this.d.tracker.issue(run.issue).catch(() => null)) ?? { id: run.issue, title: run.title, body: "", url: run.url, labels: [] };
   }
 
-  /** The builder's pull request is green: a reviewer reads it before the owner. Without one, it is handed over as it is. */
+  /**
+   * The builder's pull request is green: the after-build roles (the reviewer, and any other) read it
+   * together before the owner. Without one that starts, it is handed over as it is.
+   */
   private async review(run: Run, pr: PrState, why: string): Promise<void> {
     if (this.reviewing.has(run.id)) return;
     this.reviewing.add(run.id);
     try {
-      const reviewer = await this.launch(await this.issueOf(run), REVIEWER, "shogun", { branch: run.branch, pr: pr.number });
-      this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to review (${why}) · run ${reviewer.id}`);
-    } catch (e) {
-      this.event(run, "shogun", "review.skipped", `the review did not start: ${(e as Error).message}`);
-      return this.finishReady(run, pr.number, pr.url, `${why}; it was not reviewed`);
+      const issue = await this.issueOf(run);
+      let started = 0;
+      for (const role of rolesAt(this.d.roles(), "after-build", this.d.settings().off)) {
+        try {
+          const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr: pr.number });
+          this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to ${role.name} (${why}) · run ${reader.id}`);
+          started++;
+        } catch (e) {
+          this.event(run, "shogun", "review.skipped", `${role.name} did not start: ${(e as Error).message}`);
+        }
+      }
+      if (!started) return this.finishReady(run, pr.number, pr.url, `${why}; it was not reviewed`);
     } finally {
       this.reviewing.delete(run.id);
     }
@@ -617,19 +677,54 @@ export class RunManager {
   }
 
   /**
-   * The reviewer's verdict. Changes go back to a builder once per pull request; the review after
-   * that is handed to the owner whatever it says, so agents never loop.
+   * The after-build runs on a pull request since the last run that wrote to it, oldest first: the
+   * roles reading what it pushed.
    */
-  private async reviewed(run: Run, review: Review): Promise<void> {
+  private round(pr: number): Run[] {
+    const runs = this.d.db.prRuns(this.d.project, pr);
+    const from = runs.findLastIndex((r) => this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge");
+    return runs.slice(from + 1).filter((r) => this.placeOfRun(r) === "after-build");
+  }
+
+  /** What the after-build roles said of a pull request: changes when one asks for them, ok when one passed it, none otherwise. */
+  private verdict(pr: number): MergeItem["review"] {
+    const said = this.round(pr).map((r) => classifyReview(r.last_message ?? ""));
+    const changes = said.find((v) => v?.kind === "changes");
+    if (changes?.kind === "changes") return { verdict: "changes", reason: changes.reason };
+    return said.some((v) => v?.kind === "ok") ? { verdict: "ok", reason: null } : { verdict: "none", reason: null };
+  }
+
+  /**
+   * An after-build role's verdict; null when it only reported. The pull request waits for every
+   * after-build run on it, then the last one decides. Changes go back to a builder once per pull
+   * request; the round after that is handed to the owner whatever it says, so agents never loop.
+   */
+  private async reviewed(run: Run, review: Review | null): Promise<void> {
     const pr = run.pr!;
-    if (review.kind === "changes" && !this.d.db.prRuns(run.project, pr).some((r) => r.role === REVIEWER && r.outcome === "changes")) {
+    const said = review?.kind ?? "report";
+    if (this.d.db.liveRuns(this.d.project).some((r) => r.id !== run.id && r.pr === pr && this.placeOfRun(r) === "after-build")) {
+      this.setStatus(run, "done", { outcome: said });
+      this.event(run, "shogun", "review.wait", `${run.role} said ${said}; pull request #${pr} waits for the other roles reading it`);
+      this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+      return this.cleanup(run);
+    }
+    const round = this.round(pr);
+    const roundIds = new Set(round.map((r) => r.id));
+    const reasonOf = (r: Run): string => {
+      const v = classifyReview(r.last_message ?? "");
+      return v?.kind === "changes" ? v.reason : "";
+    };
+    const asks = round.filter((r) => r.id === run.id ? review?.kind === "changes" : r.outcome === "changes").map((r) => ({ role: r.role, reason: r.id === run.id && review?.kind === "changes" ? review.reason : reasonOf(r), message: r.last_message ?? "" }));
+    const sentBack = this.d.db.prRuns(run.project, pr).some((r) => !roundIds.has(r.id) && this.placeOfRun(r) === "after-build" && r.outcome === "changes");
+    if (asks.length && !sentBack) {
       const note = [
-        `A reviewer read pull request #${pr} and asks for changes: ${review.reason}`,
-        `Its findings:\n\n${run.last_message?.trim() ?? ""}`,
+        ...asks.map((a) => `The ${a.role} role read pull request #${pr} and asks for changes: ${a.reason}\n\nIts findings:\n\n${a.message.trim()}`),
         `The pull request is already open on this branch, and the full review is on it (\`gh pr view ${pr} --comments\`). Fix what the review asks, push, wait for the checks, then end with READY PR ${pr}.`,
       ].join("\n\n");
       try {
-        const builder = await this.launch(await this.issueOf(run), BUILDER, "shogun", { branch: run.branch, pr, note });
+        const builderRole = this.roleAt("build");
+        if (!builderRole) throw new Error("no role builds");
+        const builder = await this.launch(await this.issueOf(run), builderRole.name, "shogun", { branch: run.branch, pr, note });
         this.event(run, "shogun", "review.changes", `pull request #${pr} goes back to a builder · run ${builder.id}`);
         this.setStatus(run, "done", { outcome: "changes" });
         this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
@@ -640,7 +735,10 @@ export class RunManager {
     }
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
-    if (review.kind !== "ok") return this.finishReady(run, pr, url, `the reviewer asks for changes: ${review.reason}`);
+    if (asks.length) return this.finishReady(run, pr, url, asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; "));
+    // Only a role that said REVIEW OK passes it: one that reported read it, and merging stays the owner's.
+    const passed = review?.kind === "ok" || round.some((r) => r.id !== run.id && r.outcome === "ok");
+    if (!passed) return this.finishReady(run, pr, url, `read by ${[...new Set(round.map((r) => r.role))].join(", ")}`);
     const why = "reviewed, nothing must change";
     const { merge } = this.d.settings();
     if (!merge.auto) return this.finishReady(run, pr, url, why);
@@ -652,13 +750,16 @@ export class RunManager {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: it is ${state.state}`);
       return this.finishReady(run, pr, url, why);
     }
-    const kept = keptForOwner(state, run.head);
+    // Every role read the same commit, or what was read is not known.
+    const heads = new Set(round.map((r) => r.head));
+    const reviewed = heads.size === 1 ? [...heads][0]! : null;
+    const kept = keptForOwner(state, reviewed);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, url, `${why}; not merged on its own: ${kept}`);
     }
     try {
-      await this.d.codeHost.merge(pr, merge.method, run.head!);
+      await this.d.codeHost.merge(pr, merge.method, reviewed!);
     } catch (e) {
       const reason = (e as Error).message;
       this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
@@ -684,6 +785,28 @@ export class RunManager {
     this.cleanup(run);
   }
 
+  /**
+   * A role that reports ended its turn: its last message is the report, on the run. One that ran
+   * before the build hands the issue to the next before-build role, or to the builder, with what it reported.
+   */
+  private async reported(run: Run, place: Place | null): Promise<void> {
+    this.event(run, "shogun", "role.report", `${run.role}: ${firstLine(run.last_message ?? "") || "(nothing said)"}`);
+    if (place === "before-build") {
+      const role = (this.nextBeforeBuild(run.issue, run.role) ?? this.roleAt("build"))?.name;
+      try {
+        if (!role) throw new Error("no role builds");
+        const note = `Before you, the ${run.role} role read this issue and reported:\n\n${run.last_message?.trim() ?? ""}`;
+        const following = await this.launch(await this.issueOf(run), role, "shogun", { note });
+        this.event(run, "shogun", "role.next", `${issueRef(run.issue)} goes to ${role} · run ${following.id}`);
+      } catch (e) {
+        return this.fail(run, `${run.role} reported, but the next run did not start: ${(e as Error).message}`);
+      }
+    }
+    this.setStatus(run, "done", { outcome: "report" });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    this.cleanup(run);
+  }
+
   /** The daemon merged the pull request: nothing is asked of the owner, so no card; the event and the Done page say so. */
   private async finishMerged(run: Run, pr: number, method: MergeMethod, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
@@ -704,7 +827,7 @@ export class RunManager {
   private async fail(run: Run, reason: string, detail?: string): Promise<void> {
     this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run failed");
-    await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`).catch(() => {});
+    if (!this.onProject(run)) await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`).catch(() => {});
     await this.openCard(run, "failed", reason, { detail: detail ?? null, choices: [{ label: "retry" }, { label: "leave it" }] });
     this.cleanup(run);
   }
@@ -723,8 +846,8 @@ export class RunManager {
   private async tidy(run: Run): Promise<void> {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
-    const readOnly = READ_ONLY.includes(run.role);
-    const note = this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue && READ_ONLY.includes(r.role) === readOnly)
+    const readOnly = this.readOnly(run.role);
+    const note = this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue && this.readOnly(r.role) === readOnly)
       ? "kept the worktree: a newer run on the issue works in it"
       : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`);
     this.event(run, "shogun", "cleanup", note);
@@ -751,12 +874,7 @@ export class RunManager {
     }
     if (card.kind === "failed") {
       close();
-      if (a.option === 0) {
-        const issue = await this.d.tracker.issue(run.issue);
-        if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
-        // A failed planner plans again: nothing is built from an issue whose plan the owner has not answered.
-        await (run.role === PLANNER ? this.plan(issue, "retry") : this.start(issue, "retry"));
-      }
+      if (a.option === 0) await this.retry(run);
       return;
     }
     if (!LIVE.includes(run.status)) return close();
@@ -779,6 +897,24 @@ export class RunManager {
     close();
     this.idleSince.delete(run.id);
     this.setStatus(run, "working");
+  }
+
+  /**
+   * The owner chose to retry a failed run. A failed planner plans again: nothing is built from an
+   * issue whose plan the owner has not answered. A role on a merged pull request or on a schedule
+   * runs again as it was; anything else starts on the issue again.
+   */
+  private async retry(run: Run): Promise<void> {
+    const place = this.placeOfRun(run);
+    if (this.onProject(run) || place === "after-merge") {
+      const role = this.d.roles().find((r) => r.name === run.role);
+      if (!role) throw new Error(`the ${run.role} role is gone`);
+      await this.launch(this.onProject(run) ? scheduledIssue(role) : await this.issueOf(run), role.name, "retry", { branch: this.d.baseBranch, ...(run.pr ? { pr: run.pr } : {}) });
+      return;
+    }
+    const issue = await this.d.tracker.issue(run.issue);
+    if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
+    await (place === "plan" ? this.plan(issue, "retry") : this.start(issue, "retry"));
   }
 
   dismiss(cardId: number, by = "owner"): void {
@@ -809,7 +945,7 @@ export class RunManager {
     this.setStatus(run, "stopped", { outcome: `stopped by ${by}` });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
-    await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
+    if (!this.onProject(run)) await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
     for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
     await this.tidy(run);
   }
@@ -825,8 +961,7 @@ export class RunManager {
       [...groups.values()].map(async (group) => {
         const run = group.at(-1)!;
         const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
-        const parsed = run.role === REVIEWER ? classifyReview(run.last_message ?? "") : null;
-        const review: MergeItem["review"] = !parsed ? { verdict: "none", reason: null } : parsed.kind === "ok" ? { verdict: "ok", reason: null } : { verdict: "changes", reason: parsed.reason };
+        const review = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
         const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
         const auto = !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : mergeRefused(pr);
@@ -935,7 +1070,8 @@ export class RunManager {
   private async mend(run: Run, pr: PrState): Promise<void> {
     const red = pr.checks === "red";
     const conflicting = pr.mergeable === false;
-    if (!this.d.settings().ciFixer || (!red && !conflicting)) return;
+    const fixerRole = this.roleAt("red");
+    if (!fixerRole || (!red && !conflicting)) return;
     // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
     if (!this.d.mayStart()) return;
     if (this.fixing.has(pr.number) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue)) return;
@@ -943,7 +1079,7 @@ export class RunManager {
     const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
     const since = Date.now() - FIX_EVERY_MS;
     // A ci-fixer whose session never started did not run: its card already says why.
-    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => r.role === CI_FIXER && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
+    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => this.placeOfRun(r) === "red" && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
     // Told once per ci-fixer run, and once a day when none could start.
     const type = last ? "pr.broken" : "fix.skipped";
     if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;
@@ -958,7 +1094,7 @@ export class RunManager {
       const issue = await this.issueOf(run);
       // A dispatch may have taken the place while the tracker answered; `launch` holds it from its first line.
       if (!this.d.mayStart()) return;
-      const fixer = await this.launch(issue, CI_FIXER, "shogun", { branch: run.branch, pr: pr.number, note });
+      const fixer = await this.launch(issue, fixerRole.name, "shogun", { branch: run.branch, pr: pr.number, note });
       this.event(run, "shogun", "fix.start", `pull request #${pr.number} ${what} · run ${fixer.id}`);
     } catch (e) {
       await tell(`and no ci-fixer started: ${(e as Error).message}`);
@@ -1031,6 +1167,60 @@ export class RunManager {
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
       for (const group of this.handedOver().values()) await this.follow(group);
+    }
+    await this.afterMerge(now);
+    await this.scheduled(now);
+  }
+
+  /**
+   * Each after-merge role runs once on each pull request merged in the last day. It takes a place
+   * like any other start: in a dry run, at the cap or while the machine is held, it waits for a later pass.
+   */
+  private async afterMerge(now: number): Promise<void> {
+    const roles = rolesAt(this.d.roles(), "after-merge", this.d.settings().off);
+    if (!roles.length) return;
+    const merged = new Map<number, Run>();
+    for (const r of this.d.db.mergedRuns(now - AFTER_MERGE_MS, this.d.project)) merged.set(r.pr!, r);
+    for (const [pr, run] of merged) {
+      const ran = new Set(this.d.db.prRuns(this.d.project, pr).map((r) => r.role));
+      for (const role of roles.filter((r) => !ran.has(r.name))) {
+        const key = `${role.name}@${pr}`;
+        if (this.triggering.has(key) || !this.d.mayStart()) continue;
+        this.triggering.add(key);
+        try {
+          const started = await this.launch(await this.issueOf(run), role.name, "trigger", { branch: this.d.baseBranch, pr, note: `Pull request #${pr} was merged into ${this.d.baseBranch}.` });
+          this.event(run, "shogun", "trigger.start", `${role.name} runs on merged pull request #${pr} · run ${started.id}`);
+        } catch (e) {
+          this.d.db.addEvent(this.d.project, run.id, "shogun", "trigger.error", `${role.name} did not start on pull request #${pr}: ${(e as Error).message}`);
+        } finally {
+          this.triggering.delete(key);
+        }
+      }
+    }
+  }
+
+  /**
+   * A role on a schedule runs on the project as a whole once per period: when its last run started
+   * a period ago or more, and none is live. Like any other start, it waits in a dry run, at the cap
+   * and while the machine is held; a period missed is not made up twice.
+   */
+  private async scheduled(now: number): Promise<void> {
+    const { off } = this.d.settings();
+    for (const role of this.d.roles().filter((r) => r.trigger?.kind === "every" && !r.error && !off.includes(r.name))) {
+      const period = (role.trigger as { ms: number }).ms;
+      const issue = scheduledIssue(role);
+      const last = this.d.db.issueRuns(this.d.project, issue.id).at(-1);
+      if (last && (LIVE.includes(last.status) || now - last.started_at < period)) continue;
+      if (this.triggering.has(role.name) || !this.d.mayStart()) continue;
+      this.triggering.add(role.name);
+      try {
+        const run = await this.launch(issue, role.name, "schedule", { branch: this.d.baseBranch });
+        this.event(run, "shogun", "trigger.start", `${role.name} runs ${(role.trigger as { text: string }).text} on the project`);
+      } catch (e) {
+        this.d.db.addEvent(this.d.project, null, "shogun", "trigger.error", `${role.name} did not start: ${(e as Error).message}`);
+      } finally {
+        this.triggering.delete(role.name);
+      }
     }
   }
 

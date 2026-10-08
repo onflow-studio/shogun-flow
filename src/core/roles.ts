@@ -1,9 +1,37 @@
-// A role is a markdown file: frontmatter (name, title, description, model, agent) and the prompt a
-// session starts with. The built-in ones ship in the package; a file of the same name in the
-// repository's `.shogun/roles/` replaces one, and any other file there adds a role.
+// A role is a markdown file: frontmatter (name, title, description, model, agent, on) and the
+// prompt a session starts with. The built-in ones ship in the package; a file of the same name in
+// the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
+// when the role runs: a place in the pipeline, or a schedule.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+
+/**
+ * Where in the pipeline a role runs:
+ * - `plan`: on an issue marked to be planned (the planner);
+ * - `before-build`: on a ready issue, before the builder starts on it;
+ * - `build`: on a ready issue, ending on a pull request (the builder);
+ * - `after-build`: on the builder's green pull request, next to the reviewer;
+ * - `red`: on a handed-over pull request that turned red or stopped merging (the ci-fixer);
+ * - `after-merge`: on a merged pull request.
+ */
+export const PLACES = ["plan", "before-build", "build", "after-build", "red", "after-merge"] as const;
+export type Place = (typeof PLACES)[number];
+
+/** Places one role at most holds: the pipeline's own steps. */
+export const SINGLE_PLACES: Place[] = ["plan", "build", "red"];
+
+/** Places whose sessions write: a checkout on the run's branch, and a push. Every other role reads and reports. */
+export const WRITING_PLACES: Place[] = ["build", "red"];
+
+export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string };
+
+/** The schedule's bounds: often enough to be useful, rare enough not to fill the machine. */
+const MIN_EVERY_MS = 5 * 60_000;
+const MAX_EVERY_MS = 7 * 86_400_000;
+
+/** The place a built-in role holds when its file names none, so a repository file replacing one keeps it. */
+export const BUILT_IN_PLACES: Record<string, Place> = { planner: "plan", builder: "build", reviewer: "after-build", "ci-fixer": "red" };
 
 export interface Role {
   name: string;
@@ -12,10 +40,35 @@ export interface Role {
   model: string | null;
   /** The agent the role runs on; null = the one in the configuration. */
   agent: string | null;
+  /** When the role runs; null when it says nothing it can be run on, or says it wrong (`error`). */
+  trigger: Trigger | null;
+  /** Why the role is refused: it never runs. */
+  error: string | null;
   prompt: string;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
   source: "built-in" | "repository";
+}
+
+const UNITS: Record<string, number> = { m: 60_000, min: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
+
+/** `after-build`, `every 30m`, `every 2 hours`; throws with what is wrong and what is known. */
+export function parseTrigger(text: string): Trigger {
+  const t = text.trim().toLowerCase();
+  if ((PLACES as readonly string[]).includes(t)) return { kind: "place", place: t as Place };
+  const every = t.match(/^every\s+(\d+)\s*([a-z]+)$/);
+  if (every && UNITS[every[2]!]) {
+    const n = Number(every[1]);
+    const ms = n * UNITS[every[2]!]!;
+    if (ms < MIN_EVERY_MS || ms > MAX_EVERY_MS) throw new Error(`on: ${text}: a schedule runs every 5 minutes at the most often and every 7 days at the least`);
+    return { kind: "every", ms, text: `every ${n}${UNITS[every[2]!] === 60_000 ? "m" : "h"}` };
+  }
+  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}) or a schedule (every 30m, every 2h)`);
+}
+
+/** How a trigger is written. */
+export function triggerText(t: Trigger | null): string {
+  return !t ? "never on its own" : t.kind === "place" ? t.place : t.text;
 }
 
 export function parseRole(file: string, text: string, source: Role["source"]): Role {
@@ -26,12 +79,22 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     if (kv) meta[kv[1]!] = kv[2]!.trim().replace(/^["']|["']$/g, "");
   }
   const name = meta.name || file.replace(/\.md$/, "");
+  let trigger: Trigger | null = null;
+  let error: string | null = null;
+  try {
+    if (meta.on) trigger = parseTrigger(meta.on);
+    else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
+  } catch (e) {
+    error = `${file}: ${(e as Error).message}`;
+  }
   return {
     name,
     title: meta.title || name,
     description: meta.description || "",
     model: meta.model || null,
     agent: meta.agent || null,
+    trigger,
+    error,
     prompt: (m ? m[2]! : text).trim(),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,
@@ -50,7 +113,34 @@ export function loadRoles(builtInDir: string, repoDir: string): Role[] {
       roles.set(role.name, role);
     }
   }
-  return [...roles.values()];
+  // A step of the pipeline is one role's: a second one claiming it is refused.
+  const all = [...roles.values()];
+  for (const place of SINGLE_PLACES) {
+    const [first, ...more] = all.filter((r) => !r.error && placeOf(r) === place);
+    for (const r of more) r.error = `on: ${place} is ${first!.name}'s place: one role at most runs there. replace ${first!.name}.md, or pick another place`;
+  }
+  return all;
+}
+
+/** The place a role runs in, when it runs in one. */
+export function placeOf(role: Role): Place | null {
+  return role.trigger?.kind === "place" ? role.trigger.place : null;
+}
+
+/** Whether the role runs: it is not refused, says when, and the project did not turn it off. */
+export function isOn(role: Role, off: string[]): boolean {
+  return !role.error && role.trigger !== null && !off.includes(role.name);
+}
+
+/** The roles that run at a place, in the order they are listed. */
+export function rolesAt(roles: Role[], place: Place, off: string[] = []): Role[] {
+  return roles.filter((r) => placeOf(r) === place && isOn(r, off));
+}
+
+/** Whether a role's sessions only read and report; a role no longer known reads, unless it was the builder or the ci-fixer. */
+export function readsOnly(role: Role | undefined, name: string): boolean {
+  const place = role ? placeOf(role) : BUILT_IN_PLACES[name];
+  return !place || !WRITING_PLACES.includes(place);
 }
 
 /** Fills `{{name}}` placeholders; an unknown one is left as written. */

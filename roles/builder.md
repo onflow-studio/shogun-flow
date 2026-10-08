@@ -1,5 +1,6 @@
 ---
 name: builder
+on: build
 title: Builder
 description: Takes one ready issue, implements it in its own worktree and ends on a green pull request for the owner to review.
 ---

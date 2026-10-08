@@ -105,7 +105,7 @@ describe("a run with a notifier", () => {
       sessions,
       notifiers: [new NtfyNotifier("https://ntfy.sh", TOPIC, send)],
       roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}", "built-in")],
-      settings: () => ({ permissions: "auto", model: null, review: false, ciFixer: true, merge: { auto: false, method: "squash" } }),
+      settings: () => ({ permissions: "auto", model: null, off: ["reviewer"], merge: { auto: false, method: "squash" } }),
       mayStart: () => true,
       hookCommand: (e) => `hook ${e}`,
       guardCommand: "guard",

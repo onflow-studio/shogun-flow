@@ -103,7 +103,7 @@ function project(slug: string, envFilePath: string | null) {
     sessions,
     notifiers: [],
     roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}", "built-in")],
-    settings: () => ({ permissions: "auto", model: null, review: false, ciFixer: false, merge: { auto: false, method: "squash" } }),
+    settings: () => ({ permissions: "auto", model: null, off: ["reviewer", "ci-fixer"], merge: { auto: false, method: "squash" } }),
     mayStart: () => true,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
