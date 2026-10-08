@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
+import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
@@ -288,7 +289,7 @@ export function App() {
           {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
-          {!setup && view === "done" && <Empty title="nothing here yet" hint="merged work will gather here. for now, history lists the finished runs" />}
+          {!setup && view === "done" && <Done project={state.project} tick={tick} />}
           {!setup && view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
           {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
           {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}

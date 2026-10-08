@@ -1141,6 +1141,19 @@ describe("touches", () => {
     expect(db.recentRuns().map((r) => [r.id, r.touches])).toEqual(expect.arrayContaining([[first.id, 1], [second.id, 1]]));
   });
 
+  it("are listed per merged pull request, newest first, as the stats count them", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    await runs.reply(first.id, "use the existing router");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.mergedPrs()).toEqual([]);
+
+    tracker.state = "merged";
+    tracker.mergedAt = Date.now() - 86_400_000;
+    await runs.monitor();
+    expect(db.mergedPrs()).toMatchObject([{ issue: ISSUE.id, pr: 41, run_id: first.id, touches: 1, merged_at: tracker.mergedAt }]);
+    expect(db.mergedPrs().reduce((n, m) => n + m.touches, 0)).toBe(db.touchStats(7).touches);
+  });
+
   it("per merged pull request cover only the window asked for", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.reply(run.id, "one");
@@ -1226,6 +1239,7 @@ describe("tokens", () => {
     tracker.state = "merged";
     await runs.monitor();
     expect(db.tokenStats(7)).toEqual({ days: 7, merged: 1, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 });
+    expect(db.mergedPrs()).toMatchObject([{ pr: 41, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 }]);
   });
 });
 
