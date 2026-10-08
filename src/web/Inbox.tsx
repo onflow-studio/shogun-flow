@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ago, issueRef, link, post, scoped, type BoardCard, useNow } from "./api.ts";
+import { runPage } from "./history.ts";
 import { Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
@@ -42,7 +43,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: 
         <RoleSquare index={roleIndex} />
         <span>{card.run?.role ?? "agent"}</span>
         {card.run && (
-          <a className="verbatim truncate" href={link(`/development/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
+          <a className="verbatim truncate" href={link(`/${runPage(card.run)}/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
             {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
@@ -119,7 +120,7 @@ export function Inbox({ cards: every, projects, filter, working, dry, roleIndex,
       const card = cards[at]!;
       if (e.key === "j" || e.key === "ArrowDown") setFocus(Math.min(cards.length - 1, at + 1));
       else if (e.key === "k" || e.key === "ArrowUp") setFocus(Math.max(0, at - 1));
-      else if (e.key === "Enter" && card.run) location.hash = link(`/development/${card.run.id}`, card.project);
+      else if (e.key === "Enter" && card.run) location.hash = link(`/${runPage(card.run)}/${card.run.id}`, card.project);
       else {
         const i = LETTERS.indexOf(e.key);
         if (i < 0) return;

@@ -40,7 +40,7 @@ function FinishedRow({ run, now }: { run: FinishedRun; now: number }) {
     <div className="row cursor-default">
       <StatusDot status={run.status} />
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
-      <a className="verbatim min-w-0 flex-1 truncate text-muted no-underline" href={link(`/development/${run.id}`)}>
+      <a className="verbatim min-w-0 flex-1 truncate text-muted no-underline" href={link(`/history/${run.id}`)}>
         {run.title}
       </a>
       <span className="w-32 flex-none truncate text-right text-12 text-muted max-md:w-auto">

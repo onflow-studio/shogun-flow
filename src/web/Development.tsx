@@ -1,0 +1,116 @@
+import { useState } from "react";
+import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from "./api.ts";
+import { RunPanel } from "./RunPanel.tsx";
+import { Button, Empty, RoleSquare, RunMark, Section, statusLabel } from "./ui.tsx";
+
+/** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. */
+function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number; onError(e: string): void }) {
+  const [confirmStop, setConfirmStop] = useState(false);
+  const href = link(`/development/${run.id}`);
+  const stop = () => {
+    setConfirmStop(false);
+    post(scoped(`/runs/${run.id}/stop`)).catch((e: Error) => onError(e.message));
+  };
+  return (
+    <div className={`row cursor-default ${open ? "focused" : ""}`}>
+      <span className="flex w-5 flex-none justify-center">
+        <RunMark run={run} />
+      </span>
+      <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
+      <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline">
+        {run.title}
+      </a>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{run.stage ?? statusLabel(run)}</span>
+      <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
+        <RoleSquare index={roleIndex} />
+        {run.role}
+      </span>
+      <span className="w-16 flex-none text-right text-11 text-dim" title="running for">
+        {ago(run.started_at, now)}
+      </span>
+      {confirmStop ? (
+        <>
+          <Button variant="danger" onClick={stop}>
+            stop it
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirmStop(false)}>
+            keep it
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button variant="ghost" onClick={() => (location.hash = href)} title="open its terminal">
+            terminal
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirmStop(true)} title="stop this run; its branch is kept">
+            stop
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The live runs (building, reviewing, fixing CI) and the queue that feeds them. A finished run lives on History. */
+export function Development({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+  const now = useNow();
+  const plan = state.plan;
+  const dry = state.mode === "dry";
+  const { machine } = state;
+  const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
+  const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
+  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
+
+  return (
+    <div className="flex h-full min-h-0">
+      <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
+        <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "this is a dry run: go live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
+        </Section>
+
+        <Section
+          title={`queue · label ${state.settings.readyLabel}`}
+          right={
+            <div className="flex items-center gap-3">
+              <span className="flex-none text-11 text-dim" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
+                <span className={busyLoad ? "text-warning" : ""}>load {machine.loadPerCore.toFixed(1)} per core</span>
+                {" · "}
+                <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
+              </span>
+              <Button variant="ghost" onClick={() => post(scoped("/dispatch")).catch((e: Error) => onError(e.message))}>
+                refresh
+              </Button>
+            </div>
+          }
+        >
+          {plan?.error ? (
+            <div className="verbatim px-3 py-3 text-danger">could not read the issues: {plan.error}</div>
+          ) : queued.length ? (
+            queued.map(({ issue, reason }) => (
+              <div key={issue.id} className="row cursor-default">
+                <span className="dot" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
+                <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
+                  {issue.title}
+                </a>
+                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
+                {dry && state.settings.permissions && (
+                  <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
+                    start this one
+                  </Button>
+                )}
+              </div>
+            ))
+          ) : (
+            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} />
+          )}
+        </Section>
+      </div>
+      {openId && (
+        <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
+          <RunPanel key={`${state.project}/${openId}`} project={state.project} base="development" id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,26 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, issueRef, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
-import { Button, Empty, RoleSquare, RunMark, Section, statusLabel } from "./ui.tsx";
-
-function RunRow({ run, base, open, compact, roleIndex, now }: { run: Run; base: string; open: boolean; compact: boolean; roleIndex: number; now: number }) {
-  const live = run.ended_at === null;
-  return (
-    <a href={link(`/${base}/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
-      <span className="flex w-5 flex-none justify-center">
-        <RunMark run={run} />
-      </span>
-      <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
-      <span className={`verbatim min-w-0 flex-1 truncate ${live ? "font-medium" : "text-muted"}`}>{run.title}</span>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{live ? (run.stage ?? statusLabel(run)) : (run.outcome ?? run.status)}</span>
-      <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
-        <RoleSquare index={roleIndex} />
-        {run.role}
-      </span>
-      <span className="w-16 flex-none text-right text-11 text-dim">{live ? ago(run.started_at, now) : `${ago(run.ended_at!, now)} ago`}</span>
-      <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
-    </a>
-  );
-}
+import { ago, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
+import { runPage } from "./history.ts";
+import { Button, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
 const KEYS: Array<[string, string]> = [
   ["enter", "Enter"],
@@ -32,7 +13,8 @@ const KEYS: Array<[string, string]> = [
   ["3", "3"],
 ];
 
-function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: string; base: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+/** One run: its terminal while it is live, its last message once it ended, and its events. `base`: the page it opened on. */
+export function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: string; base: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [text, setText] = useState("");
@@ -56,6 +38,12 @@ function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: st
       clearInterval(t);
     };
   }, [project, id, tick, live]);
+
+  // A run opens on its own page: Development while it is live, History once it ended, whatever the link said.
+  const page = detail ? runPage(detail.run) : null;
+  useEffect(() => {
+    if (page && page !== base) location.replace(link(`/${page}/${encodeURIComponent(id)}`, project));
+  }, [page, base, id, project]);
 
   useEffect(() => {
     const el = screen.current;
@@ -180,72 +168,6 @@ function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: st
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-/** `base`: the page the runs are listed on, where a run opens. */
-export function Runs({ state, base, openId, tick, roleIndex, onError }: { state: State; base: string; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
-  const now = useNow();
-  const plan = state.plan;
-  const dry = state.mode === "dry";
-  const { machine } = state;
-  const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
-  const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
-  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
-
-  return (
-    <div className="flex h-full min-h-0">
-      <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
-        <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <RunRow key={r.id} run={r} base={base} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />) : <Empty title="nothing running" hint={dry ? "this is a dry run: go live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
-        </Section>
-
-        <Section
-          title={`queue · label ${state.settings.readyLabel}`}
-          right={
-            <div className="flex items-center gap-3">
-              <span className="flex-none text-11 text-dim" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
-                <span className={busyLoad ? "text-warning" : ""}>load {machine.loadPerCore.toFixed(1)} per core</span>
-                {" · "}
-                <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
-              </span>
-              <Button variant="ghost" onClick={() => post(scoped("/dispatch")).catch((e: Error) => onError(e.message))}>
-                refresh
-              </Button>
-            </div>
-          }
-        >
-          {plan?.error ? (
-            <div className="verbatim px-3 py-3 text-danger">could not read the issues: {plan.error}</div>
-          ) : queued.length ? (
-            queued.map(({ issue, reason }) => (
-              <div key={issue.id} className="row cursor-default">
-                <span className="dot" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-                <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
-                <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
-                  {issue.title}
-                </a>
-                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
-                {dry && state.settings.permissions && (
-                  <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
-                    start this one
-                  </Button>
-                )}
-              </div>
-            ))
-          ) : (
-            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} />
-          )}
-        </Section>
-
-        {state.recent.length > 0 && <Section title="finished">{state.recent.map((r) => <RunRow key={r.id} run={r} base={base} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />)}</Section>}
-      </div>
-      {openId && (
-        <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
-          <RunPanel key={`${state.project}/${openId}`} project={state.project} base={base} id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
-        </div>
-      )}
     </div>
   );
 }
