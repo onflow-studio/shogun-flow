@@ -1,7 +1,7 @@
 // Wiring: one daemon for every repository on the user's list. Per project: its tracker, code host,
 // workspace, roles, run manager and dispatch mode. Shared: the database, the tmux socket, the
 // machine guard and the cap over every project. Bound to 127.0.0.1 only.
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { makeAgents } from "../adapters/agents.ts";
@@ -13,13 +13,14 @@ import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
+import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
-import { envFileLaunch } from "../envfile.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, SECRET_BIN } from "../paths.ts";
+import { envFileLaunch, envFilePath } from "../envfile.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
 import { isStarted } from "../setup.ts";
 import { makeApi, type Served } from "./api.ts";
@@ -119,6 +120,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     const baseBranch = config.workspace.baseBranch ?? info.baseBranch;
     const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
     const phone = new Phone(() => config.notify.ntfy, secrets);
+    const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
+    const guardCommand = `${node} ${shq(GUARD_BIN)}`;
+    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_DAEMON_FILE: homeFiles.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
       repo,
@@ -150,11 +154,27 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
         mayStart: (): boolean => !dispatching && mode(project) === "live" && holds(self) < config.dispatch.maxAgents && holdsAll() < home().maxAgents && heldReason(gauge.last(), limits(self)) === null,
-        hookCommand: (event) => `${node} ${shq(HOOK_BIN)} ${event}`,
-        guardCommand: `${node} ${shq(GUARD_BIN)}`,
+        hookCommand,
+        guardCommand,
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
-        env: (runId) => ({ SHOGUN_RUN_ID: runId, SHOGUN_DAEMON_FILE: homeFiles.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project }),
+        env,
+        changed,
+      }),
+      hr: new HrChat({
+        db,
+        project,
+        repo,
+        dataDir: paths.data,
+        agent: () => agents[config.agent.kind],
+        model: () => config.agent.model,
+        sessions,
+        prompt: () => readFileSync(HR_PROMPT, "utf8"),
+        hookCommand,
+        guardCommand,
+        hrCommand: `${node} ${shq(HR_BIN)}`,
+        env,
+        unreadable: () => (config.agent.envFile ? [envFilePath(config.agent.envFile, repo)] : []),
         changed,
       }),
     };

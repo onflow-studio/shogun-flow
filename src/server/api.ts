@@ -2,13 +2,13 @@
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { agentsInUse } from "../adapters/agents.ts";
+import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type IssueAudit } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
@@ -19,12 +19,13 @@ import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Con
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
+import { checkRole, HR_PREFIX, settingPatch, type HrChat } from "../core/hr.ts";
 import { triggerText, type Role } from "../core/roles.ts";
 import type { MergeItem, RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
-import { repoPaths, WEB_DIR } from "../paths.ts";
+import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
@@ -48,6 +49,8 @@ export interface Served {
   rolesDir: string;
   phone: Phone;
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
+  /** The chat with HR on the Team page. */
+  hr?: HrChat;
 }
 
 export interface ApiDeps {
@@ -260,6 +263,10 @@ export function makeApi(d: ApiDeps): Hono {
   // A session knows its run, not its project: the run says which project's manager hears it.
   app.post("/api/hooks/:runId/:event", async (c) => {
     const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    if (c.req.param("runId").startsWith(HR_PREFIX)) {
+      d.projects().find((x) => x.hr?.owns(c.req.param("runId")))?.hr?.onHook(c.req.param("runId"), c.req.param("event"), payload);
+      return c.json({ ok: true });
+    }
     const run = db.getRun(c.req.param("runId"));
     const p = run && d.projects().find((x) => x.project === run.project);
     if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"));
@@ -504,26 +511,36 @@ export function makeApi(d: ApiDeps): Hono {
    * change of the tracker's kind or team, or of the agent, serves the project again; its sessions go on.
    */
   app.post("/api/p/:project/config", async (c) => {
-    const p = served(c);
     const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
+    const r = await applyConfig(served(c), patch, "owner");
+    return c.json(r.body, r.status);
+  });
+
+  /**
+   * Applies a patch to a project's config: the one validated path the board's Settings and HR
+   * both take, so the config file and the board never disagree. `by` says who changed it.
+   */
+  const applyConfig = async (p: Served, patch: Record<string, unknown>, by: "owner" | "hr") => {
     checksCache.delete(p.project);
     auditCache.delete(p.project);
     const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
     if (!parsed.success) {
       const fields = Object.fromEntries(parsed.error.issues.map((i) => [i.path.join("."), i.message]));
-      return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), fields }, 400);
+      return { status: 400 as const, body: { error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), fields } };
     }
     // How agents may act has no default on purpose: it can change, never be unset.
-    if (p.config.agent.permissions && !parsed.data.agent.permissions) return c.json({ error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } }, 400);
+    if (p.config.agent.permissions && !parsed.data.agent.permissions) return { status: 400 as const, body: { error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } } };
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
-    if (!changed.length) return c.json({ config: p.config, changed, reserved: false, warning: null, envFile: envFileView(p.config.agent.envFile, p.repo) });
+    if (!changed.length) return { status: 200 as const, body: { config: p.config, changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
     const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
     // In place: the tracker, the notifier and the run manager read the config through this object.
     for (const [k, v] of Object.entries(parsed.data)) (p.config as Record<string, unknown>)[k] = v;
     saveConfig(p.repo, p.config);
-    db.addEvent(p.project, null, "owner", "settings", changed.map((k) => `${k}=${after.get(k) ?? "default"}`).join(" "));
+    const what = changed.map((k) => `${k}=${after.get(k) ?? "default"}`).join(" ");
+    if (by === "hr") p.hr?.changedByHr("settings", `HR changed ${what}`);
+    else db.addEvent(p.project, null, "owner", "settings", what);
     const reserved = changed.some((k) => RESERVE.includes(k));
     let warning: string | null = null;
     if (reserved) {
@@ -545,8 +562,8 @@ export function makeApi(d: ApiDeps): Hono {
     void d.dispatch();
     d.changed();
     const config = now?.config ?? parsed.data;
-    return c.json({ config, changed, reserved, warning, envFile: envFileView(config.agent.envFile, p.repo) });
-  });
+    return { status: 200 as const, body: { config, changed, reserved, warning, envFile: envFileView(config.agent.envFile, p.repo) } };
+  };
 
   /**
    * Changes the project's environment file by key. Values go into the file, never out: no answer,
@@ -723,6 +740,94 @@ export function makeApi(d: ApiDeps): Hono {
     // The runs live now or ended in the last day, with their latest updates.
     return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES)) });
   });
+  // ---- HR: the chat on the Team page ----
+
+  const hrOf = (p: Served) => {
+    if (!p.hr) throw new NotFound("no HR in this project");
+    return p.hr;
+  };
+  app.get("/api/p/:project/hr", async (c) => c.json(await hrOf(served(c)).view()));
+  /** The owner's words go to HR's session as text, and only there: this runs nothing. */
+  app.post("/api/p/:project/hr", async (c) => {
+    const p = served(c);
+    const { text } = z.object({ text: z.string().trim().min(1, "say something").max(20_000) }).parse(await c.req.json());
+    await hrOf(p).say(text);
+    return c.json(await hrOf(p).view());
+  });
+  app.post("/api/p/:project/hr/answer", async (c) => {
+    const p = served(c);
+    const { message, option } = z.object({ message: z.number().int().positive(), option: z.number().int().min(0).max(20) }).parse(await c.req.json());
+    await hrOf(p).answer(message, option);
+    return c.json(await hrOf(p).view());
+  });
+  app.post("/api/p/:project/hr/end", async (c) => {
+    const p = served(c);
+    await hrOf(p).end();
+    return c.json(await hrOf(p).view());
+  });
+
+  // What `shogun-hr` asks for, from inside HR's session: the session's id says which project it is.
+  const hrSession = (c: Context): Served & { hr: NonNullable<Served["hr"]> } => {
+    const id = c.req.param("id") ?? "";
+    const p = d.projects().find((x) => x.hr?.owns(id));
+    if (!p?.hr) throw new NotFound("not an HR session");
+    return p as Served & { hr: NonNullable<Served["hr"]> };
+  };
+  /** The settings and the team, with the secrets and the environment file's variables by name only. */
+  app.get("/api/hr/:id/settings", (c) => {
+    const p = hrSession(c);
+    const env = envFileView(p.config.agent.envFile, p.repo);
+    const off = rolesOff(p.config);
+    return c.json({
+      config: p.config,
+      roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger), agent: r.agent, model: r.model, source: r.source, off: off.includes(r.name), refused: r.error })),
+      rolesDir: p.rolesDir,
+      secrets: d.secrets.view().map((s) => ({ name: s.name, what: s.what, set: !!s.source })),
+      envFile: env ? { path: env.path, names: env.names, error: env.error } : null,
+    });
+  });
+  app.get("/api/hr/:id/roles/:name", (c) => {
+    const p = hrSession(c);
+    const name = c.req.param("name");
+    const role = p.roles().find((r) => r.name === name);
+    if (!role) throw new NotFound(`no role ${name}`);
+    const own = join(p.rolesDir, `${name}.md`);
+    const file = role.source === "repository" && existsSync(own) ? own : join(BUILT_IN_ROLES, `${name}.md`);
+    return c.json({ content: existsSync(file) ? readFileSync(file, "utf8") : role.prompt });
+  });
+  app.post("/api/hr/:id/settings", async (c) => {
+    const p = hrSession(c);
+    const { key, value } = z.object({ key: z.string().min(1).max(100), value: z.unknown() }).parse(await c.req.json());
+    const r = await applyConfig(p, settingPatch(key, value), "hr");
+    if (r.status !== 200) return c.json(r.body, r.status);
+    const body = r.body as { changed: string[]; warning: string | null };
+    const message = body.changed.length ? `changed ${body.changed.join(", ")} in shogun.config.json, left uncommitted${body.warning ? `. ${body.warning}` : ""}` : "nothing changed: it was already so";
+    return c.json({ message });
+  });
+  app.post("/api/hr/:id/roles/:name", async (c) => {
+    const p = hrSession(c);
+    const name = c.req.param("name");
+    const { content } = z.object({ content: z.string().min(1).max(60_000) }).parse(await c.req.json());
+    const checked = checkRole(name, content.endsWith("\n") ? content : `${content}\n`, p.roles(), AGENT_KINDS);
+    if ("error" in checked) throw new Error(checked.error);
+    const file = join(p.rolesDir, `${name}.md`);
+    const added = !existsSync(file);
+    mkdirSync(p.rolesDir, { recursive: true });
+    writeFileSync(file, content.endsWith("\n") ? content : `${content}\n`);
+    const where = `.shogun/roles/${name}.md`;
+    p.hr.changedByHr(added ? "role.add" : "role.change", `HR ${added ? "added" : "changed"} role ${name} (${triggerText(checked.role.trigger)}) · ${where}, left uncommitted`);
+    return c.json({ message: `${added ? "added" : "changed"} ${where}: ${name} runs ${triggerText(checked.role.trigger)}. the file is left uncommitted` });
+  });
+  app.post("/api/hr/:id/roles/:name/remove", (c) => {
+    const p = hrSession(c);
+    const name = c.req.param("name");
+    const file = join(p.rolesDir, `${name}.md`);
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || !existsSync(file)) throw new Error(`.shogun/roles/ has no ${name}.md: a built-in role is turned off with roles.off`);
+    unlinkSync(file);
+    p.hr.changedByHr("role.remove", `HR removed role ${name} · .shogun/roles/${name}.md, left uncommitted`);
+    return c.json({ message: `removed .shogun/roles/${name}.md${existsSync(join(BUILT_IN_ROLES, `${name}.md`)) ? `: the built-in ${name} runs again` : ""}. the change is left uncommitted` });
+  });
+
   app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);

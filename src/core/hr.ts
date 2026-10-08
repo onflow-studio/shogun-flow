@@ -1,0 +1,275 @@
+// HR: a chat on the Team page with a session of the project's agent that changes the team. The
+// owner says how the team should change; HR reads the repository, asks in the chat when it needs
+// to, and makes the change through `shogun-hr`, a command that reaches the daemon: role files in
+// `.shogun/roles/` and settings through the same checks as the board's. HR's session only reads:
+// it has no tool that writes, and the guard lets it run no command but `shogun-hr`. Its questions
+// are the one exception to the inbox: they belong to the conversation the owner is having.
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Db } from "./db.ts";
+import { firstLine } from "./outcome.ts";
+import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Role } from "./roles.ts";
+import type { Agent, AgentSignal, HrMessage, Sessions } from "./types.ts";
+
+/** Where HR's session is: `none` before the first message, `ended` once its session is gone. */
+export type HrStatus = "none" | "starting" | "working" | "waiting" | "idle" | "ended";
+
+interface HrState {
+  id: string;
+  session: string;
+  agent: string;
+  status: Exclude<HrStatus, "none">;
+  started_at: number;
+}
+
+export interface HrView {
+  status: HrStatus;
+  messages: HrMessage[];
+  /** How to watch the session from a terminal; null when there is none. */
+  attach: string | null;
+}
+
+export interface HrDeps {
+  db: Db;
+  project: string;
+  /** The repository HR's session starts in. */
+  repo: string;
+  /** Where HR's session directories are written. */
+  dataDir: string;
+  /** The project's agent, as the config names it now. */
+  agent(): Agent;
+  /** The project's model, for its agent. */
+  model(): string | null;
+  sessions: Sessions;
+  /** The `hr` prompt, `{{repo}}` to fill. */
+  prompt(): string;
+  hookCommand(event: string): string;
+  guardCommand: string;
+  /** The shell command that runs `shogun-hr`, the one command HR's session may run. */
+  hrCommand: string;
+  env(id: string): Record<string, string>;
+  /** Files no tool of HR's may read: the project's environment file. */
+  unreadable(): string[];
+  changed(): void;
+}
+
+/** How HR's session ids begin: the hooks endpoint tells them from a run's by it. */
+export const HR_PREFIX = "hr-";
+/** The lines of the chat a new session is told, when the one before it ended. */
+const HISTORY = 20;
+/** A role file HR writes is at most this long. */
+const ROLE_MAX = 50_000;
+const ROLE_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * Why HR may not write this role file, or the role it makes. `roles` are the project's roles now:
+ * a step of the pipeline one role at most holds may not be taken from another. `agents`: the
+ * agents a role may name.
+ */
+export function checkRole(name: string, content: string, roles: Role[], agents: readonly string[]): { role: Role } | { error: string } {
+  if (!ROLE_NAME.test(name)) return { error: `"${name.slice(0, 64)}" is not a role name: lowercase letters, digits and dashes` };
+  if (content.length > ROLE_MAX) return { error: `the file is longer than ${ROLE_MAX} characters` };
+  if (!/^---\n[\s\S]*?\n---\n/.test(content)) return { error: "a role file starts with its frontmatter between two --- lines" };
+  const role = parseRole(`${name}.md`, content, "repository");
+  if (role.name !== name) return { error: `the frontmatter names ${role.name}: the file's name and the role's must agree` };
+  if (role.error) return { error: role.error };
+  if (!role.trigger) return { error: "on: says when the role runs: a place (plan, before-build, build, after-build, red, after-merge) or a schedule (every 30m)" };
+  if (role.agent && !agents.includes(role.agent)) return { error: `agent: ${role.agent} is not an agent shogun-flow knows (${agents.join(", ")})` };
+  if (!role.prompt) return { error: "the role has no prompt after its frontmatter" };
+  const place = placeOf(role);
+  const holder = place && SINGLE_PLACES.includes(place) ? roles.find((r) => r.name !== name && !r.error && placeOf(r) === place) : null;
+  if (holder) return { error: `on: ${place} is ${holder.name}'s place: one role at most runs there. replace ${holder.name}, or pick another place` };
+  return { role };
+}
+
+/** A setting by its dotted key as a patch on the config: `agent.model` and `"opus"` make `{ agent: { model: "opus" } }`. */
+export function settingPatch(key: string, value: unknown): Record<string, unknown> {
+  const parts = key.split(".");
+  if (!parts.every((p) => /^[A-Za-z][A-Za-z0-9]*$/.test(p))) throw new Error(`"${key.slice(0, 80)}" is not a setting: use its dotted key, such as agent.model`);
+  return parts.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value) as Record<string, unknown>;
+}
+
+export class HrChat {
+  constructor(private d: HrDeps) {}
+
+  private state(): HrState | null {
+    const raw = this.d.db.setting(`${this.d.project}:hr`);
+    return raw ? (JSON.parse(raw) as HrState) : null;
+  }
+
+  private save(state: HrState): void {
+    this.d.db.setSetting(`${this.d.project}:hr`, JSON.stringify(state));
+  }
+
+  private setStatus(status: HrState["status"]): void {
+    const s = this.state();
+    if (!s || s.status === status) return;
+    this.save({ ...s, status });
+    this.d.changed();
+  }
+
+  /** Whether `id` is this project's HR session, live or not. */
+  owns(id: string): boolean {
+    return this.state()?.id === id;
+  }
+
+  /** Whether the session is still there; one that is gone is marked ended. */
+  private async alive(): Promise<HrState | null> {
+    const s = this.state();
+    if (!s || s.status === "ended") return null;
+    const pane = (await this.d.sessions.list()).get(s.session);
+    if (pane && !pane.dead) return s;
+    this.save({ ...s, status: "ended" });
+    this.note("HR's session ended. what you say next starts a new one, told the conversation so far.");
+    return null;
+  }
+
+  async view(): Promise<HrView> {
+    const live = await this.alive().catch(() => this.state());
+    const s = this.state();
+    return { status: s?.status ?? "none", messages: this.d.db.hrMessages(this.d.project), attach: live ? this.d.sessions.attachCommand(live.session) : null };
+  }
+
+  /** The owner says something: to the session when it runs, or to a new one. An open question takes it as its answer in words. */
+  async say(text: string): Promise<void> {
+    const live = await this.alive();
+    const history = this.d.db.hrMessages(this.d.project, HISTORY);
+    this.d.db.addHrMessage({ project: this.d.project, who: "owner", text });
+    if (!live) {
+      await this.start(text, history);
+    } else {
+      const open = history.some((m) => m.who === "ask" && m.status === "open");
+      if (open) {
+        await this.d.sessions.sendKeys(live.session, this.d.agent().cancelKeys());
+        this.d.db.closeHrQuestions(this.d.project, "answered");
+      }
+      await this.d.sessions.sendText(live.session, text);
+      this.setStatus("working");
+    }
+    this.d.changed();
+  }
+
+  /** The owner picks one of the choices of HR's open question. */
+  async answer(messageId: number, option: number): Promise<void> {
+    const m = this.d.db.hrMessages(this.d.project, 1, messageId)[0];
+    if (!m || m.who !== "ask" || m.status !== "open") throw new Error("that question is not open");
+    const choice = m.choices[option];
+    if (!choice) throw new Error("no such choice");
+    const live = await this.alive();
+    if (!live) throw new Error("HR's session ended: say it in words");
+    await this.d.sessions.sendKeys(live.session, this.d.agent().selectKeys(option));
+    this.d.db.closeHrQuestions(this.d.project, "answered");
+    this.d.db.addHrMessage({ project: this.d.project, who: "owner", text: choice.label });
+    this.setStatus("working");
+    this.d.changed();
+  }
+
+  /** Ends the conversation: the session is let go, and the next message starts a new one. */
+  async end(): Promise<void> {
+    const s = this.state();
+    if (!s || s.status === "ended") return;
+    await this.d.sessions.kill(s.session);
+    this.save({ ...s, status: "ended" });
+    this.d.db.closeHrQuestions(this.d.project, "dismissed");
+    this.note("you ended the conversation. the changes HR made stay.");
+    this.d.changed();
+  }
+
+  /** A change HR made: a line in the chat and an event, so the activity feed is complete. */
+  changedByHr(type: string, summary: string): void {
+    this.d.db.addEvent(this.d.project, null, "hr", type, summary);
+    this.d.db.addHrMessage({ project: this.d.project, who: "change", text: summary });
+    this.d.changed();
+  }
+
+  private note(text: string): void {
+    this.d.db.addHrMessage({ project: this.d.project, who: "note", text });
+  }
+
+  private async start(first: string, history: HrMessage[]): Promise<void> {
+    const id = `${HR_PREFIX}${randomBytes(6).toString("hex")}`;
+    const agent = this.d.agent();
+    const runDir = join(this.d.dataDir, "hr", id);
+    const bin = join(runDir, "bin");
+    mkdirSync(bin, { recursive: true });
+    // `shogun-hr` on the session's PATH: the one command its guard lets through.
+    writeFileSync(join(bin, "shogun-hr"), `#!/bin/sh\nexec ${this.d.hrCommand} "$@"\n`);
+    chmodSync(join(bin, "shogun-hr"), 0o755);
+    const said = history.filter((m) => m.who !== "note").map((m) => `${m.who === "owner" ? "owner" : m.who === "change" ? "change made" : "hr"}: ${m.text}`);
+    const before = said.length ? `The conversation so far, from a session of yours that has ended:\n\n${said.join("\n\n")}\n\nThe owner now says:\n\n` : "";
+    const promptFile = join(runDir, "prompt.txt");
+    writeFileSync(promptFile, `${fillPrompt(this.d.prompt(), { repo: this.d.project }).trimEnd()}\n\n${before}${first}\n`);
+    const launch = agent.launch({
+      runId: id,
+      name: `HR ${this.d.project}`.slice(0, 60),
+      runDir,
+      workdir: this.d.repo,
+      promptFile,
+      // HR's session cannot write a file and runs no command but `shogun-hr`: nothing is left to ask about.
+      permissions: "auto",
+      model: this.d.model(),
+      env: { ...this.d.env(id), SHOGUN_RUN_DIR: runDir, SHOGUN_READ_ONLY: "1", SHOGUN_HR: "1", PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+      hookCommand: this.d.hookCommand,
+      guardCommand: this.d.guardCommand,
+      readOnly: true,
+      unreadable: this.d.unreadable(),
+    });
+    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
+    const script = join(runDir, "launch.sh");
+    writeFileSync(script, launch.script);
+    chmodSync(script, 0o755);
+    const state: HrState = { id, session: `sf-${id}`, agent: agent.kind, status: "starting", started_at: Date.now() };
+    this.save(state);
+    try {
+      await this.d.sessions.start(state.session, this.d.repo, script);
+    } catch (e) {
+      this.save({ ...state, status: "ended" });
+      this.note(`HR's session did not start: ${(e as Error).message}`);
+      throw e;
+    }
+    this.d.db.addEvent(this.d.project, null, "owner", "hr.start", `talking to HR: ${firstLine(first)}`);
+  }
+
+  /** One of the agent's hooks from HR's session. */
+  onHook(id: string, event: string, payload: Record<string, unknown>): void {
+    const s = this.state();
+    if (!s || s.id !== id || s.status === "ended") return;
+    for (const signal of this.d.agent().signals(event, payload)) this.onSignal(signal);
+  }
+
+  private onSignal(s: AgentSignal): void {
+    const { db, project } = this.d;
+    switch (s.kind) {
+      case "started":
+      case "prompt":
+        this.setStatus("working");
+        break;
+      case "ask": {
+        const one = s.questions.length === 1 && !s.questions[0]!.multiSelect ? s.questions[0]! : null;
+        const text = one ? one.question : s.questions.map((q) => `${q.question}\n${q.options.map((o) => `  - ${o.label}`).join("\n")}`).join("\n\n") || "HR asks a question";
+        db.closeHrQuestions(project, "dismissed");
+        db.addHrMessage({ project, who: "ask", text, choices: one?.options ?? [], status: "open" });
+        this.setStatus("waiting");
+        this.d.changed();
+        break;
+      }
+      case "ask-answered":
+        db.closeHrQuestions(project, "answered");
+        this.setStatus("working");
+        break;
+      case "turn-end":
+        db.closeHrQuestions(project, "dismissed");
+        if (s.message.trim()) db.addHrMessage({ project, who: "hr", text: s.message.trim() });
+        this.setStatus("idle");
+        this.d.changed();
+        break;
+      case "ended":
+        this.setStatus("ended");
+        break;
+      default:
+        break;
+    }
+  }
+}
+

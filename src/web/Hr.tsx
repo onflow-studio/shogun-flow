@@ -1,0 +1,135 @@
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { ago, get, type HrMessage, type HrView, post, scoped, useNow } from "./api.ts";
+import { Button, Orb } from "./ui.tsx";
+
+const STATUS: Record<HrView["status"], string> = {
+  none: "say how the team should change",
+  starting: "starting",
+  working: "working",
+  waiting: "asks you",
+  idle: "listening",
+  ended: "ended: say something to start again",
+};
+
+function Message({ m, project, now, onView, onError }: { m: HrMessage; project: string; now: number; onView(v: HrView): void; onError(e: string): void }) {
+  const [busy, setBusy] = useState(false);
+  const pick = (option: number) => {
+    setBusy(true);
+    post<HrView>(scoped("/hr/answer", project), { message: m.id, option })
+      .then(onView)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const who = m.who === "owner" ? "you" : m.who === "hr" ? "hr" : m.who === "ask" ? "hr asks" : m.who === "change" ? "changed" : "note";
+  const tone = m.who === "owner" ? "text-muted" : m.who === "ask" ? (m.status === "open" ? "text-signal" : "text-info") : m.who === "change" ? "text-accent" : m.who === "hr" ? "text-info" : "text-dim";
+  return (
+    <li className="border-b border-border px-3 py-2">
+      <div className="flex items-center gap-2 text-11">
+        <span className={tone}>{who}</span>
+        <span className="ml-auto text-dim">{ago(m.ts, now)}</span>
+      </div>
+      <div className={`verbatim mt-1 whitespace-pre-wrap break-words text-13 ${m.who === "note" ? "text-dim" : m.who === "owner" ? "text-muted" : "text-text"}`}>{m.text}</div>
+      {m.who === "ask" && m.status === "open" && m.choices.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {m.choices.map((c, i) => (
+            <Button key={i} disabled={busy} onClick={() => pick(i)} title={c.description}>
+              <span className="verbatim max-w-[30ch] truncate">{c.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
+              {/\(recommended\)/i.test(c.label) && <span className="text-11 text-info">recommended</span>}
+            </Button>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * HR: the chat on the Team page. The owner says how the team should change; HR answers here, asks
+ * here with its choices, and says what it changed. Read again when the board changes, and every few
+ * seconds while HR works.
+ */
+export function Hr({ project, tick }: { project: string; tick: number }) {
+  const now = useNow();
+  const [view, setView] = useState<HrView | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const end = useRef<HTMLLIElement>(null);
+  const working = view?.status === "starting" || view?.status === "working";
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      get<HrView>(scoped("/hr", project))
+        .then((v) => alive && setView(v))
+        .catch((e: Error) => alive && setError(e.message));
+    void load();
+    const timer = working ? setInterval(load, 3000) : null;
+    return () => {
+      alive = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [project, tick, working]);
+
+  const count = view?.messages.length ?? 0;
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [count]);
+
+  const send = () => {
+    const said = text.trim();
+    if (!said || busy) return;
+    setBusy(true);
+    setError(null);
+    post<HrView>(scoped("/hr", project), { text: said })
+      .then((v) => (setView(v), setText("")))
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const stop = () =>
+    post<HrView>(scoped("/hr/end", project))
+      .then(setView)
+      .catch((e: Error) => setError(e.message));
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  };
+
+  const status = view?.status ?? "none";
+  const live = status !== "none" && status !== "ended";
+  return (
+    <aside id="team-hr" aria-label="hr" className="flex min-h-0 flex-none flex-col border-border lg:w-[360px] lg:border-l max-lg:border-t">
+      <div className="flex h-8 flex-none items-center gap-2 border-b border-border px-3">
+        <span className="label-caps">hr</span>
+        {working && <Orb state="composing" label="hr is working" />}
+        <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-dim"}`}>{STATUS[status]}</span>
+        {live && (
+          <button type="button" className="ml-auto whitespace-nowrap text-12 text-muted hover:text-text" onClick={stop} title="let HR's session go; the changes stay">
+            end
+          </button>
+        )}
+      </div>
+      <ol className="min-h-0 flex-1 overflow-auto" aria-live="polite" aria-relevant="additions">
+        {!view?.messages.length && (
+          <li className="px-3 py-3 text-12 text-dim">
+            tell HR how the team should change: <span className="verbatim text-muted">add a security reviewer after the builder</span>, <span className="verbatim text-muted">run the planner every hour</span>, <span className="verbatim text-muted">use a cheaper model for the ci-fixer</span>. it writes role files in .shogun/roles/ and the settings, and leaves them uncommitted.
+          </li>
+        )}
+        {view?.messages.map((m) => (
+          <Message key={m.id} m={m} project={project} now={now} onView={setView} onError={setError} />
+        ))}
+        <li ref={end} aria-hidden="true" />
+      </ol>
+      <div className="flex-none border-t border-border p-3">
+        {error && <div className="verbatim mb-2 text-12 text-danger">{error}</div>}
+        {view?.attach && <div className="verbatim mb-2 truncate text-11 text-dim" title="watch HR's session from a terminal">{view.attach}</div>}
+        <div className="flex items-end gap-2">
+          <textarea className="field h-auto min-h-16 flex-1 resize-y py-1.5" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder={status === "waiting" ? "or answer in your own words" : "say how the team should change"} aria-label="message to hr" />
+          <Button variant="primary" disabled={busy || !text.trim()} onClick={send}>
+            send
+          </Button>
+        </div>
+      </div>
+    </aside>
+  );
+}

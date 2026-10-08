@@ -5,9 +5,10 @@ import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role as CoreRole } from "../core/roles.ts";
 import type { MergeItem } from "../core/runs.ts";
-import type { Card, EventRow, FinishedRun, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
+import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
+export type { Card, EventRow, FinishedRun, HrMessage, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
+export type { HrView } from "../core/hr.ts";
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
