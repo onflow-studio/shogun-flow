@@ -147,7 +147,11 @@ work at once over every repository ("maxAgents" in ${homePaths().config}).
 agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
 `);
   if (open) openBrowser(daemon.url);
-  const stop = () => void daemon.stop().then(() => process.exit(0));
+  // Agent sessions live in tmux, outside this process: exiting never stops them. A stop that hangs still exits.
+  const stop = () => {
+    setTimeout(() => process.exit(0), 3_000).unref();
+    void daemon.stop().finally(() => process.exit(0));
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }

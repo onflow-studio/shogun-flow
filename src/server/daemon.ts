@@ -291,8 +291,12 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     problems,
     stop: async () => {
       for (const t of timers) clearInterval(t);
+      if (pending) clearTimeout(pending);
       rmSync(homeFiles.daemon, { force: true });
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      // An open board holds its live updates open forever: close waits for every connection, so drop them.
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      if ("closeAllConnections" in server) server.closeAllConnections();
+      await closed;
     },
   };
 }
