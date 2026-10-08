@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AttentionView, NeedItem, StoppedItem } from "../attention.ts";
+import type { AttentionView, CombinedPipeline, NeedItem, ProjectPipeline, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -14,7 +14,7 @@ export type BoardCard = Card & { run: Run | null };
 
 /** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
 export type HomeView = AttentionView & { stages: PipelineStage[] };
-export type { NeedItem, PipelineStage, StoppedItem };
+export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageSummary, StoppedItem };
 
 export interface Settings {
   maxAgents: number;
@@ -56,6 +56,8 @@ export interface ProjectRow {
   tokensToday: Usage;
   /** False while the project is being set up. */
   started: boolean;
+  /** What needs the owner there, what has stopped, and its own strip. */
+  pipeline: ProjectPipeline;
 }
 
 export interface Overview {
@@ -64,6 +66,8 @@ export interface Overview {
   machine: (Machine & { limits: MachineLimits }) | null;
   tokensToday: Usage;
   projects: ProjectRow[];
+  /** Every project's needs, stopped and stages added up. */
+  pipeline: CombinedPipeline;
   problems: Array<{ repo: string; error: string }>;
   cards: BoardCard[];
 }

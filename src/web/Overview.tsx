@@ -1,4 +1,6 @@
-import { ago, link, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
+import { ago, issueRef, link, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
+import { Strip } from "./Home.tsx";
+import { STAGES } from "./route.ts";
 import { Empty, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -22,53 +24,76 @@ function Pane({ label, value, hint, warn }: { label: string; value: string; hint
   );
 }
 
-function Row({ row }: { row: ProjectRow }) {
+/** A project: its figures, its own small strip (a stage opens the project's page for it), and what needs the owner there. The row opens its home. */
+function Row({ row, now }: { row: ProjectRow; now: number }) {
   const live = row.mode === "live";
+  const home = link("/home", row.project);
+  const { needs, stopped, first } = row.pipeline;
   return (
-    <a href={link("/home", row.project)} className="row no-underline max-md:flex-wrap max-md:gap-y-0 max-md:py-2">
-      <ProjectName project={row.project} className="min-w-0 flex-1 text-text max-md:basis-full" />
-      <span className={`w-24 flex-none text-right text-12 max-md:w-auto max-md:text-left ${row.runs ? "text-accent" : "text-dim"}`}>{row.runs} working</span>
-      <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.held ? "text-warning" : row.queue ? "text-muted" : "text-dim"}`} title={row.held ?? undefined}>
-        {row.queue} queued
-      </span>
-      <span className={`w-32 flex-none text-right text-12 max-md:w-auto ${row.touches.merged ? "text-muted" : "text-dim"}`} title={`last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}`}>
-        {perPr(row)} per pr
-      </span>
-      <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "dry run"}</span>
-    </a>
+    <div
+      className="cursor-pointer border-b border-border hover:bg-[color-mix(in_srgb,var(--color-raised)_50%,transparent)]"
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest("a")) location.hash = home;
+      }}
+    >
+      <div className="flex items-center gap-4 px-3 py-2 max-md:flex-wrap max-md:gap-y-0">
+        <a href={home} className="min-w-0 flex-1 no-underline max-md:basis-full">
+          <ProjectName project={row.project} className="text-text" />
+        </a>
+        <span className={`w-20 flex-none text-right text-12 max-md:w-auto max-md:text-left ${needs ? "font-medium text-signal" : "text-dim"}`}>{needs} need you</span>
+        <span className={`w-20 flex-none text-right text-12 max-md:w-auto ${stopped ? "text-warning" : "text-dim"}`}>{stopped} stopped</span>
+        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.runs ? "text-accent" : "text-dim"}`}>{row.runs} working</span>
+        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.held ? "text-warning" : row.queue ? "text-muted" : "text-dim"}`} title={row.held ?? undefined}>
+          {row.queue} queued
+        </span>
+        <span className={`w-28 flex-none text-right text-12 max-md:w-auto ${row.touches.merged ? "text-muted" : "text-dim"}`} title={`last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}`}>
+          {perPr(row)} per pr
+        </span>
+        <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "dry run"}</span>
+      </div>
+      <div className="px-3 pb-2">
+        <Strip small stages={row.pipeline.stages} href={(key) => link(STAGES[key].page, row.project)} />
+      </div>
+      {first && (
+        <a href={link(first.page, row.project)} className="flex items-center gap-3 px-3 pb-2 text-12 no-underline">
+          <span className="dot" style={{ background: "var(--color-signal)" }} />
+          <span className="w-16 flex-none text-signal">{first.label}</span>
+          {first.issue && <span className="flex-none text-muted">{issueRef(first.issue)}</span>}
+          <span className="verbatim min-w-0 flex-1 truncate text-text">{first.detail}</span>
+          <span className="flex-none text-11 text-dim">{needs > 1 ? `and ${needs - 1} more · ` : ""}{ago(first.at, now)} ago</span>
+        </a>
+      )}
+    </div>
   );
 }
 
 export function Overview({ data }: { data: Data }) {
   const now = useNow(10_000);
-  const { cards, machine } = data;
-  const needs = cards.length;
+  const { cards, machine, pipeline } = data;
   const capFull = data.live >= data.maxAgents;
 
   return (
     <div className="mx-auto max-w-[960px]">
-      <Section title="needs you">
-        <a href="#/inbox" className="row no-underline">
-          <span className="dot" style={needs ? { background: "var(--color-signal)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-          <span className={`flex-1 ${needs ? "font-medium text-signal" : "text-muted"}`}>{needs ? plural(needs, "card needs you", "cards need you") : "0 need you"}</span>
-          <span className="text-12 text-muted">{needs ? "open the inbox" : data.live ? `${data.live} working` : "nothing running"}</span>
-        </a>
-        {cards.slice(0, 5).map((card) => (
-          <a key={card.id} href={link("/inbox", card.project)} className="row no-underline max-md:flex-wrap max-md:gap-y-0 max-md:py-2">
-            <ProjectName project={card.project} className="w-44 flex-none text-12 text-muted max-md:basis-full" />
-            <span className="verbatim min-w-0 flex-1 truncate text-text">{card.question.split("\n")[0]}</span>
-            <span className="w-12 flex-none text-right text-11 text-dim">{ago(card.ts, now)}</span>
+      <h1 className={`px-3 pt-6 pb-5 text-20 font-semibold ${pipeline.needs || pipeline.stopped ? "text-text" : "text-muted"}`}>{pipeline.headline}</h1>
+
+      <Section title="all projects">
+        <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
+          <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-4 py-3 no-underline hover:bg-raised">
+            <div className="text-12 text-muted">needs you</div>
+            <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "text-signal" : "text-dim"}`}>{pipeline.needs}</div>
+            <div className="mt-1 truncate text-12 text-dim">{cards.length ? `${plural(cards.length, "card", "cards")} in the inbox` : "no card open"}</div>
           </a>
-        ))}
-        {needs > 5 && (
-          <a href="#/inbox" className="row text-12 text-muted no-underline">
-            and {needs - 5} more
-          </a>
-        )}
+          <div className="min-w-0 flex-1 bg-surface px-4 py-3">
+            <div className="text-12 text-muted">stopped</div>
+            <div className={`mt-1 text-20 font-semibold ${pipeline.stopped ? "text-warning" : "text-dim"}`}>{pipeline.stopped}</div>
+            <div className="mt-1 truncate text-12 text-dim">{pipeline.stopped ? "see each project below" : "everything started is moving"}</div>
+          </div>
+        </div>
+        <Strip stages={pipeline.stages} />
       </Section>
 
       <Section title="projects" right={<span className="text-11 text-dim max-md:hidden">touches per merged pull request, last 30 days</span>}>
-        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} />) : <Empty title="no project is served" />}
+        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
             <span className="verbatim min-w-0 flex-1 truncate text-muted">{p.repo}</span>

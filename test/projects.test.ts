@@ -278,6 +278,36 @@ describe("the API", () => {
     expect(body.cards.map((c) => c.project)).toEqual(["acme/widgets", "acme/gadgets"]);
   });
 
+  it("adds every project's pipeline up on the overview: the combined numbers are the sum of the rows", async () => {
+    const { db, get } = setup();
+    // A second builder in acme/widgets, quiet for an hour without a card: it has stopped.
+    db.insertRun(run("aaaa0002", "acme/widgets", 8, { last_event_at: Date.now() - 3_600_000 }));
+    type Stage = { key: string; count: number; state: string };
+    const body = (await (await get("/api/overview")).json()) as {
+      pipeline: { headline: string; needs: number; stopped: number; stages: Stage[] };
+      projects: Array<{ project: string; pipeline: { needs: number; stopped: number; first: { page: string; issue: string } | null; stages: Stage[] } }>;
+    };
+    const rows = body.projects.map((p) => [p.project, p.pipeline.needs, p.pipeline.stopped, p.pipeline.first?.page, p.pipeline.stages.find((s) => s.key === "building")!.count]);
+    expect(rows).toEqual([
+      ["acme/widgets", 1, 1, "/inbox", 2],
+      ["acme/gadgets", 1, 0, "/inbox", 1],
+    ]);
+    expect(body.pipeline.needs).toBe(body.projects.reduce((n, p) => n + p.pipeline.needs, 0));
+    expect(body.pipeline.stopped).toBe(body.projects.reduce((n, p) => n + p.pipeline.stopped, 0));
+    for (const s of body.pipeline.stages) expect(s.count).toBe(body.projects.reduce((n, p) => n + (p.pipeline.stages.find((x) => x.key === s.key)?.count ?? 0), 0));
+    expect(body.pipeline.stages.map((s) => [s.key, s.count, s.state])).toEqual([
+      ["waiting", 0, "empty"],
+      ["planning", 0, "empty"],
+      ["building", 3, "moving"],
+      ["reviewing", 0, "empty"],
+      ["ready", 0, "empty"],
+      ["merged", 0, "empty"],
+    ]);
+    expect(body.pipeline.headline).toBe("2 things need you, 1 has stopped.");
+    // The overview's rows carry no items: the counts and lines are enough.
+    expect(body.projects[0]!.pipeline.stages[0]).not.toHaveProperty("items");
+  });
+
   it("lists every project's cards in the inbox, and sends a hook to its run's project", async () => {
     const { answered, get, post } = setup();
     const inbox = (await (await get("/api/inbox")).json()) as { cards: Array<{ project: string; run: Run }> };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type PipelineStage, type State, type StoppedItem } from "./api.ts";
+import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type PipelineStage, type StageSummary, type State, type StoppedItem } from "./api.ts";
 import { STAGES } from "./route.ts";
 import { Empty, Section } from "./ui.tsx";
 
@@ -38,16 +38,34 @@ function StoppedRow({ item, now }: { item: StoppedItem; now: number }) {
   );
 }
 
-function Strip({ stages }: { stages: PipelineStage[] }) {
+/** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. `small` is a project's row on the overview. */
+export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string; small?: boolean }) {
   return (
-    <nav className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-px border-b border-border bg-border" aria-label="stages">
-      {stages.map((s) => (
-        <a key={s.key} href={link(STAGES[s.key].page)} className="block bg-surface px-4 py-3 no-underline hover:bg-raised" title={s.detail}>
-          <div className="text-12 text-muted">{STAGES[s.key].name}</div>
-          <div className={`mt-1 text-20 font-semibold ${STAGE_COLOR[s.state]}`}>{s.count}</div>
-          <div className="mt-1 line-clamp-2 text-12 text-dim">{s.detail}</div>
-        </a>
-      ))}
+    <nav className={`grid gap-px bg-border ${small ? "grid-cols-[repeat(auto-fit,minmax(88px,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(140px,1fr))] border-b border-border"}`} aria-label="stages">
+      {stages.map((s) => {
+        const body = small ? (
+          <>
+            <span className="truncate text-11 text-dim">{STAGES[s.key].name}</span>
+            <span className={`ml-auto text-12 font-medium ${STAGE_COLOR[s.state]}`}>{s.count}</span>
+          </>
+        ) : (
+          <>
+            <div className="text-12 text-muted">{STAGES[s.key].name}</div>
+            <div className={`mt-1 text-20 font-semibold ${STAGE_COLOR[s.state]}`}>{s.count}</div>
+            <div className="mt-1 line-clamp-2 text-12 text-dim">{s.detail}</div>
+          </>
+        );
+        const className = `bg-surface no-underline ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
+        return href ? (
+          <a key={s.key} href={href(s.key)} className={`${className} hover:bg-raised`} title={s.detail}>
+            {body}
+          </a>
+        ) : (
+          <div key={s.key} className={className} title={s.detail}>
+            {body}
+          </div>
+        );
+      })}
     </nav>
   );
 }
@@ -87,7 +105,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       )}
 
       <Section title="stages">
-        <Strip stages={view.stages} />
+        <Strip stages={view.stages} href={(key) => link(STAGES[key].page)} />
       </Section>
     </div>
   );

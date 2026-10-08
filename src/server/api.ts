@@ -26,7 +26,7 @@ import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } f
 import { repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { attentionView } from "../attention.ts";
+import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 
@@ -197,6 +197,7 @@ export function makeApi(d: ApiDeps): Hono {
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
+    const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homeOf(p, now))]));
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
@@ -216,7 +217,9 @@ export function makeApi(d: ApiDeps): Hono {
         touches: db.touchStats(30, now, p.project),
         tokensToday: tokens.get(p.project),
         started: isStarted(db, p.project),
+        pipeline: pipelines.get(p.project),
       })),
+      pipeline: combinePipelines([...pipelines.values()]),
       problems: d.problems(),
       cards: inbox(),
     });
@@ -290,9 +293,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
   /** Home: what needs the owner, what has stopped and why, and the stage strip. */
-  app.get("/api/p/:project/home", (c) => {
-    const p = served(c);
-    const now = Date.now();
+  const homeOf = (p: Served, now: number) => {
     const { live, cards, handed, mode, view } = pipelineOf(p, now);
     const last = new Map<number, string>();
     for (const r of handed) last.set(r.pr!, r.id);
@@ -304,8 +305,9 @@ export function makeApi(d: ApiDeps): Hono {
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
     const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
-    return c.json({ ...attention, stages: view.stages });
-  });
+    return { ...attention, stages: view.stages };
+  };
+  app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
 
   /** Every run of the project that ended (done, failed, stopped), newest first, with its touches. */
   app.get("/api/p/:project/history", (c) => c.json({ runs: db.recentRuns(1000, served(c).project) }));
