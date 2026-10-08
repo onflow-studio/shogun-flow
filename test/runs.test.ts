@@ -1412,6 +1412,22 @@ describe("roles on a trigger", () => {
     expect(tracker.log).toEqual(["claim 7"]);
   });
 
+  it("before-build: two roles run one after the other, then the builder", async () => {
+    extraRoles = [role("scout", "before-build"), role("triage", "before-build")];
+    const scout = await runs.start(ISSUE, "dispatcher");
+    expect(scout).toMatchObject({ role: "scout" });
+    await says(scout.id, "It touches src/api.ts only.");
+    const [triage] = db.liveRuns();
+    expect(triage).toMatchObject({ role: "triage", issue: "7" });
+    expect(prompt(triage!.id)).toContain("Before you, the scout role read this issue and reported:\n\nIt touches src/api.ts only.");
+    await says(triage!.id, "Small, one file.");
+    expect(db.getRun(triage!.id)).toMatchObject({ status: "done", outcome: "report" });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", issue: "7" });
+    expect(prompt(builder!.id)).toContain("Before you, the triage role read this issue and reported:\n\nSmall, one file.");
+    expect(tracker.log).toEqual(["claim 7"]);
+  });
+
   it("on a schedule: runs on the project once per period, never on an issue", async () => {
     extraRoles = [role("audit", "every 1h")];
     await runs.monitor();

@@ -212,9 +212,10 @@ export class RunManager {
     return this.launch(issue, role.name, via);
   }
 
-  /** The next before-build role that has not yet reported on the issue. */
-  private nextBeforeBuild(issue: string): Role | null {
+  /** The next before-build role that has not yet reported on the issue, other than the one reporting now. */
+  private nextBeforeBuild(issue: string, reporting?: string): Role | null {
     const done = new Set(this.d.db.issueRuns(this.d.project, issue).filter((r) => r.outcome === "report").map((r) => r.role));
+    if (reporting) done.add(reporting);
     return rolesAt(this.d.roles(), "before-build", this.d.settings().off).find((r) => !done.has(r.name)) ?? null;
   }
 
@@ -791,8 +792,7 @@ export class RunManager {
   private async reported(run: Run, place: Place | null): Promise<void> {
     this.event(run, "shogun", "role.report", `${run.role}: ${firstLine(run.last_message ?? "") || "(nothing said)"}`);
     if (place === "before-build") {
-      const next = this.nextBeforeBuild(run.issue)?.name;
-      const role = next && next !== run.role ? next : this.roleAt("build")?.name;
+      const role = (this.nextBeforeBuild(run.issue, run.role) ?? this.roleAt("build"))?.name;
       try {
         if (!role) throw new Error("no role builds");
         const note = `Before you, the ${run.role} role read this issue and reported:\n\n${run.last_message?.trim() ?? ""}`;
