@@ -11,6 +11,7 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
 import { runChecks, type Check } from "../checks.ts";
 import { ConfigSchema, saveConfig, type Config } from "../config.ts";
+import { envFileView } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
@@ -291,7 +292,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/config", (c) => {
     const p = served(c);
-    return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents } });
+    return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
   /**
@@ -311,7 +312,7 @@ export function makeApi(d: ApiDeps): Hono {
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
-    if (!changed.length) return c.json({ config: p.config, changed, reserved: false, warning: null });
+    if (!changed.length) return c.json({ config: p.config, changed, reserved: false, warning: null, envFile: envFileView(p.config.agent.envFile, p.repo) });
     const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
     // In place: the tracker, the notifier and the run manager read the config through this object.
     for (const [k, v] of Object.entries(parsed.data)) (p.config as Record<string, unknown>)[k] = v;
@@ -337,7 +338,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (warning) db.addEvent(p.project, null, "shogun", "settings.warning", warning);
     void d.dispatch();
     d.changed();
-    return c.json({ config: now?.config ?? parsed.data, changed, reserved, warning });
+    const config = now?.config ?? parsed.data;
+    return c.json({ config, changed, reserved, warning, envFile: envFileView(config.agent.envFile, p.repo) });
   });
 
   /** The tracker's own checks: for Linear, the key, the team and its states. */

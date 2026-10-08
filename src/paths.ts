@@ -8,6 +8,7 @@ export const WEB_DIR = join(PKG_ROOT, "dist", "web");
 export const HOOK_BIN = join(PKG_ROOT, "bin", "shogun-hook.mjs");
 export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");
 export const SECRET_BIN = join(PKG_ROOT, "bin", "shogun-secret.mjs");
+export const ENV_BIN = join(PKG_ROOT, "bin", "shogun-env.mjs");
 
 /** What shogun-flow keeps inside a repository. */
 export function repoPaths(repo: string) {

@@ -18,6 +18,8 @@ Status: early. It runs from source; it is not on npm yet.
 
 An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
 
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
 ## What you need
@@ -134,6 +136,22 @@ What Codex does not report, so it works differently from Claude Code:
 - Progress: there is no hook for its plan, so a Codex run shows no stage.
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
+
+### An environment for sessions
+
+A project can name an environment file whose variables every one of its sessions starts with (builder, reviewer, CI fixer and planner), so its agents can use their own cloud credentials profile, another Claude Code config dir (so another account) or their own tool settings, without touching the daemon's environment or the other projects':
+
+```json
+{ "agent": { "envFile": "~/.config/shogun/widgets.env" } }
+```
+
+```sh
+# ~/.config/shogun/widgets.env
+AWS_PROFILE=widgets-agent
+CLAUDE_CONFIG_DIR=~/.claude-widgets
+```
+
+It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, optional quotes), `~` is your home directory, and it stays outside the repository: a path inside it is refused. It is read when each session starts, so a change applies to the next run without a restart, and its values are never written to the run's directory. Its variables go on top of what a session already gets; Shogun Flow's own (`SHOGUN_*`) always win, and the variables that mark a session as running inside another (`CLAUDECODE` and the like) are ignored. It is treated like the secrets: a file anyone else may read is refused until you `chmod 600` it (a run that would start with it fails with that message), the board shows only its path and the names it sets, and the guard refuses shell commands that name it, while a Claude Code session may not open it with its own tools. Set it on the board under **Settings → agent**; `shogun-flow doctor` checks it exists, is private and parses.
 
 ### Roles
 

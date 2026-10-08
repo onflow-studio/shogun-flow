@@ -55,6 +55,17 @@ describe("planDispatch", () => {
     expect(held.waiting[0]!.reason).toBe("held: load 3 per core (limit 2)");
   });
 
+  it("builds no issue while an open issue blocks it or its sub-issues are open, and plans it all the same", () => {
+    const blocked = { ...issue(4), blockedBy: ["2", "ENG-9"] };
+    const parent = { ...issue(5), openChildren: ["6", "7"] };
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [issue(1), blocked, parent, { ...issue(6), blockedBy: [], openChildren: [] }], toPlan: [{ ...issue(8), blockedBy: ["2"] }], live: [] });
+    expect(plan.start.map((i) => Number(i.id))).toEqual([1, 6, 8]);
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
+      [4, "waits for #2, ENG-9"],
+      [5, "waits for its sub-issues (#6, #7)"],
+    ]);
+  });
+
   it("counts starts still preparing as taken places", () => {
     const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2)], live: ["9"], starting: 1 });
     expect(plan.start).toEqual([]);
