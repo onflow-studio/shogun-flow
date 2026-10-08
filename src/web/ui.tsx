@@ -65,7 +65,7 @@ const DOT: Record<Run["status"], { color: string; ring?: boolean; label: string 
   failed: { color: "var(--color-danger)", label: "failed" },
 };
 
-export function statusLabel(run: Run): string {
+export function statusLabel(run: Pick<Run, "status">): string {
   return DOT[run.status].label;
 }
 
@@ -100,7 +100,7 @@ export function runOrb(run: Pick<Run, "status" | "role">): OrbState | null {
 }
 
 /** A run's status: its orb while it works, else its dot. */
-export function RunMark({ run }: { run: Run }) {
+export function RunMark({ run }: { run: Pick<Run, "status" | "role"> }) {
   const orb = runOrb(run);
   return orb ? <Orb state={orb} label={statusLabel(run)} /> : <StatusDot status={run.status} />;
 }

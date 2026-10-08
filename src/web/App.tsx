@@ -10,10 +10,10 @@ import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { Planning } from "./Planning.tsx";
 import { openCurrent, railNames, readOpen, toggleOpen, writeOpen } from "./rail.ts";
-import { Roles } from "./Roles.tsx";
 import { parseRoute, type Route, type View } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
+import { Team } from "./Team.tsx";
 import { Button, Empty, HUES, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
 
 const ICONS: Record<View, string> = {
@@ -25,7 +25,8 @@ const ICONS: Record<View, string> = {
   merge: "M6 3v14M14 11v6M6 6c0 4 8 1 8 5",
   done: "M4 10.5l4 4 8-9",
   history: "M4 10a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 7v3l2 2",
-  roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
+  // The owner on top, the roles below.
+  team: "M8 3h4v4H8zM10 7v3M4 10h12M4 10v3M10 10v3M16 10v3M2.5 13h3v3h-3zM8.5 13h3v3h-3zM14.5 13h3v3h-3z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
   // A list with its first item checked.
   setup: "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17",
@@ -44,7 +45,7 @@ const VIEWS: Array<{ view: View; label: string; key: string }> = [
   { view: "merge", label: "Merge", key: "m" },
   { view: "done", label: "Done", key: "n" },
   { view: "history", label: "History", key: "y" },
-  { view: "roles", label: "Roles", key: "o" },
+  { view: "team", label: "Team", key: "t" },
 ];
 
 /**
@@ -74,18 +75,18 @@ export function App() {
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
   const id = route.id;
   const across = many && !route.project && (view === "overview" || view === "inbox");
-  const [roles, setRoles] = useState<{ roles: Role[]; dir: string }>({ roles: [], dir: "" });
+  const [roles, setRoles] = useState<Role[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
   const onError = useCallback((e: string) => setError(e), []);
-  const roleIndex = useCallback((role: string) => Math.max(0, roles.roles.findIndex((r) => r.name === role)), [roles]);
+  const roleIndex = useCallback((role: string) => Math.max(0, roles.findIndex((r) => r.name === role)), [roles]);
 
   const project = state?.project;
   useEffect(() => {
     if (!project) return;
-    get<{ roles: Role[]; dir: string }>(scoped("/roles"))
-      .then(setRoles)
+    get<{ roles: Role[] }>(scoped("/roles"))
+      .then((r) => setRoles(r.roles))
       .catch(() => {});
   }, [view, project]);
 
@@ -287,7 +288,7 @@ export function App() {
           {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
           {!setup && view === "done" && <Done project={state.project} tick={tick} />}
-          {!setup && view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
+          {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
           {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
           {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
         </main>
@@ -311,7 +312,7 @@ export function App() {
         )}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
-          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g o roles · g s settings</span>
+          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g t team · g s settings</span>
       </footer>
     </div>
   );
@@ -426,7 +427,7 @@ function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { pro
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", roles: "Roles", settings: "Settings", setup: "Setup", add: "Repository" };
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", team: "Team", settings: "Settings", setup: "Setup", add: "Repository" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

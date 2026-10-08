@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type MergedPr, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -97,6 +97,28 @@ export class Db {
     return (this.db
       .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR r.project = ?) ORDER BY r.ended_at DESC LIMIT ?`)
       .all(...LIVE, project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
+  }
+
+  /** Each role's runs in a project: how many, live now, done, failed or stopped, and the owner's touches on them. */
+  roleStats(project: string): RoleStats[] {
+    return (this.db
+      .prepare(
+        `SELECT r.role, COUNT(*) AS runs, SUM(r.status IN (${LIVE.map(() => "?").join(",")})) AS live,
+           SUM(r.status = 'done') AS done, SUM(r.status = 'failed') AS failed, SUM(r.status = 'stopped') AS stopped,
+           COALESCE(SUM((SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH})), 0) AS touches,
+           (SELECT m.model FROM runs m WHERE m.project = r.project AND m.role = r.role AND m.model IS NOT NULL ORDER BY m.started_at DESC LIMIT 1) AS model
+         FROM runs r WHERE r.project = ? GROUP BY r.role`,
+      )
+      .all(...LIVE, project) as Row[]).map((r) => ({ role: String(r.role), runs: Number(r.runs), live: Number(r.live), done: Number(r.done), failed: Number(r.failed), stopped: Number(r.stopped), touches: Number(r.touches), model: (r.model as string | null) ?? null }));
+  }
+
+  /** The runs live now or ended since `since`, newest first, each with its latest events of these types, newest first. */
+  runFeed(project: string, since: number, types: string[], perRun = 8, runs = 20): Array<{ run: Run; events: EventRow[] }> {
+    const recent = (this.db
+      .prepare(`SELECT * FROM runs WHERE project = ? AND (status IN (${LIVE.map(() => "?").join(",")}) OR ended_at >= ?) ORDER BY last_event_at DESC LIMIT ?`)
+      .all(project, ...LIVE, since, runs) as Row[]).map(run);
+    const latest = this.db.prepare(`SELECT * FROM events WHERE run_id = ? AND type IN (${types.map(() => "?").join(",")}) ORDER BY id DESC LIMIT ?`);
+    return recent.map((r) => ({ run: r, events: latest.all(r.id, ...types, perRun) as unknown as EventRow[] }));
   }
 
   /** Whether the project ever went live, from its events. */

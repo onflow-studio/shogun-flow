@@ -12,6 +12,7 @@ export type { Card, EventRow, FinishedRun, MergedPr, MergeItem, Mode, Run, Token
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
 export type { PipelineItem, PipelineView } from "../pipeline.ts";
+export type { FeedRun, RoleCard, TeamView } from "../team.ts";
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };

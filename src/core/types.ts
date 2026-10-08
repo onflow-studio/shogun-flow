@@ -305,6 +305,20 @@ export interface Card {
   answered_at: number | null;
 }
 
+/** A role's runs in a project, from the database. */
+export interface RoleStats {
+  role: string;
+  runs: number;
+  live: number;
+  done: number;
+  failed: number;
+  stopped: number;
+  /** The owner's touches over every run of the role. */
+  touches: number;
+  /** The model its latest run reported, when one did. */
+  model: string | null;
+}
+
 export interface EventRow {
   id: number;
   project: string;

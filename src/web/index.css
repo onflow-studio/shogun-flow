@@ -290,10 +290,14 @@ textarea {
 .focusable {
   position: relative;
 }
-.focused {
+.focused,
+.team-card:focus-visible {
   background: var(--color-raised);
+  outline: none;
+  opacity: 1;
 }
-.focused::before {
+.focused::before,
+.team-card:focus-visible::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;

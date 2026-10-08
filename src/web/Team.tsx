@@ -1,0 +1,243 @@
+import { useEffect, useState } from "react";
+import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
+import { runPage } from "./history.ts";
+import { filterFeed, readFeedShown, togglePick, updateKind, writeFeedShown } from "./team.ts";
+import { Empty, RoleSquare, RunMark } from "./ui.tsx";
+
+type TeamData = TeamView & { feed: FeedRun[] };
+
+const percent = (n: number | null) => (n === null ? "–" : `${Math.round(n * 100)}%`);
+const perRun = (n: number | null) => (n === null ? "–" : Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+/** The role's state in one word: refused, off, or how many runs are live. */
+function roleState(r: RoleCard): { text: string; className: string } {
+  if (r.error) return { text: "refused", className: "text-danger" };
+  if (r.off) return { text: "off", className: "text-warning" };
+  return r.live ? { text: `${r.live} live`, className: "text-accent" } : { text: "nothing live", className: "text-dim" };
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-11 text-dim">{label}</dt>
+      <dd className="verbatim truncate text-12 text-text">{value}</dd>
+    </div>
+  );
+}
+
+function Card({ role, open }: { role: RoleCard; open: boolean }) {
+  const state = roleState(role);
+  return (
+    <a
+      href={link(`/team/${encodeURIComponent(role.name)}`)}
+      className={`team-card focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${role.live ? "" : "opacity-55 hover:opacity-100"}`}
+      aria-current={open ? "page" : undefined}
+    >
+      <span className="flex items-center gap-2">
+        <RoleSquare index={role.index} />
+        <span className="min-w-0 flex-1 truncate font-medium text-text">{role.title}</span>
+        <span className={`text-11 ${state.className}`}>{state.text}</span>
+      </span>
+      <dl className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1">
+        <Stat label="runs" value={String(role.runs)} />
+        <Stat label="success" value={percent(role.success)} />
+        <Stat label="touches/run" value={perRun(role.touchesPerRun)} />
+        <div className="col-span-3 min-w-0">
+          <dt className="sr-only">agent and model</dt>
+          <dd className="verbatim truncate text-11 text-muted">
+            {role.agent}
+            {role.model ? ` · ${role.model}` : ""}
+          </dd>
+        </div>
+      </dl>
+    </a>
+  );
+}
+
+/** The owner on top, then the roles grouped by where they run. */
+function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) {
+  return (
+    <div>
+      <section aria-label="the owner" className="mx-auto max-w-sm rounded-[2px] border border-accent-dim bg-surface px-3 py-2">
+        <div className="flex items-center gap-2">
+          <span className="font-medium text-text">you</span>
+          <span className="text-12 text-muted">the owner</span>
+        </div>
+        <div className="mt-1 text-11 text-dim">only you decide</div>
+        <ul className="mt-1 text-12 text-muted">
+          {team.owner.map((d) => (
+            <li key={d}>{d}</li>
+          ))}
+        </ul>
+      </section>
+      <div className="mx-auto h-4 w-px bg-border" aria-hidden="true" />
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4 border-t border-border pt-4">
+        {team.groups.map((g) => (
+          <section key={g.key} aria-label={g.name} className="min-w-0">
+            <h2 className="label-caps mb-2">{g.name}</h2>
+            <ul className="flex flex-col gap-2">
+              {g.roles.map((r) => (
+                <li key={r.name}>
+                  <Card role={r} open={r.name === openRole} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+      <p className="mt-6 max-w-[80ch] text-12 text-dim">
+        a role is a markdown file. put one in <span className="verbatim text-muted">.shogun/roles/</span> to change a built-in role or add your own, and commit it to share it.
+      </p>
+    </div>
+  );
+}
+
+/** A role's setup: what it is, when and on what it runs, its version and where it comes from, and its prompt. */
+function RoleSetup({ role }: { role: RoleCard }) {
+  const rows: Array<[string, string]> = [
+    ["when", role.when],
+    ["agent", role.agent],
+    ["model", role.model ?? "the agent's default"],
+    ["version", role.version],
+    ["from", role.source === "built-in" ? "built in" : "this repository's .shogun/roles/"],
+    ["numbers", `${role.runs} ${role.runs === 1 ? "run" : "runs"} · ${percent(role.success)} success · ${perRun(role.touchesPerRun)} touches / run`],
+  ];
+  return (
+    <div>
+      <a href={link("/team")} className="text-12 text-muted no-underline hover:text-text">
+        ← team
+      </a>
+      <div className="mt-2 flex items-center gap-2">
+        <RoleSquare index={role.index} />
+        <h2 className="text-20 font-semibold">{role.title}</h2>
+      </div>
+      {role.description && <p className="verbatim mt-1 max-w-[80ch] text-muted">{role.description}</p>}
+      {role.error && <p className="verbatim mt-2 max-w-[80ch] text-danger">refused, it never runs: {role.error}</p>}
+      {role.off && <p className="mt-2 text-warning">turned off in this project (settings, roles)</p>}
+      <dl className="mt-3 max-w-[80ch]">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex gap-3 border-b border-border py-1.5">
+            <dt className="w-20 flex-none text-muted">{k}</dt>
+            <dd className="verbatim min-w-0 flex-1 text-text">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <pre className="screen verbatim mt-3 whitespace-pre-wrap p-3 text-muted">{role.prompt}</pre>
+    </div>
+  );
+}
+
+/** "What the agents are doing": each live or recent run with its latest updates, filtered by role. */
+function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: number }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const hue = (role: string) => roles.find((r) => r.name === role)?.index ?? 0;
+  const present = roles.filter((r) => feed.some((f) => f.run.role === r.name));
+  const shown = filterFeed(feed, picked);
+  return (
+    <>
+      {present.length > 1 && (
+        <div className="flex flex-wrap gap-2 px-3 py-2" role="group" aria-label="filter by role">
+          {present.map((r) => (
+            <button key={r.name} type="button" className="chip text-12" aria-pressed={picked.includes(r.name)} onClick={() => setPicked(togglePick(picked, r.name))}>
+              <RoleSquare index={r.index} />
+              {r.name}
+            </button>
+          ))}
+        </div>
+      )}
+      {!feed.length ? (
+        <Empty title="nothing yet" hint="a run's tools, notes, questions and pull requests show here while it works, and for a day after" />
+      ) : (
+        <ol aria-live="polite" aria-relevant="additions">
+          {shown.map(({ run, events }) => (
+            <li key={run.id} className="border-b border-border px-3 py-2">
+              <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 items-center gap-2 no-underline">
+                <span className="flex w-5 flex-none justify-center">
+                  <RunMark run={run} />
+                </span>
+                <RoleSquare index={hue(run.role)} />
+                <span className="flex-none text-12 text-muted">{run.role}</span>
+                <span className="flex-none text-12 text-muted">{issueRef(run.issue)}</span>
+                <span className="verbatim min-w-0 flex-1 truncate text-12 text-text">{run.title}</span>
+              </a>
+              {events.length ? (
+                <ul className="mt-1 pl-7">
+                  {events.map((e) => (
+                    <li key={e.id} className="flex gap-2 text-12">
+                      <span className={`w-24 flex-none whitespace-nowrap ${e.type === "card" ? "text-signal" : e.type === "pr" ? "text-accent" : "text-dim"}`}>{updateKind(e.type)}</span>
+                      <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
+                        {e.summary}
+                      </span>
+                      <span className="flex-none text-11 text-dim">{ago(e.ts, now)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="mt-1 pl-7 text-12 text-dim">no update yet</div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+/**
+ * Team: the owner and the roles as an org chart, a role's setup when its card is opened, and the
+ * feed of what the agents are doing beside it. Read again when the board's state changes, and every
+ * few seconds while a run is live, since a tool call does not change the board.
+ */
+export function Team({ project, openRole, tick }: { project: string; openRole: string | null; tick: number }) {
+  const now = useNow();
+  const [team, setTeam] = useState<TeamData | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [feedShown, setFeedShown] = useState(readFeedShown);
+  const live = !!team?.feed.some((f) => f.run.ended_at === null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      get<TeamData>(scoped("/team", project))
+        .then((d) => alive && (setTeam(d), setFailed(null)))
+        .catch((e: Error) => alive && setFailed(e.message));
+    void load();
+    const timer = live && feedShown ? setInterval(load, 5000) : null;
+    return () => {
+      alive = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [project, tick, live, feedShown]);
+
+  const toggle = () => {
+    writeFeedShown(!feedShown);
+    setFeedShown(!feedShown);
+  };
+
+  if (!team) return failed ? <div className="verbatim px-3 py-3 text-danger">could not read the team: {failed}</div> : <Empty title="loading" />;
+  const roles = team.groups.flatMap((g) => g.roles);
+  const role = openRole ? roles.find((r) => r.name === openRole) : undefined;
+
+  return (
+    // The feed keeps a fixed width so a panel can sit at its right later.
+    <div className="flex h-full min-h-0 max-lg:flex-col max-lg:overflow-auto">
+      <div className="min-w-0 flex-1 lg:overflow-auto">
+        <div className="flex h-8 items-center justify-between border-b border-border px-3">
+          <span className="label-caps whitespace-nowrap">team · {roles.length} {roles.length === 1 ? "role" : "roles"}</span>
+          <button type="button" className="whitespace-nowrap text-12 text-muted hover:text-text" aria-expanded={feedShown} aria-controls="team-feed" title="what the agents are doing" onClick={toggle}>
+            {feedShown ? "hide the feed" : "show the feed"}
+          </button>
+        </div>
+        <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" />}</div>
+      </div>
+      {feedShown && (
+        <aside id="team-feed" aria-label="what the agents are doing" className="flex-none border-border lg:w-[380px] lg:overflow-auto lg:border-l max-lg:border-t">
+          <div className="flex h-8 items-center border-b border-border px-3">
+            <span className="label-caps">what the agents are doing</span>
+          </div>
+          <Feed feed={team.feed} roles={roles} now={now} />
+        </aside>
+      )}
+    </div>
+  );
+}
