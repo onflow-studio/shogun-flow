@@ -2,6 +2,14 @@
 
 const OPEN_KEY = "shogun.rail.open";
 
+/** Each project's name in the rail: the repository without its owner, unless another project shares that name. */
+export function railNames(projects: string[]): Map<string, string> {
+  const repo = (p: string) => p.slice(p.indexOf("/") + 1);
+  const seen = new Map<string, number>();
+  for (const p of projects) seen.set(repo(p).toLowerCase(), (seen.get(repo(p).toLowerCase()) ?? 0) + 1);
+  return new Map(projects.map((p) => [p, seen.get(repo(p).toLowerCase())! > 1 ? p : repo(p)]));
+}
+
 /** The open groups as stored: a JSON list of slugs. Anything else reads as none open. */
 export function parseOpen(raw: string | null): string[] {
   try {

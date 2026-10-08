@@ -94,14 +94,14 @@ describe("the pipeline", () => {
       ["4", "waits for its sub-issues (#5)"],
       ["6", "held: load 3.1 per core (limit 2)"],
     ]);
-    expect(waiting).toMatchObject({ count: 5, state: "moving", detail: "1 issue starting, 4 held" });
+    expect(waiting).toMatchObject({ count: 5, state: "moving", detail: "1 issue starting · 4 held" });
   });
 
   it("holds the waiting stage when nothing in it can start, saying why", () => {
     const capped = pipelineView(input({ plan: { start: [], planning: [], waiting: [{ issue: issue("2"), reason: "the cap of 2 is reached" }, { issue: issue("3"), reason: "the cap of 2 is reached" }] } }));
     expect(stage(capped, "waiting")).toMatchObject({ state: "held", detail: "the cap of 2 is reached" });
     const dry = pipelineView(input({ mode: "dry", plan: { start: [issue("1")], planning: [], waiting: [] } }));
-    expect(stage(dry, "waiting")).toMatchObject({ state: "held", detail: "off: it starts once the project is live" });
+    expect(stage(dry, "waiting")).toMatchObject({ state: "held", detail: "off until the project is live" });
   });
 
   it("puts issues to plan, planner runs and written plans in planning", () => {
@@ -116,7 +116,7 @@ describe("the pipeline", () => {
       ["8", null],
       ["9", "waits for you: build it?"],
     ]);
-    expect(stage(v, "planning")).toMatchObject({ count: 4, state: "moving", detail: "2 plans being written, 2 held" });
+    expect(stage(v, "planning")).toMatchObject({ count: 4, state: "moving", detail: "2 plans being written · 2 held" });
   });
 
   it("sorts live runs into building and reviewing, and holds one waiting on a card", () => {
@@ -130,9 +130,9 @@ describe("the pipeline", () => {
       ["12", null],
       ["13", "waits for you: which table holds the widgets?"],
     ]);
-    expect(stage(v, "building")).toMatchObject({ state: "moving", detail: "1 builder at work, 1 held" });
+    expect(stage(v, "building")).toMatchObject({ state: "moving", detail: "1 builder at work · 1 held" });
     expect(ids(v, "reviewing")).toEqual(["14", "15", "16"]);
-    expect(stage(v, "reviewing")).toMatchObject({ count: 3, state: "moving", detail: "3 pull requests under review or checks" });
+    expect(stage(v, "reviewing")).toMatchObject({ count: 3, state: "moving", detail: "3 in review or checks" });
     const stuck = pipelineView(input({ live: [asking], cards: [card(asking, "permission", "run rm -rf build?")] }));
     expect(stage(stuck, "building")).toMatchObject({ state: "held", detail: "waits for you: run rm -rf build?" });
   });
@@ -146,8 +146,8 @@ describe("the pipeline", () => {
       ["17", 50, fixed.id, NOW - HOUR],
       ["18", 51, other.id, NOW - 2 * HOUR],
     ]);
-    expect(stage(v, "ready")).toMatchObject({ count: 2, state: "moving", detail: "2 pull requests for you to merge" });
-    expect(stage(pipelineView(input({ handed: [other], configIn: { merge: { auto: true } } })), "ready").detail).toBe("1 pull request for you to merge: auto-merge kept them for you");
+    expect(stage(v, "ready")).toMatchObject({ count: 2, state: "moving", detail: "2 for you to merge" });
+    expect(stage(pipelineView(input({ handed: [other], configIn: { merge: { auto: true } } })), "ready").detail).toBe("1 kept for you");
   });
 
   it("leaves a handed-over pull request with a live ci-fixer out of ready to merge", () => {
@@ -168,7 +168,7 @@ describe("the pipeline", () => {
     const v = pipelineView(input({ merged }));
     expect(ids(v, "merged")).toEqual(["19", "20"]);
     expect(v.merged).toEqual({ day: 1, week: 2 });
-    expect(stage(v, "merged")).toMatchObject({ state: "moving", detail: "1 in the last 24 hours, 2 in 7 days" });
+    expect(stage(v, "merged")).toMatchObject({ state: "moving", detail: "1 today · 2 this week" });
   });
 });
 

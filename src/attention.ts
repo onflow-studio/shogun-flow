@@ -146,6 +146,8 @@ export interface ProjectPipeline {
   stopped: number;
   /** The oldest thing that needs the owner, to name on the row; null when nothing does. */
   first: NeedItem | null;
+  /** What has stopped there, each with its reason, for the overview to list. */
+  stoppedItems: StoppedItem[];
   stages: StageSummary[];
 }
 
@@ -161,7 +163,7 @@ const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing",
 
 export function projectPipeline(home: AttentionView & { stages: PipelineStage[] }): ProjectPipeline {
   const first = [...home.needs].sort((a, b) => a.at - b.at)[0] ?? null;
-  return { needs: home.needs.length, stopped: home.stopped.length, first, stages: home.stages.map(({ items: _, ...s }) => s) };
+  return { needs: home.needs.length, stopped: home.stopped.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s) };
 }
 
 export function combinePipelines(rows: ProjectPipeline[]): CombinedPipeline {
@@ -175,7 +177,7 @@ export function combinePipelines(rows: ProjectPipeline[]): CombinedPipeline {
     const count = each.reduce((n, s) => n + s.count, 0);
     const busy = each.filter((s) => s.count);
     const state = !count ? "empty" : busy.some((s) => s.state === "moving") ? "moving" : "held";
-    const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `${count} across ${busy.length} projects${state === "held" ? ", all held" : ""}`;
+    const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `in ${busy.length} projects${state === "held" ? " · all held" : ""}`;
     stages.push({ key, count, detail, state });
   }
   return { headline: headline(needs, stopped), needs, stopped, stages };
