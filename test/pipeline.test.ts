@@ -9,6 +9,7 @@ import type { RunManager } from "../src/core/runs.ts";
 import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineView } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
+import { historyRoles, historyRuns, runPage } from "../src/web/history.ts";
 import { parseRoute } from "../src/web/route.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 
@@ -221,6 +222,34 @@ describe("GET /api/p/:project/pipeline", () => {
     expect(ids(v, "ready")).toEqual(["32"]);
     expect(ids(v, "merged")).toEqual(["33"]);
     expect(v.merged).toEqual({ day: 1, week: 1 });
+
+    const history = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/history`, { headers: { host: "127.0.0.1:4700" } });
+    expect(history.status).toBe(200);
+    const { runs } = (await history.json()) as { runs: Array<Run & { touches: number }> };
+    expect(runs.map((r) => r.issue).sort()).toEqual(["32", "33"]);
+    expect(runs.every((r) => r.ended_at !== null && r.touches === 0)).toBe(true);
+  });
+});
+
+describe("Development and History", () => {
+  const ended = (issueId: string, over: Partial<Run>) => ({ ...run(issueId, { ended_at: NOW, ...over }), touches: 0 });
+
+  it("puts a live run on Development and an ended one on History", () => {
+    expect(runPage(run("1"))).toBe("development");
+    for (const status of ["done", "failed", "stopped"] as const) expect(runPage(run("1", { status, ended_at: NOW }))).toBe("history");
+  });
+
+  it("lists ended runs newest first, by role and by outcome, and never a live one", () => {
+    const old = ended("40", { status: "done", role: "builder", ended_at: NOW - 2 * HOUR });
+    const failed = ended("41", { status: "failed", role: "reviewer", ended_at: NOW - HOUR });
+    const stopped = ended("42", { status: "stopped", role: "builder", ended_at: NOW });
+    const live = { ...run("43"), touches: 0 };
+    const all = [old, failed, live, stopped];
+    expect(historyRuns(all, { role: null, outcome: null }).map((r) => r.issue)).toEqual(["42", "41", "40"]);
+    expect(historyRuns(all, { role: "builder", outcome: null }).map((r) => r.issue)).toEqual(["42", "40"]);
+    expect(historyRuns(all, { role: null, outcome: "failed" }).map((r) => r.issue)).toEqual(["41"]);
+    expect(historyRuns(all, { role: "reviewer", outcome: "done" })).toEqual([]);
+    expect(historyRoles([old, failed, stopped])).toEqual(["builder", "reviewer"]);
   });
 });
 
