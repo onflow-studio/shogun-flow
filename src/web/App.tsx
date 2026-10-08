@@ -240,7 +240,7 @@ export function App() {
               role="switch"
               aria-checked={live}
               aria-label="live"
-              className="mode-switch"
+              className="mode-switch flex-none"
               title={live ? "turn off: nothing new starts; live runs finish" : "go live: ready issues start"}
               onClick={() => (live ? setMode("dry") : state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = "#/settings"))}
             >
@@ -440,8 +440,8 @@ function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
       {trail.map((c, i) => {
         const last = i === trail.length - 1;
         return (
-          <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none"}`}>
-            {i > 0 && <span className="text-dim">/</span>}
+          <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none max-md:hidden"}`}>
+            {i > 0 && <span className="text-dim max-md:hidden">/</span>}
             {last || !c.href ? (
               <span className={`truncate ${last ? "text-text" : "text-muted"}`} aria-current={last ? "page" : undefined}>
                 {c.label}
@@ -479,7 +479,14 @@ function Switcher({ projects, current, needs }: { projects: string[]; current: s
   return (
     <div ref={ref} className="relative min-w-0">
       <button type="button" className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[2px] px-2 text-muted hover:bg-raised" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {current ? <ProjectName project={current} /> : <span>all projects</span>}
+        {current ? (
+          <>
+            <ProjectName project={current} className="max-md:hidden" />
+            <ProjectName project={current} name={current.split("/").pop()} className="md:hidden" />
+          </>
+        ) : (
+          <span className="truncate">all projects</span>
+        )}
         <svg viewBox="0 0 10 10" className="size-2.5 flex-none" aria-hidden="true">
           <path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
         </svg>

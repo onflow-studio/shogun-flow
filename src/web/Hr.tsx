@@ -59,7 +59,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const end = useRef<HTMLLIElement>(null);
+  const list = useRef<HTMLOListElement>(null);
   const working = view?.status === "starting" || view?.status === "working";
 
   useEffect(() => {
@@ -78,7 +78,8 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
 
   const count = view?.messages.length ?? 0;
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    // The list's own scroll, never the page's: on a phone the panels stack and the page would open at HR.
+    if (list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [count]);
 
   const send = () => {
@@ -116,7 +117,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
           </button>
         )}
       </div>
-      <ol className="min-h-0 flex-1 overflow-auto" aria-live="polite" aria-relevant="additions">
+      <ol ref={list} className="min-h-0 flex-1 overflow-auto" aria-live="polite" aria-relevant="additions">
         {!view?.messages.length && (
           <li className="px-3 py-3 text-12 text-dim">
             tell HR how the team should change: <span className="verbatim text-muted">add a security reviewer after the builder</span>, <span className="verbatim text-muted">run the planner every hour</span>, <span className="verbatim text-muted">use a cheaper model for the ci-fixer</span>. it writes role files in .shogun/roles/ and the settings, and leaves them uncommitted.
@@ -125,7 +126,6 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
         {view?.messages.map((m) => (
           <Message key={m.id} m={m} project={project} now={now} onView={setView} onError={setError} />
         ))}
-        <li ref={end} aria-hidden="true" />
       </ol>
       <div className="flex-none border-t border-border p-3">
         {error && <div className="verbatim mb-2 text-12 text-danger">{error}</div>}
