@@ -3,7 +3,7 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
 import type { Card, Run } from "./core/types.ts";
-import type { PipelineView } from "./pipeline.ts";
+import type { PipelineStage, PipelineView, StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
 export interface NeedItem {
@@ -136,3 +136,47 @@ export function attentionView(i: AttentionInput): AttentionView {
   return { headline: headline(needs.length, stopped.length), needs, stopped };
 }
 
+
+/** A stage on the overview: its count and line, without the items. */
+export type StageSummary = Omit<PipelineStage, "items">;
+
+/** One project's row on the overview: how much needs the owner, how much has stopped, its own strip. */
+export interface ProjectPipeline {
+  needs: number;
+  stopped: number;
+  /** The oldest thing that needs the owner, to name on the row; null when nothing does. */
+  first: NeedItem | null;
+  stages: StageSummary[];
+}
+
+/** The overview's summary: every project's needs, stopped and stages added up. */
+export interface CombinedPipeline {
+  headline: string;
+  needs: number;
+  stopped: number;
+  stages: StageSummary[];
+}
+
+const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing", "ready", "merged"];
+
+export function projectPipeline(home: AttentionView & { stages: PipelineStage[] }): ProjectPipeline {
+  const first = [...home.needs].sort((a, b) => a.at - b.at)[0] ?? null;
+  return { needs: home.needs.length, stopped: home.stopped.length, first, stages: home.stages.map(({ items: _, ...s }) => s) };
+}
+
+export function combinePipelines(rows: ProjectPipeline[]): CombinedPipeline {
+  const needs = rows.reduce((n, r) => n + r.needs, 0);
+  const stopped = rows.reduce((n, r) => n + r.stopped, 0);
+  const stages: StageSummary[] = [];
+  for (const key of STAGE_ORDER) {
+    const each = rows.map((r) => r.stages.find((s) => s.key === key)).filter((s) => s != null);
+    // A stage no project shows (planning with every planner off) stays off the strip.
+    if (!each.length) continue;
+    const count = each.reduce((n, s) => n + s.count, 0);
+    const busy = each.filter((s) => s.count);
+    const state = !count ? "empty" : busy.some((s) => s.state === "moving") ? "moving" : "held";
+    const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `${count} across ${busy.length} projects${state === "held" ? ", all held" : ""}`;
+    stages.push({ key, count, detail, state });
+  }
+  return { headline: headline(needs, stopped), needs, stopped, stages };
+}
