@@ -146,9 +146,49 @@ export interface AddRepo {
   clone?: boolean;
 }
 
+/** One open issue as the audit sees it. */
+export interface AuditIssue {
+  id: string;
+  title: string;
+  url: string;
+  labels: string[];
+  /** Where it stands for shogun-flow: queued to build, to plan, at work, handed over, kept out by a skip label, or just open. */
+  state: "ready" | "plan" | "working" | "review" | "skipped" | "open";
+  /** Why it would not start yet (`waits for #3`, `waits for its sub-issues (#4, #5)`), or null. */
+  waits: string | null;
+  /** What could stall a builder on it: no "done when" in its description, too large for one pull request, a parent of other issues. */
+  flags: Array<"no-done-when" | "large" | "parent">;
+}
+
+/** Something in the backlog that would stall shogun-flow, with what fixes it. */
+export interface AuditFinding {
+  kind: "nothing-ready" | "skip-label" | "no-done-when" | "large";
+  /** One line, lowercase, in the board's voice. */
+  detail: string;
+  /** The issues it is about, by id. */
+  issues: string[];
+  /** For `skip-label`: the label to add to `tracker.skipLabels` so issues carrying it never start. */
+  label?: string;
+}
+
+/**
+ * `GET /api/p/:project/issues/audit`: the open issues and what in them would stall a run. Answers
+ * `IssueAudit`, or 400 `{ error }` when the tracker cannot be read. `POST /api/p/:project/issues/mark`
+ * with `{ ready?: string[], plan?: string[] }` queues issues to build or to plan (a label, or Linear's
+ * ready state) and answers the new audit.
+ */
+export interface IssueAudit {
+  counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };
+  findings: AuditFinding[];
+  /** Every open issue, oldest first. */
+  issues: AuditIssue[];
+  /** The labels that keep an issue from starting (`tracker.skipLabels`). */
+  skipLabels: string[];
+}
+
 /** A section of the setup page, as it stands now. */
 export interface SetupSection {
-  key: "checks" | "tracker" | "agent" | "phone";
+  key: "checks" | "tracker" | "agent" | "issues" | "phone";
   /** `failing`: something is wrong that blocks agents (a check that fails, a tracker that cannot be read). */
   state: "done" | "todo" | "failing";
   /** Nothing waits on it: the phone. */
@@ -166,7 +206,7 @@ export interface SetupSection {
 export interface SetupView {
   /** Started once: going live from setup. A project that ever went live before this existed counts as started. */
   started: boolean;
-  /** In this order: checks, tracker, agent, phone. */
+  /** In this order: checks, tracker, agent, issues (optional), phone (optional). */
   sections: SetupSection[];
   /** What must be done before Start, each with the section that does it. Empty when it may start. */
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
