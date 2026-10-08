@@ -49,7 +49,7 @@ interface LinearTeam {
   id: string;
   key: string;
   name: string;
-  states: { nodes: Array<{ id: string; name: string }> };
+  states: { nodes: Array<{ id: string; name: string; type: string }> };
 }
 
 const ISSUE = "id identifier number title description url labels { nodes { id name } }";
@@ -100,7 +100,7 @@ export class LinearTracker implements Tracker {
   private async team(): Promise<LinearTeam> {
     const key = this.opts().team;
     if (this.teamFound?.key === key) return this.teamFound;
-    const d = await this.gql<{ teams: { nodes: LinearTeam[] } }>(`query Team($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id key name states { nodes { id name } } } } }`, { key });
+    const d = await this.gql<{ teams: { nodes: LinearTeam[] } }>(`query Team($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id key name states { nodes { id name type } } } } }`, { key });
     const team = d.teams.nodes[0];
     if (!team) throw new Error(`linear: no team with the key ${key} that this API key can see`);
     this.teamFound = team;
@@ -112,6 +112,15 @@ export class LinearTracker implements Tracker {
     const state = team.states.nodes.find((s) => s.name.toLowerCase() === name.toLowerCase());
     if (!state) throw new Error(`linear: the team ${team.key} has no state "${name}": add it in Linear, or name another in shogun.config.json`);
     return state.id;
+  }
+
+  /** Where an issue taken off the queue goes when ready is a state: the backlog, else a not started state other than ready. */
+  private async offState(ready: string): Promise<string> {
+    const team = await this.team();
+    const other = team.states.nodes.filter((s) => s.name.toLowerCase() !== ready.toLowerCase());
+    const state = other.find((s) => s.type === "backlog") ?? other.find((s) => s.type === "unstarted");
+    if (!state) throw new Error(`linear: the team ${team.key} has no backlog state to take an issue off the queue to`);
+    return state.name;
   }
 
   /** A label the team's issues can carry: the team's own, or one of the whole workspace. */
@@ -194,11 +203,16 @@ export class LinearTracker implements Tracker {
   /**
    * To build: the ready state when ready means one, else the ready label; the plan label goes. To
    * plan: the plan label, made in the team when missing. The planner works through the GitHub CLI,
-   * so a Linear issue marked to plan waits for that to change.
+   * so a Linear issue marked to plan waits for that to change. Off: neither label and, when ready
+   * means a state, the team's backlog (or another not started state).
    */
-  async mark(issue: string, as: "ready" | "plan", note: string): Promise<void> {
+  async mark(issue: string, as: "ready" | "plan" | "off", note: string): Promise<void> {
     const o = this.opts();
     const plan = o.plan ? [o.plan] : [];
+    if (as === "off") {
+      await this.update(issue, { ...("state" in o.ready ? { state: await this.offState(o.ready.state) } : {}), remove: [...this.readyLabel(), ...plan] }, note);
+      return;
+    }
     if (as === "ready") {
       await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: plan } : { state: o.ready.state, remove: plan }, note);
       return;

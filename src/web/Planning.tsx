@@ -1,0 +1,127 @@
+import { useEffect, useState } from "react";
+import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
+import { IssuesPanel } from "./Issues.tsx";
+import { type PlanningRow, planningView } from "./queue.ts";
+import { Panel } from "./Settings.tsx";
+import { Button, Orb } from "./ui.tsx";
+
+type As = "ready" | "plan" | "off";
+
+/**
+ * What comes next: the issues waiting to start, the ones being planned, then the open issues not
+ * queued yet with the audit. Every action goes through `issues/mark`, whose answer is the new audit,
+ * so the page follows at once; the pipeline is read again whenever the board's state changes.
+ */
+export function Planning({ state, onError }: { state: State; onError(e: string): void }) {
+  const [audit, setAudit] = useState<IssueAudit | null>(null);
+  const [pipeline, setPipeline] = useState<PipelineView | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    get<PipelineView>(scoped("/pipeline"))
+      .then(setPipeline)
+      .catch(() => {});
+  }, [state]);
+
+  const act = async (id: string, as: As) => {
+    setBusy(`${id}:${as}`);
+    setError(null);
+    try {
+      setAudit(await post<IssueAudit>(scoped("/issues/mark"), { [as]: [id] }));
+      setRefresh((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
+      onError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const view = audit ? planningView(audit, pipeline, state.runs.map((r) => r.issue)) : null;
+  const canPlan = !!audit?.canPlan && !!view?.planOn;
+  const reading = (
+    <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">
+      <Orb state="searching" label="reading the issues" />
+      <span>reading the issues</span>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col gap-4 p-4 max-md:gap-0 max-md:p-0">
+      <Panel title="Waiting" about="ready to build and not started yet, each with what holds it">
+        {!view ? reading : !view.waiting.length ? (
+          <div className="px-6 py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below</div>
+        ) : (
+          <ul>
+            {view.waiting.map((r) => (
+              <Row key={r.issue} row={r}>
+                {canPlan && (
+                  <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
+                    {busy === `${r.issue}:plan` ? "moving…" : "plan first"}
+                  </Button>
+                )}
+                <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
+                  {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
+                </Button>
+              </Row>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel title="Planning" about="issues the planner writes up first, its runs, and plans waiting for your decision in the inbox">
+        {!view ? reading : !audit!.canPlan ? (
+          <div className="px-6 py-4 text-muted max-md:px-4">issues from linear cannot be planned yet: the planner works through github</div>
+        ) : !view.planOn ? (
+          <div className="px-6 py-4 text-muted max-md:px-4">
+            the planner is off: turn it on in <a href={link("/settings/roles")}>settings, roles</a>
+          </div>
+        ) : !view.planning.length ? (
+          <div className="px-6 py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below</div>
+        ) : (
+          <ul>
+            {view.planning.map((r) => (
+              <Row key={`${r.issue}:${r.run ?? ""}`} row={r}>
+                {r.kind === "queued" && (
+                  <>
+                    <Button disabled={!!busy} onClick={() => void act(r.issue, "ready")}>
+                      {busy === `${r.issue}:ready` ? "moving…" : "build instead"}
+                    </Button>
+                    <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
+                      {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
+                    </Button>
+                  </>
+                )}
+                {r.kind === "run" && r.run && <a href={link(`/development/${r.run}`)} className="text-12">open run</a>}
+                {r.kind === "needs" && <a href={link("/inbox")} className="text-12 text-signal">answer in the inbox</a>}
+              </Row>
+            ))}
+          </ul>
+        )}
+        {error && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{error}</div>}
+      </Panel>
+
+      <IssuesPanel title="Not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
+    </div>
+  );
+}
+
+/** One issue: its mark, ref, title, why it waits, and what can be done with it. */
+function Row({ row: r, children }: { row: PlanningRow; children: React.ReactNode }) {
+  const needs = r.kind === "needs";
+  return (
+    <li className="flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5">
+      {r.kind === "run" ? <Orb state="composing" label="planning" /> : <span className="dot" style={{ background: needs ? "var(--color-signal)" : r.why.startsWith("waits for") ? "var(--color-warning)" : "var(--color-dim)" }} />}
+      <span className="verbatim w-12 flex-none text-12 text-muted">{issueRef(r.issue)}</span>
+      <a href={r.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline max-md:basis-[calc(100%-6rem)]" title={r.title}>
+        {r.title}
+      </a>
+      <span className={`verbatim max-w-[40%] flex-none truncate text-12 max-md:ml-8 max-md:max-w-none max-md:basis-[calc(100%-2rem)] ${needs ? "text-signal" : "text-dim"}`} title={r.why}>
+        {r.why}
+      </span>
+      <span className="flex flex-none items-center gap-2 max-md:ml-8">{children}</span>
+    </li>
+  );
+}

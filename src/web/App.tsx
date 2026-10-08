@@ -7,8 +7,8 @@ import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
-import { IssuesPanel } from "./Issues.tsx";
 import { Overview } from "./Overview.tsx";
+import { Planning } from "./Planning.tsx";
 import { openCurrent, readOpen, toggleOpen, writeOpen } from "./rail.ts";
 import { Roles } from "./Roles.tsx";
 import { parseRoute, type Route, type View } from "./route.ts";
@@ -282,11 +282,7 @@ export function App() {
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
           {!setup && view === "home" && <Home state={state} tick={tick} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "planning" && (
-            <div className="p-4 max-md:p-0">
-              <IssuesPanel onError={onError} />
-            </div>
-          )}
+          {!setup && view === "planning" && <Planning state={state} onError={onError} />}
           {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
           {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
