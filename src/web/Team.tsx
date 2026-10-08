@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
 import { runPage } from "./history.ts";
 import { Hr } from "./Hr.tsx";
-import { filterFeed, readFeedShown, togglePick, updateKind, writeFeedShown } from "./team.ts";
+import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
 import { Empty, RoleSquare, RunMark } from "./ui.tsx";
 
 type TeamData = TeamView & { feed: FeedRun[] };
@@ -39,6 +39,7 @@ function Card({ role, open }: { role: RoleCard; open: boolean }) {
         <span className="min-w-0 flex-1 truncate font-medium text-text">{role.title}</span>
         <span className={`text-11 ${state.className}`}>{state.text}</span>
       </span>
+      <span className="mt-0.5 block truncate text-12 text-muted">{role.when}</span>
       <dl className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1">
         <Stat label="runs" value={String(role.runs)} />
         <Stat label="success" value={percent(role.success)} />
@@ -71,14 +72,16 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
           ))}
         </ul>
       </section>
+      {/* The connectors: from the owner down to a bar over the groups, a stub to each group, and a line along each group's cards. */}
       <div className="mx-auto h-4 w-px bg-border" aria-hidden="true" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4 border-t border-border pt-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-x-4 border-t border-border">
         {team.groups.map((g) => (
           <section key={g.key} aria-label={g.name} className="min-w-0">
+            <div className="ml-2 h-3 w-px bg-border" aria-hidden="true" />
             <h2 className="label-caps mb-2">{g.name}</h2>
-            <ul className="flex flex-col gap-2">
+            <ul className="ml-2 flex flex-col gap-2 border-l border-border pl-3">
               {g.roles.map((r) => (
-                <li key={r.name}>
+                <li key={r.name} className="relative before:absolute before:top-4 before:-left-3 before:h-px before:w-3 before:bg-border">
                   <Card role={r} open={r.name === openRole} />
                 </li>
               ))}
@@ -97,6 +100,7 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
 function RoleSetup({ role }: { role: RoleCard }) {
   const rows: Array<[string, string]> = [
     ["when", role.when],
+    ["on", role.on],
     ["agent", role.agent],
     ["model", role.model ?? "the agent's default"],
     ["version", role.version],
@@ -128,7 +132,50 @@ function RoleSetup({ role }: { role: RoleCard }) {
   );
 }
 
-/** "What the agents are doing": each live or recent run with its latest updates, filtered by role. */
+/** One run in the feed: its role, issue and title, a live orb while it works, and its lines, the older ones folded. */
+function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now: number }) {
+  const [open, setOpen] = useState(false);
+  const { run, items } = entry;
+  const { shown, folded } = foldItems(items, open);
+  return (
+    <li className="border-b border-border px-3 py-2">
+      <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 items-center gap-2 no-underline">
+        <span className="flex w-5 flex-none justify-center">
+          <RunMark run={run} />
+        </span>
+        <RoleSquare index={hue} />
+        <span className="flex-none text-12 text-muted">{run.role}</span>
+        <span className="flex-none text-12 text-muted">{issueRef(run.issue)}</span>
+        <span className="verbatim min-w-0 flex-1 truncate text-12 text-text">{run.title}</span>
+        <span className="flex-none text-11 text-dim">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
+      </a>
+      {shown.length ? (
+        <ul className="mt-1 pl-7">
+          {shown.map((e) => (
+            <li key={e.id} className="flex gap-2 text-12">
+              <span className={`w-20 flex-none whitespace-nowrap ${kindClass(e.kind)}`}>{e.kind}</span>
+              <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.text}>
+                {e.text}
+              </span>
+              <span className="flex-none text-11 text-dim">{ago(e.ts, now)}</span>
+            </li>
+          ))}
+          {folded > 0 && (
+            <li>
+              <button type="button" className="text-12 text-dim hover:text-text" onClick={() => setOpen(true)}>
+                {folded} earlier {folded === 1 ? "update" : "updates"}
+              </button>
+            </li>
+          )}
+        </ul>
+      ) : (
+        <div className="mt-1 pl-7 text-12 text-dim">no update yet</div>
+      )}
+    </li>
+  );
+}
+
+/** "What the agents are doing": each live or recent run with what it said and did, filtered by role. */
 function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: number }) {
   const [picked, setPicked] = useState<string[]>([]);
   const hue = (role: string) => roles.find((r) => r.name === role)?.index ?? 0;
@@ -136,8 +183,11 @@ function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: n
   const shown = filterFeed(feed, picked);
   return (
     <>
-      {present.length > 1 && (
+      {feed.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 py-2" role="group" aria-label="filter by role">
+          <button type="button" className="chip text-12" aria-pressed={!picked.length} onClick={() => setPicked([])}>
+            all roles
+          </button>
           {present.map((r) => (
             <button key={r.name} type="button" className="chip text-12" aria-pressed={picked.includes(r.name)} onClick={() => setPicked(togglePick(picked, r.name))}>
               <RoleSquare index={r.index} />
@@ -147,36 +197,11 @@ function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: n
         </div>
       )}
       {!feed.length ? (
-        <Empty title="nothing yet" hint="a run's tools, notes, questions and pull requests show here while it works, and for a day after" />
+        <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" />
       ) : (
         <ol aria-live="polite" aria-relevant="additions">
-          {shown.map(({ run, events }) => (
-            <li key={run.id} className="border-b border-border px-3 py-2">
-              <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 items-center gap-2 no-underline">
-                <span className="flex w-5 flex-none justify-center">
-                  <RunMark run={run} />
-                </span>
-                <RoleSquare index={hue(run.role)} />
-                <span className="flex-none text-12 text-muted">{run.role}</span>
-                <span className="flex-none text-12 text-muted">{issueRef(run.issue)}</span>
-                <span className="verbatim min-w-0 flex-1 truncate text-12 text-text">{run.title}</span>
-              </a>
-              {events.length ? (
-                <ul className="mt-1 pl-7">
-                  {events.map((e) => (
-                    <li key={e.id} className="flex gap-2 text-12">
-                      <span className={`w-24 flex-none whitespace-nowrap ${e.type === "card" ? "text-signal" : e.type === "pr" ? "text-accent" : "text-dim"}`}>{updateKind(e.type)}</span>
-                      <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
-                        {e.summary}
-                      </span>
-                      <span className="flex-none text-11 text-dim">{ago(e.ts, now)}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="mt-1 pl-7 text-12 text-dim">no update yet</div>
-              )}
-            </li>
+          {shown.map((entry) => (
+            <FeedGroup key={entry.run.id} entry={entry} hue={hue(entry.run.role)} now={now} />
           ))}
         </ol>
       )}

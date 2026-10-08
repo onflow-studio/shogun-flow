@@ -2,7 +2,7 @@
 // grouped by where it runs, and the feed of what the agents are doing. Pure: the daemon reads the
 // roles, the config and the database and hands them in.
 import type { Config } from "./config.ts";
-import { isOn, placeOf, type Role, triggerText } from "./core/roles.ts";
+import { isOn, type Place, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
 import type { EventRow, RoleStats, Run } from "./core/types.ts";
 
 export const TEAM_GROUPS = ["planning", "building", "after-merge", "scheduled", "never"] as const;
@@ -16,7 +16,10 @@ export interface RoleCard {
   description: string;
   /** The role's place in the list of roles: its hue. */
   index: number;
+  /** When it runs, in plain words: "takes ready issues", "after the builder", "every hour". */
   when: string;
+  /** Its trigger as the role file writes it. */
+  on: string;
   off: boolean;
   error: string | null;
   source: Role["source"];
@@ -50,6 +53,26 @@ export function groupOf(role: Role): TeamGroup {
   return place ? "building" : "never";
 }
 
+const PLACE_WORDS: Record<Place, string> = {
+  plan: "plans the issues marked to plan",
+  "before-build": "before the builder",
+  build: "takes ready issues",
+  "after-build": "after the builder",
+  red: "when a pull request turns red",
+  "after-merge": "after merge",
+};
+
+/** When a role runs, in plain words; a role with no trigger runs only when asked. */
+export function whenText(t: Trigger | null): string {
+  if (!t) return "on demand";
+  if (t.kind === "place") return PLACE_WORDS[t.place];
+  const m = t.text.match(/^every (\d+)([mh])$/);
+  if (!m) return t.text;
+  const n = Number(m[1]);
+  const unit = m[2] === "h" ? "hour" : "minute";
+  return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`;
+}
+
 export function teamView({ roles, off, config, stats }: { roles: Role[]; off: string[]; config: Config; stats: RoleStats[] }): TeamView {
   const cards = roles.map((r, index): RoleCard & { group: TeamGroup } => {
     const s = stats.find((x) => x.role === r.name);
@@ -60,7 +83,8 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
       title: r.title,
       description: r.description,
       index,
-      when: triggerText(r.trigger),
+      when: whenText(r.trigger),
+      on: triggerText(r.trigger),
       off: !isOn(r, off) && !r.error && r.trigger !== null,
       error: r.error,
       source: r.source,
@@ -81,18 +105,154 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
   };
 }
 
-/** The events the feed shows: what the agent does and says, the questions it asks and the pull requests. */
-export const FEED_TYPES = ["tool", "note", "prompt", "card", "answer", "reply", "pr", "turn.end", "pr.merged", "pr.red", "pr.green", "status"];
+/** The events the feed reads: what the agent does and says, the questions it asks and its pull requests. */
+export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged"];
+
+/** How far back a run's events are read: enough for its tool calls to be summed up. */
+export const FEED_PER_RUN = 80;
+
+/** One line of the feed: what the agent said, the tools it used summed up, a question, a pull request. */
+export interface FeedItem {
+  id: number;
+  ts: number;
+  kind: "said" | "note" | "tools" | "asked" | "opened" | "handed over" | "merged" | "sent back" | "passed";
+  text: string;
+}
 
 export interface FeedRun {
   run: Pick<Run, "id" | "issue" | "title" | "role" | "status" | "pr" | "started_at" | "ended_at">;
-  events: Array<Pick<EventRow, "id" | "ts" | "type" | "summary">>;
+  /** Newest first. */
+  items: FeedItem[];
 }
 
-/** The feed's runs as the board gets them, without what it has no use for. */
+const COMMANDS = new Set(["Bash", "shell", "exec_command", "local_shell", "container.exec", "unified_exec"]);
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
+const READS = new Set(["Read", "NotebookRead", "view_image"]);
+const SEARCHES = new Set(["Grep", "Glob", "LS", "ToolSearch"]);
+const WEB = new Set(["WebFetch", "WebSearch", "web_search"]);
+
+/** What a command did, in a few words; null when it is just a command. */
+function commandKind(cmd: string): string | null {
+  if (/\b(test|tests|vitest|jest|pytest|mocha|rspec)\b/.test(cmd)) return "ran the tests";
+  if (/\b(typecheck|tsc|lint|eslint|biome|clippy|ruff|mypy)\b/.test(cmd)) return "ran the checks";
+  if (/\b(build|compile)\b/.test(cmd)) return "built it";
+  if (/\bgh pr create\b/.test(cmd)) return "opened a pull request";
+  if (/\bgh pr checks\b/.test(cmd)) return "watched the checks";
+  if (/\bgit commit\b/.test(cmd)) return "committed";
+  if (/\bgit push\b/.test(cmd)) return "pushed";
+  if (/\b(install|add)\b/.test(cmd) && /\b(pnpm|npm|yarn|bun|pip|cargo)\b/.test(cmd)) return "installed packages";
+  return null;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** A run of tool calls summed up: "read 6 files, edited 4 files, ran the tests". */
+export function sumTools(summaries: string[]): string {
+  const said: string[] = [];
+  const sets = { read: new Set<string>(), edited: new Set<string>(), searched: 0, commands: 0, web: 0, other: new Set<string>() };
+  const order: string[] = [];
+  const mark = (key: string) => order.includes(key) || order.push(key);
+  // Oldest first, so the line reads in the order the agent worked.
+  for (const s of [...summaries].reverse()) {
+    const i = s.indexOf(": ");
+    const tool = i < 0 ? s : s.slice(0, i);
+    const detail = i < 0 ? "" : s.slice(i + 2);
+    if (COMMANDS.has(tool)) {
+      const kind = commandKind(detail);
+      if (kind) {
+        if (!said.includes(kind)) said.push(kind);
+        mark(`said:${kind}`);
+      } else {
+        sets.commands++;
+        mark("commands");
+      }
+    } else if (EDITS.has(tool)) {
+      sets.edited.add(detail || `${sets.edited.size}`);
+      mark("edited");
+    } else if (READS.has(tool)) {
+      sets.read.add(detail || `${sets.read.size}`);
+      mark("read");
+    } else if (SEARCHES.has(tool)) {
+      sets.searched++;
+      mark("searched");
+    } else if (WEB.has(tool)) {
+      sets.web++;
+      mark("web");
+    } else if (tool !== "AskUserQuestion" && tool !== "TodoWrite") {
+      sets.other.add(tool.replace(/^mcp__/, "").replace(/__/g, " "));
+      mark("other");
+    }
+  }
+  const parts = order.map((key) => {
+    if (key.startsWith("said:")) return key.slice(5);
+    if (key === "read") return `read ${plural(sets.read.size, "file")}`;
+    if (key === "edited") return `edited ${plural(sets.edited.size, "file")}`;
+    if (key === "searched") return "searched the code";
+    if (key === "commands") return `ran ${plural(sets.commands, "command")}`;
+    if (key === "web") return "looked on the web";
+    return `used ${[...sets.other].join(", ")}`;
+  });
+  return parts.join(", ") || "planned its work";
+}
+
+/** A line that is not the agent's own words: a tag a tool or the harness put in its turn. */
+const notItsWords = (text: string) => !text.trim() || /^\s*<[a-z][\w-]*[\s>]/i.test(text);
+
+/** A run's events, newest first, as the lines a person reads: consecutive tool calls become one, plumbing is left out. */
+export function feedItems(events: Array<Pick<EventRow, "id" | "ts" | "type" | "summary">>): FeedItem[] {
+  const items: FeedItem[] = [];
+  let tools: Array<Pick<EventRow, "id" | "ts" | "summary">> = [];
+  const flush = () => {
+    if (tools.length) items.push({ id: tools[0]!.id, ts: tools[0]!.ts, kind: "tools", text: sumTools(tools.map((t) => t.summary)) });
+    tools = [];
+  };
+  for (const e of events) {
+    if (e.type === "tool") {
+      tools.push(e);
+      continue;
+    }
+    const item = feedItem(e);
+    if (!item) continue;
+    flush();
+    items.push(item);
+  }
+  flush();
+  return items;
+}
+
+function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem | null {
+  const at = { id: e.id, ts: e.ts };
+  const s = e.summary;
+  switch (e.type) {
+    case "note":
+      return notItsWords(s) ? null : { ...at, kind: "note", text: s };
+    case "turn.end": {
+      if (notItsWords(s)) return null;
+      const ready = s.match(/^READY PR #?(\d+)/);
+      if (ready) return { ...at, kind: "handed over", text: `pull request #${ready[1]}` };
+      if (s.startsWith("REVIEW CHANGES: ")) return { ...at, kind: "sent back", text: s.slice(16) };
+      if (s === "REVIEW OK") return { ...at, kind: "passed", text: "the review found nothing to change" };
+      if (s === "PLAN READY") return { ...at, kind: "said", text: "the plan is ready" };
+      return { ...at, kind: "said", text: s.replace(/^(BLOCKED|PLAN BLOCKED): /, "blocked: ") };
+    }
+    case "card": {
+      // Only the agent's own questions: the other cards are shogun's.
+      const m = s.match(/^(ask|permission): ([\s\S]*)$/);
+      return m ? { ...at, kind: "asked", text: m[2]! } : null;
+    }
+    case "pr":
+      return { ...at, kind: "opened", text: s };
+    case "pr.merged":
+      return { ...at, kind: "merged", text: s.replace(/^pull request (#\d+) merged.*$/, "pull request $1") };
+    default:
+      return null;
+  }
+}
+
+/** The feed's runs as the board gets them: each with its lines, newest first. */
 export function feedView(rows: Array<{ run: Run; events: EventRow[] }>): FeedRun[] {
   return rows.map(({ run, events }) => ({
     run: { id: run.id, issue: run.issue, title: run.title, role: run.role, status: run.status, pr: run.pr, started_at: run.started_at, ended_at: run.ended_at },
-    events: events.map((e) => ({ id: e.id, ts: e.ts, type: e.type, summary: e.summary })),
+    items: feedItems(events),
   }));
 }
