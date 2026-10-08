@@ -41,6 +41,21 @@ export function refusal(command, baseBranch = "", readOnly = false, envFile = ""
   return null;
 }
 
+/** One argument of a `shogun-hr` command: a plain word, or single-quoted text on one line, which the shell takes as it is. */
+const HR_ARG = String.raw`(?:[A-Za-z0-9@%._/:=,+-]+|'[^'\n]*')`;
+const HR_COMMAND = new RegExp(String.raw`^shogun-hr(?:[ \t]+${HR_ARG})*(?:[ \t]+<<[ \t]*'([A-Za-z_]+)'\n([\s\S]*)\n\1)?$`);
+
+/**
+ * Why HR's session may not run a command, or null: it runs `shogun-hr` and nothing else, one
+ * command at a time, with plain arguments and at most a quoted heredoc, which the shell does not expand.
+ */
+export function hrRefusal(command) {
+  const m = command.trim().match(HR_COMMAND);
+  // The heredoc ends at the first line that is its delimiter: a second one would end it early, and run what follows.
+  if (m && (!m[1] || !m[2].split("\n").includes(m[1]))) return null;
+  return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
+}
+
 const direct = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (direct) {
   let why = null;
@@ -50,9 +65,11 @@ if (direct) {
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     // Claude Code hands the command over as a string; Codex may as an argv list.
     const command = payload?.tool_input?.command;
-    why = refusal(Array.isArray(command) ? command.join(" ") : String(command ?? ""), process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1", process.env.SHOGUN_ENV_FILE);
+    const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
+    why = process.env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1", process.env.SHOGUN_ENV_FILE);
   } catch {
-    /* an unreadable payload is not a reason to stop the agent */
+    // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
+    if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
   }
   if (why) {
     console.error(`shogun-flow refused this command: ${why}.`);

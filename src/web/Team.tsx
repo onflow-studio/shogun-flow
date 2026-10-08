@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
 import { runPage } from "./history.ts";
+import { Hr } from "./Hr.tsx";
 import { filterFeed, readFeedShown, togglePick, updateKind, writeFeedShown } from "./team.ts";
 import { Empty, RoleSquare, RunMark } from "./ui.tsx";
 
@@ -219,7 +220,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
   const role = openRole ? roles.find((r) => r.name === openRole) : undefined;
 
   return (
-    // The feed keeps a fixed width so a panel can sit at its right later.
+    // The feed keeps a fixed width; HR's chat sits at its right, always open.
     <div className="flex h-full min-h-0 max-lg:flex-col max-lg:overflow-auto">
       <div className="min-w-0 flex-1 lg:overflow-auto">
         <div className="flex h-8 items-center justify-between border-b border-border px-3">
@@ -238,6 +239,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
           <Feed feed={team.feed} roles={roles} now={now} />
         </aside>
       )}
+      <Hr project={project} tick={tick} />
     </div>
   );
 }

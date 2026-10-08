@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS cards (
   status TEXT NOT NULL, answer TEXT, answered_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hr_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, ts INTEGER NOT NULL, who TEXT NOT NULL,
+  text TEXT NOT NULL, choices TEXT NOT NULL DEFAULT '[]', status TEXT
+);
+CREATE INDEX IF NOT EXISTS hr_messages_project ON hr_messages (project, id);
 `;
 
 type Row = Record<string, unknown>;
@@ -281,6 +286,24 @@ export class Db {
 
   setSetting(key: string, value: string): void {
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  // ---- HR's chat ----
+
+  addHrMessage(m: { project: string; who: HrMessage["who"]; text: string; choices?: Choice[]; status?: HrMessage["status"] }): HrMessage {
+    const r = this.db.prepare("INSERT INTO hr_messages (project, ts, who, text, choices, status) VALUES (?, ?, ?, ?, ?, ?)").run(m.project, Date.now(), m.who, m.text.slice(0, 20_000), JSON.stringify(m.choices ?? []), m.status ?? null);
+    return this.hrMessages(m.project, 1, Number(r.lastInsertRowid))[0]!;
+  }
+
+  /** The project's chat with HR, oldest first: the latest `limit` messages, or the one with `id`. */
+  hrMessages(project: string, limit = 200, id?: number): HrMessage[] {
+    const rows = this.db.prepare("SELECT * FROM hr_messages WHERE project = ? AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT ?").all(project, id ?? null, id ?? null, limit) as Row[];
+    return rows.reverse().map((r) => ({ ...(r as unknown as HrMessage), choices: JSON.parse(String(r.choices)) as Choice[] }));
+  }
+
+  /** Closes HR's open questions in the project. */
+  closeHrQuestions(project: string, status: "answered" | "dismissed"): void {
+    this.db.prepare("UPDATE hr_messages SET status = ? WHERE project = ? AND who = 'ask' AND status = 'open'").run(status, project);
   }
 
   // ---- moving from a repository's own database ----

@@ -147,6 +147,8 @@ export interface LaunchRequest {
   envFile?: { path: string; command: string };
   /** The run reads and reports only: the session gets no tool that changes files. */
   readOnly?: boolean;
+  /** Files no tool of the session may read, beyond the secret store and the environment file. */
+  unreadable?: string[];
   /**
    * Set when the run's session died and a new one takes over. An agent that can pick its own
    * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which
@@ -303,6 +305,20 @@ export interface Card {
   status: "open" | "answered" | "dismissed";
   answer: string | null;
   answered_at: number | null;
+}
+
+/**
+ * A line of the chat with HR: what the owner said, what HR said, a question HR asks (`ask`, with
+ * its choices, `open` until answered), a change HR made, or a note from shogun-flow.
+ */
+export interface HrMessage {
+  id: number;
+  project: string;
+  ts: number;
+  who: "owner" | "hr" | "ask" | "change" | "note";
+  text: string;
+  choices: Choice[];
+  status: "open" | "answered" | "dismissed" | null;
 }
 
 /** A role's runs in a project, from the database. */
