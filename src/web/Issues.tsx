@@ -196,6 +196,13 @@ function Counts({ counts }: { counts: IssueAudit["counts"] }) {
 }
 
 /** One thing that would stall a run, its issues on demand, and what fixes it. */
+/** What an issue waits for, short enough for its row: past three issues, a count; the whole line shows on hover. */
+function shortWaits(waits: string): string {
+  const refs = waits.match(/[\w./-]*#\d+|[A-Z]+-\d+/g) ?? [];
+  if (refs.length <= 3) return waits;
+  return waits.startsWith("waits for its sub-issues") ? `waits for ${refs.length} sub-issues` : `waits for ${refs.length} issues`;
+}
+
 function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: AuditFinding; busy: string | null; canPlan: boolean; onSkip(label: string): void; onPlan(ids: string[]): void }) {
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -273,7 +280,11 @@ function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: b
             </Badge>
           ))}
           {state && <Badge className={state.className}>{state.text}</Badge>}
-          {i.waits && <span className="verbatim whitespace-nowrap text-11 text-dim">{i.waits}</span>}
+          {i.waits && (
+            <span className="verbatim whitespace-nowrap text-11 text-dim" title={i.waits}>
+              {shortWaits(i.waits)}
+            </span>
+          )}
         </span>
       </label>
     </li>
