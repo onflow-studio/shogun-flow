@@ -50,6 +50,8 @@ The first time it:
 
 Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
 
+Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
+
 Everything else (issues from Linear and its key, the agent, roles, phone notifications, caps and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. `shogun-flow doctor` runs the checks again at any time.
 
 ## Several repositories
@@ -64,7 +66,7 @@ shogun-flow list
 shogun-flow start           # serve every repository on the list
 ```
 
-While the daemon runs, adding or removing a repository tells it, so there is nothing to restart.
+While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
 
 Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and dry run or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 

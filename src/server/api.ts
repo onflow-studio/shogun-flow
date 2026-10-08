@@ -1,16 +1,19 @@
 // The API the board talks to, scoped by project: `/api/projects`, then `/api/p/:project/...`
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
-import { existsSync, readFileSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, extname, join, normalize } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { agentsInUse } from "../adapters/agents.ts";
+import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
+import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check } from "../checks.ts";
-import { ConfigSchema, saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, ensureDataDir, loadConfig, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -18,8 +21,9 @@ import type { Role } from "../core/roles.ts";
 import type { RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
-import { homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
-import { WEB_DIR } from "../paths.ts";
+import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
+import { repoPaths, WEB_DIR } from "../paths.ts";
+import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { isStarted, setupView } from "../setup.ts";
 
@@ -67,6 +71,10 @@ export interface ApiDeps {
   listeners: Set<() => void>;
   /** The board's origin while it runs from vite. */
   devOrigin?: string;
+  /** Runs `gh` for the GitHub endpoints and a new project's labels; tests pass a fake. */
+  gh?: GhRun;
+  /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
+  userHome?: string;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -110,6 +118,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.onError((e, c) => {
     if (e instanceof NotFound) return c.json({ error: e.message }, 404);
+    if (e instanceof FieldError) return c.json({ error: e.message, fields: { [e.field]: e.message } }, 400);
     return c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400);
   });
 
@@ -452,6 +461,87 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
+  // ---- adding a repository ----
+
+  const gh: GhRun = d.gh ?? ((args, cwd, timeoutMs) => exec("gh", args, cwd, timeoutMs));
+  const userHome = d.userHome ?? homedir();
+  const ownersCache = cached<string, GithubOwner[]>(OWNERS_TTL_MS);
+  const reposCache = cached<string, Array<Omit<RepoChoice, "local" | "served">>>(REPOS_TTL_MS);
+  const scanCache = cached<string, Map<string, string>>(SCAN_TTL_MS);
+  /** This machine's clones by lowercased slug, kept 60 s: the usual folders and the parents of the repositories on the list. */
+  const clones = (): Promise<Map<string, string>> => {
+    const roots = scanRoots(userHome, d.home().projects);
+    return scanCache(roots.join("\n"), async () => scanClones(roots));
+  };
+  const servedSlugs = () => new Set(d.projects().map((p) => p.project.toLowerCase()));
+
+  app.get("/api/github/owners", async (c) => c.json({ owners: await ownersCache("", () => githubOwners(gh)) }));
+
+  app.get("/api/github/repos", async (c) => {
+    const owner = c.req.query("owner") ?? "";
+    const repos = await reposCache(owner.toLowerCase(), () => githubRepos(gh, owner));
+    const local = await clones();
+    const served = servedSlugs();
+    return c.json({ repos: repos.map((r) => ({ ...r, local: local.get(r.slug.toLowerCase()) ?? null, served: served.has(r.slug.toLowerCase()) })), cloneDir: cloneDir(local, userHome) });
+  });
+
+  /**
+   * Puts a repository on the list, set up as `shogun-flow init` does but without asking: how agents
+   * may act stays unset, so its setup page asks. With `clone`, gh clones it first. It is served at
+   * once, as a dry run, and not started.
+   */
+  app.post("/api/projects/add", async (c) => {
+    const body = z.object({ slug: z.string().regex(SLUG, "slug: owner/name"), path: z.string().min(1, "path: choose a folder").max(1024), clone: z.boolean().optional() }).parse(await c.req.json());
+    const slug = body.slug;
+    const expanded = expandPath(body.path, userHome);
+    if (!expanded) throw new FieldError("path", "the path must be absolute, or start with ~/");
+    const home = realish(userHome);
+    const path = realish(expanded);
+    if (!insideHome(path, home)) throw new FieldError("path", "the folder must be inside your home directory");
+    if (servedSlugs().has(slug.toLowerCase()) || d.home().projects.includes(path)) throw new FieldError("path", `${slug} is already on the list`);
+
+    if (body.clone) {
+      if (existsSync(path)) throw new FieldError("path", "that folder exists already: choose a new one to clone into, or use the clone that is there");
+      if (!existsSync(dirname(path)) || !statSync(dirname(path)).isDirectory()) throw new FieldError("path", `${dirname(path)} does not exist`);
+      const r = await gh(["repo", "clone", slug, path], dirname(path), CLONE_TIMEOUT_MS);
+      if (r.code !== 0) throw new FieldError("path", `gh could not clone ${slug}: ${ghProblem(r)}`);
+    }
+    if (!existsSync(path)) throw new FieldError("path", "that folder does not exist");
+    const kind = gitKind(path);
+    if (kind === "worktree") throw new FieldError("path", "that folder is a git worktree: choose the clone itself");
+    if (kind !== "clone") throw new FieldError("path", "that folder is not a git repository");
+    const origin = cloneSlug(path);
+    if (!origin) throw new FieldError("path", "that folder has no GitHub origin");
+    if (origin.toLowerCase() !== slug.toLowerCase()) throw new FieldError("path", `that folder's origin is ${origin}, not ${slug}`);
+    const old = aliveDaemon(repoPaths(path).daemon);
+    if (old) throw new FieldError("path", `an older shogun-flow still serves that folder on port ${old.port} (pid ${old.pid}): stop it first`);
+
+    // As `shogun-flow init` does, without the question: the setup page asks how agents may act.
+    const { config, exists } = loadConfig(path);
+    ensureDataDir(path);
+    if (!exists) saveConfig(path, config);
+    let warning: string | null = null;
+    try {
+      await makeTracker(path, config, d.secrets, gh).setup();
+      await makeCodeHost(path, config, gh).setup();
+    } catch (e) {
+      warning = `added, but the labels could not be made: ${(e as Error).message}`;
+    }
+    if (!addProject(path, d.homeDir ?? homeDir())) throw new FieldError("path", `${slug} is already on the list`);
+    // Adding starts nothing: a dry run until its setup page is finished and started.
+    d.setMode(slug, "dry");
+    await d.reload();
+    // The project is named as GitHub names it, whatever case the form used.
+    const now = d.projects().find((p) => p.project.toLowerCase() === slug.toLowerCase());
+    const project = now?.project ?? slug;
+    if (project !== slug) d.setMode(project, "dry");
+    db.addEvent(project, null, "owner", "project.add", `added from the board: ${path}${body.clone ? " (cloned)" : ""}`);
+    if (!now) warning = `on the list, but not served: ${d.problems().find((p) => p.repo === path)?.error ?? "it could not be read"}`;
+    if (warning) db.addEvent(project, null, "shogun", "settings.warning", warning);
+    d.changed();
+    return c.json({ project, warning });
+  });
+
   // ---- the machine ----
 
   app.post("/api/machine", async (c) => {
@@ -503,6 +593,21 @@ export function makeApi(d: ApiDeps): Hono {
 }
 
 class NotFound extends Error {}
+
+/** A refusal that points at one field of the form. */
+class FieldError extends Error {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const OWNERS_TTL_MS = 5 * 60_000;
+const REPOS_TTL_MS = 60_000;
+const SCAN_TTL_MS = 60_000;
+const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 const CHECKS_TTL_MS = 60_000;
 

@@ -75,6 +75,9 @@ export function Overview({ data }: { data: Data }) {
             <span className="verbatim truncate text-danger">{p.error}</span>
           </div>
         ))}
+        <a href="#/add" className="row text-12 text-dim no-underline hover:text-muted">
+          + add a repository
+        </a>
       </Section>
 
       <Section title="machine">

@@ -101,7 +101,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     if (old) throw new Error(moveHint(repo, old));
     if (!existsSync(repo)) throw new Error("the folder is gone: shogun-flow remove it, or put it back");
     const { config, exists } = loadConfig(repo);
-    if (!exists || !config.agent.permissions) throw new Error(`not set up: run shogun-flow init in ${repo}`);
+    // How agents may act may still be unset (a repository added from the board): its setup page asks, and nothing starts before.
+    if (!exists) throw new Error(`not set up: run shogun-flow init in ${repo}`);
     const paths = repoPaths(repo);
     ensureDataDir(repo);
     const tracker = makeTracker(repo, config, secrets);

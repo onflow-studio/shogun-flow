@@ -166,7 +166,8 @@ textarea {
 .chip:hover {
   background: var(--color-raised);
 }
-.chip[aria-current="page"] {
+.chip[aria-current="page"],
+.chip[aria-pressed="true"] {
   background: var(--color-accent-dim);
   border-color: var(--color-accent-dim);
   color: var(--color-text);
