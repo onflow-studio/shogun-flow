@@ -68,7 +68,7 @@ function useRoute(): Route {
 
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, tick, reload } = useBoard(route.project);
+  const { state, overview, projects, offline, empty, outdated, tick, reload } = useBoard(route.project);
   const many = projects.length > 1;
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
@@ -304,6 +304,11 @@ export function App() {
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
         {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
+        {outdated && (
+          <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
+            a new version of the board is ready · reload
+          </button>
+        )}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
           {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g o roles · g s settings</span>
