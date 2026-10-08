@@ -91,9 +91,11 @@ export function App() {
   /** A repository just put on the list opens on its first setup step, at its own address. */
   const onAdded = useCallback(
     (added: string, warning: string | null) => {
-      location.hash = `#/p/${added}/setup/step-1`;
-      setNotice(warning);
-      reload();
+      // The list is read again first: an empty board would otherwise send the new address back to adding one.
+      void reload().then(() => {
+        location.hash = `#/p/${added}/setup/step-1`;
+        setNotice(warning);
+      });
     },
     [reload],
   );
