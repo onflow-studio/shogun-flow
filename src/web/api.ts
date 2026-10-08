@@ -107,6 +107,45 @@ export interface EnvFileView {
   error: string | null;
 }
 
+/** `GET /api/github/owners`: the account `gh` is logged in as (first), then its organizations. 400 `{ error }` when gh is not logged in. */
+export interface GithubOwner {
+  login: string;
+  kind: "user" | "org";
+}
+
+/**
+ * One of an owner's repositories, from `GET /api/github/repos?owner=<login>`, which answers
+ * `{ repos: RepoChoice[], cloneDir: string }`: most recently pushed first, and `cloneDir` the folder a
+ * clone goes into by default (where this machine's other clones are, else `~/code`).
+ */
+export interface RepoChoice {
+  /** `owner/name`. */
+  slug: string;
+  description: string | null;
+  private: boolean;
+  archived: boolean;
+  /** GitHub's issues are on: needed unless issues come from Linear. */
+  hasIssues: boolean;
+  /** ISO time of the last push, or null. */
+  pushedAt: string | null;
+  /** A clone of it on this machine (its origin is this repository), or null. */
+  local: string | null;
+  /** Already on the list of projects. */
+  served: boolean;
+}
+
+/**
+ * `POST /api/projects/add`: puts a repository on the list, set up as `shogun-flow init` does (the
+ * labels, `shogun.config.json`, `.shogun/`), not started. `path` is the clone to use, or with `clone`
+ * the folder to clone into (it must not exist yet). Answers `{ project }` (the slug now served), or
+ * 400 `{ error, fields? }` with `fields.path` for a path problem.
+ */
+export interface AddRepo {
+  slug: string;
+  path: string;
+  clone?: boolean;
+}
+
 /** A section of the setup page, as it stands now. */
 export interface SetupSection {
   key: "checks" | "tracker" | "agent" | "phone";
