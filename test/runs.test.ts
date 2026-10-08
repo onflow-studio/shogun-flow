@@ -206,6 +206,8 @@ describe("a run", () => {
     await runs.onHook(run.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "git status" } });
     expect(db.openCards()).toEqual([]);
     expect(status(run.id)).toBe("working");
+    // Each tool call is kept for Team's feed.
+    expect(db.runEvents(run.id).filter((e) => e.type === "tool").map((e) => e.summary)).toEqual(["Bash: git status", "Bash: npm test"]);
   });
 
   it("reports a blocked run and passes the owner's reply on", async () => {

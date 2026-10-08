@@ -1,10 +1,10 @@
 // The board's addresses: `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages.
 
-export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "roles", "settings", "setup", "add"] as const;
+export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
 /** Pages that moved: an old address lands on its new page. */
-const MOVED: Record<string, View> = { issues: "planning", runs: "development" };
+const MOVED: Record<string, View> = { issues: "planning", runs: "development", roles: "team" };
 
 export interface Route {
   project: string | null;

@@ -260,10 +260,12 @@ describe("the board's addresses", () => {
     expect(parseRoute("#/p/acme/widgets/runs/r42")).toEqual({ project: "acme/widgets", view: "development", id: "r42", moved: "#/p/acme/widgets/development/r42" });
     expect(parseRoute("#/runs/r42")).toMatchObject({ project: null, view: "development", id: "r42", moved: "#/development/r42" });
     expect(parseRoute("#/issues")).toMatchObject({ view: "planning", moved: "#/planning" });
+    expect(parseRoute("#/p/acme/widgets/roles")).toEqual({ project: "acme/widgets", view: "team", id: null, moved: "#/p/acme/widgets/team" });
+    expect(parseRoute("#/roles/reviewer")).toMatchObject({ view: "team", id: "reviewer", moved: "#/team/reviewer" });
   });
 
   it("reads every page of the new menu, and nothing for an unknown one", () => {
-    for (const view of ["home", "inbox", "planning", "development", "merge", "done", "history", "roles", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null });
+    for (const view of ["home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null });
     expect(parseRoute("#/history/r7")).toEqual({ project: null, view: "history", id: "r7", moved: null });
     expect(parseRoute("#/nowhere")).toEqual({ project: null, view: null, id: null, moved: null });
     expect(parseRoute("")).toEqual({ project: null, view: null, id: null, moved: null });

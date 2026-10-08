@@ -220,7 +220,7 @@ The Merge page lists the pull requests handed to you: each with its issue, the r
 - **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.
 - **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
-- **Roles**: the roles in use and their prompts.
+- **Team**: you on top and the roles below, grouped by where they run, each with what is live, its runs, success rate, agent and model, and touches per run; open a role for its setup and prompt. Beside it, what the agents are doing: the latest tools, notes, questions and pull requests of each live or recent run, filtered by role.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 
 ## How it is built

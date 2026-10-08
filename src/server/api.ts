@@ -30,6 +30,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
+import { FEED_TYPES, feedView, teamView } from "../team.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -715,6 +716,12 @@ export function makeApi(d: ApiDeps): Hono {
     const off = rolesOff(p.config);
     // A role refused for its trigger says why here: the board shows it on Roles and in settings.
     return c.json({ roles: p.roles().map((r) => ({ ...r, when: triggerText(r.trigger), off: off.includes(r.name) })), dir: p.rolesDir });
+  });
+  app.get("/api/p/:project/team", (c) => {
+    const p = served(c);
+    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: p.config, stats: db.roleStats(p.project) });
+    // The runs live now or ended in the last day, with their latest updates.
+    return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES)) });
   });
   app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
   app.get("/api/p/:project/checks", async (c) => {

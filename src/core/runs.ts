@@ -514,6 +514,8 @@ export class RunManager {
         // A permission card opens after its tool's own signal, so the next tool means it was answered.
         if (this.closeCards(run, ["permission"], "answered", "(answered in the terminal)") && run.status === "waiting") this.setStatus(run, "working");
         this.lastTool.set(run.id, s.summary);
+        // Kept for Team's feed; the board is not told, so a busy session never reloads it on every call.
+        this.event(run, "agent", "tool", s.summary);
         break;
 
       case "permission": {
@@ -526,6 +528,7 @@ export class RunManager {
 
       case "progress":
         db.updateRun(run.id, { stage: s.stage.slice(0, 200) });
+        this.event(run, "agent", "note", s.stage);
         this.d.changed();
         break;
 
