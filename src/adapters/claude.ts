@@ -177,6 +177,10 @@ export class ClaudeAgent implements Agent {
     return p.hook_event_name === "Stop" || p.hook_event_name === "SessionEnd" ? transcriptUsage(p.transcript_path) : null;
   }
 
+  lastMessage(transcriptPath: string): string {
+    return lastAssistantText(transcriptPath);
+  }
+
   selectKeys(index: number): string[] {
     return [...Array<string>(index).fill("Down"), "Enter"];
   }
