@@ -72,7 +72,9 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
   }, [project, tick, working]);
 
   const count = view?.messages.length ?? 0;
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [count]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [count]);
 
   const send = () => {
     const said = text.trim();

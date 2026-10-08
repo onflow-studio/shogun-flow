@@ -345,7 +345,9 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
     seen.current = current;
     setOpen((o) => openCurrent(o, current));
   }, [current]);
-  useEffect(() => writeOpen(open), [open]);
+  useEffect(() => {
+    writeOpen(open);
+  }, [open]);
   const cards = overview?.cards ?? [];
   const all = cards.length;
   const names = railNames(projects);
