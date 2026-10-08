@@ -1,0 +1,148 @@
+// The pipeline: which stage each piece of a project's work is in, from what is already known (the
+// latest dispatch plan, the live runs, the open cards, the handed-over and merged pull requests).
+// Nothing is kept for it and the tracker carries no stage. Pure: the API gathers the inputs.
+import type { Config } from "./config.ts";
+import type { DispatchPlan, Mode } from "./core/dispatcher.ts";
+import type { Card, Issue, Run } from "./core/types.ts";
+
+export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
+
+/** One piece of work in a stage: an issue not started yet, a run, or a pull request. */
+export interface PipelineItem {
+  issue: string;
+  title: string;
+  url: string;
+  /** The run it is, or the last one on its pull request; null for an issue not started. */
+  run: string | null;
+  role: string | null;
+  pr: number | null;
+  /** Why it does not move: the cap, a blocking issue, a card waiting for the owner. Null when it moves. */
+  held: string | null;
+  /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
+  at: number | null;
+}
+
+export interface PipelineStage {
+  key: StageKey;
+  count: number;
+  /** One line: what is in it and, when it is held, why. */
+  detail: string;
+  /** `held`: nothing in it moves. */
+  state: "empty" | "moving" | "held";
+  items: PipelineItem[];
+}
+
+/** `GET /api/p/:project/pipeline`, as the board's `Pipeline`. */
+export interface PipelineView {
+  /** In this order: waiting, planning (only while the planner is on), building, reviewing, ready, merged. */
+  stages: PipelineStage[];
+  /** Merged pull requests in the last 24 hours and the last 7 days. */
+  merged: { day: number; week: number };
+}
+
+export interface PipelineInput {
+  config: Config;
+  mode: Mode;
+  /** The latest dispatch plan, null before the first one. */
+  plan: Pick<DispatchPlan, "start" | "waiting" | "planning"> | null;
+  live: Run[];
+  /** The project's open cards, each with its run. */
+  cards: Array<Card & { run: Run | null }>;
+  /** Runs that handed a pull request over which is neither merged nor closed yet, oldest first. */
+  handed: Run[];
+  /** Runs whose pull request merged in the last 7 days. */
+  merged: Run[];
+  now: number;
+}
+
+const DAY = 86_400_000;
+const REVIEWING = ["reviewer", "ci-fixer"];
+const PLANNER = "planner";
+/** Cards that hold a run until the owner answers; a report or a plan only tells. */
+const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const firstLine = (s: string) => s.split("\n")[0]!.slice(0, 120);
+
+/** The last run of each pull request: the one that speaks for it. */
+function byPr(runs: Run[]): Run[] {
+  const last = new Map<number, Run>();
+  for (const r of runs) if (r.pr != null) last.set(r.pr, r);
+  return [...last.values()];
+}
+
+export function pipelineView(i: PipelineInput): PipelineView {
+  const planOn = i.config.roles.plan;
+  const cardFor = new Map<string, Card>();
+  for (const c of i.cards) if (!cardFor.has(c.run_id)) cardFor.set(c.run_id, c);
+
+  const issueItem = (issue: Issue, held: string | null): PipelineItem => ({ issue: issue.id, title: issue.title, url: issue.url, run: null, role: null, pr: null, held, at: null });
+  const runItem = (r: Run, at = r.started_at): PipelineItem => {
+    const card = cardFor.get(r.id);
+    const held = card && BLOCKING.includes(card.kind) ? `waits for you: ${firstLine(card.question)}` : null;
+    return { issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, pr: r.pr, held, at };
+  };
+
+  // Not started: what the plan would start (in a dry run, held until it goes live) and what waits,
+  // without what already has a run (it is in a later stage).
+  const toPlan = new Set(i.plan?.planning ?? []);
+  const queued: Array<{ issue: Issue; held: string | null }> = [
+    ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "a dry run: it starts once the project is live" : null })),
+    ...(i.plan?.waiting ?? []).filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, held: w.reason })),
+  ];
+  const waiting = queued.filter((q) => !toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held));
+
+  const planning: PipelineItem[] = [];
+  const building: PipelineItem[] = [];
+  const reviewing: PipelineItem[] = [];
+  for (const r of i.live) {
+    if (r.role === PLANNER && planOn) planning.push(runItem(r));
+    else if (REVIEWING.includes(r.role) || r.status === "checking") reviewing.push(runItem(r));
+    else building.push(runItem(r));
+  }
+  if (planOn) {
+    planning.unshift(...queued.filter((q) => toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held)));
+    // A plan written and waiting for the owner to say build it stays here until they answer.
+    for (const c of i.cards.filter((c) => c.kind === "plan" && c.run)) {
+      const r = c.run!;
+      planning.push({ issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, pr: null, held: "waits for you: build it?", at: c.ts });
+    }
+  }
+
+  const ready = byPr(i.handed).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }));
+  const merged = byPr(i.merged)
+    .filter((r) => r.merged_at != null && r.merged_at >= i.now - 7 * DAY)
+    .sort((a, b) => b.merged_at! - a.merged_at!)
+    .map((r) => ({ ...runItem(r, r.merged_at!), held: null }));
+  const day = merged.filter((m) => m.at! >= i.now - DAY).length;
+
+  const stage = (key: StageKey, items: PipelineItem[], moving: (n: number) => string): PipelineStage => {
+    const held = items.filter((x) => x.held);
+    const state = !items.length ? "empty" : held.length === items.length ? "held" : "moving";
+    // The reason most of them share says why the stage is held.
+    const reasons = new Map<string, number>();
+    for (const x of held) reasons.set(x.held!, (reasons.get(x.held!) ?? 0) + 1);
+    const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${count(held.length, "held")}: ${top} and more`) : `${moving(items.length - held.length)}${held.length ? `, ${held.length} held` : ""}`;
+    return { key, count: items.length, detail, state, items };
+  };
+  const auto = i.config.merge.auto;
+  const stages = [
+    stage("waiting", waiting, (n) => `${count(n, "issue")} ${i.mode === "live" ? "starting" : "would start"}`),
+    ...(planOn ? [stage("planning", planning, (n) => `${count(n, "plan")} being written`)] : []),
+    stage("building", building, (n) => `${count(n, "builder")} at work`),
+    stage("reviewing", reviewing, (n) => `${count(n, "pull request")} under review or checks`),
+    stage("ready", ready, (n) => `${count(n, "pull request")} for you to merge${auto ? ": auto-merge kept them for you" : ""}`),
+    stage("merged", merged, () => `${day} in the last 24 hours, ${merged.length} in 7 days`),
+  ];
+  return { stages, merged: { day, week: merged.length } };
+}
+
+const EMPTY: Record<StageKey, string> = {
+  waiting: "nothing ready to start",
+  planning: "nothing to plan",
+  building: "no builder at work",
+  reviewing: "nothing under review",
+  ready: "nothing waits for you to merge",
+  merged: "nothing merged in 7 days",
+};

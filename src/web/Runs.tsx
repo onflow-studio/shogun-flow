@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, post, type Run, type RunDetail, scoped, type State, tokens, useNow } from "./api.ts";
 import { Button, Empty, RoleSquare, RunMark, Section, statusLabel } from "./ui.tsx";
 
-function RunRow({ run, open, compact, roleIndex, now }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number }) {
+function RunRow({ run, base, open, compact, roleIndex, now }: { run: Run; base: string; open: boolean; compact: boolean; roleIndex: number; now: number }) {
   const live = run.ended_at === null;
   return (
-    <a href={link(`/runs/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
+    <a href={link(`/${base}/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
       <span className="flex w-5 flex-none justify-center">
         <RunMark run={run} />
       </span>
@@ -32,7 +32,7 @@ const KEYS: Array<[string, string]> = [
   ["3", "3"],
 ];
 
-function RunPanel({ project, id, tick, roleIndex, onError }: { project: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: string; base: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [text, setText] = useState("");
@@ -78,7 +78,7 @@ function RunPanel({ project, id, tick, roleIndex, onError }: { project: string; 
           <span>{run.role}</span>
           <span className="text-dim">·</span>
           <span>{live ? ago(run.started_at, now) : `ended ${ago(run.ended_at!, now)} ago`}</span>
-          <a className="ml-auto" href={link("/runs", project)}>
+          <a className="ml-auto" href={link(`/${base}`, project)}>
             close
           </a>
         </div>
@@ -184,7 +184,8 @@ function RunPanel({ project, id, tick, roleIndex, onError }: { project: string; 
   );
 }
 
-export function Runs({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+/** `base`: the page the runs are listed on, where a run opens. */
+export function Runs({ state, base, openId, tick, roleIndex, onError }: { state: State; base: string; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const now = useNow();
   const plan = state.plan;
   const dry = state.mode === "dry";
@@ -197,7 +198,7 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <RunRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />) : <Empty title="nothing running" hint={dry ? "this is a dry run: go live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
+          {state.runs.length ? state.runs.map((r) => <RunRow key={r.id} run={r} base={base} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />) : <Empty title="nothing running" hint={dry ? "this is a dry run: go live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
         </Section>
 
         <Section
@@ -238,11 +239,11 @@ export function Runs({ state, openId, tick, roleIndex, onError }: { state: State
           )}
         </Section>
 
-        {state.recent.length > 0 && <Section title="finished">{state.recent.map((r) => <RunRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />)}</Section>}
+        {state.recent.length > 0 && <Section title="finished">{state.recent.map((r) => <RunRow key={r.id} run={r} base={base} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />)}</Section>}
       </div>
       {openId && (
         <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
-          <RunPanel key={`${state.project}/${openId}`} project={state.project} id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
+          <RunPanel key={`${state.project}/${openId}`} project={state.project} base={base} id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
         </div>
       )}
     </div>

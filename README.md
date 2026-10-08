@@ -199,7 +199,8 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: your touches per merged pull request over the last 7 and 30 days (how often you had to step in: an answer, a reply, keys, a stop, a retry), the tokens per merged pull request over the same windows (input and output, cache apart; tokens only, no prices), what needs you, and the latest finished runs with their tokens.
 - **Inbox**: the only place you answer anything. `j` `k` to move, `a` `b` `c` to answer.
-- **Runs**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
+- **Planning**: the open issues, what in them would stall an agent, and queuing them to build or to plan.
+- **Development** and **History**: what is working, what is queued and why, what finished. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Roles**: the roles in use and their prompts.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 

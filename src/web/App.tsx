@@ -3,21 +3,26 @@ import { AddRepo } from "./AddRepo.tsx";
 import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
 import { Inbox } from "./Inbox.tsx";
+import { IssuesPanel } from "./Issues.tsx";
 import { Overview } from "./Overview.tsx";
 import { Roles } from "./Roles.tsx";
+import { parseRoute, type Route, type View } from "./route.ts";
 import { Runs } from "./Runs.tsx";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Button, Empty, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
 
-type View = "overview" | "home" | "inbox" | "runs" | "roles" | "settings" | "setup" | "add";
 /** The setup's place in the rail: a list with its first item checked. */
 const SETUP_ICON = "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17";
 const ICONS: Record<View, string> = {
   overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
   home: "M3 16V9l3 3 4-6 3 4 4-5v11z",
   inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
-  runs: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
+  planning: "M5 3h10v14H5zM8 7h4M8 10h4M8 13h2",
+  development: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
+  merge: "M6 3v14M14 11v6M6 6c0 4 8 1 8 5",
+  done: "M4 10.5l4 4 8-9",
+  history: "M4 10a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 7v3l2 2",
   roles: "M4 4h5v5H4zM11 4h5v5h-5zM4 11h5v5H4zM11 11h5v5h-5z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
   setup: SETUP_ICON,
@@ -31,7 +36,11 @@ const Icon = ({ view }: { view: View }) => (
 const VIEWS: Array<{ view: View; label: string; key: string }> = [
   { view: "home", label: "Home", key: "h" },
   { view: "inbox", label: "Inbox", key: "i" },
-  { view: "runs", label: "Runs", key: "r" },
+  { view: "planning", label: "Planning", key: "p" },
+  { view: "development", label: "Development", key: "d" },
+  { view: "merge", label: "Merge", key: "m" },
+  { view: "done", label: "Done", key: "n" },
+  { view: "history", label: "History", key: "y" },
   { view: "roles", label: "Roles", key: "o" },
 ];
 
@@ -39,12 +48,11 @@ const VIEWS: Array<{ view: View; label: string; key: string }> = [
  * `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages. A view left out
  * is the board's first page: the overview with more than one project, else home.
  */
-function useRoute(): { project: string | null; view: View | null; id: string | null } {
+function useRoute(): Route {
   const read = () => {
-    const parts = location.hash.replace(/^#\/?/, "").split("/").map((x) => decodeURIComponent(x));
-    const scoped = parts[0] === "p" && parts.length >= 3;
-    const [view, id] = scoped ? parts.slice(3) : parts;
-    return { project: scoped ? `${parts[1]}/${parts[2]}` : null, view: (Object.keys(ICONS).includes(view ?? "") ? view : null) as View | null, id: id || null };
+    const route = parseRoute(location.hash);
+    if (route.moved) history.replaceState(null, "", route.moved);
+    return route;
   };
   const [route, setRoute] = useState(read);
   useEffect(() => {
@@ -104,7 +112,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e) || e.key !== "g") return;
       const next = (n: KeyboardEvent) => {
-        const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }].find((v) => v.key === n.key);
+        const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
         if (hit && !typing(n)) {
           location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" ? "#/inbox" : link(`/${hit.view}`);
           n.preventDefault();
@@ -184,7 +192,7 @@ export function App() {
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
   };
   const wouldStart = state.plan?.start.length ?? 0;
-  const run = view === "runs" && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
+  const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
   const crumbs: Array<{ label: string; href?: string }> = adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
@@ -251,7 +259,7 @@ export function App() {
               <Icon view={v.view} />
               <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
               {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
-              {v.view === "runs" && state.runs.length > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{state.runs.length}</span>}
+              {v.view === "development" && state.runs.length > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{state.runs.length}</span>}
             </a>
           ))}
           <span className="flex-1" />
@@ -270,7 +278,14 @@ export function App() {
           {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
           {!setup && view === "home" && <Home state={state} />}
           {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-          {!setup && view === "runs" && <Runs state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+          {!setup && view === "planning" && (
+            <div className="p-4 max-md:p-0">
+              <IssuesPanel onError={onError} />
+            </div>
+          )}
+          {!setup && (view === "development" || view === "history") && <Runs state={state} base={view} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+          {!setup && view === "merge" && <Empty title="nothing here yet" hint="pull requests ready to merge will gather here. for now, home lists the ones handed to you" />}
+          {!setup && view === "done" && <Empty title="nothing here yet" hint="merged work will gather here. for now, history lists the finished runs" />}
           {!setup && view === "roles" && <Roles roles={roles.roles} dir={roles.dir} />}
           {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
           {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
@@ -290,7 +305,7 @@ export function App() {
         {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
-          {many ? "g a overview · " : ""}g h home · g i inbox · g r runs · g o roles · g s settings</span>
+          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g o roles · g s settings</span>
       </footer>
     </div>
   );
@@ -298,7 +313,7 @@ export function App() {
 
 /** The header's project switcher: every project with what needs you in it, and the overview. */
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", runs: "Runs", roles: "Roles", settings: "Settings", setup: "Setup", add: "Repository" };
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", roles: "Roles", settings: "Settings", setup: "Setup", add: "Repository" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

@@ -104,6 +104,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** Runs whose pull request merged since `since`, oldest first. */
+  mergedRuns(since: number, project?: string): Run[] {
+    return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
+  }
+
   /**
    * Pull requests merged since `since` and the owner's touches on them. A pull request's touches
    * are those on its run and on the earlier runs of the same issue that led to it (a retry is a new run).

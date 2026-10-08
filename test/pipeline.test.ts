@@ -1,0 +1,233 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Phone } from "../src/adapters/ntfy.ts";
+import { ConfigSchema } from "../src/config.ts";
+import { Db } from "../src/core/db.ts";
+import type { RunManager } from "../src/core/runs.ts";
+import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import { pipelineView, type PipelineInput, type PipelineView } from "../src/pipeline.ts";
+import { secretStore } from "../src/secrets.ts";
+import { parseRoute } from "../src/web/route.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+
+const NOW = Date.UTC(2026, 9, 8, 12);
+const HOUR = 3_600_000;
+const issue = (id: string, extra: Partial<Issue> = {}): Issue => ({ id, title: `issue ${id}`, body: "", url: `https://example.com/acme/widgets/issues/${id}`, labels: ["ready"], ...extra });
+let n = 0;
+const run = (issueId: string, over: Partial<Run> = {}): Run => ({
+  id: `r${++n}`,
+  project: "acme/widgets",
+  issue: issueId,
+  title: `issue ${issueId}`,
+  url: `https://example.com/acme/widgets/issues/${issueId}`,
+  role: "builder",
+  role_version: "v1",
+  agent: "claude",
+  status: "working",
+  stage: null,
+  pr: null,
+  branch: `shogun/${issueId}`,
+  workdir: "/tmp/x",
+  session: `s${n}`,
+  session_id: null,
+  resumes: 0,
+  resumed_at: null,
+  last_message: null,
+  outcome: null,
+  started_at: NOW - HOUR,
+  ended_at: null,
+  last_event_at: NOW,
+  cleaned_at: null,
+  merged_at: null,
+  pr_closed_at: null,
+  head: null,
+  tokens_in: 0,
+  tokens_out: 0,
+  tokens_cache_read: 0,
+  tokens_cache_write: 0,
+  model: null,
+  ...over,
+});
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, ts: NOW, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+
+function input(over: Partial<PipelineInput> & { configIn?: unknown } = {}): PipelineInput {
+  const { configIn, ...rest } = over;
+  return { config: ConfigSchema.parse(configIn ?? {}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...rest };
+}
+const stage = (v: PipelineView, key: string) => v.stages.find((s) => s.key === key)!;
+const ids = (v: PipelineView, key: string) => stage(v, key).items.map((x) => x.issue);
+
+describe("the pipeline", () => {
+  it("shows six empty stages for a project with no work", () => {
+    const v = pipelineView(input());
+    expect(v.stages.map((s) => s.key)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged"]);
+    expect(v.stages.every((s) => s.state === "empty" && s.count === 0)).toBe(true);
+    expect(stage(v, "waiting").detail).toBe("nothing ready to start");
+    expect(v.merged).toEqual({ day: 0, week: 0 });
+  });
+
+  it("leaves planning out while the planner is off", () => {
+    expect(pipelineView(input({ configIn: { roles: { plan: false } } })).stages.map((s) => s.key)).toEqual(["waiting", "building", "reviewing", "ready", "merged"]);
+  });
+
+  it("keeps ready issues waiting with why each is held, and leaves out those with a run", () => {
+    const plan = {
+      start: [issue("1")],
+      planning: [],
+      waiting: [
+        { issue: issue("2"), reason: "the cap of 2 is reached" },
+        { issue: issue("3", { blockedBy: ["1"] }), reason: "waits for #1" },
+        { issue: issue("4", { openChildren: ["5"] }), reason: "waits for its sub-issues (#5)" },
+        { issue: issue("6"), reason: "held: load 3.1 per core (limit 2)" },
+        { issue: issue("7"), reason: "already has a run" },
+      ],
+    };
+    const v = pipelineView(input({ plan, mode: "live" }));
+    const waiting = stage(v, "waiting");
+    expect(waiting.items.map((x) => [x.issue, x.held])).toEqual([
+      ["1", null],
+      ["2", "the cap of 2 is reached"],
+      ["3", "waits for #1"],
+      ["4", "waits for its sub-issues (#5)"],
+      ["6", "held: load 3.1 per core (limit 2)"],
+    ]);
+    expect(waiting).toMatchObject({ count: 5, state: "moving", detail: "1 issue starting, 4 held" });
+  });
+
+  it("holds the waiting stage when nothing in it can start, saying why", () => {
+    const capped = pipelineView(input({ plan: { start: [], planning: [], waiting: [{ issue: issue("2"), reason: "the cap of 2 is reached" }, { issue: issue("3"), reason: "the cap of 2 is reached" }] } }));
+    expect(stage(capped, "waiting")).toMatchObject({ state: "held", detail: "the cap of 2 is reached" });
+    const dry = pipelineView(input({ mode: "dry", plan: { start: [issue("1")], planning: [], waiting: [] } }));
+    expect(stage(dry, "waiting")).toMatchObject({ state: "held", detail: "a dry run: it starts once the project is live" });
+  });
+
+  it("puts issues to plan, planner runs and written plans in planning", () => {
+    const planner = run("8", { role: "planner" });
+    const done = run("9", { role: "planner", status: "done", outcome: "plan" });
+    const plan = { start: [issue("10", { labels: ["shogun:plan"] })], planning: ["10", "11"], waiting: [{ issue: issue("11", { labels: ["shogun:plan"] }), reason: "the cap of 2 is reached" }] };
+    const v = pipelineView(input({ plan, live: [planner], cards: [card(done, "plan", "#9 issue 9: the plan is written, build it?")] }));
+    expect(ids(v, "waiting")).toEqual([]);
+    expect(stage(v, "planning").items.map((x) => [x.issue, x.held])).toEqual([
+      ["10", null],
+      ["11", "the cap of 2 is reached"],
+      ["8", null],
+      ["9", "waits for you: build it?"],
+    ]);
+    expect(stage(v, "planning")).toMatchObject({ count: 4, state: "moving", detail: "2 plans being written, 2 held" });
+  });
+
+  it("sorts live runs into building and reviewing, and holds one waiting on a card", () => {
+    const builder = run("12");
+    const asking = run("13", { status: "waiting" });
+    const checking = run("14", { status: "checking", pr: 40 });
+    const reviewer = run("15", { role: "reviewer", pr: 41 });
+    const fixer = run("16", { role: "ci-fixer", pr: 42 });
+    const v = pipelineView(input({ live: [builder, asking, checking, reviewer, fixer], cards: [card(asking, "ask", "which table holds the widgets?\nmore")] }));
+    expect(stage(v, "building").items.map((x) => [x.issue, x.held])).toEqual([
+      ["12", null],
+      ["13", "waits for you: which table holds the widgets?"],
+    ]);
+    expect(stage(v, "building")).toMatchObject({ state: "moving", detail: "1 builder at work, 1 held" });
+    expect(ids(v, "reviewing")).toEqual(["14", "15", "16"]);
+    expect(stage(v, "reviewing")).toMatchObject({ count: 3, state: "moving", detail: "3 pull requests under review or checks" });
+    const stuck = pipelineView(input({ live: [asking], cards: [card(asking, "permission", "run rm -rf build?")] }));
+    expect(stage(stuck, "building")).toMatchObject({ state: "held", detail: "waits for you: run rm -rf build?" });
+  });
+
+  it("shows each handed-over pull request once in ready to merge", () => {
+    const first = run("17", { status: "done", outcome: "ready", pr: 50, ended_at: NOW - 3 * HOUR });
+    const fixed = run("17", { role: "ci-fixer", status: "done", outcome: "ready", pr: 50, ended_at: NOW - HOUR });
+    const other = run("18", { status: "done", outcome: "ready", pr: 51, ended_at: NOW - 2 * HOUR });
+    const v = pipelineView(input({ handed: [first, other, fixed] }));
+    expect(stage(v, "ready").items.map((x) => [x.issue, x.pr, x.run, x.at])).toEqual([
+      ["17", 50, fixed.id, NOW - HOUR],
+      ["18", 51, other.id, NOW - 2 * HOUR],
+    ]);
+    expect(stage(v, "ready")).toMatchObject({ count: 2, state: "moving", detail: "2 pull requests for you to merge" });
+    expect(stage(pipelineView(input({ handed: [other], configIn: { merge: { auto: true } } })), "ready").detail).toBe("1 pull request for you to merge: auto-merge kept them for you");
+  });
+
+  it("counts merges in the last 24 hours and 7 days, newest first", () => {
+    const merged = [
+      run("19", { status: "done", outcome: "ready", pr: 60, merged_at: NOW - 2 * HOUR }),
+      run("20", { status: "done", outcome: "ready", pr: 61, merged_at: NOW - 3 * 24 * HOUR }),
+      run("21", { status: "done", outcome: "ready", pr: 62, merged_at: NOW - 8 * 24 * HOUR }),
+    ];
+    const v = pipelineView(input({ merged }));
+    expect(ids(v, "merged")).toEqual(["19", "20"]);
+    expect(v.merged).toEqual({ day: 1, week: 2 });
+    expect(stage(v, "merged")).toMatchObject({ state: "moving", detail: "1 in the last 24 hours, 2 in 7 days" });
+  });
+});
+
+describe("GET /api/p/:project/pipeline", () => {
+  it("reads the plan, the runs, the cards and the pull requests of the project", async () => {
+    const db = new Db(":memory:");
+    const config = ConfigSchema.parse({});
+    const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-pipeline-")));
+    const project: Served = {
+      project: "acme/widgets",
+      repo: "/tmp/acme-widgets",
+      baseBranch: "main",
+      config,
+      tracker: {} as Tracker,
+      codeHost: {} as CodeHost,
+      runs: {} as RunManager,
+      roles: () => [],
+      rolesDir: "",
+      phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
+      plan: { mode: "live", start: [], planning: [], waiting: [{ issue: issue("30"), reason: "waits for #29" }], free: 0, held: null, at: Date.now(), error: null },
+    };
+    const now = Date.now();
+    db.insertRun(run("31", { started_at: now }));
+    db.insertRun(run("32", { status: "done", outcome: "ready", pr: 70, started_at: now - HOUR, ended_at: now }));
+    db.insertRun(run("33", { status: "done", outcome: "ready", pr: 71, started_at: now - HOUR, ended_at: now, merged_at: now }));
+    db.insertRun(run("34", { project: "acme/gadgets", started_at: now }));
+    const app = makeApi({
+      db,
+      sessions: {} as Sessions,
+      projects: () => [project],
+      problems: () => [],
+      mode: () => "live",
+      setMode: () => {},
+      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+      maxAgents: () => 3,
+      home: () => ({ maxAgents: 3, port: 4700, projects: [] }),
+      saveHome: () => {},
+      reserve: async () => {},
+      secrets: store,
+      dispatch: async () => {},
+      reload: async () => {},
+      changed: () => {},
+      listeners: new Set(),
+    });
+    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/pipeline`, { headers: { host: "127.0.0.1:4700" } });
+    expect(res.status).toBe(200);
+    const v = (await res.json()) as PipelineView;
+    expect(ids(v, "waiting")).toEqual(["30"]);
+    expect(stage(v, "waiting")).toMatchObject({ state: "held", detail: "waits for #29" });
+    expect(ids(v, "building")).toEqual(["31"]);
+    expect(ids(v, "ready")).toEqual(["32"]);
+    expect(ids(v, "merged")).toEqual(["33"]);
+    expect(v.merged).toEqual({ day: 1, week: 1 });
+  });
+});
+
+describe("the board's addresses", () => {
+  it("lands every old link on its new page", () => {
+    expect(parseRoute("#/p/acme/widgets/issues")).toEqual({ project: "acme/widgets", view: "planning", id: null, moved: "#/p/acme/widgets/planning" });
+    expect(parseRoute("#/p/acme/widgets/runs")).toEqual({ project: "acme/widgets", view: "development", id: null, moved: "#/p/acme/widgets/development" });
+    expect(parseRoute("#/p/acme/widgets/runs/r42")).toEqual({ project: "acme/widgets", view: "development", id: "r42", moved: "#/p/acme/widgets/development/r42" });
+    expect(parseRoute("#/runs/r42")).toMatchObject({ project: null, view: "development", id: "r42", moved: "#/development/r42" });
+    expect(parseRoute("#/issues")).toMatchObject({ view: "planning", moved: "#/planning" });
+  });
+
+  it("reads every page of the new menu, and nothing for an unknown one", () => {
+    for (const view of ["home", "inbox", "planning", "development", "merge", "done", "history", "roles", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null });
+    expect(parseRoute("#/history/r7")).toEqual({ project: null, view: "history", id: "r7", moved: null });
+    expect(parseRoute("#/nowhere")).toEqual({ project: null, view: null, id: null, moved: null });
+    expect(parseRoute("")).toEqual({ project: null, view: null, id: null, moved: null });
+  });
+});
