@@ -94,6 +94,95 @@ textarea {
 }
 
 @layer components {
+/* ---- markdown: HR's replies ---- */
+.md {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.md > * + * {
+  margin-top: 6px;
+}
+.md .md-heading {
+  font-weight: 600;
+}
+.md strong {
+  font-weight: 600;
+}
+.md em {
+  font-style: italic;
+}
+.md ul,
+.md ol {
+  padding-left: 2ch;
+}
+.md ul {
+  list-style: "- ";
+}
+.md ul > li::marker {
+  color: var(--color-dim);
+}
+.md ol {
+  list-style: decimal;
+}
+.md ol > li::marker {
+  color: var(--color-muted);
+}
+.md code {
+  font-size: 12px;
+  color: var(--color-muted);
+  background: var(--color-raised);
+  border-radius: var(--radius-row);
+  padding: 0 3px;
+}
+.md pre {
+  overflow-x: auto;
+  background: var(--color-status);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-row);
+  padding: 6px 8px;
+}
+.md pre code {
+  background: none;
+  padding: 0;
+  color: var(--color-text);
+  white-space: pre;
+}
+.md blockquote {
+  border-left: 2px solid var(--color-border);
+  padding-left: 8px;
+  color: var(--color-muted);
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+.md .md-table {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-row);
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.md th,
+.md td {
+  padding: 3px 8px;
+  white-space: nowrap;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+.md th {
+  font-weight: 500;
+  color: var(--color-muted);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+.md tbody tr + tr td {
+  border-top: 1px solid var(--color-border);
+}
+
 /* ---- rail ---- */
 .rail {
   position: relative;

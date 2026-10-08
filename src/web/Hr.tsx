@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ago, get, type HrMessage, type HrView, post, scoped, useNow } from "./api.ts";
+import { Markdown } from "./Markdown.tsx";
 import { Button, Orb } from "./ui.tsx";
 
 const STATUS: Record<HrView["status"], string> = {
@@ -28,7 +29,11 @@ function Message({ m, project, now, onView, onError }: { m: HrMessage; project: 
         <span className={tone}>{who}</span>
         <span className="ml-auto text-dim">{ago(m.ts, now)}</span>
       </div>
-      <div className={`verbatim mt-1 whitespace-pre-wrap break-words text-13 ${m.who === "note" ? "text-dim" : m.who === "owner" ? "text-muted" : "text-text"}`}>{m.text}</div>
+      {m.who === "hr" || m.who === "ask" ? (
+        <Markdown text={m.text} className="mt-1 text-13 text-text" />
+      ) : (
+        <div className={`verbatim mt-1 whitespace-pre-wrap break-words text-13 ${m.who === "note" ? "text-dim" : m.who === "owner" ? "text-muted" : "text-text"}`}>{m.text}</div>
+      )}
       {m.who === "ask" && m.status === "open" && m.choices.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
           {m.choices.map((c, i) => (
