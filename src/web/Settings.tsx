@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, scoped, type SecretView, type State } from "./api.ts";
 import { Button, Orb } from "./ui.tsx";
@@ -256,6 +257,95 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
         {other && <input className="field verbatim w-full max-w-md" aria-label="environment file" placeholder="~/.config/acme/widgets.env" value={path} onChange={(e) => onPath(e.target.value)} />}
       </div>
     </Line>
+  );
+}
+
+/** A QR code as plain SVG squares, dark on light with the four-module quiet border, so any phone camera reads it. */
+function Qr({ text, size = 168 }: { text: string; size?: number }) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  const cells: string[] = [];
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) cells.push(`M${c + 4} ${r + 4}h1v1h-1z`);
+  return (
+    <svg viewBox={`0 0 ${n + 8} ${n + 8}`} width={size} height={size} role="img" aria-label={`QR code for ${text}`} className="flex-none rounded-[2px]" shapeRendering="crispEdges">
+      <rect width={n + 8} height={n + 8} fill="#e6fbff" />
+      <path d={cells.join("")} fill="#030507" />
+    </svg>
+  );
+}
+
+/** A topic nobody could guess: `shogun-` and 16 hex characters from the browser's random source. */
+const newTopic = () => `shogun-${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
+/**
+ * How to get pushes on the phone, in four steps, with a topic made here: it is set at once, and
+ * shown (with a QR code to scan) only right after, since the board never reads a secret back.
+ */
+function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; topic: SecretView | undefined; onSecrets(s: SecretView[]): void; onError(e: string): void }) {
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [sure, setSure] = useState(false);
+  const fromEnv = topic?.source === "env";
+  const replaces = topic?.source === "board" && !fresh;
+  const base = (server || "https://ntfy.sh").replace(/\/+$/, "");
+  const generate = () => {
+    if (replaces && !sure) return setSure(true);
+    const value = newTopic();
+    post<{ secrets: SecretView[] }>("/api/secrets/SHOGUN_NTFY_TOPIC", { value })
+      .then((r) => {
+        onSecrets(r.secrets);
+        setFresh(value);
+        setSure(false);
+        setCopied(false);
+      })
+      .catch((e: Error) => onError(e.message));
+  };
+  const copy = () => {
+    if (!fresh) return;
+    void navigator.clipboard?.writeText(fresh).then(() => setCopied(true), () => setCopied(false));
+  };
+  return (
+    <div className="grid gap-6 border-b border-border px-6 py-5 md:grid-cols-[minmax(0,1fr)_auto] max-md:px-4">
+      <div className="min-w-0">
+        <div className="text-15 font-medium">on your phone</div>
+        <ol className="mt-3 grid list-decimal gap-2 pl-5 text-13 text-muted marker:text-dim">
+          <li>
+            install <span className="text-text">ntfy</span>, free on the App Store and Google Play.
+          </li>
+          <li>generate a topic here: a name nobody could guess, since anyone who knows it can read your pushes. or paste your own below.</li>
+          <li>
+            scan the code with your phone, or in the app tap <span className="text-text">+</span> and subscribe to the topic on <span className="verbatim text-text">{base.replace(/^https?:\/\//, "")}</span>.
+          </li>
+          <li>
+            <span className="text-text">send a test</span>, below: it should reach your phone in a few seconds.
+          </li>
+        </ol>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button variant={topic?.source ? "secondary" : "primary"} disabled={fromEnv} onClick={generate}>
+            {sure ? "confirm: replace the topic" : topic?.source === "board" ? "generate a new topic" : "generate a topic"}
+          </Button>
+          {sure && (
+            <Button variant="ghost" onClick={() => setSure(false)}>
+              cancel
+            </Button>
+          )}
+          {fromEnv && <span className="text-12 text-dim">the topic comes from the environment, which wins: change it there.</span>}
+          {sure && <span className="text-12 text-warning">the phone stops getting pushes until it subscribes to the new one.</span>}
+        </div>
+      </div>
+      {fresh ? (
+        <div className="flex flex-col items-center gap-2">
+          <Qr text={`${base}/${fresh}`} />
+          <button type="button" onClick={copy} className="verbatim text-12 text-muted hover:text-text" title="copy the topic">
+            {fresh} {copied ? "· copied" : "· copy"}
+          </button>
+        </div>
+      ) : (
+        <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[2px] border border-dashed border-border px-4 text-center text-12 text-dim max-md:hidden">{topic?.source ? "a code to scan shows here when you generate a topic" : "generate a topic and a code to scan shows here"}</div>
+      )}
+    </div>
   );
 }
 
@@ -670,6 +760,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Line label="notifications" hint={<>cards that block a run, through ntfy <Def value="on" /></>}>
           <OnOff label="notifications" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
         </Line>
+        <PhoneSetup server={String(d("notify.ntfy.server") ?? "")} topic={secrets.find((x) => x.name === "SHOGUN_NTFY_TOPIC")} onSecrets={(s) => (setSecrets(s), onSaved?.())} onError={onError} />
         <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
         {secret("SHOGUN_NTFY_TOPIC")}
         <Footer section="phone">
