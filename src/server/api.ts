@@ -1,9 +1,10 @@
 // The API the board talks to, scoped by project: `/api/projects`, then `/api/p/:project/...`
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -78,11 +79,15 @@ export interface ApiDeps {
   gh?: GhRun;
   /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
   userHome?: string;
+  /** Where the built board is served from; tests pass their own. */
+  webDir?: string;
 }
 
 export function makeApi(d: ApiDeps): Hono {
   const { db } = d;
   const app = new Hono();
+  const webDir = d.webDir ?? WEB_DIR;
+  const build = buildId(join(webDir, "index.html"));
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
@@ -171,6 +176,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/projects", (c) =>
     c.json({
+      build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
@@ -717,13 +723,30 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("*", (c) => {
     if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
     const rel = normalize(c.req.path).replace(/^(\.\.[/\\])+/, "");
-    const file = join(WEB_DIR, rel);
-    const target = file.startsWith(WEB_DIR) && extname(file) && existsSync(file) ? file : join(WEB_DIR, "index.html");
+    const file = join(webDir, rel);
+    const target = file.startsWith(webDir) && extname(file) && existsSync(file) ? file : join(webDir, "index.html");
     if (!existsSync(target)) return c.text("the board is not built: run pnpm build", 503);
-    return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream" });
+    // The page is asked for again each time, so a new build shows on a plain reload; the files it
+    // names carry their content's hash, so they never change and are kept for good.
+    const hashed = target.startsWith(join(webDir, "assets") + sep);
+    return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
   return app;
+}
+
+/** The built board's id: the hash of its `index.html`, read again when the file changes. Null before a build. */
+function buildId(index: string): () => string | null {
+  let seen: { mtime: number; id: string } | null = null;
+  return () => {
+    try {
+      const mtime = statSync(index).mtimeMs;
+      if (seen?.mtime !== mtime) seen = { mtime, id: createHash("sha256").update(readFileSync(index)).digest("hex").slice(0, 12) };
+      return seen.id;
+    } catch {
+      return null;
+    }
+  };
 }
 
 class NotFound extends Error {}

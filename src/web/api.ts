@@ -307,14 +307,17 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
  * The board's state, refetched whenever the daemon says something changed or the page asks for
  * another project. With more than one project it brings the overview too. `tick` moves with it;
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
+ * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; tick: number; reload(): Promise<void> } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [tick, setTick] = useState(0);
+  const [outdated, setOutdated] = useState(false);
+  const build = useRef<string | null>(null);
   const want = useRef(wanted);
   want.current = wanted;
   const reload = useRef<() => Promise<void>>(async () => {});
@@ -322,7 +325,12 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     let alive = true;
     const load = async () => {
       try {
-        const list = await get<{ projects: Array<{ project: string }> }>("/api/projects");
+        const list = await get<{ build: string | null; projects: Array<{ project: string }> }>("/api/projects");
+        // The first build seen is this page's own; vite's dev server is never the built board.
+        if (list.build && !import.meta.env.DEV) {
+          build.current ??= list.build;
+          if (alive && list.build !== build.current) setOutdated(true);
+        }
         const served = list.projects.map((p) => p.project);
         const asked = want.current;
         current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
@@ -363,7 +371,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     if (wanted && wanted !== current) void reload.current();
   }, [wanted]);
   const again = useRef(() => reload.current()).current;
-  return { state, overview, projects, offline, empty, tick, reload: again };
+  return { state, overview, projects, offline, empty, outdated, tick, reload: again };
 }
 
 export function ago(ts: number, now = Date.now()): string {
