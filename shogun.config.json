@@ -2,14 +2,18 @@
   "tracker": {
     "kind": "github",
     "readyLabel": "ready",
+    "planLabel": "shogun:plan",
     "workingLabel": "shogun:working",
     "reviewLabel": "shogun:review",
-    "comment": true
+    "holdLabel": "shogun:hold",
+    "comment": true,
+    "skipLabels": []
   },
   "agent": {
     "kind": "claude",
     "model": null,
-    "permissions": "auto"
+    "permissions": "auto",
+    "envFile": null
   },
   "workspace": {
     "kind": "worktree",
@@ -17,15 +21,23 @@
   },
   "dispatch": {
     "maxAgents": 3,
-    "intervalSec": 60
+    "intervalSec": 60,
+    "maxLoadPerCore": 2,
+    "minFreeMemory": 0.1
   },
   "roles": {
     "review": true,
-    "ciFixer": true
+    "ciFixer": true,
+    "plan": true
+  },
+  "notify": {
+    "ntfy": {
+      "enabled": true,
+      "server": "https://ntfy.sh"
+    }
   },
   "merge": {
-    "auto": false,
+    "auto": true,
     "method": "squash"
-  },
-  "port": 4700
+  }
 }
