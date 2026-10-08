@@ -65,7 +65,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "this is a dry run: go live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
         </Section>
 
         <Section

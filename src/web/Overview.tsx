@@ -49,7 +49,7 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
         <span className={`w-28 flex-none text-right text-12 max-md:w-auto ${row.touches.merged ? "text-muted" : "text-dim"}`} title={`last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}`}>
           {perPr(row)} per pr
         </span>
-        <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "dry run"}</span>
+        <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "off"}</span>
       </div>
       <div className="px-3 pb-2">
         <Strip small stages={row.pipeline.stages} href={(key) => link(STAGES[key].page, row.project)} />

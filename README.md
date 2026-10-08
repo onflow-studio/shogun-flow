@@ -52,7 +52,7 @@ The first time it:
 
 The issues step audits the backlog: every open issue, where it stands (queued to build or to plan, at work, handed over, skipped), what it waits for, and what would stall a builder on it (no "done when" or acceptance criteria in its description, too large for one pull request, a parent of other issues). It suggests labels that look like a hold (`blocked`, `on hold`, `wip`, `question`...) to add to `skipLabels`, and queues the first batch: to build (the ready label, or Linear's ready state) or to plan first.
 
-Until then the repository is a dry run. Settings, under what it needs, can send a repository back to its setup page at any time: it becomes a dry run again, and running sessions go on.
+Until then the repository is off: a dry run that shows what it would start and starts nothing. Once started, the switch at the top right of the board turns it off (nothing new starts; running sessions finish) or live again, which asks to confirm each time. Settings, under what it needs, can send a repository back to its setup page at any time: it is off again, and running sessions go on.
 
 Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
@@ -72,15 +72,15 @@ shogun-flow start           # serve every repository on the list; with none, the
 
 While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
 
-Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and dry run or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
+Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and off or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 
 ```json
 { "maxAgents": 3, "port": 4700, "projects": ["/path/to/widgets", "/path/to/gadgets"] }
 ```
 
-With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, dry run or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's cards, each with its name, and can be filtered to one. A switcher in the header moves between them; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
+With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, off or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's cards, each with its name, and can be filtered to one. A switcher in the header moves between them; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
 
-Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its dry run or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
+Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its off or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
 
 ## How agents may act
 

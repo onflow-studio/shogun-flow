@@ -309,6 +309,18 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
 
+  /** What got merged: the counts, touches and tokens per merged pull request, and the merged pull requests, newest first. */
+  app.get("/api/p/:project/done", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    return c.json({
+      merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
+      touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
+      tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
+      pullRequests: db.mergedPrs(200, p.project),
+    });
+  });
+
   /** Every run of the project that ended (done, failed, stopped), newest first, with its touches. */
   app.get("/api/p/:project/history", (c) => c.json({ runs: db.recentRuns(1000, served(c).project) }));
 
@@ -369,7 +381,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (next === "live" && !isStarted(db, p.project)) throw new Error("finish setup and press start first");
     if (next === "live" && !p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
     d.setMode(p.project, next);
-    db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "back to a dry run");
+    db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "turned off");
     void d.dispatch();
     d.changed();
     return c.json({ mode: next });
@@ -397,7 +409,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     db.setSetting(`${p.project}:started`, "no");
     d.setMode(p.project, "dry");
-    db.addEvent(p.project, null, "owner", "setup", "back to setup: a dry run until started again");
+    db.addEvent(p.project, null, "owner", "setup", "back to setup: off until started again");
     d.changed();
     return c.json(await setup(p));
   });

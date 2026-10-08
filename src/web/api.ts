@@ -5,9 +5,9 @@ import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role } from "../core/roles.ts";
 import type { MergeItem } from "../core/runs.ts";
-import type { Card, EventRow, FinishedRun, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
+import type { Card, EventRow, FinishedRun, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, MergeItem, Mode, Role, Run, TokenStats, TouchStats, Usage };
+export type { Card, EventRow, FinishedRun, MergedPr, MergeItem, Mode, Role, Run, TokenStats, TouchStats, Usage };
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
@@ -15,6 +15,15 @@ export type BoardCard = Card & { run: Run | null };
 /** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
 export type HomeView = AttentionView & { stages: PipelineStage[] };
 export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageSummary, StoppedItem };
+
+/** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
+export interface DoneView {
+  /** Merged in the last 24 hours and the last 7 days. */
+  merged: { day: number; week: number };
+  touches: TouchStats[];
+  tokens: TokenStats[];
+  pullRequests: MergedPr[];
+}
 
 export interface Settings {
   maxAgents: number;

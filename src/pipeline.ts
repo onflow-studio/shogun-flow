@@ -87,7 +87,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
   // without what already has a run (it is in a later stage).
   const toPlan = new Set(i.plan?.planning ?? []);
   const queued: Array<{ issue: Issue; held: string | null }> = [
-    ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "a dry run: it starts once the project is live" : null })),
+    ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "off: it starts once the project is live" : null })),
     ...(i.plan?.waiting ?? []).filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, held: w.reason })),
   ];
   const waiting = queued.filter((q) => !toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held));

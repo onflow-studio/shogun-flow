@@ -280,7 +280,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                   </div>
                 </div>
               )}
-              <div className="border-t border-border bg-bg px-6 py-3 text-12 text-dim max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · pause starts any time</div>
+              <div className="border-t border-border bg-bg px-6 py-3 text-12 text-dim max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · turn it off any time</div>
               {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
             </Panel>
             <div className="mt-4">

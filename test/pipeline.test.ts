@@ -101,7 +101,7 @@ describe("the pipeline", () => {
     const capped = pipelineView(input({ plan: { start: [], planning: [], waiting: [{ issue: issue("2"), reason: "the cap of 2 is reached" }, { issue: issue("3"), reason: "the cap of 2 is reached" }] } }));
     expect(stage(capped, "waiting")).toMatchObject({ state: "held", detail: "the cap of 2 is reached" });
     const dry = pipelineView(input({ mode: "dry", plan: { start: [issue("1")], planning: [], waiting: [] } }));
-    expect(stage(dry, "waiting")).toMatchObject({ state: "held", detail: "a dry run: it starts once the project is live" });
+    expect(stage(dry, "waiting")).toMatchObject({ state: "held", detail: "off: it starts once the project is live" });
   });
 
   it("puts issues to plan, planner runs and written plans in planning", () => {

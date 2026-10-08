@@ -134,7 +134,7 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
   }
   const daemon = await startDaemon({ port });
   const lines = daemon.projects.map((p) =>
-    !p.started ? `  ${p.project}: being set up, finish on the board and press start` : p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: a dry run, it shows which issues it would start and starts nothing`,
+    !p.started ? `  ${p.project}: being set up, finish on the board and press start` : p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: off, it shows which issues it would start and starts nothing`,
   );
   const problems = daemon.problems.map((p) => `  ${p.repo}: ${p.error}`);
   console.log(`
