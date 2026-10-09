@@ -22,11 +22,12 @@ export function foldItems<T>(items: T[], open: boolean, shown = FEED_SHOWN): { s
   return open || items.length <= shown ? { shown: items, folded: 0 } : { shown: items.slice(0, shown), folded: items.length - shown };
 }
 
-/** The color a line's kind takes: questions call for the owner, pull requests are the work. */
+/** The color a line's kind takes: questions call for the owner, a merge is done, a review speaks in info, pull requests are the work. */
 export function kindClass(kind: FeedItem["kind"]): string {
   if (kind === "asked") return "text-signal";
-  if (kind === "sent back") return "text-warning";
-  if (kind === "opened" || kind === "handed over" || kind === "merged" || kind === "passed") return "text-accent";
+  if (kind === "merged") return "text-stage-merged";
+  if (kind === "sent back") return "text-info";
+  if (kind === "opened" || kind === "handed over" || kind === "passed") return "text-accent";
   return "text-dim";
 }
 

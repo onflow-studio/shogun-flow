@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
 import { runPage } from "./history.ts";
 import { Hr } from "./Hr.tsx";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
-import { Empty, RoleSquare, RunMark } from "./ui.tsx";
+import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
 
 type TeamData = TeamView & { feed: FeedRun[] };
 
@@ -26,34 +26,39 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Card({ role, open }: { role: RoleCard; open: boolean }) {
+/** A role's card: its hue on the top edge; while it has live runs, a moving border and a glow in that hue, and its orb. */
+export function Card({ role, open }: { role: RoleCard; open: boolean }) {
   const state = roleState(role);
+  const live = role.live > 0;
   return (
-    <a
-      href={link(`/team/${encodeURIComponent(role.name)}`)}
-      className={`team-card focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${role.live ? "" : "opacity-55 hover:opacity-100"}`}
-      aria-current={open ? "page" : undefined}
-    >
-      <span className="flex items-center gap-2">
-        <RoleSquare index={role.index} />
-        <span className="min-w-0 flex-1 truncate font-medium text-text">{role.title}</span>
-        <span className={`text-11 ${state.className}`}>{state.text}</span>
-      </span>
+    <div className={`rounded-[2px] ${live ? "flow-border glow" : ""}`} style={{ "--hue": roleHue(role.index) } as CSSProperties} data-live={live || undefined}>
+      <a
+        href={link(`/team/${encodeURIComponent(role.name)}`)}
+        className={`team-card team-card-hue focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${role.live ? "" : "opacity-55 hover:opacity-100"}`}
+        aria-current={open ? "page" : undefined}
+      >
+        <span className="flex items-center gap-2">
+          <RoleSquare index={role.index} />
+          <span className="min-w-0 flex-1 truncate font-medium text-text">{role.title}</span>
+          {live && <Orb state={roleOrb(role.name)} label={`${role.title} at work`} />}
+          <span className={`text-11 ${state.className}`}>{state.text}</span>
+        </span>
       <span className="mt-0.5 block text-12 text-muted">{role.when}</span>
       {/* The three numbers sit on one line at the narrowest card the chart allows. */}
-      <dl className="mt-2 grid grid-cols-[repeat(3,auto)] justify-start gap-x-4 gap-y-1">
-        <Stat label="runs" value={String(role.runs)} />
-        <Stat label="success" value={percent(role.success)} />
-        <Stat label="touches/run" value={perRun(role.touchesPerRun)} />
-        <div className="col-span-3 min-w-0">
-          <dt className="sr-only">agent and model</dt>
-          <dd className="verbatim break-words text-11 text-muted">
-            {role.agent}
-            {role.model ? ` · ${role.model}` : ""}
-          </dd>
-        </div>
-      </dl>
-    </a>
+        <dl className="mt-2 grid grid-cols-[repeat(3,auto)] justify-start gap-x-4 gap-y-1">
+          <Stat label="runs" value={String(role.runs)} />
+          <Stat label="success" value={percent(role.success)} />
+          <Stat label="touches/run" value={perRun(role.touchesPerRun)} />
+          <div className="col-span-3 min-w-0">
+            <dt className="sr-only">agent and model</dt>
+            <dd className="verbatim break-words text-11 text-muted">
+              {role.agent}
+              {role.model ? ` · ${role.model}` : ""}
+            </dd>
+          </div>
+        </dl>
+      </a>
+    </div>
   );
 }
 
@@ -61,7 +66,7 @@ function Card({ role, open }: { role: RoleCard; open: boolean }) {
 function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) {
   return (
     <div>
-      <section aria-label="the owner" className="mx-auto max-w-sm rounded-[2px] border border-accent-dim bg-surface px-3 py-2">
+      <section aria-label="the owner" className="flow-border mx-auto max-w-sm rounded-[2px] border border-accent-dim bg-surface px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="font-medium text-text">you</span>
           <span className="text-12 text-muted">the owner</span>
@@ -73,16 +78,16 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
           ))}
         </ul>
       </section>
-      {/* The connectors: from the owner down to a bar over the groups, a stub to each group, and a line along each group's cards. */}
-      <div className="mx-auto h-4 w-px bg-border" aria-hidden="true" />
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-x-4 border-t border-border">
+      {/* The connectors, in a faint light that fades from the owner down: to a bar over the groups, a stub to each group, and a line along each group's cards. */}
+      <div className="team-stem mx-auto h-4 w-px" aria-hidden="true" />
+      <div className="team-bar grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-x-4 border-t">
         {team.groups.map((g) => (
           <section key={g.key} aria-label={g.name} className="min-w-0">
-            <div className="ml-2 h-3 w-px bg-border" aria-hidden="true" />
+            <div className="team-stub ml-2 h-3 w-px" aria-hidden="true" />
             <h2 className="label-caps mb-2">{g.name}</h2>
-            <ul className="ml-2 flex flex-col gap-2 border-l border-border pl-3">
+            <ul className="team-spine ml-2 flex flex-col gap-2 border-l pl-3">
               {g.roles.map((r) => (
-                <li key={r.name} className="relative before:absolute before:top-4 before:-left-3 before:h-px before:w-3 before:bg-border">
+                <li key={r.name} className="team-twig relative">
                   <Card role={r} open={r.name === openRole} />
                 </li>
               ))}
@@ -134,12 +139,14 @@ function RoleSetup({ role }: { role: RoleCard }) {
 }
 
 /** One run in the feed: its role, issue and title, a live orb while it works, and its lines, the older ones folded. */
-function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now: number }) {
+export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now: number }) {
   const [open, setOpen] = useState(false);
   const { run, items } = entry;
   const { shown, folded } = foldItems(items, open);
+  // The left edge in the role's hue; it moves while the run works.
+  const working = run.ended_at === null && runOrb(run) !== null;
   return (
-    <li className="border-b border-border px-3 py-2">
+    <li className={`border-b border-border px-3 py-2 ${working ? "flow-edge" : "edge-hue"}`} style={{ "--hue": roleHue(hue) } as CSSProperties} data-live={working || undefined}>
       <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 items-center gap-2 no-underline">
         <span className="flex w-5 flex-none justify-center">
           <RunMark run={run} />

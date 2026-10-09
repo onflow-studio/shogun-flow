@@ -23,8 +23,10 @@ function Message({ m, project, now, onView, onError }: { m: HrMessage; project: 
   };
   const who = m.who === "owner" ? "you" : m.who === "hr" ? "hr" : m.who === "ask" ? "hr asks" : m.who === "change" ? "changed" : "note";
   const tone = m.who === "owner" ? "text-muted" : m.who === "ask" ? (m.status === "open" ? "text-signal" : "text-info") : m.who === "change" ? "text-accent" : m.who === "hr" ? "text-info" : "text-dim";
+  // HR's lines carry a faint periwinkle edge, the owner's a faint cyan one.
+  const edge = m.who === "owner" ? "edge-owner" : m.who === "hr" || m.who === "ask" ? "edge-hr" : "";
   return (
-    <li className="border-b border-border px-3 py-2">
+    <li className={`border-b border-border px-3 py-2 ${edge}`}>
       <div className="flex items-center gap-2 text-11">
         <span className={tone}>{who}</span>
         <span className="ml-auto text-dim">{ago(m.ts, now)}</span>
@@ -107,7 +109,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
   const live = status !== "none" && status !== "ended";
   return (
     <aside id="team-hr" aria-label="hr" className="flex min-h-0 flex-none flex-col border-border lg:w-[360px] lg:border-l max-lg:border-t">
-      <div className="flex h-8 flex-none items-center gap-2 border-b border-border px-3">
+      <div className={`flex h-8 flex-none items-center gap-2 border-b border-border px-3 ${working ? "flow-edge flow-edge-top" : ""}`} data-live={working || undefined}>
         <span className="label-caps">hr</span>
         {working && <Orb state="composing" label="hr is working" />}
         <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-dim"}`}>{STATUS[status]}</span>
@@ -132,7 +134,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
         {view?.attach && <div className="verbatim mb-2 truncate text-11 text-dim" title="watch HR's session from a terminal">{view.attach}</div>}
         <div className="flex items-end gap-2">
           <textarea className="field h-auto min-h-16 flex-1 resize-y py-1.5" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder={status === "waiting" ? "or answer in your own words" : "say how the team should change"} aria-label="message to hr" />
-          <Button variant="primary" disabled={busy || !text.trim()} onClick={send}>
+          <Button className="btn-flow flow-bar" disabled={busy || !text.trim()} onClick={send}>
             send
           </Button>
         </div>

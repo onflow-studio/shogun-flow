@@ -29,8 +29,13 @@ export function Ninja({ className = "size-5" }: { className?: string }) {
   );
 }
 
+/** A role's (or a project's) hue, by its index in the order roles are defined. */
+export function roleHue(index: number): string {
+  return HUES[Math.max(0, index) % HUES.length]!;
+}
+
 export function RoleSquare({ index }: { index: number }) {
-  return <span className="inline-block size-2 flex-none" style={{ background: HUES[Math.max(0, index) % HUES.length] }} />;
+  return <span className="inline-block size-2 flex-none" style={{ background: roleHue(index) }} />;
 }
 
 /** A project's identity: a square in its hue before its name. */
@@ -91,12 +96,16 @@ export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 
   return <ThinkingOrb state={state} size={size} theme="dark" aria-label={label} className="flex-none" />;
 }
 
-/** What a live run is doing, as an orb: each role thinks in its own way. Null when the run is not at work. */
+/** How a role thinks while it works, as an orb: each role in its own way. */
+export function roleOrb(role: string): OrbState {
+  return ({ reviewer: "searching", planner: "composing", "ci-fixer": "solving" } as Record<string, OrbState>)[role] ?? "working";
+}
+
+/** What a live run is doing, as an orb. Null when the run is not at work. */
 export function runOrb(run: Pick<Run, "status" | "role">): OrbState | null {
   if (run.status === "starting") return "connecting";
   if (run.status === "checking") return "breathing";
-  if (run.status !== "working") return null;
-  return ({ reviewer: "searching", planner: "composing", "ci-fixer": "solving" } as Record<string, OrbState>)[run.role] ?? "working";
+  return run.status === "working" ? roleOrb(run.role) : null;
 }
 
 /** A run's status: its orb while it works, else its dot. */
