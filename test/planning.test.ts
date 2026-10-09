@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { AuditIssue, IssueAudit } from "../src/web/api.ts";
 import type { PipelineItem, PipelineView } from "../src/pipeline.ts";
 import { issueCounts, skipReason } from "../src/web/Issues.tsx";
-import { WaitingActions } from "../src/web/Planning.tsx";
+import { menuPlace, stuckMore, WaitingActions } from "../src/web/Planning.tsx";
 import { planningView } from "../src/web/queue.ts";
 
 const issue = (id: string, state: AuditIssue["state"], waits: string | null = null): AuditIssue => ({ id, title: `issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, labels: [], state, waits, flags: [] });
@@ -102,5 +102,17 @@ describe("planning page counts and rows", () => {
     expect(html).not.toContain("off the queue");
     const plain = renderToStaticMarkup(h(WaitingActions, { row: { ...stuck, stuck: undefined }, canPlan: true, busy: null, act: async () => {}, onDone: () => {} }));
     expect(plain).toContain("plan first");
+    expect(stuckMore(stuck, true).map((m) => [m.text, m.as, m.ids])).toEqual([
+      ["plan #331 first", "plan", ["331"]],
+      ["plan #204 first", "plan", undefined],
+      ["take #204 off the queue", "off", undefined],
+    ]);
+    expect(stuckMore(stuck, false).map((m) => m.text)).toEqual(["take #204 off the queue"]);
+  });
+
+  it("opens the more menu above its button when the room below is too short", () => {
+    const view = { width: 1000, height: 800 };
+    expect(menuPlace({ top: 100, bottom: 132, right: 900 }, view, 3)).toEqual({ right: 100, top: 136 });
+    expect(menuPlace({ top: 760, bottom: 792, right: 900 }, view, 3)).toEqual({ right: 100, bottom: 44 });
   });
 });
