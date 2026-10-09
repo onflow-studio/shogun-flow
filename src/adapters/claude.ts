@@ -29,6 +29,19 @@ export const SESSION_MARKERS = [
   "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
+/**
+ * What no session's file tools reach, to read or to change, whatever the permission mode:
+ * credentials, the daemon's home, shell profiles and login agents.
+ */
+export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**"];
+/**
+ * Claude Code's own folder: closed to changing, and its credentials and settings closed to reading.
+ * The rest of it stays readable: Claude Code keeps a long tool output under `projects/` and has the
+ * session read it back.
+ */
+export const CLOSED_READ = ["~/.claude/.credentials.json", "~/.claude/*.json", "~/.claude.json"];
+export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
+
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
 /** One line saying what a tool call is about to do. */
@@ -106,9 +119,13 @@ export class ClaudeAgent implements Agent {
     // The secret store sits next to the daemon file; no session reads it, or the project's environment file, with its own tools.
     const home = req.env.SHOGUN_DAEMON_FILE ? dirname(req.env.SHOGUN_DAEMON_FILE) : null;
     const unreadable = [...(home ? [join(home, "secrets.json")] : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...unreadable.map((f) => `Read(/${f})`)];
+    // The daemon's home wherever SHOGUN_HOME puts it, and the run's own settings and launch script, which say what the session may do.
+    const daemonHome = home ? [`/${home}/**`] : [];
+    const read = [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable.map((f) => `/${f}`)];
+    const write = [...CLOSED, ...CLOSED_WRITE, ...daemonHome, `/${req.runDir}/settings.json`, `/${req.runDir}/launch.sh`];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
-      ...(deny.length ? { permissions: { deny } } : {}),
+      permissions: { deny },
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.

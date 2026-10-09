@@ -25,7 +25,7 @@ export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, na
   };
   const url = prUrl(card);
   const acknowledge = card.kind === "report" || (card.kind === "blocked" && !card.choices.length);
-  const takesText = card.kind !== "report" && card.kind !== "plan" && card.kind !== "failed";
+  const takesText = card.kind !== "report" && card.kind !== "plan" && card.kind !== "failed" && card.kind !== "proposal";
 
   return (
     <div ref={ref} onClick={onFocus} className={`focusable flow-edge flow-edge-signal border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
@@ -36,11 +36,11 @@ export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, na
             <span className="text-dim" aria-hidden="true">·</span>
           </>
         )}
-        <span className="dot" aria-hidden="true" style={{ background: card.kind === "report" || card.kind === "plan" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
-        <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind}</span>
+        <span className="dot" aria-hidden="true" style={{ background: card.kind === "report" || card.kind === "plan" || card.kind === "proposal" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
+        <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind === "proposal" ? "HR proposes" : card.kind}</span>
         <span className="text-dim" aria-hidden="true">·</span>
         <RoleSquare index={roleIndex} />
-        <span>{card.run?.role ?? "agent"}</span>
+        <span>{card.run?.role ?? (card.kind === "proposal" ? "HR" : "agent")}</span>
         {card.run && (
           <a className="verbatim truncate" href={link(`/${runPage(card.run)}/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
             {issueRef(card.run.issue)} {card.run.title}

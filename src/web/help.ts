@@ -142,6 +142,13 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
   { line: "PLAN BLOCKED: <reason>", means: "a planner needs you; a card says why" },
 ];
 
+/** What a Claude Code session's file tools cannot reach, in every mode: README's "How agents may act" says the same. */
+export const CLOSED_FILES =
+  "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
+
+/** The same for codex with prompts off: it runs without its sandbox, so only the guard stands in front of it. */
+export const CODEX_OPEN = "codex with prompts off runs without its sandbox: its file edits reach anything your user can, and only the guard reads its shell commands.";
+
 export const GUARD: string[] = [
   "merging a pull request, with gh pr merge or through gh api",
   "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",

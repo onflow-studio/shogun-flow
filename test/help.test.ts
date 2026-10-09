@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { CLOSED, CLOSED_WRITE } from "../src/adapters/claude.ts";
 import { Help } from "../src/web/Help.tsx";
 import { docs, type HelpSection, helpShortcuts } from "../src/web/help.ts";
 import { DocsLink } from "../src/web/ui.tsx";
@@ -31,6 +32,21 @@ describe("help", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "go", hold: "keep", onClose: noop }));
     for (const text of ["keyboard", "g h", "j k", "esc", "go", "keep", "shogun:plan", "prompt on screen", "plan ready", "READY PR", "REVIEW CHANGES", "gh pr merge", "only the owner decides", "secrets"]) expect(html).toContain(text);
     expect(html).toContain('role="dialog"');
+  });
+
+  it("names every path closed to a session's file tools in the help, the README and the setup question", () => {
+    const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const cli = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const paths = [...CLOSED, ...CLOSED_WRITE].map((p) => p.replace(/\/\*\*$/, "")).filter((p) => !/^~\/\.(zshrc|zprofile|bashrc|profile|bash_profile)$/.test(p) && p !== "~/.claude.json");
+    for (const p of paths) {
+      expect(html, p).toContain(p);
+      expect(cli, p).toContain(p);
+      expect(readme, p).toContain(`\`${p}\``);
+    }
+    for (const p of [".zshrc", ".zprofile", ".bashrc", ".profile", ".bash_profile"]) expect(readme, p).toContain(`\`~/${p}\``);
+    for (const text of [html, cli]) expect(text).toContain("shell profiles");
+    expect(readme).not.toMatch(/inside their worktree/);
   });
 
   it("links the README's sections on GitHub", () => {

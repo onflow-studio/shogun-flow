@@ -154,7 +154,7 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
-- **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands:
+- **Prompts off.** Agents act on their own. A guard refuses known dangerous commands:
 
   - merging a pull request, with gh pr merge or through gh api
   - pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)
@@ -166,7 +166,15 @@ You choose during setup on each machine, and can change it in the board's settin
   - running a download: piped into a shell, or saved and then run
   - git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x
 
-  The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
+  The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
+
+What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
+
+- Neither read nor changed: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.codex`, `~/.shogun` (or `$SHOGUN_HOME`), `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/Library/LaunchAgents`, `~/.config/systemd`, and the project's environment file.
+- Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`). The rest of `~/.claude` stays readable, since Claude Code keeps a long tool output there and reads it back.
+- Not changed: anything in `~/.claude`, and the run's own `settings.json` and `launch.sh`.
+
+The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules: with prompts off it runs without its sandbox, so its file edits reach anything your user can, and only the guard reads its shell commands.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
 The board listens on `127.0.0.1` only.
@@ -342,7 +350,7 @@ Press `?` on any page (or the `?` in the status bar) for how it works, the pages
 - **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, and each issue where it ended up (merged, with you, blocked, failed, stopped, at work), a click away from its runs, searchable by number or title, older pages on request. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Activity**: everything shogun-flow did to the repository, newest first: runs, pull requests and merges, cards and answers, settings and HR, labels, each with who did it, paths relative to the repository; a row with a run opens it. The daemon's events you want (the machine slept, the login service installed or removed, a new version started, the daily sweep) show with the rest; its own housekeeping (serving, spools, cleanup) stays under its `daemon` chip. A line separates the days (today, yesterday, `Mon 12 Oct`). Filter by kind or search; a number (`#125`) finds its issue's and its pull request's events. With several projects, the rail's Activity spans them all.
-- **Team**: you on top and the roles below, grouped by where they run, each with when it runs, what is live, its runs, success rate, agent and model, and touches per run; open a role for its setup and prompt. Beside it, what the agents are doing: what each live or recent run said, its tool calls summed up ("edited 4 files, ran the tests"), its questions and its pull requests, newest first, filtered by role. At the right, always open, **HR**: tell it how the team should change ("add a security reviewer after the builder", "run the planner every hour", "use a cheaper model for the ci-fixer"). HR is a session of the project's agent on the repository; it asks in the chat when it needs to, writes role files in `.shogun/roles/` and settings through the same checks as Settings, and leaves the files uncommitted. It only reads otherwise, runs no command but its own `shogun-hr`, and sees secrets and the environment file's variables by name only. Every change it makes is an event. Its panel shows how long it has been idle; **end** lets its session go, and it ends on its own after an hour idle. The conversation stays, and your next message starts a new session told what was said.
+- **Team**: you on top and the roles below, grouped by where they run, each with when it runs, what is live, its runs, success rate, agent and model, and touches per run; open a role for its setup and prompt. Beside it, what the agents are doing: what each live or recent run said, its tool calls summed up ("edited 4 files, ran the tests"), its questions and its pull requests, newest first, filtered by role. At the right, always open, **HR**: tell it how the team should change ("add a security reviewer after the builder", "run the planner every hour", "use a cheaper model for the ci-fixer"). HR is a session of the project's agent on the repository; it asks in the chat when it needs to, writes role files in `.shogun/roles/` and settings through the same checks as Settings, and leaves the files uncommitted. What only you decide it proposes instead: auto-merge and the merge method, how agents may act, the reviewer switch, the hold and skip labels, and any change to a role that builds, reviews or fixes red (at `build`, `after-build` or `red`) become an inbox card with the change, and nothing changes until you apply it. It only reads otherwise, runs no command but its own `shogun-hr`, and sees secrets and the environment file's variables by name only. Every change it makes is an event. Its panel shows how long it has been idle; **end** lets its session go, and it ends on its own after an hour idle. The conversation stays, and your next message starts a new session told what was said.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 
 ## How it is built
