@@ -126,7 +126,7 @@ export const HOSTS = [
 /**
  * The macOS keychains, closed to a sandboxed shell: Claude Code's sandbox always lets a command ask
  * securityd, so without this `security find-generic-password -s gh:github.com -w` hands it gh's token
- * and git's osxkeychain helper the github.com password (scripts/sandbox-probe.sh). gh and git's
+ * and git's osxkeychain helper the github.com password (bin/shogun-probe.sh). gh and git's
  * remote commands read them outside the sandbox. Codex keeps them open: its gh reads its login inside.
  */
 export const KEYCHAINS = ["~/Library/Keychains/**"];
@@ -281,7 +281,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", "launch.sh", "bin/**"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
     const read = closed.read.map(rule);
     const write = closed.write.map(rule);
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];

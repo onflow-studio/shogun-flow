@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn() }));
 
 import { printChecks, repoRoot, runChecks } from "../src/checks.ts";
+import { Db } from "../src/core/db.ts";
 import { loadHome } from "../src/home.ts";
 import { main } from "../src/main.ts";
+import { PROBE_SETTING } from "../src/probe.ts";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -30,12 +32,16 @@ describe("--version", () => {
 });
 
 describe("doctor", () => {
+  const before = process.env.SHOGUN_HOME;
   afterEach(() => {
     vi.restoreAllMocks();
     process.exitCode = 0;
+    if (before === undefined) delete process.env.SHOGUN_HOME;
+    else process.env.SHOGUN_HOME = before;
   });
 
   it("shows a config that does not parse as a failed check, and prints the rest", async () => {
+    process.env.SHOGUN_HOME = mkdtempSync(join(tmpdir(), "shogun-doctor-home-"));
     vi.spyOn(console, "log").mockImplementation(() => {});
     const repo = mkdtempSync(join(tmpdir(), "shogun-doctor-"));
     writeFileSync(join(repo, "shogun.config.json"), "{ not json");
@@ -49,6 +55,21 @@ describe("doctor", () => {
     ]);
     expect(printed[1]!.detail).toContain("shogun.config.json is not valid JSON");
     expect(process.exitCode).toBe(1);
+  });
+
+  it("says what the last sandbox probe found, a warning naming what leaked", async () => {
+    const home = mkdtempSync(join(tmpdir(), "shogun-doctor-home-"));
+    process.env.SHOGUN_HOME = home;
+    const db = new Db(join(home, "shogun.db"));
+    const at = Date.now() - 2 * 3_600_000;
+    db.setSetting(PROBE_SETTING, JSON.stringify({ at, version: null, project: "acme/widgets", run: "aaaa0001", unsandboxed: false, checks: [{ key: "keychain", what: "gh's token in the keychain", open: true }, { key: "write", what: "writing in the home folder", open: false }] }));
+    db.close();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.mocked(runChecks).mockResolvedValue([{ name: "node", ok: true, detail: "v22.13.0" }]);
+    vi.mocked(repoRoot).mockResolvedValue(null);
+    await main(["doctor"]);
+    const probe = vi.mocked(printChecks).mock.calls.at(-1)![0].find((c) => c.name === "sandbox probe");
+    expect(probe).toMatchObject({ ok: true, warn: true, detail: "2 h ago: open in the sandbox: gh's token in the keychain" });
   });
 });
 

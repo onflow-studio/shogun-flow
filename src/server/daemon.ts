@@ -23,6 +23,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
+import { SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
@@ -105,6 +106,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const node = shq(process.execPath);
   const gauge = await machineGauge();
   const startedAt = Date.now();
+  const probe = new SandboxProbe(db);
 
   // ---- live updates ----
   const listeners = new Set<() => void>();
@@ -195,6 +197,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
         hookSecret,
+        probe: (id, agent) => probe.want(id, project, agent),
         changed,
         keepRunsDays: () => config.dispatch.keepRunsDays,
       }),
@@ -339,6 +342,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       }
       for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
       for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
+      if (probe.collect()) changed();
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
   ];
