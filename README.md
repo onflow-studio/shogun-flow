@@ -216,7 +216,7 @@ How agents may act, on Codex:
 
 What Codex does not report, so it works differently from Claude Code:
 
-- Questions with choices: Codex has no tool that asks you one outside its plan mode. A question ends the turn and comes to you as a card with the agent's message; you answer by text.
+- Questions with choices: Codex has no tool that asks you one outside its plan mode. The roles' `{{ask}}` tells each agent how to ask: Claude Code with its question tool, Codex by ending its turn on the question and lettered options (`A)`, `B)`). Shogun Flow turns such a turn into a card with those choices and types your pick back (`B) /healthz`). A question asked any other way comes to you as a card with the agent's message; you answer by text. The setup page's agent step and `shogun-flow doctor` say these differences when the agent is Codex.
 - Progress: there is no hook for its plan, so a Codex run shows no stage.
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.

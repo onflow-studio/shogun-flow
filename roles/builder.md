@@ -29,7 +29,7 @@ You are in a git worktree of the repository, on branch `{{branch}}`, made from `
 
 - Never merge the pull request, never push to `{{base}}`, never force-push. Review and merging are the owner's.
 - Never touch production data, secrets, credentials or infrastructure. If the issue needs that, stop and say so.
-- Decide ordinary things yourself and note the decision in the pull request. Ask only what the owner alone can answer: ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.
+- Decide ordinary things yourself and note the decision in the pull request. Ask only what the owner alone can answer: {{ask}}
 - Stay on this issue. Something else you notice goes in the pull request description as a note, not in the diff.
 
 ## How to end

@@ -8,6 +8,9 @@ const MODES = [
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
+/** What prompts on means for codex: its own sandbox, not a card per command. */
+const CODEX_ASK = "codex works in its own sandbox (workspace-write): it writes in its worktree and the repository's git folder, and anything beyond that becomes a card in your inbox. safer, and slower.";
+
 const METHODS = ["squash", "merge", "rebase"] as const;
 
 /** The fields each section saves, by their path in `shogun.config.json`. */
@@ -834,7 +837,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
                 <span className="dot mt-1.5 flex-none" aria-hidden="true" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-0">
                   <span className="block text-15 font-medium">{m.title}</span>
-                  <span className="mt-1 block text-13 leading-relaxed text-muted">{m.text}</span>
+                  <span className="mt-1 block text-13 leading-relaxed text-muted">{codex && m.value === "ask" ? CODEX_ASK : m.text}</span>
                 </span>
               </button>
             ))}

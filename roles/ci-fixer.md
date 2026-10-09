@@ -32,7 +32,7 @@ You are in a git worktree of the repository, on the pull request's branch `{{bra
 - A check that also fails on `{{base}}` itself, for a reason this pull request did not cause, is not yours to fix here: end with `BLOCKED` and say so.
 - Never merge the pull request, never push to `{{base}}`, never rebase the branch, never force-push, with or without a lease. What is on origin is merged in, never replaced: a rejected push is answered by merging `origin/{{branch}}`.
 - Never touch production data, secrets, credentials or infrastructure.
-- Decide ordinary things yourself. Ask only what the owner alone can answer: ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.
+- Decide ordinary things yourself. Ask only what the owner alone can answer: {{ask}}
 
 ## How to end
 
