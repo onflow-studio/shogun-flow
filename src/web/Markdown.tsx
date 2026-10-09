@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
 
 function inlines(xs: Inline[]): ReactNode[] {
@@ -94,6 +94,7 @@ function block(b: Block, i: number): ReactNode {
 }
 
 /** A message in markdown, rendered as React elements: no HTML from the text is ever parsed. */
-export function Markdown({ text, className = "" }: { text: string; className?: string }) {
-  return <div className={`md verbatim ${className}`}>{parseMarkdown(text).map(block)}</div>;
-}
+export const Markdown = memo(function Markdown({ text, className = "" }: { text: string; className?: string }) {
+  const blocks = useMemo(() => parseMarkdown(text).map(block), [text]);
+  return <div className={`md verbatim ${className}`}>{blocks}</div>;
+});

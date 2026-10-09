@@ -2,7 +2,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ago, get, type HrMessage, type HrView, post, scoped, useNow } from "./api.ts";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
-import { Button, Orb } from "./ui.tsx";
+import { Ago, Button, Orb } from "./ui.tsx";
 
 const STATUS: Record<HrView["status"], string> = {
   none: "say how the team should change",
@@ -13,7 +13,18 @@ const STATUS: Record<HrView["status"], string> = {
   ended: "ended: say something to start again",
 };
 
-function Message({ m, project, now, onView, onError }: { m: HrMessage; project: string; now: number; onView(v: HrView): void; onError(e: string): void }) {
+/** How long HR's session has been quiet, once it has been a minute. */
+function Idle({ since }: { since: number }) {
+  const now = useNow();
+  if (now - since < 60_000) return null;
+  return (
+    <span className="whitespace-nowrap text-11 text-muted" title="HR's session ends on its own after an hour idle; the conversation stays">
+      · idle {ago(since, now)}
+    </span>
+  );
+}
+
+function Message({ m, project, onView, onError }: { m: HrMessage; project: string; onView(v: HrView): void; onError(e: string): void }) {
   const [busy, setBusy] = useState(false);
   const pick = (option: number) => {
     setBusy(true);
@@ -30,7 +41,9 @@ function Message({ m, project, now, onView, onError }: { m: HrMessage; project: 
     <li className={`border-b border-border px-3 py-2 ${edge}`}>
       <div className="flex items-center gap-2 text-11">
         <span className={tone}>{who}</span>
-        <span className="ml-auto text-muted">{ago(m.ts, now)}</span>
+        <span className="ml-auto text-muted">
+          <Ago ts={m.ts} />
+        </span>
       </div>
       {m.who === "hr" || m.who === "ask" ? (
         <Markdown text={m.text} className="mt-1 text-13 text-text" />
@@ -57,7 +70,6 @@ function Message({ m, project, now, onView, onError }: { m: HrMessage; project: 
  * seconds while HR works.
  */
 export function Hr({ project, tick }: { project: string; tick: number }) {
-  const now = useNow();
   const [view, setView] = useState<HrView | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -112,11 +124,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
         <span className="label-caps">hr</span>
         {working && <Orb state="composing" label="hr is working" />}
         <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-muted"}`}>{STATUS[status]}</span>
-        {live && view?.quietSince && now - view.quietSince >= 60_000 && (
-          <span className="whitespace-nowrap text-11 text-muted" title="HR's session ends on its own after an hour idle; the conversation stays">
-            · idle {ago(view.quietSince, now)}
-          </span>
-        )}
+        {live && view?.quietSince && <Idle since={view.quietSince} />}
         {live && (
           <button type="button" className="ml-auto whitespace-nowrap text-12 text-muted hover:text-text" onClick={stop} title="let HR's session go; the changes stay">
             end
@@ -130,7 +138,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
           </li>
         )}
         {view?.messages.map((m) => (
-          <Message key={m.id} m={m} project={project} now={now} onView={setView} onError={setError} />
+          <Message key={m.id} m={m} project={project} onView={setView} onError={setError} />
         ))}
       </ol>
       <div className="flex-none border-t border-border p-3">

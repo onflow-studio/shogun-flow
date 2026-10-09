@@ -1,12 +1,12 @@
 import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useState } from "react";
-import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
+import { type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView } from "./api.ts";
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
 import { usePoll } from "./poll.ts";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
 import { docs } from "./help.ts";
-import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
+import { Ago, Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
 
 type TeamData = TeamView & { feed: FeedRun[] };
 
@@ -165,7 +165,7 @@ function RoleSetup({ role }: { role: RoleCard }) {
 }
 
 /** One run in the feed: its role, issue and title, a live orb while it works, and its lines, the older ones folded. */
-export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now: number }) {
+export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now?: number }) {
   const [open, setOpen] = useState(false);
   const { run, items } = entry;
   const ending = entry.ending ? { label: entry.ending, color: endingHue(entry.ending) } : null;
@@ -197,7 +197,9 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
               <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.text}>
                 {e.text}
               </span>
-              <span className="flex-none text-11 text-muted">{ago(e.ts, now)}</span>
+              <span className="flex-none text-11 text-muted">
+                <Ago ts={e.ts} now={now} />
+              </span>
             </li>
           ))}
           {folded > 0 && (
@@ -216,7 +218,7 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
 }
 
 /** "What the agents are doing": each live or recent run with what it said and did, filtered by role. */
-function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: number }) {
+function Feed({ feed, roles }: { feed: FeedRun[]; roles: RoleCard[] }) {
   const [picked, setPicked] = useState<string[]>([]);
   const hue = (role: string) => roles.find((r) => r.name === role)?.index ?? 0;
   const present = roles.filter((r) => feed.some((f) => f.run.role === r.name));
@@ -241,7 +243,7 @@ function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: n
       ) : (
         <ol aria-live="polite" aria-relevant="additions">
           {shown.map((entry) => (
-            <FeedGroup key={entry.run.id} entry={entry} hue={hue(entry.run.role)} now={now} />
+            <FeedGroup key={entry.run.id} entry={entry} hue={hue(entry.run.role)} />
           ))}
         </ol>
       )}
@@ -255,7 +257,6 @@ function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: n
  * few seconds while a run is live, since a tool call does not change the board.
  */
 export function Team({ project, openRole, tick }: { project: string; openRole: string | null; tick: number }) {
-  const now = useNow();
   const [team, setTeam] = useState<TeamData | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [feedShown, setFeedShown] = useState(readFeedShown);
@@ -301,7 +302,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
             <div className="flex h-8 items-center border-b border-border px-3">
               <span className="label-caps">what the agents are doing</span>
             </div>
-            <Feed feed={team.feed} roles={roles} now={now} />
+            <Feed feed={team.feed} roles={roles} />
           </aside>
         )}
       </div>

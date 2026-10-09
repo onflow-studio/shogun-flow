@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { ago, get, issueRef, type LineItem, type MergeItem, type MergeQueue, post, scoped, useNow } from "./api.ts";
+import { get, issueRef, type LineItem, type MergeItem, type MergeQueue, post, scoped } from "./api.ts";
 import { stageHue } from "./hues.ts";
 import { docs } from "./help.ts";
-import { Button, Empty, Pill, RoleSquare, roleHue, Section } from "./ui.tsx";
+import { Ago, Button, Empty, Pill, RoleSquare, roleHue, Section } from "./ui.tsx";
 
 /** The checks as a pill in their colour: green, red, or pending with a moving border. */
 type Tone = { label: string; hue: string; moving?: boolean };
@@ -14,7 +14,7 @@ export const CHECKS: Record<string, Tone> = {
 };
 
 /** One pull request: what it is, what stands between it and a merge, and the button. */
-export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now: number; reviewerIndex: number; onMerged(): void; onError(e: string): void }) {
+export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now?: number; reviewerIndex: number; onMerged(): void; onError(e: string): void }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const checks: Tone = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
@@ -44,7 +44,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
           <span className="flex-none text-12 text-muted">pr {item.pr}</span>
         )}
         <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden" title="handed over">
-          {`${ago(item.at, now)} ago`}
+          <Ago ts={item.at} now={now} /> ago
         </span>
         {item.refused ? (
           <Button disabled title={`cannot merge: ${item.refused}`}>
@@ -116,7 +116,6 @@ export function LineRow({ item }: { item: LineItem }) {
 
 /** The pull requests waiting for the owner, and the merge button: the daemon merges a green one without conflicts. */
 export function Merge({ project, tick, roleIndex, onError }: { project: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
-  const now = useNow();
   const [queue, setQueue] = useState<MergeQueue | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
@@ -152,7 +151,7 @@ export function Merge({ project, tick, roleIndex, onError }: { project: string; 
         ) : !queue ? (
           <div className="px-3 py-3 text-12 text-muted">asking the code host</div>
         ) : prs.length ? (
-          prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} now={now} reviewerIndex={roleIndex("reviewer")} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
+          prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} reviewerIndex={roleIndex("reviewer")} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
         ) : (
           <Empty title="nothing waits for you to merge" hint="a pull request a run hands over shows up here" docs={docs("merging-from-the-board")} />
         )}
