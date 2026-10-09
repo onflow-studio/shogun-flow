@@ -70,7 +70,7 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
             <dt className="sr-only">agent and model</dt>
             <dd className="verbatim break-words text-11 text-muted">
               {role.agent}
-              {role.model ? ` · ${role.model}` : ""}
+              {` · ${role.model ?? "default"}`}
             </dd>
           </div>
         </dl>

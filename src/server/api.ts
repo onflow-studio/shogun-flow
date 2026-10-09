@@ -369,7 +369,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
-    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
+    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
   });
 
   app.post("/api/p/:project/runs", async (c) => {
@@ -806,8 +806,10 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
     const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: p.config, stats: db.roleStats(p.project) });
-    // The runs live now or ended in the last day, with their latest updates.
-    return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN)) });
+    // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
+    const home = d.userHome ?? homedir();
+    const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
+    return c.json({ ...team, feed: feedView(feed) });
   });
   // ---- HR: the chat on the Team page ----
 
