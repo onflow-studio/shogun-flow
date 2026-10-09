@@ -265,10 +265,22 @@ export class Db {
     return (this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** This project's finished runs that ended before `before`, oldest first. */
+  endedBefore(project: string, before: number): Run[] {
+    return (this.db.prepare(`SELECT * FROM runs WHERE project = ? AND status NOT IN (${LIVE.map(() => "?").join(",")}) AND ended_at < ? ORDER BY ended_at`).all(project, ...LIVE, before) as Row[]).map(run);
+  }
+
   // ---- events ----
 
   addEvent(project: string, runId: string | null, actor: string, type: string, summary: string): void {
     this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, Date.now(), actor, type, summary.slice(0, 500));
+  }
+
+  /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */
+  pruneEvents(project: string, before: number, keep: { types: string[]; prefixes: string[] }): number {
+    const kept = [`type IN (${keep.types.map(() => "?").join(",")})`, ...keep.prefixes.map(() => "type LIKE ?")].join(" OR ");
+    const r = this.db.prepare(`DELETE FROM events WHERE project = ? AND ts < ? AND NOT (${kept})`).run(project, before, ...keep.types, ...keep.prefixes.map((x) => `${x}%`));
+    return Number(r.changes);
   }
 
   runEvents(runId: string, limit = 200): EventRow[] {

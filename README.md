@@ -135,7 +135,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
-  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1 },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30 },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
   "merge": { "auto": false, "method": "squash" }
@@ -145,6 +145,12 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 An issue carrying one of `skipLabels` (say `["blocked", "on hold"]`, whatever their case) never starts, to be built or planned, even when it is labelled `ready`: the queue shows it waiting, "labelled blocked".
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
+
+### What it keeps on disk
+
+The daemon's database, `~/.shogun/shogun.db`, keeps every run, card and event. Each run also has a folder in the repository's `.shogun/runs/` (its prompt, launch script and settings), and each live issue a worktree in `.shogun/worktrees/`, let go a minute after its run ends.
+
+Once a day a sweep tidies up: the folder of a run that ended more than 30 days ago goes, while its row stays, so History, Done and the numbers keep their past; events older than 180 days go too, but merges, reverts and settings changes. Each sweep writes one event, under the daemon's kind on Activity ("kept 30 days: removed 120 run folders"). Change the 30 days with `dispatch.keepRunsDays`, or on Settings under Dispatch.
 
 ### Issues in Linear
 

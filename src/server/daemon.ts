@@ -164,6 +164,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
         changed,
+        keepRunsDays: () => config.dispatch.keepRunsDays,
       }),
       hr: new HrChat({
         db,

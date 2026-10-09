@@ -26,7 +26,7 @@ export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
-  daemon: { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] },
+  daemon: { types: ["project.serve", "spool.read", "cleanup", "sweep", "import"], prefixes: [] },
   merges: { types: ["pr.merged"], prefixes: [] },
 };
 
