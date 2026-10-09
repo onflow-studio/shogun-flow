@@ -179,7 +179,7 @@ You choose during setup on each machine, and can change it in the board's settin
 
   The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
 
-  The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch: require a pull request before merging and block force pushes. Setup and `shogun-flow doctor` warn when the base branch does neither.
+  The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch: require a pull request before merging and block force pushes. Setup and `shogun-flow doctor` warn when the base branch does neither. A private repository on GitHub Free can't have branch protection or rulesets; there they say so, and the sandbox and the guard are the boundary until the repository is public or the plan is upgraded.
 
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 

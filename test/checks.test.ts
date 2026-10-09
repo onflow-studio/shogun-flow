@@ -45,8 +45,21 @@ describe("branch protection", () => {
   it("names only the missing rule, and says why it could not read the rules", async () => {
     const partial = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 0, stdout: JSON.stringify([{ type: "pull_request" }]) }, [CLASSIC]: { code: 1, stderr: "gh: Branch not protected (HTTP 404)" } }));
     expect(partial.fix).toBe("on main, block force pushes: https://github.com/acme/widgets/settings/branches");
+    const denied = "gh: Resource not accessible by integration (HTTP 403)";
+    const unread = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 1, stderr: denied }, [CLASSIC]: { code: 1, stderr: denied } }));
+    expect(unread).toMatchObject({ ok: true, warn: true, detail: "main isn't protected (could not read its rules: Resource not accessible by integration): an agent that got past the guard could push to it" });
+  });
+
+  it("says plainly when the plan does not offer branch protection, with no settings link", async () => {
     const plan = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)";
-    const unread = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 1, stderr: plan }, [CLASSIC]: { code: 1, stderr: plan } }));
-    expect(unread).toMatchObject({ ok: true, warn: true, detail: "main isn't protected (could not read its rules: Upgrade to GitHub Pro or make this repository public to enable this feature.): an agent that got past the guard could push to it" });
+    for (const rules of [{ code: 1, stderr: plan }, { code: 0, stdout: "[]" }]) {
+      const check = await protectionCheck("acme/widgets", "main", fake({ [RULES]: rules, [CLASSIC]: { code: 1, stderr: plan } }));
+      expect(check).toEqual({
+        name: "branch protection",
+        ok: true,
+        warn: true,
+        detail: "branch protection isn't available for a private repository on this GitHub plan: the sandbox and the guard are the boundary; to add one, make the repository public or upgrade",
+      });
+    }
   });
 });
