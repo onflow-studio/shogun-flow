@@ -7,7 +7,7 @@ import type { ProjectRow } from "../src/web/api.ts";
 
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
-const { StageGrid } = await import("../src/web/Overview.tsx");
+const { MachineBar, Overview, StageGrid } = await import("../src/web/Overview.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
 const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
@@ -78,5 +78,40 @@ describe("the overview's projects × stages grid", () => {
     expect(projects.map((r) => status(r.project).textContent)).toEqual(["live", "off", "live", "setting up"]);
     expect(status("acme/widgets").querySelector("[data-inbox]")).not.toBeNull();
     expect(status("acme/sprockets").querySelector("[data-inbox]")).toBeNull();
+  });
+});
+
+describe("the overview's machine bar", () => {
+  const machine = { loadPerCore: 2.5, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } };
+  const bar = (data: { live: number; maxAgents: number; machine: typeof machine | null }) => new DOMParser().parseFromString(renderToStaticMarkup(h(MachineBar, { data })), "text/html");
+
+  it("pins agents, load and memory to the bottom, each with its number, its bar and its limit", () => {
+    const d = bar({ live: 1, maxAgents: 4, machine });
+    const strip = d.querySelector("[data-machine]")!;
+    expect(strip.className).toContain("sticky");
+    expect(strip.className).toContain("bottom-0");
+    expect([...d.querySelectorAll("[data-gauge]")].map((g) => g.getAttribute("data-gauge"))).toEqual(["agents", "load", "memory"]);
+    expect([...d.querySelectorAll("[data-bar]")].map((b) => [b.getAttribute("data-bar"), b.getAttribute("aria-valuenow")])).toEqual([["agents", "25"], ["load", "100"], ["memory", "56"]]);
+    expect(d.querySelector("[data-gauge=load]")!.getAttribute("title")).toContain("starts hold above 2");
+    expect(d.querySelector("[data-gauge=memory]")!.textContent).toContain("50% free");
+    expect(d.querySelector("a[href='#/machine']")).not.toBeNull();
+  });
+
+  it("warns past a limit, as before", () => {
+    const d = bar({ live: 4, maxAgents: 4, machine: { ...machine, freeMemory: 0.05 } });
+    for (const g of ["agents", "load", "memory"]) expect(d.querySelector(`[data-gauge=${g}] .text-warning`), g).not.toBeNull();
+    const calm = bar({ live: 1, maxAgents: 4, machine: { ...machine, loadPerCore: 0.5 } });
+    expect(calm.querySelector(".text-warning")).toBeNull();
+  });
+
+  it("keeps the agents when the machine was not measured", () => {
+    expect([...bar({ live: 0, maxAgents: 2, machine: null }).querySelectorAll("[data-gauge]")].map((g) => g.getAttribute("data-gauge"))).toEqual(["agents"]);
+  });
+
+  it("has no tokens section on the overview", () => {
+    const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
+    const page = renderToStaticMarkup(h(Overview, { data: data as never }));
+    expect(page).not.toContain("tokens today");
+    expect(page).toContain("data-machine");
   });
 });
