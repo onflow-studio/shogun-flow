@@ -17,7 +17,7 @@ export const REFUSED = {
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
-  shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
+  shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run",
   git: "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
 };
@@ -35,7 +35,8 @@ const RULES = [
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
-  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\.shogun\/(runs|hr)\b|(^|[\s'"=/])(runs\/[0-9a-f]{8}|hr\/hr-[0-9a-f]{12})\b/, "the runs' folders hold their secrets: reaching them is refused", "shogun"],
   [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
   [/\bshogun-flow\s+(stop|uninstall|remove)\b/, "stopping or removing shogun-flow is the owner's", "shogun"],

@@ -170,7 +170,7 @@ You choose during setup on each machine, and can change it in the board's settin
   - sudo and doas
   - rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)
   - reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file
-  - reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
+  - reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
   - running a download: piped into a shell, or saved and then run
   - git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x
 

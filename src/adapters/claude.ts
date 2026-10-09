@@ -45,13 +45,13 @@ export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
 /**
  * What a session may neither read nor change, as `~/...` or absolute paths (`/**`: a folder and all in
  * it). The secret store and the daemon's token sit next to the port file, in the daemon's home wherever
- * SHOGUN_HOME puts it; the project's environment file; and the run's own files (`own`), which say what
- * the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
+ * SHOGUN_HOME puts it; the project's environment file; every run's folder (`closedDirs`), where each
+ * keeps its hook secret; and the run's own files (`own`), which say what the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
  */
 export function closedPaths(req: LaunchRequest, own: string[]): { read: string[]; write: string[] } {
   const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
   const unreadable = [...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
-  const daemonHome = home ? [`${home}/**`] : [];
+  const daemonHome = [...(home ? [`${home}/**`] : []), ...(req.closedDirs ?? []).map((d) => `${d}/**`)];
   return {
     read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
     write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...own.map((f) => `${req.runDir}/${f}`)],

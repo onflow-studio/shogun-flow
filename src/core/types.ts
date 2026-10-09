@@ -171,6 +171,8 @@ export interface LaunchRequest {
   readOnly?: boolean;
   /** Files no tool of the session may read, beyond the secret store and the environment file. */
   unreadable?: string[];
+  /** Folders no tool of the session may read or change: every run's folder, the session's own among them. */
+  closedDirs?: string[];
   /**
    * Set when the run's session died and a new one takes over. An agent that can pick its own
    * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which
