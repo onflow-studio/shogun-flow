@@ -248,7 +248,8 @@ describe("Development and History", () => {
     expect(historyRuns(all, { role: null, outcome: null }).map((r) => r.issue)).toEqual(["42", "41", "40"]);
     expect(historyRuns(all, { role: "builder", outcome: null }).map((r) => r.issue)).toEqual(["42", "40"]);
     expect(historyRuns(all, { role: null, outcome: "failed" }).map((r) => r.issue)).toEqual(["41"]);
-    expect(historyRuns(all, { role: "reviewer", outcome: "done" })).toEqual([]);
+    expect(historyRuns(all, { role: "reviewer", outcome: "handed over" })).toEqual([]);
+    expect(historyRuns(all, { role: null, outcome: "handed over" }).map((r) => r.issue)).toEqual(["40"]);
     expect(historyRoles([old, failed, stopped])).toEqual(["builder", "reviewer"]);
   });
 });

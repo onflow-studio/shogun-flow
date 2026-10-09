@@ -6,7 +6,8 @@ import type { Run } from "../src/core/types.ts";
 import type { MergeItem, MergedPr } from "../src/web/api.ts";
 import { LiveRow } from "../src/web/Development.tsx";
 import { MergedRow } from "../src/web/Done.tsx";
-import { outcomeChip } from "../src/web/history.ts";
+import { EndedRow } from "../src/web/History.tsx";
+import { OUTCOMES, outcomeChip } from "../src/web/history.ts";
 import { pageStage } from "../src/web/hues.ts";
 import { CardView } from "../src/web/Inbox.tsx";
 import { PrRow } from "../src/web/Merge.tsx";
@@ -114,10 +115,37 @@ describe("done", () => {
 describe("history", () => {
   it("names each outcome in its colour", () => {
     expect(outcomeChip(run({ status: "done", pr: 12, outcome: "review", merged_at: NOW }))).toEqual({ label: "merged", color: "var(--color-stage-merged)" });
-    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "review" })).label).toBe("ready");
-    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "changes" }))).toEqual({ label: "changes", color: "var(--color-info)" });
-    expect(outcomeChip(run({ status: "failed", outcome: "the session died" }))).toEqual({ label: "failed", color: "var(--color-danger)" });
-    expect(outcomeChip(run({ status: "stopped" }))).toEqual({ label: "stopped", color: "var(--color-dim)" });
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "review" })).label).toBe("handed over");
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "ready" })).label).toBe("handed over");
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "changes" }))).toEqual({ label: "changes asked", color: "var(--color-stage-waiting)" });
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "ok" })).label).toBe("review ok");
+    expect(outcomeChip(run({ status: "failed", outcome: "the build broke" }))).toEqual({ label: "failed", color: "var(--color-danger)" });
+    expect(outcomeChip(run({ status: "failed", outcome: "the session is gone, after 2 resumes" })).label).toBe("lost");
+    expect(outcomeChip(run({ status: "failed", outcome: "the session ended (exit 1), after 2 resumes" })).label).toBe("lost");
+    expect(outcomeChip(run({ status: "stopped", outcome: "stopped by owner" }))).toEqual({ label: "stopped", color: "var(--color-dim)" });
+    expect(outcomeChip(run({ status: "stopped", outcome: "stopped by owner", last_message: "BLOCKED: no access to the API" })).label).toBe("blocked");
+  });
+
+  it("offers exactly the outcomes rows show, and nothing else", () => {
+    expect([...OUTCOMES]).toEqual(["handed over", "merged", "review ok", "changes asked", "blocked", "failed", "stopped", "lost"]);
+    const said = [
+      run({ status: "done", outcome: "report" }),
+      run({ status: "done", outcome: "plan" }),
+      run({ status: "done", outcome: "ready", pr: 3, merged_at: NOW }),
+      run({ status: "stopped", outcome: "stopped by owner" }),
+      run({ status: "failed", outcome: "the session did not start: no tmux" }),
+    ].map((r) => outcomeChip(r).label);
+    for (const label of said) expect(OUTCOMES).toContain(label);
+  });
+
+  it("keeps the role square and the outcome with a run open, so two runs of one issue differ", () => {
+    const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW }), touches: 0 };
+    const review = { ...run({ id: "r2", role: "reviewer", status: "done", pr: 12, outcome: "changes", ended_at: NOW }), touches: 0 };
+    const rows = [build, review].map((r, i) => renderToStaticMarkup(h(EndedRow, { run: r, open: false, compact: true, roleIndex: i, now: NOW })));
+    expect(rows[0]).toContain('data-role="builder"');
+    expect(rows[1]).toContain('data-role="reviewer"');
+    expect(rows[0]).toContain('data-outcome="handed over"');
+    expect(rows[1]).toContain('data-outcome="changes asked"');
   });
 });
 

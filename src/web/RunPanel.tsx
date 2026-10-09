@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
-import { runPage } from "./history.ts";
+import { outcomeChip, runPage } from "./history.ts";
 import { Button, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
 const KEYS: Array<[string, string]> = [
@@ -58,13 +58,20 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   if (!detail) return <Empty title="loading" />;
   const { run } = detail;
   const act = (p: Promise<unknown>) => p.catch((e: Error) => onError(e.message));
+  const ended = outcomeChip(run);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-b border-border px-4 py-3">
         <div className="flex items-center gap-2 text-12 text-muted">
           <RunMark run={run} />
-          <span>{statusLabel(run)}</span>
+          {live ? (
+            <span>{statusLabel(run)}</span>
+          ) : (
+            <span data-outcome={ended.label} style={{ color: ended.color }}>
+              {ended.label}
+            </span>
+          )}
           <span className="text-dim">·</span>
           <RoleSquare index={roleIndex(run.role)} />
           <span>{run.role}</span>

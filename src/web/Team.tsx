@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
-import { runPage } from "./history.ts";
+import { endingHue, runPage } from "./history.ts";
 import { Hr } from "./Hr.tsx";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
 import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
@@ -143,6 +143,7 @@ function RoleSetup({ role }: { role: RoleCard }) {
 export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now: number }) {
   const [open, setOpen] = useState(false);
   const { run, items } = entry;
+  const ending = entry.ending ? { label: entry.ending, color: endingHue(entry.ending) } : null;
   const { shown, folded } = foldItems(items, open);
   // The left edge in the role's hue; it moves while the run works.
   const working = run.ended_at === null && runOrb(run) !== null;
@@ -156,6 +157,11 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
         <span className="flex-none text-12 text-muted">{run.role}</span>
         <span className="flex-none text-12 text-muted">{issueRef(run.issue)}</span>
         <span className="verbatim min-w-0 flex-1 truncate text-12 text-text">{run.title}</span>
+        {ending && (
+          <span className="flex-none text-12" style={{ color: ending.color }} data-outcome={ending.label}>
+            {ending.label}
+          </span>
+        )}
         <span className="flex-none text-11 text-dim">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
       </a>
       {shown.length ? (
