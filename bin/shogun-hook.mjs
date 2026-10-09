@@ -18,7 +18,13 @@ if (run && event) {
     for await (const chunk of process.stdin) chunks.push(chunk);
     body = Buffer.concat(chunks).toString("utf8") || "{}";
     const { port } = JSON.parse(readFileSync(process.env.SHOGUN_PORT_FILE, "utf8"));
-    const secret = readFileSync(join(process.env.SHOGUN_RUN_DIR ?? "", "secret"), "utf8").trim();
+    // A session started before the secret had its file still carries it in its environment.
+    let secret = process.env.SHOGUN_HOOK_SECRET ?? "";
+    try {
+      secret = readFileSync(join(process.env.SHOGUN_RUN_DIR ?? "", "secret"), "utf8").trim();
+    } catch {
+      /* no file: the environment's, if any */
+    }
     const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${run}/${event}`, {
       method: "POST",
       // The run's own secret: the daemon takes it on this run's hooks only.
