@@ -48,13 +48,14 @@ export const ConfigSchema = z.object({
     .object({
       kind: z.literal("worktree").default("worktree"),
       /** The branch runs start from and open pull requests against; unset = the repository's default. */
-      baseBranch: z.string().nullable().default(null),
+      baseBranch: z.string().trim().min(1).max(200).nullable().default(null),
     })
     .prefault({}),
   dispatch: z
     .object({
       maxAgents: z.number().int().min(1).max(20).default(3),
-      intervalSec: z.number().int().min(15).default(60),
+      /** How often, in seconds, the dispatcher looks for ready issues: 15 s to 10 min. */
+      intervalSec: z.number().int().min(15).max(600).default(60),
       /** New starts are held while the 1-minute load average per core is above this. */
       maxLoadPerCore: z.number().positive().default(MACHINE_LIMITS.maxLoadPerCore),
       /** New starts are held while free memory, as a share of the total, is below this. */

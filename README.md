@@ -56,7 +56,7 @@ Until then the repository is off: a dry run that shows what it would start and s
 
 Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
-Everything else (issues from Linear and its key, the agent, roles, phone notifications, caps and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. `shogun-flow doctor` runs the checks again at any time.
+Everything else (issues from Linear and its key, the labels that keep an issue from starting, the agent, roles, phone notifications, caps, the base branch, how often it looks for work, and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. Settings says when `shogun.config.json` or a role file in `.shogun/roles/` differs from what is committed, so you can commit it to share it. `shogun-flow doctor` runs the checks again at any time.
 
 ## Several repositories
 

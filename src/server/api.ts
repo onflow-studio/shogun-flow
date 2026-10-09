@@ -32,6 +32,7 @@ import { attentionView, combinePipelines, projectPipeline } from "../attention.t
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
+import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -507,6 +508,12 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
+  /** The settings and the role files that differ from what is committed: commit them to share them. Null outside a git repository. */
+  app.get("/api/p/:project/uncommitted", async (c) => {
+    const p = served(c);
+    return c.json({ uncommitted: await uncommitted(p.repo, p.config) });
+  });
+
   /**
    * A patch on the project's `shogun.config.json`, checked against the schema and written back. A
    * change of the tracker's kind or team, or of the agent, serves the project again; its sessions go on.
@@ -534,6 +541,11 @@ export function makeApi(d: ApiDeps): Hono {
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+    const base = parsed.data.workspace.baseBranch;
+    if (changed.includes("workspace.baseBranch") && base && !(await branchExists(p.repo, base))) {
+      const why = `there is no branch ${base} in this repository or on origin`;
+      return { status: 400 as const, body: { error: `workspace.baseBranch: ${why}`, fields: { "workspace.baseBranch": why } } };
+    }
     if (!changed.length) return { status: 200 as const, body: { config: p.config, changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
     const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
     // In place: the tracker, the notifier and the run manager read the config through this object.
@@ -902,16 +914,7 @@ function merge(base: unknown, patch: unknown): unknown {
   return out;
 }
 
-/** Every leaf of a config, by its dotted path. */
-function leaves(value: unknown, prefix = ""): Map<string, string> {
-  const out = new Map<string, string>();
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [k, v] of Object.entries(value)) for (const [p, s] of leaves(v, prefix ? `${prefix}.${k}` : k)) out.set(p, s);
-  } else out.set(prefix, JSON.stringify(value ?? null));
-  return out;
-}
-
 /** What a change needs a new tracker, code host or agent for: the project is served again. */
-const RESERVE = ["tracker.kind", "tracker.team", "agent.kind"];
+const RESERVE = ["tracker.kind", "tracker.team", "agent.kind", "workspace.baseBranch"];
 const LABELS = ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"];
 const DEFAULTS = ConfigSchema.parse({});
