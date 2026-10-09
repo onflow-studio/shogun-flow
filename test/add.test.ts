@@ -9,7 +9,7 @@ import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
-import { cloneDir, cloneSlug, expandPath, githubSlug, insideHome, originUrl, scanClones, scanRoots } from "../src/repos.ts";
+import { cloneDir, cloneMatches, cloneSlug, expandPath, githubSlug, insideHome, originUrl, parseRepoQuery, scanClones, scanRoots, searchQueries } from "../src/repos.ts";
 import { SecretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { isStarted } from "../src/setup.ts";
@@ -92,11 +92,10 @@ describe("the clone scan", () => {
 });
 
 const ok = (stdout = ""): ExecResult => ({ code: 0, stdout, stderr: "" });
-const REPOS = [
-  { nameWithOwner: "acme/old", description: "", isPrivate: false, isArchived: true, hasIssuesEnabled: true, pushedAt: "2025-01-01T00:00:00Z" },
-  { nameWithOwner: "acme/widgets", description: "Widgets", isPrivate: true, isArchived: false, hasIssuesEnabled: true, pushedAt: "2026-09-01T00:00:00Z" },
-  { nameWithOwner: "acme/gadgets", description: null, isPrivate: false, isArchived: false, hasIssuesEnabled: false, pushedAt: "2026-10-01T00:00:00Z" },
-];
+const rest = (slug: string, more: Partial<{ description: string | null; private: boolean; archived: boolean; has_issues: boolean; pushed_at: string }> = {}) => ({ full_name: slug, description: null, private: false, archived: false, has_issues: true, pushed_at: "2026-10-01T00:00:00Z", ...more });
+/** Every repository the fake account reaches: 70 of its own, more than two pages, then acme's. */
+const MINE = [...Array.from({ length: 70 }, (_, i) => rest(`alex-example/r${i}`)), rest("acme/widgets", { description: "Widgets", private: true }), rest("acme/gadgets", { has_issues: false }), rest("example-org/deep-widgets")];
+const param = (args: string[], name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 
 function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boolean } = {}) {
   const userHome = tmp();
@@ -110,7 +109,22 @@ function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boole
     const [a, b] = args;
     if (a === "api" && b === "user") return ok("alex-example\n");
     if (a === "api" && b === "user/orgs") return ok("acme\nexample-org\n");
-    if (a === "repo" && b === "list") return ok(JSON.stringify(REPOS));
+    if (a === "api" && b === "-X" && args[3] === "user/repos") {
+      const page = Number(param(args, "page"));
+      return ok(JSON.stringify(MINE.slice((page - 1) * 30, page * 30)));
+    }
+    if (a === "api" && b === "-X" && args[3] === "search/repositories") {
+      const q = param(args, "q")!;
+      const words = q.split(" ").filter((w) => !w.includes(":"));
+      const owners = q.split(" ").filter((w) => w.startsWith("user:")).map((w) => w.slice(5));
+      const hits = MINE.filter((r) => owners.includes(r.full_name.split("/")[0]!) && words.every((w) => r.full_name.split("/")[1]!.includes(w)));
+      const page = Number(param(args, "page"));
+      return ok(JSON.stringify({ total_count: hits.length, items: hits.slice((page - 1) * 30, page * 30) }));
+    }
+    if (a === "api" && b?.startsWith("repos/")) {
+      const hit = MINE.find((r) => r.full_name.toLowerCase() === b.slice(6).toLowerCase());
+      return hit ? ok(JSON.stringify(hit)) : { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" };
+    }
     if (a === "repo" && b === "clone") {
       if (args[2] === "acme/missing") return { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/missing'.\nmore\n" };
       clone(args[3]!, `https://github.com/${args[2]}.git`);
@@ -175,39 +189,81 @@ function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boole
   return { db, userHome, shogunHome, calls, get, add, modes, reloads: () => reloads, changes: () => changes };
 }
 
+describe("the search box", () => {
+  it("reads a pasted URL or a full owner/name as that repository", () => {
+    for (const url of ["https://github.com/acme/widgets", "github.com/acme/widgets/issues/3", "https://github.com/acme/widgets.git", "git@github.com:acme/widgets.git"]) expect(parseRepoQuery(url)).toEqual({ exact: "acme/widgets", owner: "acme", term: "widgets", url: true });
+    expect(parseRepoQuery("acme/wid")).toEqual({ exact: "acme/wid", owner: "acme", term: "wid", url: false });
+    expect(parseRepoQuery("acme/")).toEqual({ exact: null, owner: "acme", term: "", url: false });
+    expect(parseRepoQuery(" widgets  app; rm ")).toEqual({ exact: null, owner: null, term: "widgets app rm", url: false });
+    expect(parseRepoQuery("--help/x").exact).toBeNull();
+  });
+
+  it("searches every owner in as few queries as GitHub takes", () => {
+    expect(searchQueries("widgets", ["alex-example", "acme"])).toEqual(["widgets in:name fork:true user:alex-example user:acme"]);
+    const many = Array.from({ length: 30 }, (_, i) => `org-number-${i}`);
+    const qs = searchQueries("w", many);
+    expect(qs.length).toBeGreaterThan(1);
+    for (const q of qs) expect(q.length).toBeLessThanOrEqual(256);
+    expect(qs.join(" ").match(/user:/g)!.length).toBe(30);
+  });
+
+  it("matches clones by name, by owner, or exactly", () => {
+    expect(cloneMatches("acme/widgets", parseRepoQuery("widg"))).toBe(true);
+    expect(cloneMatches("acme/widgets", parseRepoQuery("other/widg"))).toBe(false);
+    expect(cloneMatches("acme/widgets", parseRepoQuery("acme/"))).toBe(true);
+    expect(cloneMatches("acme/widgets", parseRepoQuery("https://github.com/acme/gadgets"))).toBe(false);
+  });
+});
+
 describe("the GitHub endpoints", () => {
-  it("lists the logged-in account first, then its organizations, and keeps them", async () => {
+  it("lists every repository the account reaches, a page at a time past the first ones", async () => {
     const t = setup();
-    const r = await t.get("/api/github/owners");
-    expect(r.body).toEqual({ owners: [{ login: "alex-example", kind: "user" }, { login: "acme", kind: "org" }, { login: "example-org", kind: "org" }] });
-    await t.get("/api/github/owners");
-    expect(t.calls.filter((c) => c[1] === "user").length).toBe(1);
+    const one = await t.get("/api/github/repos?q=");
+    expect((one.body.repos as unknown[]).length).toBe(30);
+    expect(one.body.more).toBe(true);
+    const three = await t.get("/api/github/repos?q=&page=3");
+    expect((three.body.repos as Array<{ slug: string }>).map((r) => r.slug)).toEqual([...Array.from({ length: 10 }, (_, i) => `alex-example/r${60 + i}`), "acme/widgets", "acme/gadgets", "example-org/deep-widgets"]);
+    expect(three.body.more).toBe(false);
+  });
+
+  it("finds a repository in another organization by its name, with this machine's clones first", async () => {
+    const t = setup({ served: ["acme/gadgets"] });
+    clone(join(t.userHome, "code", "widgets"), "git@github.com:Acme/Widgets.git");
+    const r = await t.get("/api/github/repos?q=widgets");
+    expect(r.status).toBe(200);
+    expect(r.body.repos).toEqual([
+      { slug: "acme/widgets", description: "Widgets", private: true, archived: false, hasIssues: true, pushedAt: "2026-10-01T00:00:00Z", local: join(t.userHome, "code", "widgets"), served: false, cloneTo: join(t.userHome, "code", "widgets") },
+      { slug: "example-org/deep-widgets", description: null, private: false, archived: false, hasIssues: true, pushedAt: "2026-10-01T00:00:00Z", local: null, served: false, cloneTo: join(t.userHome, "code", "deep-widgets") },
+    ]);
+    expect(r.body.exact).toBeNull();
+    const search = t.calls.find((c) => c[3] === "search/repositories")!;
+    expect(param(search, "q")).toBe("widgets in:name fork:true user:alex-example user:acme user:example-org");
+    expect((await t.get("/api/github/repos?q=gadgets")).body.repos).toMatchObject([{ slug: "acme/gadgets", served: true, hasIssues: false }]);
+  });
+
+  it("picks a pasted URL, or a full owner/name, directly", async () => {
+    const t = setup();
+    const r = await t.get(`/api/github/repos?q=${encodeURIComponent("https://github.com/acme/widgets")}`);
+    expect(r.body.exact).toBe("acme/widgets");
+    expect((r.body.repos as Array<{ slug: string }>).map((x) => x.slug)).toEqual(["acme/widgets"]);
+    expect(t.calls.some((c) => c[3] === "search/repositories")).toBe(false);
+    const typed = await t.get("/api/github/repos?q=acme/gadgets");
+    expect(typed.body.exact).toBe("acme/gadgets");
+    expect(param(t.calls.find((c) => c[3] === "search/repositories")!, "q")).toBe("gadgets fork:true user:acme in:name");
+    const missing = await t.get(`/api/github/repos?q=${encodeURIComponent("https://github.com/acme/missing")}`);
+    expect(missing.body).toMatchObject({ repos: [], exact: null, more: false });
   });
 
   it("says plainly when gh is not logged in", async () => {
     const t = setup({ loggedIn: false });
-    const r = await t.get("/api/github/owners");
+    const r = await t.get("/api/github/repos?q=widgets");
     expect(r.status).toBe(400);
     expect(r.body.error).toBe("gh is not logged in. run gh auth login, then retry");
   });
 
-  it("lists an owner's repositories, most recently pushed first, with the local clone and whether it is served", async () => {
-    const t = setup({ served: ["acme/gadgets"] });
-    clone(join(t.userHome, "code", "widgets"), "git@github.com:Acme/Widgets.git");
-    const r = await t.get("/api/github/repos?owner=acme");
-    expect(r.status).toBe(200);
-    expect(r.body.cloneDir).toBe(join(t.userHome, "code"));
-    expect(r.body.repos).toEqual([
-      { slug: "acme/gadgets", description: null, private: false, archived: false, hasIssues: false, pushedAt: "2026-10-01T00:00:00Z", local: null, served: true },
-      { slug: "acme/widgets", description: "Widgets", private: true, archived: false, hasIssues: true, pushedAt: "2026-09-01T00:00:00Z", local: join(t.userHome, "code", "widgets"), served: false },
-      { slug: "acme/old", description: null, private: false, archived: true, hasIssues: true, pushedAt: "2025-01-01T00:00:00Z", local: null, served: false },
-    ]);
-    expect(t.calls.find((c) => c[1] === "list")).toEqual(["repo", "list", "acme", "--limit", "200", "--json", "nameWithOwner,description,isPrivate,isArchived,hasIssuesEnabled,pushedAt"]);
-  });
-
-  it("refuses an owner that is not a GitHub login, without running gh", async () => {
+  it("refuses a page out of range, without running gh", async () => {
     const t = setup();
-    for (const owner of ["acme;rm -rf", "--help", "", "a".repeat(40)]) expect((await t.get(`/api/github/repos?owner=${encodeURIComponent(owner)}`)).status).toBe(400);
+    for (const page of ["0", "34", "x", "1.5"]) expect((await t.get(`/api/github/repos?q=w&page=${page}`)).status).toBe(400);
     expect(t.calls).toEqual([]);
   });
 });

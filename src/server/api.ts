@@ -27,7 +27,7 @@ import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
-import { cached, cloneDir, cloneSlug, expandPath, ghProblem, githubOwners, githubRepos, gitKind, insideHome, realish, scanClones, scanRoots, SLUG, type GhRun, type GithubOwner, type RepoChoice } from "../repos.ts";
+import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
@@ -664,7 +664,7 @@ export function makeApi(d: ApiDeps): Hono {
   const gh: GhRun = d.gh ?? ((args, cwd, timeoutMs) => exec("gh", args, cwd, timeoutMs));
   const userHome = d.userHome ?? homedir();
   const ownersCache = cached<string, GithubOwner[]>(OWNERS_TTL_MS);
-  const reposCache = cached<string, Array<Omit<RepoChoice, "local" | "served">>>(REPOS_TTL_MS);
+  const searchCache = cached<string, { repos: GithubRepo[]; exact: string | null; more: boolean }>(REPOS_TTL_MS);
   const scanCache = cached<string, Map<string, string>>(SCAN_TTL_MS);
   /** This machine's clones by lowercased slug, kept 60 s: the usual folders and the parents of the repositories on the list. */
   const clones = (): Promise<Map<string, string>> => {
@@ -673,14 +673,30 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const servedSlugs = () => new Set(d.projects().map((p) => p.project.toLowerCase()));
 
-  app.get("/api/github/owners", async (c) => c.json({ owners: await ownersCache("", () => githubOwners(gh)) }));
-
+  /**
+   * The search box: a page of repositories across every owner gh can see (see `searchRepos`), each
+   * with its clone on this machine, whether it is served, and the folder a new clone would go into.
+   * On the first page the clones on this machine that match come first; later pages leave them out.
+   */
   app.get("/api/github/repos", async (c) => {
-    const owner = c.req.query("owner") ?? "";
-    const repos = await reposCache(owner.toLowerCase(), () => githubRepos(gh, owner));
+    const text = (c.req.query("q") ?? "").slice(0, 300);
+    const page = Number(c.req.query("page") ?? "1");
+    const query = parseRepoQuery(text);
+    const found = await searchCache(`${text.trim().toLowerCase()}\n${page}`, () => searchRepos(gh, query, page, async () => (await ownersCache("", () => githubOwners(gh))).map((o) => o.login)));
     const local = await clones();
     const served = servedSlugs();
-    return c.json({ repos: repos.map((r) => ({ ...r, local: local.get(r.slug.toLowerCase()) ?? null, served: served.has(r.slug.toLowerCase()) })), cloneDir: cloneDir(local, userHome, owner) });
+    const mine = [...local.keys()].filter((slug) => cloneMatches(slug, query) && slug !== query.exact?.toLowerCase());
+    const bySlug = new Map(found.repos.map((r) => [r.slug.toLowerCase(), r]));
+    // A clone the search did not return is shown by its slug alone, as its origin names it.
+    const firsts: GithubRepo[] = page === 1 ? mine.map((slug) => bySlug.get(slug) ?? { slug: cloneSlug(local.get(slug)!) ?? slug, description: null, private: false, archived: false, hasIssues: true, pushedAt: null }).sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? "")) : [];
+    const exact = found.exact ? found.repos.filter((r) => r.slug === found.exact) : [];
+    const rest = found.repos.filter((r) => r.slug !== found.exact && !mine.includes(r.slug.toLowerCase()));
+    const choice = (r: GithubRepo) => {
+      const at = local.get(r.slug.toLowerCase()) ?? null;
+      const [owner, name] = r.slug.split("/") as [string, string];
+      return { ...r, local: at, served: served.has(r.slug.toLowerCase()), cloneTo: at ?? join(cloneDir(local, userHome, owner), name) };
+    };
+    return c.json({ repos: [...exact, ...firsts, ...rest].map(choice), exact: found.exact, more: found.more });
   });
 
   /**

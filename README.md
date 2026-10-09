@@ -74,7 +74,7 @@ shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 
 To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun-flow stop` from anywhere. Either way, agent sessions keep going in tmux: `shogun-flow start` watches them again, and a run is stopped from its panel on the board.
 
-While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
+While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, finding the repository by its name, `owner/name` or URL across every owner gh can see, and cloning it if it is not on this machine yet (see Start).
 
 Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and off or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 
