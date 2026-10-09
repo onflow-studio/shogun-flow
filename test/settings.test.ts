@@ -117,7 +117,7 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {} }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
     const tracker = { kind: "github", setup: async () => void calls.push("tracker.setup") } as unknown as Tracker;

@@ -54,7 +54,7 @@ describe("the setup page", () => {
   it("says up front how codex works differently", () => {
     const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
     expect(notes).toHaveLength(4);
-    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*bypass-hook-trust/);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted/);
     expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });
@@ -173,7 +173,7 @@ describe("the setup page through the API", () => {
     // This machine answered the question, unless it is a fresh home with a committed config.
     if (config.agent.permissions && !o.fresh) db.setSetting("acme/widgets:permissions", config.agent.permissions);
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {} }, home);
     const store = secretStore({}, home);
     let mode: Mode = "dry";
     const dispatched = { n: 0 };

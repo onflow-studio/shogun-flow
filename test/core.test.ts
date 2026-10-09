@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { refusal } from "../bin/shogun-guard.mjs";
 import { agentsInUse } from "../src/adapters/agents.ts";
 import { ClaudeAgent, toolSummary } from "../src/adapters/claude.ts";
-import { CodexAgent, hooksConfig, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
+import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
@@ -351,7 +351,7 @@ describe("the Codex agent", () => {
   it("starts with prompts off: no sandbox, no approvals, the guard in front of every shell command", () => {
     const { script, files } = agent.launch(req({ model: "gpt-5-codex" }));
     expect(script).toContain("--sandbox danger-full-access --ask-for-approval never --model 'gpt-5-codex' --cd '/tmp/w'");
-    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" --dangerously-bypass-hook-trust "$(cat '/tmp/r1/prompt.txt')"`);
+    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" "$(cat '/tmp/r1/prompt.txt')"`);
     expect(script).toContain(`projects."/tmp/w".trust_level="trusted"`);
     expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
     const hooks = files["hooks.toml"]!;
@@ -383,7 +383,23 @@ describe("the Codex agent", () => {
   });
 
   it("escapes what it writes into TOML", () => {
-    expect(hooksConfig({ Stop: [{ command: `node '/a b/hook.mjs' "Stop"` }] })).toBe(`hooks={Stop=[{hooks=[{type="command",command="node '/a b/hook.mjs' \\"Stop\\"",timeout=5}]}]}`);
+    expect(hooksConfig({ Stop: [{ command: `node '/a b/hook.mjs' "Stop"` }] })).toMatch(/^hooks=\{Stop=\[\{hooks=\[\{type="command",command="node '\/a b\/hook.mjs' \\"Stop\\"",timeout=5\}\]\}\],state=/);
+  });
+
+  it("trusts its own hooks and no others: the worktree's .codex/ hooks wait for Codex's review", () => {
+    const { script, files } = agent.launch(req({ readOnly: true }));
+    expect(script).not.toContain("bypass-hook-trust");
+    expect(script).not.toMatch(/CODEX_HOME|\.codex/);
+    const hooks = files["hooks.toml"]!;
+    // Each of its hooks, and only those, by the key and hash Codex keeps for a hook passed with -c.
+    const trusted = [...hooks.matchAll(/"(\/<session-flags>\/config\.toml:[a-z_]+:\d+:0)"=\{trusted_hash="sha256:[0-9a-f]{64}"\}/g)].map((m) => m[1]);
+    expect(trusted).toEqual(["session_start:0", "user_prompt_submit:0", "pre_tool_use:0", "pre_tool_use:1", "post_tool_use:0", "permission_request:0", "stop:0", "session_end:0"].map((k) => `/<session-flags>/config.toml:${k}:0`));
+    // The keys and hashes Codex 0.160 wrote when these hooks were trusted in its own review.
+    expect(hookTrust("Stop", 0, { command: "echo ours-stop >> /tmp/hits" })).toEqual({ key: "/<session-flags>/config.toml:stop:0:0", hash: "sha256:abf4a8240f1ae8996c824f6f719fae70f3b75ce66c2ea9bdf84710bf373e350b" });
+    expect(hookTrust("PreToolUse", 0, { matcher: "^Bash$", command: "guard" })).toEqual({ key: "/<session-flags>/config.toml:pre_tool_use:0:0", hash: "sha256:0c85a04400744f7ddca04ef438e760b6bfc9c777d73d179bd11d1fe646ebeec0" });
+    // Codex cuts SessionEnd's timeout to 3 s and hashes that, so it is passed and hashed at 3 s.
+    expect(hooks).toMatch(/SessionEnd=\[\{hooks=\[\{type="command",command="[^"]*",timeout=3\}\]\}\]/);
+    expect(hookTrust("SessionEnd", 0, { command: "echo ours-end >> /tmp/hits" })).toEqual({ key: "/<session-flags>/config.toml:session_end:0:0", hash: "sha256:e06996745735719edd280024f77fafde2d06b62ddc05ef8e6d804bcfc2aa4046" });
   });
 
   it("turns its hooks into signals", () => {

@@ -100,7 +100,7 @@ const param = (args: string[], name: string) => args.find((a) => a.startsWith(`$
 function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boolean } = {}) {
   const userHome = tmp();
   const shogunHome = join(userHome, ".shogun");
-  saveHome({ maxAgents: 3, port: 4700, projects: [] }, shogunHome);
+  saveHome({ maxAgents: 3, port: 4700, projects: [], hues: {} }, shogunHome);
   const db = new Db(":memory:");
   const calls: string[][] = [];
   const gh = async (args: string[]): Promise<ExecResult> => {
