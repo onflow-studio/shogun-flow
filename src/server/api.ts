@@ -322,7 +322,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -508,7 +508,8 @@ export function makeApi(d: ApiDeps): Hono {
       mergeCache.set(p.project, hit);
       hit.items.catch(() => mergeCache.delete(p.project));
     }
-    return c.json({ autoMerge: p.config.merge.auto, method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, pullRequests: await hit.items });
+    // The merge line is the daemon's own state: read at each ask, so it moves as it merges.
+    return c.json({ autoMerge: p.config.merge.auto, method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, line: p.runs.mergeLineView(), pullRequests: await hit.items });
   });
 
   /** The owner's merge button: the daemon merges a green pull request without conflicts, or answers 400 with why it did not. */

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, who } from "../activity.ts";
+import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
 import { ago, get, issueRef, link, scoped, useNow } from "./api.ts";
 import { docs } from "./help.ts";
 import { Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
@@ -143,7 +143,9 @@ function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: numb
         {agent && !across && roleIndex && <RoleSquare index={roleIndex(e.role!)} />}
         <span className="truncate">{who(e)}</span>
       </span>
-      <span className="w-28 flex-none truncate text-muted">{e.type}</span>
+      <span className="w-28 flex-none truncate text-muted" title={e.type}>
+        {typeName(e.type)}
+      </span>
       <span className="verbatim min-w-0 flex-1 truncate text-muted max-md:basis-full" title={e.summary}>
         {e.summary}
       </span>
@@ -158,7 +160,7 @@ function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: numb
   const row = "flex items-center gap-3 border-b border-border px-3 py-1 text-12 max-md:flex-wrap";
   return e.run_id ? (
     <div role="listitem" data-type={e.type}>
-      <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className={`${row} text-text no-underline hover:bg-surface`} aria-label={`${e.type}: ${e.summary} · open the run${e.issue ? ` of ${issueRef(e.issue)}` : ""}`}>
+      <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className={`${row} text-text no-underline hover:bg-surface`} aria-label={`${typeName(e.type)}: ${e.summary} · open the run${e.issue ? ` of ${issueRef(e.issue)}` : ""}`}>
         {cells}
       </a>
     </div>

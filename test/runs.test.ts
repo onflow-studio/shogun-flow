@@ -986,6 +986,47 @@ describe("the merge line", () => {
     expect(types(second.id)).toContain("merge.updated");
   });
 
+  it("shows the line: each one's place and what it waits for, in plain words", async () => {
+    const line = () => runs.mergeLineView().map((x) => [x.place, x.pr, x.state, x.text]);
+    tracker.behind.add(41);
+    const first = await reading(ISSUE, 41);
+    const second = await reading(OTHER, 42);
+    expect(line()).toEqual([]);
+    await say(first, "REVIEW OK");
+    await say(second, "REVIEW OK");
+    expect(line()).toEqual([
+      [1, 41, "updating", "updating its branch with main"],
+      [2, 42, "next", "next"],
+    ]);
+    // The update is in and its checks run again: it says so, once.
+    tracker.checks = "pending";
+    await runs.monitor();
+    await runs.monitor();
+    expect(line()).toEqual([
+      [1, 41, "checks", "waiting for checks"],
+      [2, 42, "next", "next"],
+    ]);
+    expect(db.runEvents(first.id).filter((e) => e.type === "merge.wait").map((e) => e.summary)).toEqual(["pull request #41 waits to merge: its checks are running", "pull request #41 waits to merge: its branch is being updated with main"]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(line()).toEqual([[1, 42, "updating", "updating its branch with main"]]);
+  });
+
+  it("shows a pull request out of line while the ci-fixer resolves its conflict, then while a reviewer reads it again", async () => {
+    tracker.mergeable = false;
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    const fixer = db.liveRuns()[0]!;
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, run: fixer.id, state: "conflict", text: "conflict: the ci-fixer is at work" }]);
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await say(fixer, "READY PR 41");
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, state: "conflict" }]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, role: "reviewer", state: "reread", text: "read again before it merges" }]);
+  });
+
   it("hands over what is waiting in line when auto-merge is turned off meanwhile", async () => {
     tracker.behind.add(41);
     const reviewer = await reading();

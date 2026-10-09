@@ -155,7 +155,7 @@ describe("every page of the board", () => {
       config,
       tracker,
       codeHost: {} as CodeHost,
-      runs: { mergeQueue: async () => [merging] } as unknown as RunManager,
+      runs: { mergeQueue: async () => [merging], mergeLineView: () => [{ place: 1, issue: "9", title: "issue 9", url: "https://example.com/acme/widgets/issues/9", run: "aaaa0003", role: "reviewer", pr: 4, state: "checks", text: "waiting for checks" }] } as unknown as RunManager,
       roles: () => roles,
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

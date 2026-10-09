@@ -236,7 +236,7 @@ describe("GET /api/p/:project/home", () => {
       config,
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: {} as RunManager,
+      runs: { mergeLineView: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
