@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
+import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 
@@ -122,6 +123,21 @@ describe("the open item", () => {
     expect(html).toContain("no conflicts");
     expect(html).toContain("held: changes CLAUDE.md");
     expect(html).toContain("open pull request");
+  });
+
+  it("calls a reviewed pull request updated to main reviewed, and a pending re-read one chip", () => {
+    const item = { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: null, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 3, at: NOW };
+    const facts = (review: MergeItem["review"]) => detail(every[1]!, { method: "squash", holdLabel: "hold", item: { ...item, review } });
+    const updated = facts({ verdict: "ok", reason: null, updated: "main", changed: null });
+    expect(updated).toContain("reviewed · updated to main since");
+    expect(updated).not.toContain("not reviewed");
+    expect(updated).not.toContain("read again");
+    const reread = facts({ verdict: "ok", reason: null, reread: true });
+    expect(reread).toContain("reviewed · read again after the update");
+    expect(reread).not.toContain("not reviewed");
+    expect(reread.match(/read again/g)).toHaveLength(1);
+    expect(facts({ verdict: "ok", reason: null, changed: "new commits by ci-fixer" })).toContain("reviewed · then new commits by ci-fixer");
+    expect(facts({ verdict: "none", reason: null })).toContain("not reviewed");
   });
 
   it("is still while a pull request's facts are read: merge waits", () => {

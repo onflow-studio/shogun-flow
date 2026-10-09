@@ -5,7 +5,7 @@ import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
-import { CHECKS } from "./Merge.tsx";
+import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import { Ago, Button, DocsLink, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
 
@@ -199,7 +199,7 @@ function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFa
     if (pr.review.verdict !== "none") {
       facts.push(
         <Pill key="review" hue={roleHue(reviewerIndex)} title={pr.review.reason ?? undefined}>
-          {pr.review.verdict === "ok" ? "reviewed: ok" : "reviewer asks for changes"}
+          {reviewLabel(pr.review)}
         </Pill>,
       );
     } else facts.push(<Pill key="review" hue="var(--color-muted)">not reviewed</Pill>);

@@ -12,6 +12,19 @@ export const CHECKS: Record<string, Tone> = {
   none: { label: "no checks", hue: "var(--color-warning)" },
 };
 
+/**
+ * The review in one chip: re-read pending after an update, passed (and kept through an update with
+ * the base, or changed since), asking for changes, or none.
+ */
+export function reviewLabel(review: MergeItem["review"]): string {
+  if (review.reread) return "reviewed · read again after the update";
+  if (review.verdict === "changes") return "reviewer asks for changes";
+  if (review.verdict === "none") return "not reviewed";
+  if (review.updated) return `reviewed · updated to ${review.updated} since`;
+  if (review.changed) return `reviewed · then ${review.changed}`;
+  return "reviewed: ok";
+}
+
 /** What the owner's click merges past that auto-merge would wait on; null when nothing. A revert is never reviewed: its merge is the owner's by design. */
 export function overrides(item: Pick<MergeItem, "held" | "review" | "reverts">): string | null {
   const past = [
@@ -28,7 +41,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
   const [busy, setBusy] = useState(false);
   const checks: Tone = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
   const reviewed = item.review.verdict !== "none";
-  const review = item.review.verdict === "ok" ? "reviewed: ok" : item.review.verdict === "changes" ? "reviewer asks for changes" : "not reviewed";
+  const review = reviewLabel(item.review);
   const conflicts = item.mergeable === false ? { label: "conflicts", tone: "text-warning" } : item.mergeable ? { label: "no conflicts", tone: "text-accent" } : { label: "conflicts unknown", tone: "text-muted" };
   const merge = () => {
     setConfirm(false);
