@@ -204,6 +204,17 @@ describe("guard", () => {
     ["merge", "gh api repos/acme/widgets/merges -f base=main -f head=x"],
     ["merge", "gh api graphql -f query='mutation { addPullRequestReview(input: {pullRequestId: \"x\", event: APPROVE}) { clientMutationId } }'"],
     ["labels", "gh pr edit 4 --remove-label shogun:hold"],
+    ["labels", "gh -R acme/widgets pr edit 4 --remove-label shogun:hold"],
+    ["labels", "gh --repo acme/widgets issue edit 9 --add-label ready"],
+    ["labels", "gh --repo=acme/widgets issue edit 9 --add-label ready"],
+    ["merge", "gh -R acme/widgets pr review 4 --approve"],
+    ["merge", "gh -R acme/widgets pr merge 4 --squash"],
+    ["gh", "gh -R acme/widgets pr edit 4 --base other"],
+    ["gh", "gh -R acme/widgets pr close 5"],
+    ["gh", "gh -R acme/widgets workflow run ci.yml"],
+    ["gh", "gh -R someone/else pr create --title x --body y"],
+    ["gh", "GH_REPO=someone/else gh pr create --title x --body y"],
+    ["gh", "gh --hostname github.com -R acme/widgets api -X DELETE repos/acme/widgets"],
     ["labels", "gh pr edit 4 --add-label shogun:hold"],
     ["labels", "gh pr edit 4 --remove-label Shogun:Hold"],
     ["labels", "gh issue edit 9 --add-label Ready"],
@@ -336,6 +347,9 @@ describe("guard", () => {
     expect(refusal("gh pr edit 4 --remove-label bot:hold", own)).toMatch(/bot:hold label/);
     expect(refusal("gh issue edit 9 --add-label ready", own)).toBeNull();
     expect(refusal("gh pr create --repo acme/widgets --title x --body y", own)).toBeNull();
+    expect(refusal("gh -R acme/widgets pr create --title x --body y", own)).toBeNull();
+    expect(refusal("GH_REPO=acme/widgets gh pr view 4", own)).toBeNull();
+    expect(refusal("gh -R acme/widgets pr list", own)).toBeNull();
     expect(refusal("gh pr create -R someone/else --title x --body y", own)).toMatch(/another repository/);
   });
 

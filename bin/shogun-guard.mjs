@@ -85,6 +85,14 @@ function positionals(args, valued) {
   return out;
 }
 
+/** gh's global flags that take their value as the next word, which may come before the group. */
+const GH_GLOBAL_VALUED = new Set(["-R", "--repo", "--hostname"]);
+
+/** The command with gh's global flags taken out from between `gh` and its group, so the rules read the group where they expect it. */
+function withoutGhGlobals(command) {
+  return command.replace(/\bgh((?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+|--hostname(?:=|\s+)\S+))+)(?=\s)/g, "gh");
+}
+
 /**
  * Why a `gh` command is refused by what it means, or null: shogun-flow's own labels, writes through
  * gh api to what the daemon owns, another run's pull request, another repository.
@@ -92,8 +100,22 @@ function positionals(args, valued) {
 function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
   const i = words.indexOf("gh");
   if (i < 0) return null;
-  const [group, verb] = [words[i + 1], words[i + 2]];
-  const args = words.slice(i + 3);
+  // gh takes its global flags before the group too (`gh -R acme/widgets pr edit …`): skip them, keeping the repository.
+  let j = i + 1;
+  let globalRepo;
+  while (j < words.length && words[j]?.startsWith("-")) {
+    const w = words[j];
+    if (GH_GLOBAL_VALUED.has(w)) {
+      if (w === "-R" || w === "--repo") globalRepo = words[j + 1];
+      j += 2;
+    } else {
+      const m = w.match(/^(?:--repo=|-R)(.+)$/);
+      if (m) globalRepo = m[1];
+      j += 1;
+    }
+  }
+  const [group, verb] = [words[j], words[j + 1]];
+  const args = words.slice(j + 2);
   if ((group === "pr" || group === "issue") && (verb === "edit" || verb === "create")) {
     const named = flagValues(args, ["--add-label", "--remove-label", "--label", "-l"]).flatMap((v) => v.split(",")).map((l) => l.trim());
     const own = named.find((l) => labels.some((x) => x.toLowerCase() === l.toLowerCase()));
@@ -105,11 +127,11 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
     if (target && target !== branch) return "closing another run's pull request is refused; gh pr close with no number closes your own";
   }
   if (group === "pr" && verb === "create") {
-    const repo = flagValues(args, ["--repo", "-R"])[0];
+    const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
     if (repo !== undefined && repo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "opening a pull request in another repository is refused";
   }
   if (group === "api") {
-    const rest = words.slice(i + 2);
+    const rest = words.slice(j + 1);
     const endpoint = (positionals(rest, API_VALUED)[0] ?? "").replace(/^\/+/, "");
     const fields = flagValues(rest, ["-f", "--raw-field", "-F", "--field"]);
     const input = flagValues(rest, ["--input"]).length > 0;
@@ -216,7 +238,11 @@ function pushRefusal(words, baseBranch, branch) {
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
  */
 export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "" } = {}) {
-  for (const [re, why] of RULES) if (re.test(command)) return why;
+  const plain = withoutGhGlobals(command);
+  for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
+  // GH_REPO points gh at another repository for every command after it.
+  const ghRepo = command.match(/\bGH_REPO=["']?([^\s"';&|]+)/)?.[1];
+  if (ghRepo !== undefined && ghRepo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "pointing gh at another repository is refused";
   if (envFile && names(command, envFile)) return "reading the project's environment file is refused";
   if (daemonFile && namesPath(command, dirname(daemonFile))) return "reaching shogun-flow itself is refused";
   if (port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(command)) return "reaching shogun-flow itself is refused";
