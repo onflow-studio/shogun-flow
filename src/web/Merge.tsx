@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ago, get, issueRef, type MergeItem, type MergeQueue, post, scoped, useNow } from "./api.ts";
+import { ago, get, issueRef, type LineItem, type MergeItem, type MergeQueue, post, scoped, useNow } from "./api.ts";
 import { stageHue } from "./hues.ts";
 import { docs } from "./help.ts";
 import { Button, Empty, Pill, RoleSquare, roleHue, Section } from "./ui.tsx";
@@ -82,6 +82,38 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
   );
 }
 
+/** Each state of the merge line in its colour: moving while shogun-flow or an agent works on it. */
+const LINE: Record<LineItem["state"], Tone> = {
+  merging: { label: "merging", hue: stageHue("merged"), moving: true },
+  updating: { label: "updating", hue: "var(--color-info)", moving: true },
+  checks: { label: "checks", hue: "var(--color-info)", moving: true },
+  next: { label: "next", hue: stageHue("ready") },
+  waiting: { label: "in line", hue: "var(--color-muted)" },
+  conflict: { label: "conflict", hue: "var(--color-warning)", moving: true },
+  reread: { label: "reading", hue: "var(--color-info)", moving: true },
+};
+
+/** One pull request in the merge line: its place, what it is and what it waits for. */
+export function LineRow({ item }: { item: LineItem }) {
+  const tone = LINE[item.state];
+  return (
+    <div className="flex min-h-8 items-center gap-3 border-b border-border px-3 py-1" data-line={item.state}>
+      <span className="w-6 flex-none text-right text-muted" title={item.place ? `place ${item.place} in line` : "out of line for now"}>
+        {item.place ?? "·"}
+      </span>
+      <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
+      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={item.url} target="_blank" rel="noreferrer">
+        {item.title}
+      </a>
+      <span className="flex-none text-12 text-muted">pr {item.pr}</span>
+      <Pill hue={tone.hue} moving={tone.moving}>
+        {tone.label}
+      </Pill>
+      <span className="w-72 flex-none truncate text-12 max-md:hidden">{item.text}</span>
+    </div>
+  );
+}
+
 /** The pull requests waiting for the owner, and the merge button: the daemon merges a green one without conflicts. */
 export function Merge({ project, tick, roleIndex, onError }: { project: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const now = useNow();
@@ -100,8 +132,17 @@ export function Merge({ project, tick, roleIndex, onError }: { project: string; 
   }, [project, tick, again]);
 
   const prs = queue?.pullRequests ?? [];
+  const line = queue?.line ?? [];
+  const placed = line.filter((x) => x.place != null).length;
   return (
     <div className="h-full min-h-0 overflow-auto">
+      {line.length > 0 && (
+        <Section title={`merging · ${placed} in line`} right={<span className="text-11 text-muted">one at a time, first first</span>}>
+          {line.map((item) => (
+            <LineRow key={item.pr} item={item} />
+          ))}
+        </Section>
+      )}
       <Section
         title={queue ? `merge · ${prs.length} ${prs.length === 1 ? "pull request" : "pull requests"}` : "merge"}
         right={queue && <span className="text-11 text-muted">{queue.autoMerge ? `auto-merge on · ${queue.method}` : `auto-merge off · ${queue.method}`}</span>}

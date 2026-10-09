@@ -8,7 +8,7 @@ import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
-import { checkRole, HrChat, settingPatch, type HrView } from "../src/core/hr.ts";
+import { checkRole, HR_IDLE_END_MS, HrChat, settingPatch, type HrView } from "../src/core/hr.ts";
 import { loadRoles, parseRole, rolesAt } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
@@ -273,6 +273,36 @@ describe("the HR chat", () => {
     expect(readFileSync(join(paths.data, "hr", hrId(), "prompt.txt"), "utf8")).toMatch(/owner: add a security reviewer\n\nhr: Done\.[\s\S]*now run it on codex/);
     // The old session's hooks are not heard any more.
     await post(`/api/hooks/${first}/Stop`, { last_assistant_message: "late" });
+  });
+
+  it("ends a session idle for an hour on its own; the conversation stays and a new message starts again", async () => {
+    const { post, get, p, sessions, hrId, db, project } = setup();
+    await post(`${p}/hr`, { text: "add a security reviewer" });
+    const first = hrId();
+    expect(((await (await get(`${p}/hr`)).json()) as HrView).quietSince).toBeNull();
+    await post(`/api/hooks/${first}/Stop`, { last_assistant_message: "Done." });
+    const view = (await (await get(`${p}/hr`)).json()) as HrView;
+    expect(view.status).toBe("idle");
+    const since = view.quietSince!;
+    expect(since).toBeGreaterThan(0);
+    expect(await project.hr!.endIfIdle(since + HR_IDLE_END_MS - 1)).toBe(false);
+    expect(sessions.alive.size).toBe(1);
+    expect(await project.hr!.endIfIdle(since + HR_IDLE_END_MS)).toBe(true);
+    expect(sessions.alive.size).toBe(0);
+    const after = (await (await get(`${p}/hr`)).json()) as HrView;
+    expect(after.status).toBe("ended");
+    expect(after.quietSince).toBeNull();
+    expect(after.messages.map((m) => m.text)).toContain("Done.");
+    expect(db.activity([P]).events.map((e) => e.type)).toContain("hr.idle-end");
+    await post(`${p}/hr`, { text: "now run it on codex" });
+    expect(hrId()).not.toBe(first);
+  });
+
+  it("never ends a session at work", async () => {
+    const { post, p, sessions, project } = setup();
+    await post(`${p}/hr`, { text: "add a security reviewer" });
+    expect(await project.hr!.endIfIdle(Date.now() + 10 * HR_IDLE_END_MS)).toBe(false);
+    expect(sessions.alive.size).toBe(1);
   });
 });
 

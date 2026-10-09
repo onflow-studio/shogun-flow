@@ -4,6 +4,7 @@
 import type { Config } from "./config.ts";
 import { waitsFor, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
+import type { LineItem } from "./core/runs.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 
 export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
@@ -23,6 +24,8 @@ export interface PipelineItem {
   waitsOn?: { ids: string[]; sub: boolean };
   /** Stuck: the issues it waits for that are on no stage, so nothing will move it until the owner queues them. */
   stuck?: string[];
+  /** In the merge line: what it waits for there, in plain words (`next`, `waiting for checks`). It waits for no one but shogun-flow. */
+  line?: string;
   /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
   at: number | null;
 }
@@ -59,6 +62,8 @@ export interface PipelineInput {
   merged: Run[];
   /** The pull requests auto-merge merged on its own. */
   autoMerged?: number[];
+  /** The merge line: its pull requests are ready to merge, and merge on their own one at a time. */
+  line?: LineItem[];
   now: number;
 }
 
@@ -113,8 +118,12 @@ export function pipelineView(i: PipelineInput): PipelineView {
   const planning: PipelineItem[] = [];
   const building: PipelineItem[] = [];
   const reviewing: PipelineItem[] = [];
+  const lined = new Map((i.line ?? []).filter((x) => x.place != null).map((x) => [x.run, x]));
+  const inLine: PipelineItem[] = [];
   for (const r of i.live) {
-    if (r.role === PLANNER && planOn) planning.push(runItem(r));
+    const place = lined.get(r.id);
+    if (place) inLine.push({ ...runItem(r), held: null, line: place.text });
+    else if (r.role === PLANNER && planOn) planning.push(runItem(r));
     else if (REVIEWING.includes(r.role) || r.status === "checking") reviewing.push(runItem(r));
     else building.push(runItem(r));
   }
@@ -129,7 +138,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
 
   // A pull request with a live run on it (a ci-fixer on red checks) is still being worked on.
   const working = new Set(i.live.map((r) => r.pr).filter((pr) => pr != null));
-  const ready = byPr(i.handed).filter((r) => !working.has(r.pr!)).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }));
+  const ready = [...inLine.sort((a, b) => lined.get(a.run!)!.place! - lined.get(b.run!)!.place!), ...byPr(i.handed).filter((r) => !working.has(r.pr!)).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }))];
   const merged = byPr(i.merged)
     .filter((r) => r.merged_at != null && r.merged_at >= i.now - 7 * DAY)
     .sort((a, b) => b.merged_at! - a.merged_at!)
@@ -162,7 +171,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
     ...(planOn ? [stage("planning", planning, (n) => `${count(n, "plan")} being written`)] : []),
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
-    stage("ready", ready, (n) => `${n} ${i.config.merge.auto ? "kept for you" : "for you to merge"}`),
+    stage("ready", ready, (n) => [inLine.length ? `${inLine.length} in line` : "", n > inLine.length ? `${n - inLine.length} ${i.config.merge.auto ? "kept for you" : "for you to merge"}` : ""].filter(Boolean).join(" · ")),
     stage("merged", merged, () => `${day} today · ${merged.length} this week${auto ? ` · ${auto} on their own` : ""}`),
   ];
   return { stages, merged: { day, week: merged.length, auto } };

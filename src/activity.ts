@@ -22,7 +22,7 @@ export const HIDDEN_KIND = "daemon" satisfies ActivityKind;
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
-  prs: { types: ["pr"], prefixes: ["pr.", "merge."] },
+  prs: { types: ["pr", "fix.conflict"], prefixes: ["pr.", "merge."] },
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
@@ -36,6 +36,21 @@ export function eventKind(type: string): (typeof ACTIVITY_KINDS)[number] {
   }
   return "runs";
 }
+
+/** The merge line's steps, named in plain words in the type column; any other type shows as it is. */
+const TYPE_NAMES: Record<string, string> = {
+  "merge.wait": "in line",
+  "merge.update": "updating branch",
+  "merge.updated": "branch updated",
+  "merge.reread": "read again",
+  "merge.conflict": "conflict",
+  "fix.conflict": "resolving conflict",
+  "merge.held": "left to owner",
+  "merge.failed": "not merged",
+  "merge.refused": "merge refused",
+};
+
+export const typeName = (type: string): string => TYPE_NAMES[type] ?? type;
 
 export const isKind = (x: unknown): x is ActivityKind => typeof x === "string" && (x === "merges" || (ACTIVITY_KINDS as readonly string[]).includes(x));
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { CARDS, docs, GUARD, helpShortcuts, labels, OUTCOMES } from "./help.ts";
+import { CARDS, docs, GUARD, helpShortcuts, labels, OUTCOMES, STOPPING } from "./help.ts";
 
 /** The conventions on one screen: shortcuts, labels, cards, outcomes, the guard and what only the owner decides. */
 export function Help({ many, ready, hold, onClose }: { many: boolean; ready: string; hold: string; onClose(): void }) {
@@ -48,6 +48,11 @@ export function Help({ many, ready, hold, onClose }: { many: boolean; ready: str
               </p>
             ))}
             <p className="mt-1 text-muted">a guard against known mistakes, not a sandbox.</p>
+          </Section>
+          <Section title="stopping">
+            {STOPPING.map((s) => (
+              <Row key={s.what} term={<span className="verbatim text-info">{s.what}</span>} text={s.how} />
+            ))}
           </Section>
           <Section title="only the owner decides">
             <p className="text-muted">merging pull requests (or turning auto-merge on), secrets, production.</p>

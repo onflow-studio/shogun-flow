@@ -120,10 +120,11 @@ function Choice<T extends string | boolean>({ value, options, onChange, label, c
   );
 }
 
-function Def({ value }: { value: unknown }) {
+function Def({ value, of }: { value: unknown; of?: string }) {
   return (
     <span className="ml-1 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 text-muted">
       default <span className="verbatim text-muted">{value === null || value === undefined ? "none" : String(value)}</span>
+      {of && <>, {of}</>}
     </span>
   );
 }
@@ -219,7 +220,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
                 {r.saved ? (
                   <span className="field verbatim flex w-52 flex-none items-center max-md:w-full">{r.key}</span>
                 ) : (
-                  <input className="field verbatim w-52 flex-none max-md:w-full" aria-label="variable name" placeholder="AWS_PROFILE" spellCheck={false} autoComplete="off" value={r.key} onChange={(e) => edit(r.id, { key: e.target.value })} />
+                  <input className="field verbatim w-52 flex-none max-md:w-full" aria-label="variable name" placeholder="e.g. AWS_PROFILE" spellCheck={false} autoComplete="off" value={r.key} onChange={(e) => edit(r.id, { key: e.target.value })} />
                 )}
                 {r.saved && !r.replacing ? (
                   <span className="field flex min-w-0 flex-1 items-center justify-between text-muted">
@@ -260,7 +261,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
             {other ? "keep it there" : "use another file"}
           </button>
         </div>
-        {other && <input className="field verbatim w-full max-w-md" aria-label="environment file" placeholder="~/.config/acme/widgets.env" value={path} onChange={(e) => onPath(e.target.value)} />}
+        {other && <input className="field verbatim w-full max-w-md" aria-label="environment file" placeholder="e.g. ~/.config/acme/widgets.env" value={path} onChange={(e) => onPath(e.target.value)} />}
       </div>
     </Line>
   );
@@ -364,15 +365,19 @@ function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; top
 export function SkipLabels({ value, error, onChange }: { value: string[]; error?: string; onChange(next: string[]): void }) {
   const [name, setName] = useState("");
   const add = () => {
-    const label = name.trim();
-    if (!label) return;
-    if (!value.some((l) => l.toLowerCase() === label.toLowerCase())) onChange([...value, label]);
+    const next = [...value];
+    for (const label of name.split(",").map((l) => l.trim())) {
+      if (label && !next.some((l) => l.toLowerCase() === label.toLowerCase())) next.push(label);
+    }
+    if (next.length > value.length) onChange(next);
     setName("");
   };
   return (
-    <Line label="skip labels" hint="an issue carrying any of these never starts, to be built or planned: blocked, on hold" error={error}>
+    <Line label="skip labels" hint="an issue carrying any of these never starts, to be built or planned" error={error}>
       <div className="grid w-full gap-2">
-        {value.length > 0 && (
+        {value.length === 0 ? (
+          <span className="text-13 text-muted">none</span>
+        ) : (
           <div className="flex flex-wrap gap-2">
             {value.map((l) => (
               <span key={l} className="verbatim inline-flex items-center gap-1 rounded-[2px] border border-border px-2 py-0.5 text-13">
@@ -391,7 +396,7 @@ export function SkipLabels({ value, error, onChange }: { value: string[]; error?
             add();
           }}
         >
-          <input className="field verbatim w-56 max-md:w-full" aria-label="a label to skip" placeholder={value.length ? "another label" : "blocked"} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+          <input className="field verbatim w-56 max-md:w-full" aria-label="a label to skip" placeholder={value.length ? "another label" : "e.g. blocked, on hold"} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
           <Button type="submit" variant="ghost" disabled={!name.trim()}>
             + add
           </Button>
@@ -444,7 +449,7 @@ function ModelPick({ kind, value, error, onChange }: { kind: string; value: stri
   const [typing, setTyping] = useState(() => !!value && !known.some(([v]) => v === value));
   const custom = typing || (!!value && !known.some(([v]) => v === value));
   return (
-    <Line label="model" hint="which model the agent runs on; its default when none is picked" error={error}>
+    <Line label="model" hint="which model the agent runs on" error={error}>
       <select
         className="field w-64 max-md:w-full"
         aria-label="model"
@@ -468,20 +473,20 @@ function ModelPick({ kind, value, error, onChange }: { kind: string; value: stri
   );
 }
 
-/** A text or number field of the config, with its default as the placeholder. */
-function Text({ path, label, hint, def, wide, value, error, onChange }: { path: string; label: string; hint: string; def?: unknown; wide?: boolean; value: unknown; error?: string; onChange(path: string, value: string): void }) {
+/** A text or number field of the config, its default said once, beside the label. */
+function Text({ path, label, hint, def, defOf, placeholder, wide, value, error, onChange }: { path: string; label: string; hint: string; def?: unknown; defOf?: string; placeholder?: string; wide?: boolean; value: unknown; error?: string; onChange(path: string, value: string): void }) {
   return (
     <Line
       label={label}
       hint={
         <>
           {hint}
-          {def !== undefined && <Def value={def} />}
+          {def !== undefined && <Def value={def} of={defOf} />}
         </>
       }
       error={error}
     >
-      <input className={`field ${wide ? "w-full max-w-md" : "w-56"} max-md:w-full`} aria-label={label} inputMode={NUMBERS.has(path) ? "decimal" : undefined} value={String(value ?? "")} placeholder={def === undefined || def === null ? "" : String(def)} onChange={(e) => onChange(path, e.target.value)} />
+      <input className={`field ${wide ? "w-full max-w-md" : "w-56"} max-md:w-full`} aria-label={label} inputMode={NUMBERS.has(path) ? "decimal" : undefined} value={String(value ?? "")} placeholder={placeholder} onChange={(e) => onChange(path, e.target.value)} />
     </Line>
   );
 }
@@ -737,11 +742,11 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         </Line>
         {linear && (
           <>
-            <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, as in ENG-123" />
+            <Text path="tracker.team" value={d("tracker.team")} error={errors["tracker.team"]} onChange={set} label="team" hint="the team's key, the ENG in ENG-123" placeholder="e.g. ENG" />
             <Line label="ready means" hint="what puts an issue in the queue" error={errors["tracker.readyState"]}>
               <Choice label="ready means" value={readyBy} options={[["label", "a label"], ["state", "a state"]]} onChange={(k) => setReadyBy(k as "label" | "state")} />
               {readyBy === "state" ? (
-                <input className="field w-56 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
+                <input className="field w-56 max-md:w-full" aria-label="ready state" value={String(d("tracker.readyState") ?? "")} placeholder="e.g. Todo" onChange={(e) => set("tracker.readyState", e.target.value)} />
               ) : (
                 hint(
                   <>
@@ -874,7 +879,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           <OnOff label="notifications" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
         </Line>
         <PhoneSetup server={String(d("notify.ntfy.server") ?? "")} topic={secrets.find((x) => x.name === "SHOGUN_NTFY_TOPIC")} onSecrets={(s) => (setSecrets(s), onSaved?.())} onError={onError} />
-        <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="ntfy.sh or your own" def={defaults.notify.ntfy.server} wide />
+        <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="the public one or your own" def={defaults.notify.ntfy.server} wide />
         {secret("SHOGUN_NTFY_TOPIC")}
         <Footer section="phone">
           <Button
@@ -903,7 +908,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>
         <Text path="dispatch.intervalSec" value={d("dispatch.intervalSec")} error={errors["dispatch.intervalSec"]} onChange={set} label="looks every" hint="seconds between looks for ready issues, 15 to 600" def={defaults.dispatch.intervalSec} />
-        <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint="where runs start from and pull requests go; empty is the repository's default. it must exist here or on origin" def={saved.workspace.baseBranch ? undefined : state.baseBranch} />
+        <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint={saved.workspace.baseBranch ? "where runs start from and pull requests go, the repository's default branch when empty. it must exist here or on origin" : "where runs start from and pull requests go. it must exist here or on origin"} def={saved.workspace.baseBranch ? undefined : state.baseBranch} defOf="the repository's" />
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
         <Footer section="dispatch">{hint("a new base branch applies to runs that start after it")}</Footer>

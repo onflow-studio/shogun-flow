@@ -10,6 +10,12 @@ const VIEWS: View[] = ["overview", "home", "inbox", "planning", "development", "
 const noop = () => {};
 
 describe("help", () => {
+  it("says how to stop the daemon, and that runs carry on in tmux", () => {
+    const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
+    expect(html).toContain("shogun-flow stop");
+    expect(html).toMatch(/go on in tmux/);
+  });
+
   it("lists every shortcut the status bar shows, on every page", () => {
     for (const many of [false, true])
       for (const view of VIEWS)

@@ -1,5 +1,5 @@
 // The commands: `shogun-flow` (set up on first use, add the repository to the list, then serve the
-// board), `init`, `add`, `remove`, `list`, `start`, `doctor`. One daemon serves every repository on the list.
+// board), `init`, `add`, `remove`, `list`, `start`, `stop`, `status`, `doctor`. One daemon serves every repository on the list.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -25,6 +25,8 @@ usage
   shogun-flow remove <path>  take a repository off the list (its runs go on in tmux)
   shogun-flow list           the repositories on the list
   shogun-flow start          start the board for every repository on the list
+  shogun-flow stop           stop the daemon; agent sessions go on in tmux
+  shogun-flow status         whether the daemon runs, where, and what it serves
   shogun-flow doctor         check what shogun-flow needs
 
 one daemon serves every repository on the list, from ~/.shogun (or $SHOGUN_HOME).
@@ -144,7 +146,7 @@ ${lines.length ? lines.join("\n") : "  no repository on the list yet: add one on
 ${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
 a new repository opens on its setup page: finish it, then press start. at most ${loadHome().maxAgents} agents
 work at once over every repository ("maxAgents" in ${homePaths().config}).
-agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
+agent sessions live in tmux, so stopping this (ctrl-c, or shogun-flow stop) never stops a run.
 `);
   if (open) openBrowser(daemon.url);
   // Agent sessions live in tmux, outside this process: exiting never stops them. A stop that hangs still exits.
@@ -154,6 +156,18 @@ agent sessions live in tmux, so stopping this (ctrl-c) never stops a run.
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+}
+
+/** Stops the running daemon through its file and waits for it to go; its runs go on in tmux. */
+export async function stopDaemon(home?: string, waitMs = 10_000): Promise<{ port: number; pid: number } | null> {
+  const running = runningDaemon(home);
+  if (!running) return null;
+  process.kill(running.pid, "SIGTERM");
+  for (const end = Date.now() + waitMs; Date.now() < end; ) {
+    if (!runningDaemon(home)) return running;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`the daemon (pid ${running.pid}) did not stop within ${Math.round(waitMs / 1000)}s: kill ${running.pid}`);
 }
 
 /** Adds a repository to the list and tells a running daemon. */
@@ -236,6 +250,23 @@ export async function main(args: string[]): Promise<void> {
   if (command === "list") {
     const home = loadHome();
     console.log(home.projects.length ? home.projects.join("\n") : "no repository on the list: run shogun-flow inside one");
+    return;
+  }
+  if (command === "stop") {
+    const stopped = await stopDaemon();
+    console.log(stopped ? `stopped shogun-flow (pid ${stopped.pid}, port ${stopped.port}). agent sessions go on in tmux; shogun-flow start watches them again.` : "shogun-flow is not running");
+    return;
+  }
+  if (command === "status") {
+    const running = runningDaemon();
+    const projects = loadHome().projects;
+    const list = projects.length ? projects.map((p) => `  ${p}`).join("\n") : "  no repository on the list";
+    if (!running) {
+      console.log(`shogun-flow is not running: shogun-flow start serves\n${list}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\nshogun-flow stop stops it; agent sessions go on in tmux.`);
     return;
   }
   if (command === "start") {

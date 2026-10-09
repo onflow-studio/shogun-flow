@@ -13,6 +13,13 @@ describe("the settings' own pieces", () => {
     expect(html).toContain('aria-label="a label to skip"');
   });
 
+  it("says none when no label is skipped, and keeps the examples in the placeholder", () => {
+    const html = renderToStaticMarkup(h(SkipLabels, { value: [], onChange: () => {} }));
+    expect(text(html)).toContain("none");
+    expect(text(html)).not.toContain("blocked");
+    expect(html).toContain('placeholder="e.g. blocked, on hold"');
+  });
+
   it("names the settings and role files that aren't committed, and says nothing when all are", () => {
     expect(renderToStaticMarkup(h(UncommittedLine, { value: null }))).toBe("");
     expect(renderToStaticMarkup(h(UncommittedLine, { value: { keys: [], roles: [] } }))).toBe("");

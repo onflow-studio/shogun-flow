@@ -173,6 +173,25 @@ describe("the pipeline", () => {
     expect(stage(v, "ready").items.map((x) => [x.issue, x.pr])).toEqual([["18", 51]]);
   });
 
+  it("puts the merge line in ready to merge, in its order, and says how many are in line", () => {
+    const first = run("17", { role: "reviewer", status: "checking", pr: 50 });
+    const second = run("18", { role: "reviewer", status: "checking", pr: 51 });
+    const handed = run("19", { status: "done", outcome: "ready", pr: 52, ended_at: NOW - HOUR });
+    const line = [
+      { place: 1, issue: "17", title: "", url: "", run: first.id, role: "reviewer", pr: 50, state: "checks" as const, text: "waiting for checks" },
+      { place: 2, issue: "18", title: "", url: "", run: second.id, role: "reviewer", pr: 51, state: "next" as const, text: "next" },
+    ];
+    const v = pipelineView(input({ live: [second, first], handed: [handed], line, configIn: { merge: { auto: true } } }));
+    expect(stage(v, "reviewing").items).toEqual([]);
+    expect(stage(v, "ready").items.map((x) => [x.pr, x.line ?? null])).toEqual([
+      [50, "waiting for checks"],
+      [51, "next"],
+      [52, null],
+    ]);
+    expect(stage(v, "ready")).toMatchObject({ count: 3, state: "moving", detail: "2 in line · 1 kept for you" });
+    expect(stage(pipelineView(input({ live: [first], line: line.slice(0, 1) })), "ready").detail).toBe("1 in line");
+  });
+
   it("counts merges in the last 24 hours and 7 days, newest first", () => {
     const merged = [
       run("19", { status: "done", outcome: "ready", pr: 60, merged_at: NOW - 2 * HOUR }),
@@ -201,7 +220,7 @@ describe("GET /api/p/:project/pipeline", () => {
       config,
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: {} as RunManager,
+      runs: { mergeLineView: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

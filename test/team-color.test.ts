@@ -86,7 +86,7 @@ describe("HR's colors", () => {
   ];
 
   it("shows a moving edge in its bar while it thinks, and edges each side of the chat", async () => {
-    const el = await show({ status: "working", messages, attach: null });
+    const el = await show({ status: "working", messages, attach: null, quietSince: null });
     const bar = el.querySelector("aside > div")!;
     expect(bar.className).toContain("flow-edge flow-edge-top");
     const lines = el.querySelectorAll("ol > li");
@@ -96,7 +96,7 @@ describe("HR's colors", () => {
   });
 
   it("holds its bar still while it listens", async () => {
-    const el = await show({ status: "idle", messages, attach: null });
+    const el = await show({ status: "idle", messages, attach: null, quietSince: null });
     expect(el.querySelector("aside > div")!.className).not.toContain("flow-edge");
   });
 });
