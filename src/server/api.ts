@@ -104,17 +104,17 @@ export function makeApi(d: ApiDeps): Hono {
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
-    if (!LOCAL_HOST.test(host)) return c.text("forbidden", 403);
+    if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET") {
       const origin = c.req.header("origin");
-      if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.text("forbidden", 403);
-      if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.text("JSON only", 415);
+      if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
+      if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: NOT_ALLOWED }, 415);
     }
     await next();
   });
   // Secrets once more, on their own: a local Host, whatever comes before.
   app.use("/api/secrets/*", async (c, next) => {
-    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.text("forbidden", 403);
+    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ error: NOT_ALLOWED }, 403);
     await next();
   });
 
@@ -322,7 +322,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -356,6 +356,8 @@ export function makeApi(d: ApiDeps): Hono {
       auto: { day: db.autoMerged(1, now, p.project), week: db.autoMerged(7, now, p.project) },
       touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
+      since: db.since(p.project),
+      now,
       pullRequests,
     });
   });
@@ -928,6 +930,8 @@ const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
 const ISSUE_ID = /^[\w-]{1,64}$/;
 
+/** What the guard answers a request that is not the board's own. */
+const NOT_ALLOWED = "not allowed: the board's API answers the board only";
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
 
 /** A patch on the config: objects merge, null takes a field out so its default applies. */

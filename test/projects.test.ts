@@ -212,6 +212,8 @@ describe("the API", () => {
     expect((await post(`${p("acme/widgets")}/merge/abc`)).status).toBe(400);
     const url = `${p("acme/widgets")}/merge/41`;
     expect((await app.request(url, { method: "POST", headers: { ...host, "content-type": "application/x-www-form-urlencoded" }, body: "a=1" })).status).toBe(415);
+    const refused = await app.request(url, { method: "POST", headers: { host: "example.com", "content-type": "application/json" }, body: "{}" });
+    expect(await refused.json()).toEqual({ error: "not allowed: the board's API answers the board only" });
     expect((await app.request(url, { method: "POST", headers: { ...host, origin: "https://example.com", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
     expect((await app.request(url, { method: "POST", headers: { host: "example.com", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
     expect(answered).toEqual(["acme/widgets merge 41"]);

@@ -116,6 +116,11 @@ describe("home's colour", () => {
     expect(only).not.toContain("text-signal");
   });
 
+  it("names the headline's link from its full text, numbers and all", () => {
+    const html = renderToStaticMarkup(h(Headline, { text: "Nothing needs you, 1 thing has stopped.", needs: 0, stopped: 1, href: "#/activity" }));
+    expect(html).toContain('aria-label="Nothing needs you, 1 thing has stopped."');
+  });
+
   it("gives a stopped row a warning edge, and one that only waits none", () => {
     const item = { kind: "issue" as const, run: null, pr: null, issue: "7", title: "a thing", reason: "cannot start", page: "/planning", since: null, quiet: false };
     expect(renderToStaticMarkup(h(StoppedRow, { item, now: 0 }))).toContain("inset 2px 0 0 color-mix(in srgb, var(--color-warning)");

@@ -6,6 +6,7 @@ import { waitsFor, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { LineItem } from "./core/runs.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
+import { ageText, coversAll } from "./windows.ts";
 
 export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
 
@@ -64,6 +65,8 @@ export interface PipelineInput {
   autoMerged?: number[];
   /** The merge line: its pull requests are ready to merge, and merge on their own one at a time. */
   line?: LineItem[];
+  /** When the project started (its first event or run): a week longer than its life is said as such. */
+  since?: number | null;
   now: number;
 }
 
@@ -72,6 +75,12 @@ const REVIEWING = ["reviewer", "ci-fixer"];
 const PLANNER = "planner";
 /** Cards that hold a run until the owner answers; a report or a plan only tells. */
 const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
+
+/** Merged today and this week; on a project younger than a week, the week is its whole life, and on one younger than a day, today is. */
+function mergedWindows(day: number, week: number, since: number | null, now: number): string {
+  if (coversAll(1, since, now)) return `${day} since the project started, ${ageText(since!, now)}`;
+  return `${day} today · ${week} ${coversAll(7, since, now) ? `since the project started, ${ageText(since!, now)}` : "this week"}`;
+}
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const firstLine = (s: string) => s.split("\n")[0]!.slice(0, 120);
@@ -172,8 +181,9 @@ export function pipelineView(i: PipelineInput): PipelineView {
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
     stage("ready", ready, (n) => [inLine.length ? `${inLine.length} in line` : "", n > inLine.length ? `${n - inLine.length} ${i.config.merge.auto ? "kept for you" : "for you to merge"}` : ""].filter(Boolean).join(" · ")),
-    stage("merged", merged, () => `${day} today · ${merged.length} this week${auto ? ` · ${auto} on their own` : ""}`),
+    stage("merged", merged, () => `${mergedWindows(day, merged.length, i.since ?? null, i.now)}${auto ? ` · ${auto} on their own` : ""}`),
   ];
+  if (!merged.length && coversAll(7, i.since ?? null, i.now)) stages.at(-1)!.detail = "nothing since the project started";
   return { stages, merged: { day, week: merged.length, auto } };
 }
 

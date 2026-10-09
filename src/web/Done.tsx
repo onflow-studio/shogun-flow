@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { stageHue } from "./hues.ts";
 import { docs } from "./help.ts";
 import { Empty, Section } from "./ui.tsx";
+import { windows } from "../windows.ts";
 
 /** How long a merge stays fresh: a row that merged within it glows merged green as it appears. */
 const AFTERGLOW_MS = 60_000;
@@ -35,16 +36,16 @@ function Tile({ label, value, detail, on, hue, means }: { label: string; value: 
   );
 }
 
-const touchTile = (s: TouchStats) => (
-  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} hue="var(--color-accent)" means={`your touches per merged pull request. ${TOUCH}`} detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
+const touchTile = (s: TouchStats, label: string) => (
+  <Tile key={s.days} label={label} value={ratio(s)} on={s.merged > 0} hue="var(--color-accent)" means={`your touches per merged pull request. ${TOUCH}`} detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
 );
 
-function tokenTile(s: TokenStats) {
+function tokenTile(s: TokenStats, label: string) {
   const per = (n: number) => tokens(n / s.merged);
   return (
     <Tile
       key={s.days}
-      label={`last ${s.days} days`}
+      label={label}
       value={s.merged ? `${per(s.input)} in · ${per(s.output)} out` : "–"}
       on={s.merged > 0}
       hue="var(--color-info)"
@@ -105,6 +106,13 @@ export function Done({ project, tick }: { project: string; tick: number }) {
 
   if (!view) return failed ? <Empty title="done could not be read" hint={failed} /> : <div className="p-6 text-muted">loading</div>;
   const prs = view.pullRequests;
+  // A window longer than the project's life repeats a shorter one: the first that holds it all says so, the rest are left out.
+  const shown = <T extends { days: number }>(stats: T[], tile: (s: T, label: string) => ReactNode) =>
+    windows(stats.map((s) => s.days), view.since, view.now).map((w) => tile(stats.find((s) => s.days === w.days)!, w.label));
+  const merged = [
+    { days: 1, n: view.merged.day, auto: view.auto.day },
+    { days: 7, n: view.merged.week, auto: view.auto.week },
+  ];
 
   return (
     <div className="h-full min-h-0 overflow-auto">
@@ -113,15 +121,14 @@ export function Done({ project, tick }: { project: string; tick: number }) {
       </p>
       <Section title="merged">
         <div className="flex gap-px border-b border-border bg-border">
-          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(view.merged.day, view.auto.day)} />
-          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(view.merged.week, view.auto.week)} />
+          {shown(merged, (m, label) => <Tile key={m.days} label={label} value={String(m.n)} on={m.n > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(m.n, m.auto)} />)}
         </div>
       </Section>
       <Section title="your touches per merged pull request">
-        <div className="flex gap-px border-b border-border bg-border">{view.touches.map(touchTile)}</div>
+        <div className="flex gap-px border-b border-border bg-border">{shown(view.touches, touchTile)}</div>
       </Section>
       <Section title="tokens per merged pull request">
-        <div className="flex gap-px border-b border-border bg-border">{view.tokens.map(tokenTile)}</div>
+        <div className="flex gap-px border-b border-border bg-border">{shown(view.tokens, tokenTile)}</div>
       </Section>
       <Section title={prs.length ? `merged pull requests · ${prs.length}` : "merged pull requests"}>
         {prs.length ? (

@@ -206,6 +206,14 @@ describe("the pipeline", () => {
     expect(own.merged).toEqual({ day: 1, week: 2, auto: 1 });
     expect(stage(own, "merged").detail).toBe("1 today · 2 this week · 1 on their own");
   });
+
+  it("says a week longer than the project's life as the time since it started", () => {
+    const merged = [run("19", { status: "done", outcome: "ready", pr: 60, merged_at: NOW - 2 * HOUR }), run("20", { status: "done", outcome: "ready", pr: 61, merged_at: NOW - 2 * 24 * HOUR })];
+    expect(stage(pipelineView(input({ merged, since: NOW - 3 * 24 * HOUR - HOUR })), "merged").detail).toBe("1 today · 2 since the project started, 3 days");
+    expect(stage(pipelineView(input({ merged: merged.slice(0, 1), since: NOW - 5 * HOUR })), "merged").detail).toBe("1 since the project started, 5 hours");
+    expect(stage(pipelineView(input({ since: NOW - 3 * 24 * HOUR })), "merged").detail).toBe("nothing since the project started");
+    expect(stage(pipelineView(input({ merged, since: NOW - 30 * 24 * HOUR })), "merged").detail).toBe("1 today · 2 this week");
+  });
 });
 
 describe("GET /api/p/:project/pipeline", () => {

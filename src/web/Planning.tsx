@@ -4,10 +4,9 @@ import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, 
 import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
 import { type PlanningRow, planningView } from "./queue.ts";
-import { Panel } from "./Settings.tsx";
 import { stageHue } from "./hues.ts";
 import { docs } from "./help.ts";
-import { Button, DocsLink, LitOrb, Orb } from "./ui.tsx";
+import { Button, DocsLink, LitOrb, Orb, Section, Ticks } from "./ui.tsx";
 
 type As = "ready" | "plan" | "off";
 
@@ -46,17 +45,17 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
   const view = audit ? planningView(audit, pipeline, state.runs.map((r) => r.issue), { plan: state.plan, cap: state.settings.maxAgents }) : null;
   const canPlan = !!audit?.canPlan && !!view?.planOn;
   const reading = (
-    <div className="flex items-center gap-3 px-6 py-4 text-muted max-md:px-4">
+    <div className="flex items-center gap-3 px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">
       <Orb state="searching" label="reading the issues" />
       <span>reading the issues</span>
     </div>
   );
 
   return (
-    <div className="flex flex-col gap-4 p-4 max-md:gap-0 max-md:p-0">
-      <Panel title="Waiting" about="ready to build and not started yet, each with what holds it">
+    <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "12px" } as CSSProperties}>
+      <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
         {!view ? reading : !view.waiting.length ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink href={docs("what-it-does")} /></div>
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink href={docs("what-it-does")} /></div>
         ) : (
           <ul>
             {view.waiting.map((r) => (
@@ -66,17 +65,17 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
             ))}
           </ul>
         )}
-      </Panel>
+      </Section>
 
-      <Panel title="Planning" about="issues the planner writes up first, its runs, and plans waiting for your decision in the inbox">
+      <Section title={view?.planOn && view.planning.length ? `planning · ${view.planning.length}` : "planning"} right={<span className="text-11 text-muted max-md:hidden">issues the planner writes up first, its runs, and plans waiting for your decision in the inbox</span>}>
         {!view ? reading : !audit!.canPlan ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">issues from linear cannot be planned yet: the planner works through github</div>
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">issues from linear cannot be planned yet: the planner works through github</div>
         ) : !view.planOn ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">
             the planner is off: turn it on in <a href={link("/settings/roles")}>settings, roles</a>
           </div>
         ) : !view.planning.length ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below · <DocsLink href={docs("what-it-does")} /></div>
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below · <DocsLink href={docs("what-it-does")} /></div>
         ) : (
           <ul>
             {view.planning.map((r) => (
@@ -97,10 +96,10 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
             ))}
           </ul>
         )}
-        {error && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{error}</div>}
-      </Panel>
+        {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
+      </Section>
 
-      <IssuesPanel title="Not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
+      <IssuesPanel chrome="section" title="not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
     </div>
   );
 }
@@ -109,14 +108,14 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
 function Row({ row: r, children }: { row: PlanningRow; children: React.ReactNode }) {
   const needs = r.kind === "needs";
   return (
-    <li className="flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5">
+    <li className="flex min-h-9 items-center gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5">
       {r.kind === "run" ? <LitOrb state="composing" hue={stageHue("planning")} label="planning" /> : <span className="dot" aria-hidden="true" style={{ background: needs ? "var(--color-signal)" : stageHue("waiting") }} />}
       <span className="verbatim w-12 flex-none text-12 text-muted">{issueRef(r.issue)}</span>
       <a href={r.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline max-md:basis-[calc(100%-6rem)]" title={r.title}>
         {r.title}
       </a>
       <span className={`verbatim max-w-[40%] flex-none truncate text-12 max-md:ml-8 max-md:max-w-none max-md:basis-[calc(100%-2rem)] ${needs ? "text-signal" : r.held ? "text-warning" : "text-muted"}`} title={r.why}>
-        {r.why}
+        <Ticks text={r.why} />
       </span>
       <span className="flex flex-none items-center gap-2 max-md:ml-8">{children}</span>
     </li>

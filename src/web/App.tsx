@@ -21,7 +21,7 @@ import { missingProject, parseRoute, type Route, type View, unknownNotice } from
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
-import { Button, Empty, HUES, Ninja, Orb, ProjectName, typing } from "./ui.tsx";
+import { Button, Empty, HUES, Ninja, Orb, ProjectName, Ticks, typing } from "./ui.tsx";
 
 const ICONS: Record<View, string> = {
   overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
@@ -366,7 +366,7 @@ export function App() {
           </a>
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
-        {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
+        {notice && !error && <span className="verbatim truncate text-warning"><Ticks text={notice} /></span>}
         {outdated && (
           <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
             <span className="flow-text">a new version of the board is ready · reload</span>

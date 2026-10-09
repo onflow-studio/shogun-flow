@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, post, scoped } from "./api.ts";
 import { Panel } from "./Settings.tsx";
-import { Button, Orb } from "./ui.tsx";
+import { Button, Orb, Section, textOf } from "./ui.tsx";
 
 export type Filter = "all" | "open" | "queued" | "skipped" | "waiting" | "flagged";
 const FILTERS: Filter[] = ["all", "open", "queued", "skipped", "waiting", "flagged"];
@@ -51,6 +51,19 @@ function Badge({ className, children }: { className: string; children: ReactNode
   return <span className={`inline-block flex-none whitespace-nowrap rounded-[2px] border px-1.5 text-11 leading-4 ${className}`}>{children}</span>;
 }
 
+/** The panel's chrome: a settings panel, or a stage page's (Planning): the uppercase title line, what it is for at right. */
+function Frame({ chrome, title, about, children }: { chrome: "panel" | "section"; title: ReactNode; about: ReactNode; children: ReactNode }) {
+  return chrome === "section" ? (
+    <Section title={textOf(title)} right={<span className="text-11 text-muted max-md:hidden">{about}</span>}>
+      {children}
+    </Section>
+  ) : (
+    <Panel title={title} about={about}>
+      {children}
+    </Panel>
+  );
+}
+
 /**
  * The open issues and what in them would stall a run (`GET issues/audit`): the counts, the findings
  * with what fixes each, and the list, where issues are queued to build or to plan. `onChanged` hears
@@ -58,7 +71,7 @@ function Badge({ className, children }: { className: string; children: ReactNode
  * only the issues not queued and not at work (the planning page shows the queued ones above it). The selection
  * bar sticks above `--pinned` (a pinned bar under the panel, as setup's).
  */
-export function IssuesPanel({ title = "Issues", about = "the open issues, and what in them would stall an agent", unqueued = false, refresh = 0, onChanged, onAudit, onError }: { title?: ReactNode; about?: ReactNode; unqueued?: boolean; refresh?: number; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
+export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the open issues, and what in them would stall an agent", unqueued = false, refresh = 0, onChanged, onAudit, onError }: { chrome?: "panel" | "section"; title?: ReactNode; about?: ReactNode; unqueued?: boolean; refresh?: number; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
   const [audit, setAudit] = useState<IssueAudit | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -103,19 +116,19 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
 
   if (!audit)
     return (
-      <Panel title={title} about={about}>
+      <Frame chrome={chrome} title={title} about={about}>
         {failed ? (
-          <div className="flex flex-wrap items-center gap-3 px-6 py-4 max-md:px-4">
+          <div className="flex flex-wrap items-center gap-3 px-[var(--gutter,1.5rem)] py-4 max-md:px-4">
             <span className="verbatim min-w-0 flex-1 text-13 text-danger">{failed}</span>
             <Button onClick={() => void load()}>retry</Button>
           </div>
         ) : (
-          <div className="flex items-center gap-3 px-6 py-4 text-muted max-md:px-4">
+          <div className="flex items-center gap-3 px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">
             <Orb state="searching" label="reading the issues" />
             <span>reading the issues</span>
           </div>
         )}
-      </Panel>
+      </Frame>
     );
 
   const { listed, filters, counts } = issueCounts(audit.issues, unqueued);
@@ -134,7 +147,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
     });
 
   return (
-    <Panel title={title} about={about}>
+    <Frame chrome={chrome} title={title} about={about}>
       <Counts filters={filters} counts={counts} />
 
       {audit.findings.length > 0 && (
@@ -146,10 +159,10 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
       )}
 
       {!listed.length ? (
-        <div className="px-6 py-4 text-muted max-md:px-4">{audit.issues.length ? "every open issue is queued or at work" : "no open issues: open one that says when it is done, queue it here, and an agent picks it up"}</div>
+        <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">{audit.issues.length ? "every open issue is queued or at work" : "no open issues: open one that says when it is done, queue it here, and an agent picks it up"}</div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-6 py-3 max-md:px-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4">
             <div className="seg max-md:w-full" role="group" aria-label="show">
               {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
@@ -166,13 +179,13 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
             {shown.map((i) => (
               <IssueRow key={i.id} issue={i} skipLabels={audit.skipLabels} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
             ))}
-            {!shown.length && <li className="px-6 py-4 text-muted max-md:px-4">nothing here</li>}
+            {!shown.length && <li className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing here</li>}
           </ul>
         </>
       )}
 
       {chosen.length > 0 && (
-        <div className="sticky bottom-[var(--pinned,0px)] z-[5] flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
+        <div className="sticky bottom-[var(--pinned,0px)] z-[5] flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-bg px-[var(--gutter,1.5rem)] py-3 max-md:px-4">
           <span className="text-13 font-medium text-text">{chosen.length} selected</span>
           <span className="min-w-0 flex-1 text-12 text-muted max-md:basis-full max-md:order-last">{unplanned ? `${many(unplanned, "has", "have")} no done when: ${audit.canPlan ? "better planned first" : "write one first"}` : audit.canPlan ? "an issue with no done when is better planned first" : "an issue with no done when stalls a builder"}</span>
           <Button variant="ghost" disabled={!!busy} onClick={() => setPicked(new Set())}>
@@ -188,15 +201,15 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
           </Button>
         </div>
       )}
-      {error && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{error}</div>}
-    </Panel>
+      {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
+    </Frame>
   );
 }
 
 /** The backlog in numbers: a row of stat chips, the same numbers as the tabs under it. */
 function Counts({ filters, counts }: { filters: Filter[]; counts: Record<Filter, number> }) {
   return (
-    <div className="flex flex-wrap gap-2 border-b border-border px-6 py-4 max-md:px-4">
+    <div className="flex flex-wrap gap-2 border-b border-border px-[var(--gutter,1.5rem)] py-4 max-md:px-4">
       {filters.map((f) => (
         <div key={f} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5" data-count={f}>
           <span className={`text-15 font-medium ${counts[f] ? (HUE[f] ?? "text-text") : "text-muted"}`}>{counts[f]}</span>
@@ -220,7 +233,7 @@ function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: Audit
   const [confirm, setConfirm] = useState(false);
   const plannable = canPlan && (f.kind === "no-done-when" || f.kind === "large");
   return (
-    <li className="border-b border-border px-6 py-3 last:border-b-0 max-md:px-4">
+    <li className="border-b border-border px-[var(--gutter,1.5rem)] py-3 last:border-b-0 max-md:px-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className="flex min-w-0 flex-1 basis-64 items-start gap-3">
           <span className="dot mt-1.5" aria-hidden="true" style={{ background: MARK[f.kind] }} />
@@ -279,7 +292,7 @@ function IssueRow({ issue: i, skipLabels, picked, onToggle }: { issue: AuditIssu
   const dim = i.state === "skipped" || i.state === "working" || i.state === "review";
   return (
     <li>
-      <label className={`relative flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 transition-colors duration-80 max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${picked ? "focused" : can ? "cursor-pointer hover:bg-raised/50" : "cursor-default"}`}>
+      <label className={`relative flex min-h-9 items-center gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-1.5 transition-colors duration-80 max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${picked ? "focused" : can ? "cursor-pointer hover:bg-raised/50" : "cursor-default"}`}>
         <input type="checkbox" className="size-3.5 flex-none accent-accent disabled:opacity-30" disabled={!can} checked={picked} onChange={onToggle} aria-label={`select ${issueRef(i.id)}`} />
         <span className={`verbatim w-12 flex-none text-12 text-muted`}>{issueRef(i.id)}</span>
         <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${dim ? "text-muted" : "text-text"}`} title={i.title}>

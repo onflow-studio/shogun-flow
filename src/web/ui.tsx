@@ -173,6 +173,16 @@ export function DocsLink({ href }: { href: string }) {
   );
 }
 
+/** A line with `inline code` in backticks: each one as code, the backticks gone. */
+export function Ticks({ text }: { text: string }) {
+  const parts = text.split(/`([^`]+)`/);
+  if (parts.length === 1) return <>{text}</>;
+  return <>{parts.map((part, i) => (i % 2 ? <code key={i} className="tick">{part}</code> : part))}</>;
+}
+
+/** A node as given, but a string has its `inline code` rendered as code. */
+const ticked = (node: ReactNode) => (typeof node === "string" ? <Ticks text={node} /> : node);
+
 export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactNode; orb?: OrbState; docs?: string }) {
   return (
     <div className="flex flex-col items-center px-3 py-8 text-center">
@@ -181,8 +191,8 @@ export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactN
           <Orb state={orb} size={64} />
         </div>
       )}
-      <div className="text-muted">{title}</div>
-      {hint && <div className="mt-1 text-12 text-muted">{hint}</div>}
+      <div className="text-muted">{ticked(title)}</div>
+      {hint && <div className="mt-1 text-12 text-muted">{ticked(hint)}</div>}
       {docs && (
         <div className="mt-2">
           <DocsLink href={docs} />

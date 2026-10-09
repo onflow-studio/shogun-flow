@@ -3,7 +3,7 @@ import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from 
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { docs } from "./help.ts";
-import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel } from "./ui.tsx";
+import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
 export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number; onError(e: string): void }) {
@@ -110,7 +110,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
                 <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
                   {issue.title}
                 </a>
-                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-muted"}`}>{reason}</span>
+                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-muted"}`}><Ticks text={reason} /></span>
                 {dry && state.settings.permissions && (
                   <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
                     start this one
