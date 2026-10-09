@@ -3,7 +3,7 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
 import type { Card, Run } from "./core/types.ts";
-import type { PipelineStage, PipelineView, StageKey } from "./pipeline.ts";
+import { holdOf, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
 export interface NeedItem {
@@ -147,10 +147,11 @@ export function attentionView(i: AttentionInput): AttentionView {
   const plan = !!i.canPlan && i.pipeline.stages.some((s) => s.key === "planning");
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
     if (x.waitsOn && !x.stuck) continue;
-    const quiet = forAPlace(x.held!);
+    const hold = holdOf(x, x.held!);
+    const quiet = forAPlace(hold.reason);
     if (quiet && !idle) continue;
-    const reason = quiet ? `only waits for a place: ${x.held}` : x.held!;
-    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null, ...(x.stuck ? { fix: { ids: x.stuck, plan } } : {}) });
+    const reason = quiet ? `only waits for a place: ${hold.reason}` : hold.reason;
+    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null, ...(hold.stuck ? { fix: { ids: hold.stuck, plan } } : {}) });
   }
 
   // A place idle while issues wait.
