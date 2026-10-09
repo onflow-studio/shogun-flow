@@ -8,7 +8,7 @@ import { STAGES } from "./route.ts";
 import { Ago, Button, Empty, Orb, ProjectName, Section, Ticks } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
-const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-muted)");
+export const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-muted)");
 const Square = ({ s }: { s: StageSummary }) => <span aria-hidden="true" className="inline-block size-2 flex-none" style={{ background: stageHue(s.key) }} />;
 
 /**
@@ -179,18 +179,18 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
   );
 }
 
-/** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. `small` is a project's row on the overview. */
 /** The window merged's count covers, for the head of the section its strip is in: `merged this week`. */
 export function MergedWindow({ stages }: { stages: StageSummary[] }) {
   const window = stages.find((s) => s.key === "merged")?.window;
   return window ? <span className="text-11 text-muted" data-merged-window>merged {window}</span> : null;
 }
 
-export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined; small?: boolean }) {
+/** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. */
+export function Strip({ stages, href }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined }) {
   return (
-    <nav className={`grid gap-px bg-border ${small ? "grid-cols-[repeat(auto-fit,minmax(88px,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(140px,1fr))] border-b border-border"}`} aria-label="stages">
+    <nav className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-px border-b border-border bg-border" aria-label="stages">
       {stages.map((s) => (
-        <StagePane key={s.key} s={s} href={href?.(s.key)} small={small} />
+        <StagePane key={s.key} s={s} href={href?.(s.key)} />
       ))}
     </nav>
   );
@@ -200,9 +200,9 @@ export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: 
  * One stage: a hue edge on top (moving while the stage moves), the count in its hue, and, on a stage agents work in,
  * their orb beside it while it moves. Merged glows green for a moment when its count goes up.
  */
-function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?: boolean }) {
+export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
   const moving = s.state === "moving";
-  const orb = moving && !small ? STAGE_ORB[s.key] : undefined;
+  const orb = moving ? STAGE_ORB[s.key] : undefined;
   const previous = useRef(s.count);
   const [glow, setGlow] = useState(false);
   useEffect(() => {
@@ -210,13 +210,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
     previous.current = s.count;
   }, [s.key, s.count]);
 
-  const body = small ? (
-    <>
-      <Square s={s} />
-      <span className="truncate text-11 text-muted">{STAGES[s.key].name}</span>
-      <span className="ml-auto text-12 font-medium" style={{ color: countColor(s) }}>{s.count}</span>
-    </>
-  ) : (
+  const body = (
     <>
       <div className="flex items-center gap-2 text-12 text-muted">
         <Square s={s} />
@@ -231,7 +225,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
   const edge = moving ? "flow-edge flow-edge-top" : "";
-  const className = `bg-surface no-underline ${edge} ${glow ? "afterglow-merged" : ""} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-page py-3"}`;
+  const className = `bg-surface no-underline ${edge} ${glow ? "afterglow-merged" : ""} block px-page py-3`;
   const hue = stageHue(s.key);
   const style = {
     "--hue": hue,
@@ -275,7 +269,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
       {!quiet && (
         <>
-          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
+          <Section title="needs you" right={view.needs.length ? <a href={link("/inbox")} className="text-12 font-medium text-signal no-underline hover:underline" title="open cards and pull requests handed over to you: the inbox, this project's" aria-label={`${view.needs.length} in the inbox`}>{view.needs.length}</a> : undefined}>
             {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
           </Section>
           <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>

@@ -2,8 +2,10 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
+import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
+import { parseRoute } from "../src/web/route.ts";
 
 const NOW = Date.UTC(2026, 9, 9, 12);
 const noop = () => {};
@@ -124,6 +126,21 @@ describe("the open item", () => {
     expect(html).toContain("open pull request");
   });
 
+  it("calls a reviewed pull request updated to main reviewed, and a pending re-read one chip", () => {
+    const item = { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: null, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 3, at: NOW };
+    const facts = (review: MergeItem["review"]) => detail(every[1]!, { method: "squash", holdLabel: "hold", item: { ...item, review } });
+    const updated = facts({ verdict: "ok", reason: null, updated: "main", changed: null });
+    expect(updated).toContain("reviewed · updated to main since");
+    expect(updated).not.toContain("not reviewed");
+    expect(updated).not.toContain("read again");
+    const reread = facts({ verdict: "ok", reason: null, reread: true });
+    expect(reread).toContain("reviewed · read again after the update");
+    expect(reread).not.toContain("not reviewed");
+    expect(reread.match(/read again/g)).toHaveLength(1);
+    expect(facts({ verdict: "ok", reason: null, changed: "new commits by ci-fixer" })).toContain("reviewed · then new commits by ci-fixer");
+    expect(facts({ verdict: "none", reason: null })).toContain("not reviewed");
+  });
+
   it("is still while a pull request's facts are read: merge waits", () => {
     expect(detail(every[1]!)).toContain("cannot merge: reading the pull request");
   });
@@ -145,9 +162,12 @@ describe("the empty inbox", () => {
     expect(html).toContain("2 things have stopped → overview");
     expect(renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 0, href: "#/" } }))).not.toContain("stopped");
     const overview = { pipeline: { stopped: 3 }, projects: [{ project: "acme/widgets", pipeline: { stopped: 1 } }] } as unknown as Parameters<typeof inboxStopped>[0];
-    expect(inboxStopped(overview, null)).toEqual({ count: 3, href: "#/" });
-    expect(inboxStopped(overview, "acme/widgets")?.count).toBe(1);
-    expect(inboxStopped(null, null)).toBeNull();
+    expect(inboxStopped(overview, parseRoute("#/inbox"))).toEqual({ count: 3, href: "#/" });
+    // Filtered to one project, or reached by its old address: that project's count, to its Home.
+    for (const hash of ["#/inbox?project=acme/widgets", "#/p/acme/widgets/inbox"]) {
+      expect(inboxStopped(overview, parseRoute(hash))).toEqual({ count: 1, href: expect.stringMatching(/\/home$/) });
+    }
+    expect(inboxStopped(null, parseRoute("#/inbox"))).toBeNull();
   });
 
   it("finds the last merge across projects or in one", () => {

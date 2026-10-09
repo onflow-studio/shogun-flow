@@ -61,16 +61,23 @@ export const ROLE_PLACES: Array<{ on: string; runs: string }> = [
 /** Several repositories, one daemon. */
 export const SEVERAL: string[] = [
   "one daemon serves every repository on the list, with one database and one inbox",
+  "the menu shows one project's pages under its selector: pick another there and you stay on the same page",
   "add one from the board, or run shogun-flow inside it",
   "each keeps its own config, labels, roles, worktrees and mode; the machine's cap is shared, the quietest first",
 ];
 
-/** `g` then a letter goes to a page; the overview only with more than one project. */
+/** `g` then a letter goes to a page; the overview and the projects only with more than one project. */
 export function goShortcuts(many: boolean): Shortcut[] {
   return [
-    ...(many ? [{ keys: "g a", does: "overview" }] : []),
+    ...(many
+      ? [
+          { keys: "g a", does: "overview" },
+          { keys: "g j", does: "pick a project: type to filter" },
+          { keys: "[ ]", does: "the previous and next project, on the same page" },
+        ]
+      : []),
     { keys: "g h", does: "home" },
-    { keys: "g i", does: "inbox" },
+    { keys: "g i", does: "inbox: every project's" },
     { keys: "g p", does: "planning" },
     { keys: "g d", does: "development" },
     { keys: "g r", does: "development (runs)" },
