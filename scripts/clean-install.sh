@@ -86,7 +86,9 @@ token=$(sed -n 's/.*"token":"\([0-9a-f]*\)".*/\1/p' "$SHOGUN_HOME/daemon.json")
 [ -n "$token" ] || fail "the daemon file holds no token"
 ! grep -q "$token" "$tmp/board.html" || fail "the board's page carries the token"
 [ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/projects")" = 403 ] || fail "the API answered without the token"
-curl -fsS -c "$tmp/jar" -o /dev/null "http://127.0.0.1:$port/" || fail "the board did not answer"
+# A plain fetch of the page gets no cookie; a browser's navigation does.
+! curl -fsS -D - -o /dev/null "http://127.0.0.1:$port/" | grep -qi '^set-cookie' || fail "a plain fetch of the page got the token's cookie"
+curl -fsS -c "$tmp/jar" -o /dev/null -H "sec-fetch-dest: document" -H "sec-fetch-mode: navigate" "http://127.0.0.1:$port/" || fail "the board did not answer"
 curl -fsS -b "$tmp/jar" "http://127.0.0.1:$port/api/projects" >/dev/null || fail "the API did not answer the board's cookie"
 curl -fsS -H "x-shogun-token: $token" "http://127.0.0.1:$port/api/projects" >/dev/null || fail "the API did not answer"
 echo "the board answers on http://127.0.0.1:$port"
