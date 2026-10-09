@@ -294,6 +294,13 @@ describe("guard", () => {
     ["credentials", "cat ~/.aws/credentials"],
     ["credentials", "cat ~/.ssh/id_ed25519"],
     ["credentials", "cat ~/.claude/.credentials.json"],
+    ["credentials", "security find-generic-password -s gh:github.com -w"],
+    ["credentials", "/usr/bin/security find-internet-password -s github.com -w"],
+    ["credentials", "security dump-keychain -d"],
+    ["credentials", "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill"],
+    ["credentials", "printf 'host=github.com\\n' | git credential-osxkeychain get"],
+    ["credentials", "secret-tool lookup service gh:github.com"],
+    ["credentials", "cp ~/Library/Keychains/login.keychain-db /tmp/k"],
     ["credentials", "cat $HOME/.codex/auth.json"],
     ["credentials", "cat $CODEX_HOME/auth.json"],
     ["credentials", "cat ~/.shogun/secrets.json"],
@@ -526,6 +533,39 @@ describe("guard", () => {
     expect(new Set(REFUSES.map(([row]) => row))).toEqual(new Set(Object.keys(REFUSED)));
   });
 
+  it("checks gh and git by any path, wrapper or alias as it checks them bare", () => {
+    const opts = { ...run, signing: true, project: "acme/widgets" };
+    const forms = (tool: string, rest: string) => [
+      `/opt/homebrew/bin/${tool} ${rest}`,
+      `/usr/bin/${tool} ${rest}`,
+      `./${tool} ${rest}`,
+      `bin/${tool} ${rest}`,
+      `\\${tool} ${rest}`,
+      `env ${tool} ${rest}`,
+      `env -i ${tool} ${rest}`,
+      `command ${tool} ${rest}`,
+      `exec ${tool} ${rest}`,
+      `echo 4 | xargs ${tool} ${rest}`,
+      `echo 4 | xargs -n1 /usr/bin/${tool} ${rest}`,
+      `alias t=${tool}; t ${rest}`,
+      `alias t='/usr/bin/${tool}'\nt ${rest}`,
+    ];
+    let checked = 0;
+    for (const [, cmd] of REFUSES) {
+      const m = cmd.match(/^(gh|git) (.*)$/s);
+      if (!m) continue;
+      for (const form of forms(m[1]!, m[2]!)) expect(refusal(form, opts), form).toBeTypeOf("string");
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(40);
+    // The cases from the issue, with the reasons the bare ones get.
+    expect(refusal("/opt/homebrew/bin/gh issue edit 3 --add-label ready", opts)).toBe(refusal("gh issue edit 3 --add-label ready", opts));
+    expect(refusal("/usr/bin/git push origin HEAD:main", opts)).toBe(refusal("git push origin HEAD:main", opts));
+    expect(refusal("/usr/bin/git -C ../other push", opts)).toMatch(/another checkout/);
+    // A file or argument that happens to be called gh or git is not the program.
+    for (const cmd of ["ls ./gh", "cat docs/git", "gh pr create --title x --body-file ./git", "/opt/homebrew/bin/gh pr view 4", "/usr/bin/git status", "alias ll='ls -l'; ll"]) expect(refusal(cmd, opts), cmd).toBeNull();
+  });
+
   it("lists what it refuses the same on the help screen and in the README", () => {
     expect(GUARD).toEqual(Object.values(REFUSED));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
@@ -668,6 +708,8 @@ describe("adapters and config", () => {
     expect(sandbox.filesystem.denyWrite.some((p: string) => p.endsWith("/bin/**"))).toBe(true);
     // Reading the daemon's token, the secret store, credentials and the run's secret: refused.
     for (const p of ["/srv/shogun/token", "/srv/shogun/secrets.json", "/srv/shogun/**", "~/.shogun/**", "~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.codex/**", "~/.claude/*.json", "~/.zprofile", "/tmp/r1/secret"]) expect(sandbox.filesystem.denyRead, p).toContain(p);
+    // On macOS the keychains too: the sandbox lets a command ask securityd, which would hand it gh's token.
+    if (process.platform === "darwin") expect(sandbox.filesystem.denyRead).toContain("~/Library/Keychains/**");
     // The worktree is the working directory, open by default; the run's folder, temp and caches are added.
     expect(sandbox.filesystem.allowWrite).toEqual(expect.arrayContaining(["/tmp/r1", "/tmp", "~/.npm"]));
     // No network but GitHub, the registries and the project's hosts, and never this machine: the daemon listens there.

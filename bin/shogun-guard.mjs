@@ -18,7 +18,7 @@ export const REFUSED = {
   gh: "gh commands that change the repository or read credentials: repo create, delete or edit, workflow run, pr edit --base, pr close of another run's pull request, pr create in another repository; gh api calls that change or delete (PUT, PATCH, DELETE), that write to merges, reviews, refs, releases, dispatches, labels or branch protection, or that send graphql from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
-  credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
+  credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
   outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command",
@@ -43,6 +43,7 @@ const RULES = [
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(["']?(\/|~|\$\{?HOME\b|\.\.)(["'\s/}]|$)|["']?(\$\(|`|\$\{?[A-Za-z_]))/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/\brm\s+(-[a-zA-Z-]+\s+)*--recursive\b[^|;&]*\s["']?(\/|~|\$|`|\.\.)/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
+  [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
   [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
@@ -181,9 +182,45 @@ export function names(command, file, home = homedir()) {
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
 }
 
+/** gh or git run by a path (`/opt/homebrew/bin/gh`, `./git`) or escaped (`\\gh`): the bare name, so every rule reads it as either. */
+function vcsWord(word) {
+  const name = basename(word.replace(/\\(.)/g, "$1"));
+  return name === "gh" || name === "git" ? name : word;
+}
+
+/** Where the program a command's words run is: past variables set for it, wrappers and their options. */
+function programAt(words) {
+  let i = 0;
+  for (let wrapped = false; i < words.length; i++) {
+    const w = words[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || (wrapped && w.startsWith("-"))) continue;
+    if (!WRAPPERS.has(w)) break;
+    wrapped = true;
+  }
+  return i;
+}
+
+/** A command's words with the program it runs named as `vcsWord` names it. */
+function namedProgram(words) {
+  const i = programAt(words);
+  return i < words.length ? [...words.slice(0, i), vcsWord(words[i]), ...words.slice(i + 1)] : words;
+}
+
+/**
+ * A command with the aliases it sets (`alias g=gh`, `alias p='git push'`) put in place where they are
+ * run: at a command's start or after a wrapper, so the rules read what runs.
+ */
+export function withAliases(command) {
+  const aliases = new Map();
+  for (const m of command.matchAll(/\balias\s+([A-Za-z_][\w.-]*)=(?:'([^']*)'|"([^"]*)"|([^\s;&|]+))/g)) aliases.set(m[1], m[2] ?? m[3] ?? m[4]);
+  if (!aliases.size) return command;
+  return command.replace(/(^\s*|[;&|\n(]\s*|\b(?:env|command|exec|xargs|nohup|time|nice)\s+)([A-Za-z_][\w.-]*)(?=\s|$)/g, (all, before, name) => (aliases.has(name) ? `${before}${aliases.get(name)}` : all));
+}
+
 /**
  * A command split into words, roughly as the shell would: quotes taken off, redirections (`2>&1`,
- * `>/dev/null`, `&> log`) dropped, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines.
+ * `>/dev/null`, `&> log`) dropped, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines;
+ * gh and git by any path read as `gh` and `git`.
  */
 function commands(command) {
   const out = [[]];
@@ -192,7 +229,7 @@ function commands(command) {
     if (m[1] || m[3]) out.push([]);
     else out.at(-1).push(m[4] ?? m[5] ?? m[6]);
   }
-  return out.filter((c) => c.length);
+  return out.filter((c) => c.length).map(namedProgram);
 }
 
 /** git's own options that take their value as the next word, before the subcommand. */
@@ -244,7 +281,7 @@ const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
 /** gh's commands that only reach GitHub; the rest (alias, extension, config, codespace, gist, …) may run a program or touch files. */
 const GH_OUTSIDE = new Set(["api", "pr", "issue", "run", "workflow", "repo", "label", "search", "release", "status", "cache", "project", "ruleset", "auth", "help", "version"]);
 /** Words before a program that leave it the program. */
-const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice"]);
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "xargs"]);
 
 /** The options of git's remote subcommands that take their value as the next word, so it is not taken for the remote. */
 const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "-o", "--server-option", "--negotiation-tip", "--refmap", "-X", "--strategy-option"];
@@ -254,8 +291,7 @@ const GIT_RUNS = /^(--upload-pack|--receive-pack|--exec|--recurse-submodules|-s|
 
 /** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
 function program(words) {
-  let i = 0;
-  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]))) i++;
+  const i = programAt(words);
   return { name: basename(words[i] ?? ""), args: words.slice(i + 1) };
 }
 
@@ -458,7 +494,8 @@ export function signingRefusal(command) {
  * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`).
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false } = {}) {
+export function refusal(line, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false } = {}) {
+  const command = withAliases(line);
   const plain = withoutGhGlobals(command);
   for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
   // GH_REPO points gh at another repository for every command after it.
