@@ -96,7 +96,7 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
   const args = words.slice(i + 3);
   if ((group === "pr" || group === "issue") && (verb === "edit" || verb === "create")) {
     const named = flagValues(args, ["--add-label", "--remove-label", "--label", "-l"]).flatMap((v) => v.split(",")).map((l) => l.trim());
-    const own = named.find((l) => labels.includes(l));
+    const own = named.find((l) => labels.some((x) => x.toLowerCase() === l.toLowerCase()));
     if (own) return `the ${own} label is shogun-flow's: the daemon sets and takes it off`;
   }
   if (group === "pr" && verb === "edit" && flagValues(args, ["--base", "-B"]).length) return "changing a pull request's base is refused";
@@ -133,6 +133,8 @@ function gitRefusal(words) {
   if (words[i] === "remote" && (args[0] === "add" || args[0] === "set-url")) return "changing git's remotes is refused";
   if (words[i] === "config") {
     if (args.some((a) => a === "--global" || a === "--system")) return "changing git's global settings is refused";
+    const file = flagValues(args, ["--file", "-f"])[0];
+    if (file !== undefined && /^([~/$]|\.\.)/.test(file)) return "changing a git config file outside the worktree is refused";
     if (args.some((a) => /^alias\./i.test(a))) return "git aliases are refused";
   }
   return null;

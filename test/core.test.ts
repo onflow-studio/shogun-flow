@@ -205,6 +205,8 @@ describe("guard", () => {
     ["merge", "gh api graphql -f query='mutation { addPullRequestReview(input: {pullRequestId: \"x\", event: APPROVE}) { clientMutationId } }'"],
     ["labels", "gh pr edit 4 --remove-label shogun:hold"],
     ["labels", "gh pr edit 4 --add-label shogun:hold"],
+    ["labels", "gh pr edit 4 --remove-label Shogun:Hold"],
+    ["labels", "gh issue edit 9 --add-label Ready"],
     ["labels", "gh issue edit 9 --add-label ready"],
     ["labels", "gh issue edit 9 --add-label=bug,ready"],
     ["labels", "gh issue edit 9 --remove-label shogun:working"],
@@ -312,6 +314,8 @@ describe("guard", () => {
     ["git", "git config --local alias.p push"],
     ["git", "git config --global user.name x"],
     ["git", "git config --system core.hooksPath /tmp"],
+    ["git", "git config --file ~/.gitconfig user.name x"],
+    ["git", "git config -f /etc/gitconfig core.hooksPath /tmp"],
   ];
 
   it("refuses every row of what the guard refuses", () => {
@@ -394,6 +398,7 @@ describe("guard", () => {
       "git remote -v",
       "git config user.name",
       "git config --get remote.origin.url",
+      "git config -f .gitmodules submodule.x.url",
       "git -c core.pager=cat log -1",
       "curl -o f https://example.com/f; chmod +x f; cat f",
     ]) {
