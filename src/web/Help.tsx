@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { CARDS, CLOSED_FILES, CODEX_OPEN, docs, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
+import { BOUNDARY, CARDS, CLOSED_FILES, CODEX_OPEN, docs, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
 
 /**
  * The conventions on one screen: how it works, the pages, shortcuts, labels, cards, outcomes, roles, the guard,
@@ -72,6 +72,7 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
             <p className="mt-1 text-muted">a guard against known mistakes, not a sandbox. with prompts on, every command becomes a card instead.</p>
             <p className="mt-1 text-muted">{CLOSED_FILES}</p>
             <p className="mt-1 text-muted">{CODEX_OPEN}</p>
+            <p className="mt-1 text-muted">{BOUNDARY}</p>
           </Section>
           <Section title="stopping">
             {STOPPING.map((s) => (

@@ -151,6 +151,9 @@ export const CLOSED_FILES =
 /** The same for codex with prompts off: it runs without its sandbox, so only the guard stands in front of it. */
 export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
 
+/** Where the machine's protection ends, said where prompts off is chosen and in the help. */
+export const BOUNDARY = "the sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch.";
+
 export const GUARD: string[] = [
   "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
   "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",

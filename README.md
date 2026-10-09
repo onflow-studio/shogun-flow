@@ -53,18 +53,21 @@ shogun-flow
 ```
 -->
 
-Once a release is out (a version tag attaches the packed package to a GitHub release), one line installs it, with Node 22.13 or later and no pnpm:
-
-```
-npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
-```
-
-Or from source:
+From source:
 
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
 ```
+
+<!--
+Once a release is published (a version tag attaches the packed package to a GitHub release), this
+leads, above the source install: one line installs it, with Node 22.13 or later and no pnpm:
+
+```
+npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
+```
+-->
 
 Then, inside the repository you want it to work on (not the shogun-flow clone):
 
@@ -176,6 +179,8 @@ You choose during setup on each machine, and can change it in the board's settin
   - git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global
 
   The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
+
+  The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch: require a pull request before merging and block force pushes. Setup and `shogun-flow doctor` warn when the base branch does neither.
 
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 
