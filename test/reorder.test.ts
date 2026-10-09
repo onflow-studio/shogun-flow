@@ -12,7 +12,8 @@ import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, reorderProjects, saveHome } from "../src/home.ts";
 import { freeHue, slugHash } from "../src/hues.ts";
 import { secretStore } from "../src/secrets.ts";
-import { makeApi, withToken, type Served } from "../src/server/api.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+import { tokenCookie } from "../src/token.ts";
 import { App } from "../src/web/App.tsx";
 import { inOrder } from "../src/web/api.ts";
 import { dropIndex, moveBy, movedText, moveTo } from "../src/web/rail.ts";
@@ -104,9 +105,9 @@ describe("reordering on the board", () => {
     changed: () => {},
     listeners: new Set(),
   });
-  const request = async (path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1:4700" } });
+  // The board's requests carry the token in the cookie its page sets.
+  const request = async (path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1:4700", cookie: `${tokenCookie("127.0.0.1:4700")}=test-token` } });
   beforeAll(() => {
-    document.head.insertAdjacentHTML("beforeend", withToken("</head>", "test-token").replace("</head>", ""));
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => request(String(url), init));
     vi.stubGlobal(
       "EventSource",
