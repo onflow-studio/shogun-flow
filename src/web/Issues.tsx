@@ -3,15 +3,32 @@ import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, pos
 import { Panel } from "./Settings.tsx";
 import { Button, Orb } from "./ui.tsx";
 
-type Filter = "all" | "open" | "queued" | "skipped" | "flagged";
-const FILTERS: Filter[] = ["all", "open", "queued", "skipped", "flagged"];
+export type Filter = "all" | "open" | "queued" | "skipped" | "waiting" | "flagged";
+const FILTERS: Filter[] = ["all", "open", "queued", "skipped", "waiting", "flagged"];
 const SHOWN: Record<Filter, (i: AuditIssue) => boolean> = {
   all: () => true,
   open: (i) => i.state === "open",
   queued: (i) => i.state === "ready" || i.state === "plan",
   skipped: (i) => i.state === "skipped",
+  waiting: (i) => i.waits != null,
   flagged: (i) => i.flags.length > 0,
 };
+const HUE: Partial<Record<Filter, string>> = { queued: "text-accent", flagged: "text-warning" };
+
+/** The issues a panel lists, and how many each filter shows: computed once, read by the chips and the tabs alike. `unqueued` leaves out the queued and the ones at work. */
+export function issueCounts(issues: AuditIssue[], unqueued: boolean): { listed: AuditIssue[]; filters: Filter[]; counts: Record<Filter, number> } {
+  const listed = unqueued ? issues.filter((i) => i.state === "open" || i.state === "skipped") : issues;
+  const filters = unqueued ? FILTERS.filter((f) => f !== "queued") : FILTERS;
+  const counts = Object.fromEntries(FILTERS.map((f) => [f, listed.filter(SHOWN[f]).length])) as Record<Filter, number>;
+  return { listed, filters, counts };
+}
+
+/** Why a skipped issue is kept out, as the dispatcher says it: the skip label it carries. */
+export function skipReason(issue: Pick<AuditIssue, "labels">, skipLabels: string[]): string | null {
+  const wanted = new Set(skipLabels.map((l) => l.toLowerCase()));
+  const label = issue.labels.find((l) => wanted.has(l.toLowerCase()));
+  return label ? `labelled ${label}` : null;
+}
 
 /** Issues at work, handed over or kept out are not shogun-flow's to queue. */
 const selectable = (i: AuditIssue) => i.state === "open" || i.state === "ready" || i.state === "plan";
@@ -21,7 +38,7 @@ const STATE: Record<AuditIssue["state"], { text: string; className: string } | n
   plan: { text: "plan", className: "border-info text-info" },
   working: { text: "working", className: "border-accent-dim bg-accent-dim text-text" },
   review: { text: "review", className: "border-info/40 text-info/70" },
-  skipped: { text: "skipped", className: "border-border text-muted line-through" },
+  skipped: { text: "skipped", className: "border-border text-muted" },
   open: null,
 };
 const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };
@@ -101,8 +118,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
       </Panel>
     );
 
-  const listed = unqueued ? audit.issues.filter((i) => i.state === "open" || i.state === "skipped") : audit.issues;
-  const filters = unqueued ? FILTERS.filter((f) => f !== "queued") : FILTERS;
+  const { listed, filters, counts } = issueCounts(audit.issues, unqueued);
   const byId = new Map(listed.map((i) => [i.id, i]));
   const shown = listed.filter(SHOWN[filter]);
   const open = shown.filter(selectable);
@@ -119,7 +135,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
 
   return (
     <Panel title={title} about={about}>
-      <Counts counts={audit.counts} />
+      <Counts filters={filters} counts={counts} />
 
       {audit.findings.length > 0 && (
         <ul className="border-b border-border">
@@ -137,7 +153,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
             <div className="seg max-md:w-full" role="group" aria-label="show">
               {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
-                  {f} <span className={"max-md:hidden text-muted"}>{listed.filter(SHOWN[f]).length}</span>
+                  {f} <span className={"max-md:hidden text-muted"}>{counts[f]}</span>
                 </button>
               ))}
             </div>
@@ -148,7 +164,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
           </div>
           <ul className="md:max-h-[min(52vh,440px)] md:overflow-auto">
             {shown.map((i) => (
-              <IssueRow key={i.id} issue={i} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
+              <IssueRow key={i.id} issue={i} skipLabels={audit.skipLabels} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
             ))}
             {!shown.length && <li className="px-6 py-4 text-muted max-md:px-4">nothing here</li>}
           </ul>
@@ -177,22 +193,14 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
   );
 }
 
-/** The backlog in numbers: a row of stat chips. */
-function Counts({ counts }: { counts: IssueAudit["counts"] }) {
-  const stats: Array<[number, string, string?]> = [
-    [counts.open, "open"],
-    [counts.ready, "queued to build", "text-accent"],
-    [counts.plan, "to plan", "text-info"],
-    [counts.working + counts.review, "at work"],
-    [counts.skipped, "skipped"],
-    [counts.waiting, "waiting"],
-  ];
+/** The backlog in numbers: a row of stat chips, the same numbers as the tabs under it. */
+function Counts({ filters, counts }: { filters: Filter[]; counts: Record<Filter, number> }) {
   return (
     <div className="flex flex-wrap gap-2 border-b border-border px-6 py-4 max-md:px-4">
-      {stats.map(([n, label, hue]) => (
-        <div key={label} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5">
-          <span className={`text-15 font-medium ${n ? (hue ?? "text-text") : "text-muted"}`}>{n}</span>
-          <span className="text-12 text-muted">{label}</span>
+      {filters.map((f) => (
+        <div key={f} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5" data-count={f}>
+          <span className={`text-15 font-medium ${counts[f] ? (HUE[f] ?? "text-text") : "text-muted"}`}>{counts[f]}</span>
+          <span className="text-12 text-muted">{f}</span>
         </div>
       ))}
     </div>
@@ -264,8 +272,8 @@ function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: Audit
   );
 }
 
-/** One open issue: a checkbox when it can be queued, its ref and title, where it stands, its flags and what it waits for. */
-function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: boolean; onToggle(): void }) {
+/** One open issue: a checkbox when it can be queued, its ref and title, where it stands (a skipped one dimmed, with the label that keeps it out), its flags and what it waits for. */
+function IssueRow({ issue: i, skipLabels, picked, onToggle }: { issue: AuditIssue; skipLabels: string[]; picked: boolean; onToggle(): void }) {
   const can = selectable(i);
   const state = STATE[i.state];
   const dim = i.state === "skipped" || i.state === "working" || i.state === "review";
@@ -274,7 +282,7 @@ function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: b
       <label className={`relative flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 transition-colors duration-80 max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${picked ? "focused" : can ? "cursor-pointer hover:bg-raised/50" : "cursor-default"}`}>
         <input type="checkbox" className="size-3.5 flex-none accent-accent disabled:opacity-30" disabled={!can} checked={picked} onChange={onToggle} aria-label={`select ${issueRef(i.id)}`} />
         <span className={`verbatim w-12 flex-none text-12 text-muted`}>{issueRef(i.id)}</span>
-        <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${i.state === "skipped" ? "text-muted line-through" : dim ? "text-muted" : "text-text"}`} title={i.title}>
+        <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${dim ? "text-muted" : "text-text"}`} title={i.title}>
           {i.title}
         </span>
         <span className="flex flex-none flex-wrap items-center justify-end gap-1.5 max-md:ml-[calc(0.875rem+0.75rem)] max-md:justify-start">
@@ -284,6 +292,11 @@ function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: b
             </Badge>
           ))}
           {state && <Badge className={state.className}>{state.text}</Badge>}
+          {i.state === "skipped" && (
+            <span className="verbatim whitespace-nowrap text-11 text-muted" data-skip>
+              {skipReason(i, skipLabels) ?? "skipped"}
+            </span>
+          )}
           {i.waits && (
             <span className="verbatim whitespace-nowrap text-11 text-muted" title={i.waits}>
               {shortWaits(i.waits)}

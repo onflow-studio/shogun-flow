@@ -397,8 +397,19 @@ textarea {
   border: 1px solid var(--color-border);
   border-radius: 4px;
 }
-.menu a {
+.menu-end {
+  left: auto;
+  right: 0;
+}
+.menu a,
+.menu button {
   display: flex;
+  width: 100%;
+  white-space: nowrap;
+  font: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
   align-items: center;
   gap: 12px;
   height: 32px;
@@ -408,6 +419,8 @@ textarea {
   transition: background-color 80ms;
 }
 .menu a:hover,
+.menu button:hover,
+.menu button:focus-visible,
 .menu a[aria-current="page"] {
   background: var(--color-top);
 }
@@ -415,7 +428,8 @@ textarea {
   .chip {
     height: 32px;
   }
-  .menu a {
+  .menu a,
+  .menu button {
     height: 44px;
   }
 }

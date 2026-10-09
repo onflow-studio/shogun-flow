@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
@@ -28,11 +28,11 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
       .catch(() => {});
   }, [state]);
 
-  const act = async (id: string, as: As) => {
+  const act = async (id: string, as: As, ids = [id]) => {
     setBusy(`${id}:${as}`);
     setError(null);
     try {
-      setAudit(await post<IssueAudit>(scoped("/issues/mark"), { [as]: [id] }));
+      setAudit(await post<IssueAudit>(scoped("/issues/mark"), { [as]: ids }));
       setRefresh((n) => n + 1);
     } catch (e) {
       setError((e as Error).message);
@@ -60,15 +60,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
           <ul>
             {view.waiting.map((r) => (
               <Row key={r.issue} row={r}>
-                {r.stuck && <StuckFix ids={r.stuck} plan={canPlan} onDone={() => setRefresh((n) => n + 1)} />}
-                {canPlan && (
-                  <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
-                    {busy === `${r.issue}:plan` ? "moving…" : "plan first"}
-                  </Button>
-                )}
-                <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
-                  {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
-                </Button>
+                <WaitingActions row={r} canPlan={canPlan} busy={busy} act={act} onDone={() => setRefresh((n) => n + 1)} />
               </Row>
             ))}
           </ul>
@@ -127,5 +119,81 @@ function Row({ row: r, children }: { row: PlanningRow; children: React.ReactNode
       </span>
       <span className="flex flex-none items-center gap-2 max-md:ml-8">{children}</span>
     </li>
+  );
+}
+
+/** What a waiting row offers: a stuck one its one fix, queueing what it waits for, with the rest under `more`; any other, planning it first or taking it off the queue. */
+export function WaitingActions({ row: r, canPlan, busy, act, onDone }: { row: PlanningRow; canPlan: boolean; busy: string | null; act(id: string, as: As, ids?: string[]): Promise<void>; onDone(): void }) {
+  return r.stuck ? (
+    <>
+      <StuckFix ids={r.stuck} plan={false} onDone={onDone} />
+      <More
+        label={`more for ${issueRef(r.issue)}`}
+        disabled={!!busy}
+        moving={!!busy?.startsWith(`${r.issue}:`)}
+        items={[
+          ...(canPlan
+            ? [
+                { key: "plan-stuck", text: `plan ${r.stuck.map(issueRef).join(", ")} first`, run: () => act(r.issue, "plan", r.stuck!) },
+                { key: "plan", text: `plan ${issueRef(r.issue)} first`, run: () => act(r.issue, "plan") },
+              ]
+            : []),
+          { key: "off", text: `take ${issueRef(r.issue)} off the queue`, run: () => act(r.issue, "off") },
+        ]}
+      />
+    </>
+  ) : (
+    <>
+      {canPlan && (
+        <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
+          {busy === `${r.issue}:plan` ? "moving…" : "plan first"}
+        </Button>
+      )}
+      <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
+        {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
+      </Button>
+    </>
+  );
+}
+
+/** The actions a row keeps out of the way: a `more` button opening a menu, each item naming the issue it acts on. */
+function More({ label, disabled, moving, items }: { label: string; disabled: boolean; moving: boolean; items: Array<{ key: string; text: string; run(): Promise<void> }> }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  return (
+    <span ref={ref} className="relative">
+      <Button variant="ghost" disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {moving ? "moving…" : "more"}
+      </Button>
+      {open && (
+        <span className="menu menu-end" role="menu">
+          {items.map((i) => (
+            <button
+              key={i.key}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                void i.run();
+              }}
+            >
+              {i.text}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
   );
 }
