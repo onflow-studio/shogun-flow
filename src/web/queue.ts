@@ -2,7 +2,7 @@
 // planned. The audit says which issues are queued, and it is read again after every action, so
 // the page follows at once; the pipeline adds why each one is held, and the planner's runs and plans.
 import type { IssueAudit } from "./api.ts";
-import type { PipelineView } from "../pipeline.ts";
+import { type Hold, holdOf, type PipelineView } from "../pipeline.ts";
 import type { DispatchPlan } from "../core/dispatcher.ts";
 import type { Issue } from "../core/types.ts";
 
@@ -61,8 +61,8 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
       .filter((i) => i.state === state && !busy.has(i.id))
       .map((i) => {
         const known = stage(key)?.items.find((x) => x.issue === i.id && x.run == null);
-        const why = known ? (known.held ?? (key === "waiting" ? "next to start" : "next to plan")) : dispatcherReason(i.id, i.waits, dispatch);
-        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why, held: !MOVING.includes(why) && !forAPlace(why), ...(known?.stuck ? { stuck: known.stuck } : {}) };
+        const { reason: why, stuck } = holdOf(known, known ? (key === "waiting" ? "next to start" : "next to plan") : dispatcherReason(i.id, i.waits, dispatch));
+        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why, held: !MOVING.includes(why) && !forAPlace(why), ...(stuck ? { stuck } : {}) };
       });
   const at = (stage("planning")?.items ?? [])
     .filter((x) => x.run != null)
@@ -76,14 +76,20 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
 }
 
 /**
- * Development's queue: what the latest plan starts and what waits, each with the dispatcher's reason (the one Home and
- * Planning show), without an issue already in Working: an issue is in one list only.
+ * Development's queue: what the latest plan starts and what waits, each with the reason Home and Planning show (a
+ * stuck one with its fix, from the pipeline when it is read), without an issue already in Working: an issue is in one list only.
  */
-export function queueRows(plan: Pick<DispatchPlan, "start" | "waiting" | "planning"> | null, runs: Array<{ issue: string }>, dry: boolean): Array<{ issue: Issue; reason: string }> {
+export function queueRows(
+  plan: Pick<DispatchPlan, "start" | "waiting" | "planning"> | null,
+  runs: Array<{ issue: string }>,
+  dry: boolean,
+  pipeline?: PipelineView | null,
+): Array<{ issue: Issue } & Hold> {
   if (!plan) return [];
   const working = new Set(runs.map((r) => r.issue));
+  const items = (pipeline?.stages ?? []).filter((s) => s.key === "waiting" || s.key === "planning").flatMap((s) => s.items.filter((x) => x.run == null));
   return [
     ...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })),
-    ...plan.waiting.filter((w) => w.reason !== "already has a run"),
+    ...plan.waiting.filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, ...holdOf(items.find((x) => x.issue === w.issue.id), w.reason) })),
   ].filter((q) => !working.has(q.issue.id));
 }
