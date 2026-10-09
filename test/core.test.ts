@@ -435,6 +435,24 @@ describe("guard", () => {
     }
   });
 
+  it("reads quotes as bash does: a live backtick or variable hidden behind a quote inside double quotes is refused", () => {
+    const opts = { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true };
+    for (const cmd of [
+      'git commit -m "\'" -m "`./x.sh`" -m "\'"',
+      'git commit -m "\'" -m "$HOME" -m "\'"',
+      'gh pr create --title "\'" --body "`./x.sh`" --head "\'"',
+      "git commit -m '$(' -m \"`./x.sh`\"",
+      "git commit -m '$(' -m \"$HOME\"",
+      'git commit -m "a \\" `./x.sh` "b"',
+    ]) {
+      expect(refusal(cmd, opts), cmd).toMatch(/backticks|variable/);
+    }
+    // Escaped or single-quoted, they're plain text.
+    for (const cmd of ['git commit -m "costs \\$HOME"', "git commit -m 'a `b` $c'", 'git commit -m "a \\`b\\` c"']) {
+      expect(refusal(cmd, opts), cmd).toBeNull();
+    }
+  });
+
   it("refuses gh and git outside the sandbox in another repository than the run's own", () => {
     for (const cmd of ["git commit --allow-empty -m x", "git fetch origin", "git push origin shogun/1-x", "gh pr view 4"]) {
       expect(refusal(cmd, { ...run, remotes: ["origin"], ownRepo: false }), cmd).toMatch(/own repository/);

@@ -366,11 +366,38 @@ function outsideRefusal(command, options) {
   }
   if (!outside) return null;
   if (options.ownRepo === false) return "gh and git commands that run outside the sandbox run in the run's own repository only, not in another one inside the worktree: cd back to the worktree";
-  if (command.includes("$(")) return null;
-  const unquoted = command.replace(/'[^']*'/g, "");
-  if (unquoted.includes("`")) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
-  if (/\$(?!\{?TMPDIR\b)[{A-Za-z_]/.test(unquoted)) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+  const live = liveExpansions(command);
+  // A live command substitution makes Claude Code sandbox the whole line.
+  if (live.substitution) return null;
+  if (live.backtick) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
+  if (live.variable) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
   return null;
+}
+
+/**
+ * What the shell would expand in a command, read as bash reads it: a backtick, a `$(…)` or a `$NAME`
+ * (but `$TMPDIR`) outside single quotes, minding double quotes and backslash escapes.
+ */
+export function liveExpansions(command) {
+  const found = { backtick: false, substitution: false, variable: false };
+  let quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      continue;
+    }
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (quote === '"' && c === '"') quote = "";
+    else if (!quote && (c === "'" || c === '"')) quote = c;
+    else if (c === "`") found.backtick = true;
+    else if (c === "$" && command[i + 1] === "(") found.substitution = true;
+    else if (c === "$" && /[{A-Za-z_]/.test(command[i + 1] ?? "") && !/^\{?TMPDIR\b/.test(command.slice(i + 1))) found.variable = true;
+  }
+  return found;
 }
 
 /**
