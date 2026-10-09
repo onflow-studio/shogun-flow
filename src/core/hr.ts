@@ -23,6 +23,8 @@ interface HrState {
   started_at: number;
   /** Since when the session has waited on the owner (idle or asking), when it does. */
   quiet_since?: number;
+  /** When the session ended, once it has. */
+  ended_at?: number;
 }
 
 export interface HrView {
@@ -150,6 +152,7 @@ export class HrChat {
   }
 
   private save(state: HrState): void {
+    if (state.status === "ended") state = { ...state, ended_at: state.ended_at ?? Date.now() };
     this.d.db.setSetting(`${this.d.project}:hr`, JSON.stringify(state));
   }
 
@@ -169,6 +172,12 @@ export class HrChat {
   /** Whether `id` is this project's HR session, live or not. */
   owns(id: string): boolean {
     return this.state()?.id === id;
+  }
+
+  /** Whether `id` is this project's HR session and it ended before `at`: its secret is no good any more. */
+  endedBefore(id: string, at: number): boolean {
+    const s = this.state();
+    return s?.id === id && s.status === "ended" && (s.ended_at ?? 0) < at;
   }
 
   /** Whether the session is still there; one that is gone is marked ended. */

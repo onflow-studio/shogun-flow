@@ -10,7 +10,7 @@ import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
-import { makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
+import { closeRunDirs, makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -1372,6 +1372,7 @@ export class RunManager {
    * `KEEP_EVENTS_DAYS`, but merges, reverts and settings changes. One event says what went.
    */
   sweep(now = Date.now()): void {
+    this.closeFolders();
     const days = this.d.keepRunsDays?.() ?? 30;
     let folders = 0;
     for (const run of this.d.db.endedBefore(this.d.project, now - days * 86_400_000)) {
@@ -1389,6 +1390,18 @@ export class RunManager {
     this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}`);
     // Written once the work is done: a sweep that failed is tried again on the next pass.
     this.d.db.setSetting(`${this.d.project}:swept`, String(now));
+  }
+
+  /**
+   * Closes the run folders made before they were private, on start and in the sweep: 700 and 600,
+   * and no launch script left with a secret in it. One event when anything changed.
+   */
+  closeFolders(): void {
+    const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.id));
+    const { closed, scripts } = closeRunDirs(this.d.dataDir, (id) => live.has(id));
+    if (!closed && !scripts) return;
+    const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    this.d.db.addEvent(this.d.project, null, "shogun", "runs.closed", `made ${plural(closed, "run file")} private${scripts ? `, took the secret out of ${plural(scripts, "old launch script")}` : ""}`);
   }
 
   /** Kills a finished run's session and drops its workspace, unless a newer run on the issue works in it. */

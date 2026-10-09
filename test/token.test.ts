@@ -5,24 +5,24 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, without types
 import { closedIn, daemonRefusal, refusal } from "../bin/shogun-guard.mjs";
 import { Db } from "../src/core/db.ts";
-import type { Sessions } from "../src/core/types.ts";
+import type { Run, Sessions } from "../src/core/types.ts";
 import { SecretStore } from "../src/secrets.ts";
-import { makeApi } from "../src/server/api.ts";
-import { daemonToken, runSecret, tokenCookie, TOKEN_HEADER } from "../src/token.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
+import { daemonToken, ENDED_GRACE_MS, runSecret, tokenCookie, TOKEN_HEADER } from "../src/token.ts";
 
 const TOKEN = "a".repeat(64);
 const HOST = "127.0.0.1:4700";
 
-function api() {
+function api(db?: Db, projects: () => Served[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), "sf-token-"));
   const web = join(dir, "web");
   mkdirSync(web, { recursive: true });
   writeFileSync(join(web, "index.html"), `<html><head><title>x</title></head><body></body></html>`);
   const app = makeApi({
     token: TOKEN,
-    db: new Db(join(dir, "shogun.db")),
+    db: db ?? new Db(join(dir, "shogun.db")),
     sessions: {} as Sessions,
-    projects: () => [],
+    projects,
     problems: () => [],
     mode: () => "dry",
     setMode: () => {},
@@ -172,6 +172,43 @@ describe("a run's own secret", () => {
     expect((await call("GET", "/api/hr/hr-abc/settings", { [TOKEN_HEADER]: hr })).status).toBe(404);
     expect((await call("GET", "/api/hr/hr-def/settings", { [TOKEN_HEADER]: hr })).status).toBe(403);
     expect((await call("POST", "/api/hooks/hr-abc/Stop", { [TOKEN_HEADER]: hr })).status).toBe(200);
+  });
+});
+
+describe("an ended run's secret", () => {
+  function run(id: string, status: Run["status"], ended_at: number | null): Run {
+    const now = Date.now();
+    return {
+      id, project: "acme/widgets", issue: "7", title: "issue 7", url: "https://github.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status, stage: null, pr: null,
+      branch: "shogun/7", workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now - 3_600_000, ended_at,
+      last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null,
+    };
+  }
+
+  it("is refused once the run has ended, but for a last hook just after the end", async () => {
+    const db = new Db(":memory:");
+    const now = Date.now();
+    db.insertRun(run("live", "working", null));
+    db.insertRun(run("just", "done", now - 1_000));
+    for (const [id, status] of [["done", "done"], ["failed", "failed"], ["stopped", "stopped"]] as const) db.insertRun(run(id, status, now - ENDED_GRACE_MS - 1_000));
+    const { call } = api(db);
+    const hook = (id: string) => call("POST", `/api/hooks/${id}/Stop`, { [TOKEN_HEADER]: runSecret(TOKEN, id) });
+    expect((await hook("live")).status).toBe(200);
+    expect((await hook("just")).status).toBe(200);
+    for (const id of ["done", "failed", "stopped"]) expect((await hook(id)).status, id).toBe(403);
+  });
+
+  it("is refused for an HR session once it has ended, on its hooks and its shogun-hr calls", async () => {
+    let endedAt: number | null = null;
+    const hr = { owns: (id: string) => id === "hr-abc", endedBefore: (id: string, at: number) => id === "hr-abc" && endedAt !== null && endedAt < at, onHook: () => {} };
+    const { call } = api(undefined, () => [{ project: "acme/widgets", hr } as unknown as Served]);
+    const secret = { [TOKEN_HEADER]: runSecret(TOKEN, "hr-abc") };
+    expect((await call("POST", "/api/hooks/hr-abc/Stop", secret)).status).toBe(200);
+    endedAt = Date.now() - 1_000;
+    expect((await call("POST", "/api/hooks/hr-abc/Stop", secret)).status).toBe(200);
+    endedAt = Date.now() - ENDED_GRACE_MS - 1_000;
+    expect((await call("POST", "/api/hooks/hr-abc/Stop", secret)).status).toBe(403);
+    expect((await call("GET", "/api/hr/hr-abc/settings", secret)).status).toBe(403);
   });
 });
 
