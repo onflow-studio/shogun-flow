@@ -50,7 +50,8 @@ function parsePath(hash: string): Route {
     // Never another page in its place without a word: a project's own goes to its Home, the board's to its first page.
     return { project, view: project ? "home" : null, id: null, moved: project ? `#/p/${project}/home` : "#/", unknown: name };
   }
-  return { project, view: (name as View | undefined) || null, id, moved: null, unknown: null };
+  // A bare project address opens the project's Home, never the overview under its name.
+  return { project, view: (name as View | undefined) || (project ? "home" : null), id, moved: null, unknown: null };
 }
 
 /** The project an address names when the board serves no such project; null when it names none or a served one. */

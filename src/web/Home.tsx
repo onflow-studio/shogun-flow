@@ -129,6 +129,28 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now?: nu
   );
 }
 
+/**
+ * What the owner holds on purpose (a project still in setup, a skip label): one quiet line, never counted as stopped.
+ * `items` lists the reasons on Home; on the overview only the count is known.
+ */
+export function HeldLine({ count, items, href }: { count: number; items?: StoppedItem[]; href: string | null }) {
+  if (!count) return null;
+  const reasons = new Map<string, number>();
+  for (const x of items ?? []) reasons.set(x.reason, (reasons.get(x.reason) ?? 0) + 1);
+  const why = [...reasons].map(([reason, n]) => `${n} ${reason}`).join(", ");
+  const Tag = href ? "a" : "div";
+  return (
+    <Tag {...(href ? { href } : {})} className="row cursor-default gap-3 px-3 py-1.5 text-12 text-muted no-underline" data-held={count} title={items?.map((x) => `${issueRef(x.issue!)} ${x.title}: ${x.reason}`).join("\n")}>
+      <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+      <span className="min-w-0 flex-1 truncate">
+        {`held by you · ${count} ${count === 1 ? "issue" : "issues"}`}
+        {why && `: ${why}`}
+        {" · nothing to do until you let go"}
+      </span>
+    </Tag>
+  );
+}
+
 /** A pull request that just merged or was handed over; on the overview, `project` names it. It opens Done or the run. */
 export function RecentRow({ item, now, project }: { item: RecentItem; now?: number; project?: string }) {
   const merged = item.kind === "merged";
@@ -249,6 +271,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
   return (
     <div className="mx-auto max-w-[960px]">
       <Headline text={view.headline} needs={view.needs.length} stopped={view.stopped.length} href={activityLink(state.project)} />
+      <HeldLine count={view.held.length} items={view.held} href={link("/planning")} />
 
       {!quiet && (
         <>

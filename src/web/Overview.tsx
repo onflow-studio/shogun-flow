@@ -1,7 +1,7 @@
 import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
-import { Headline, MergedWindow, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
+import { Headline, HeldLine, MergedWindow, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
@@ -85,11 +85,15 @@ function Row({ row }: { row: ProjectRow }) {
 export function Overview({ data }: { data: Data }) {
   const { cards, machine, pipeline } = data;
   const capFull = data.live >= data.maxAgents;
+  // The held line opens the one project holding issues; held in several, each row says how many.
+  const holding = data.projects.filter((row) => row.pipeline.held);
+  const heldIn = holding.length === 1 ? holding[0]!.project : null;
   const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
 
   return (
     <div className="mx-auto max-w-[960px]">
       <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
+      <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
       <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
