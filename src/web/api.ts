@@ -26,6 +26,8 @@ export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageS
 export interface DoneView {
   /** Merged in the last 24 hours and the last 7 days. */
   merged: { day: number; week: number };
+  /** Of those, the ones shogun-flow merged on its own (auto-merge). */
+  auto: { day: number; week: number };
   touches: TouchStats[];
   tokens: TokenStats[];
   pullRequests: MergedPr[];

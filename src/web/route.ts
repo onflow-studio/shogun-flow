@@ -1,4 +1,5 @@
-// The board's addresses: `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages.
+// The board's addresses: `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages,
+// and `?role=<name>` after History's to filter it by a role.
 
 export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"] as const;
 export type View = (typeof VIEW_KEYS)[number];
@@ -15,9 +16,18 @@ export interface Route {
   moved: string | null;
   /** A page asked for that the board has none of: the route goes to Home (or the board's first page) and says so. */
   unknown: string | null;
+  /** History filtered by this role (`?role=`), when the address names one. */
+  role?: string;
 }
 
 export function parseRoute(hash: string): Route {
+  const [path = "", query = ""] = hash.split("?");
+  const role = new URLSearchParams(query).get("role");
+  const route = parsePath(path);
+  return role && route.view === "history" ? { ...route, role } : route;
+}
+
+function parsePath(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").map((x) => decodeURIComponent(x));
   const scoped = parts[0] === "p" && parts.length >= 3;
   const [name, rawId] = scoped ? parts.slice(3) : parts;
