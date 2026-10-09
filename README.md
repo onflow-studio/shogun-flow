@@ -206,7 +206,12 @@ Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it o
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself.
 
-The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, conflicts, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
+The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
+
+Pull requests built in parallel often trip over each other: the first to merge moves the base under the rest. Reviewed pull requests merge one at a time, each waiting in line on its reviewer's run, which keeps its issue's place:
+
+- When the merge is refused because the base moved, the daemon updates the branch through the code host (a merge commit, never a force-push), waits for green and merges. That still counts as unchanged since the review when no file the pull request changes moved; otherwise a reviewer reads it again, and its one round of changes is still there.
+- When it conflicts, a ci-fixer resolves it at once, in the place its issue holds, ahead of new builds and whatever ran on it today; a reviewer reads what it pushed before it merges. Only a ci-fixer that ends on `BLOCKED` brings it to you, with what it could not resolve.
 
 ### Merging from the board
 

@@ -9,7 +9,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { Checks, CodeHost, Issue, MergeMethod, PrState, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 /** A second issue, whose pull request is #42. */
 const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
@@ -46,13 +46,33 @@ class FakeTracker implements Tracker, CodeHost {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 || number === 42 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.head, mergeable: this.mergeable, held: this.held } : null;
+    return number === 41 || number === 42 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held } : null;
   };
+  /** Pull requests merged here; merging one leaves the other one behind its base. */
+  mergedPrs = new Set<number>();
+  /** Pull requests whose base moved since their branch was made: the merge refuses them until they are updated. */
+  behind = new Set<number>();
+  /** Heads that differ from `head`, by pull request. */
+  heads = new Map<number, string>();
+  /** The head a pull request gets once its branch is updated with the base. */
+  updated = "5a6b7c8";
+  /** The pull request's files an update changes. */
+  touches: string[] = [];
   merge = async (pr: number, method: MergeMethod, head: string) => {
     if (this.refuses) throw new Error(this.refuses);
+    if (this.behind.has(pr)) throw new Error("Base branch was modified. Review and try the merge again.");
     this.log.push(`merge ${pr} ${method} ${head}`);
-    this.state = "merged";
+    this.mergedPrs.add(pr);
+    for (const n of [41, 42]) if (!this.mergedPrs.has(n)) this.behind.add(n);
   };
+  updateBranch = async (pr: number, head: string) => {
+    if (this.mergeable === false) throw new Error("gh api --method: merge conflict between base and head");
+    if (!this.behind.has(pr)) throw new Error("gh api --method: There are no new commits on the base branch.");
+    this.log.push(`update ${pr} ${head}`);
+    this.behind.delete(pr);
+    this.heads.set(pr, this.updated);
+  };
+  touched = async (pr: number, from: string, to: string) => (this.log.push(`touched ${pr} ${from}...${to}`), this.touches);
   merged = async (n: string, pr: number) => void this.log.push(`merged ${n} ${pr}`);
 }
 
@@ -803,6 +823,8 @@ describe("auto-merge", () => {
     expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0")).toBe("it changed after the review");
     expect(keptForOwner(pr, null)).toBe("the commit that was reviewed is not known");
 
+    // Without a role that fixes, a conflict is the owner's.
+    ciFixer = false;
     tracker.mergeable = false;
     await reviewed();
     expect(merges()).toEqual([]);
@@ -819,6 +841,135 @@ describe("auto-merge", () => {
     const cards = db.openCards();
     expect(cards).toHaveLength(1);
     expect(cards[0]!.question).toContain("merging it failed: the base branch requires an approving review");
+  });
+});
+
+describe("the merge line", () => {
+  /** A builder run on `issue` whose pull request `pr` goes to a reviewer; returns the reviewer's run, still reading. */
+  const reading = async (issue = ISSUE, pr = 41) => {
+    const builder = await runs.start(issue, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: `READY PR ${pr}` });
+    return db.liveRuns().find((r) => r.role === "reviewer" && r.pr === pr)!;
+  };
+  const say = async (run: Run, message: string) => runs.onHook(run.id, "Stop", { last_assistant_message: message });
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
+  const summary = (id: string, type: string) => db.runEvents(id).findLast((e) => e.type === type)?.summary;
+
+  beforeEach(() => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+  });
+
+  it("updates a pull request whose base moved, waits for green, and merges it without the owner", async () => {
+    tracker.behind.add(41);
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    expect(tracker.log).toEqual(["claim 7", "update 41 1f3a9c0"]);
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "checking", merged_at: null });
+    expect(summary(reviewer.id, "merge.update")).toBe("pull request #41 was not merged (Base branch was modified. Review and try the merge again.): its branch is updated with main, a merge, no force-push");
+    // The checks run again on the update: it waits.
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(db.getRun(reviewer.id)!.status).toBe("checking");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(tracker.log).toEqual(["claim 7", "update 41 1f3a9c0", "touched 41 1f3a9c0...5a6b7c8", "merge 41 squash 5a6b7c8", "merged 7 41"]);
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", head: "5a6b7c8" });
+    expect(db.getRun(reviewer.id)!.merged_at).toBeTypeOf("number");
+    expect(summary(reviewer.id, "merge.updated")).toBe("pull request #41 was updated with main; no file it changes moved, so the review still holds");
+    expect(db.openCards().filter((c) => c.kind !== "report")).toEqual([]);
+    expect(tracker.log).not.toContain("handOver 7 41");
+  });
+
+  it("sends an update that changes a file of the diff back to the reviewer, without using up its round of changes", async () => {
+    tracker.behind.add(41);
+    tracker.touches = ["src/health.ts"];
+    const first = await reading();
+    await say(first, "REVIEW OK");
+    workspace.at = "5a6b7c8";
+    await runs.monitor();
+    expect(summary(first.id, "merge.reread")).toBe("pull request #41 was updated with main, and it changes src/health.ts, which the pull request changes too: it is read again");
+    expect(db.getRun(first.id)).toMatchObject({ status: "done", outcome: "ok" });
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41, head: "5a6b7c8" });
+    // Its changes still go to a builder: the update did not spend the one round.
+    await say(again, "REVIEW CHANGES: the update broke the health check");
+    const builder = db.liveRuns()[0]!;
+    expect(builder.role).toBe("builder");
+    tracker.heads.set(41, "6c7d8e9");
+    workspace.at = "6c7d8e9";
+    await say(builder, "READY PR 41");
+    await say(db.liveRuns()[0]!, "REVIEW OK");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 6c7d8e9"]);
+  });
+
+  it("gives a reviewed pull request that conflicts to a ci-fixer at once, then a reviewer, then merges it", async () => {
+    tracker.mergeable = false;
+    // A ci-fixer ran on it today already, and every place is taken: neither holds a conflict back.
+    live = false;
+    const reviewer = await reading();
+    db.insertRun({ ...reviewer, id: "earlier1", role: "ci-fixer", status: "done", outcome: "ready", started_at: Date.now() - 3_600_000, session: "sf-earlier1" });
+    await say(reviewer, "REVIEW OK");
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ok" });
+    expect(summary(reviewer.id, "merge.conflict")).toMatch(/^pull request #41 conflicts with main: ci-fixer resolves it · run /);
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41, branch: "shogun/7-add-a-health-endpoint" });
+    expect(readFileSync(join(deps.dataDir, "runs", fixer.id, "prompt.txt"), "utf8")).toContain("no longer merges cleanly with main: another pull request merged first");
+    expect(tracker.log).not.toContain("handOver 7 41");
+    // It pushed the resolution: a reviewer reads it before it merges.
+    tracker.mergeable = true;
+    tracker.heads.set(41, "7d8e9f0");
+    workspace.at = "7d8e9f0";
+    await say(fixer, "Merged main, kept both handlers.\n\nREADY PR 41");
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41, head: "7d8e9f0" });
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    await say(again, "REVIEW OK");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 7d8e9f0"]);
+    expect(tracker.log).not.toContain("handOver 7 41");
+  });
+
+  it("brings the conflict to the owner only when the ci-fixer is blocked, with what it could not resolve", async () => {
+    tracker.mergeable = false;
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    const fixer = db.liveRuns()[0]!;
+    expect(db.openCards()).toEqual([]);
+    await say(fixer, "BLOCKED: both sides rename the health handler differently");
+    expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer.id, question: "both sides rename the health handler differently" }]);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+  });
+
+  it("merges reviewed pull requests one at a time, updating the next after each", async () => {
+    tracker.behind.add(41);
+    const first = await reading(ISSUE, 41);
+    const second = await reading(OTHER, 42);
+    await say(first, "REVIEW OK");
+    expect(db.getRun(first.id)!.status).toBe("checking");
+    // The first is being updated: the second waits behind it.
+    await say(second, "REVIEW OK");
+    expect(db.getRun(second.id)!.status).toBe("checking");
+    expect(summary(second.id, "merge.wait")).toBe("pull request #42 waits to merge: pull request #41 merges first");
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0"]);
+    // The first merges; that moves the second's base, so it is updated next.
+    await runs.monitor();
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0", "merge 41 squash 5a6b7c8", "update 42 1f3a9c0"]);
+    expect(db.getRun(first.id)!.merged_at).toBeTypeOf("number");
+    await runs.monitor();
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0", "merge 41 squash 5a6b7c8", "update 42 1f3a9c0", "merge 42 squash 5a6b7c8"]);
+    expect(db.getRun(second.id)).toMatchObject({ status: "done", outcome: "ready" });
+    expect(types(second.id)).toContain("merge.updated");
+  });
+
+  it("hands over what is waiting in line when auto-merge is turned off meanwhile", async () => {
+    tracker.behind.add(41);
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    merge = { auto: false, method: "squash" };
+    await runs.monitor();
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", merged_at: null });
+    expect(tracker.log).toContain("handOver 7 41");
   });
 });
 
