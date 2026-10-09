@@ -32,6 +32,8 @@ export interface IssueAudit {
   skipLabels: string[];
   /** Whether issues can be queued to plan. */
   canPlan: boolean;
+  /** Where the owner writes a new issue: the tracker's new-issue page, and its name. */
+  newIssue: { url: string; where: "github" | "linear" };
 }
 
 export interface AuditInput {
@@ -44,6 +46,8 @@ export interface AuditInput {
   ready?: string[];
   /** Whether the planner can work on this tracker's issues; true unless said otherwise. */
   canPlan?: boolean;
+  /** Where a new issue is written: `newIssue(tracker, repo)`. */
+  newIssue: IssueAudit["newIssue"];
 }
 
 /** Labels that usually mean "not now": an issue carrying one is better skipped than started. */
@@ -116,5 +120,11 @@ export function auditIssues(input: AuditInput): IssueAudit {
     issues,
     skipLabels: t.skipLabels,
     canPlan: input.canPlan ?? true,
+    newIssue: input.newIssue,
   };
+}
+
+/** The tracker's new-issue page: GitHub's for the repository, or Linear's for the team. */
+export function newIssue(tracker: Pick<Config["tracker"], "kind" | "team">, repo: string): IssueAudit["newIssue"] {
+  return tracker.kind === "linear" && tracker.team ? { url: `https://linear.new?team=${encodeURIComponent(tracker.team)}`, where: "linear" } : { url: `https://github.com/${repo}/issues/new`, where: "github" };
 }
