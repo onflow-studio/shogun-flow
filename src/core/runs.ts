@@ -775,6 +775,13 @@ export class RunManager {
   private async verify(run: Run, prNumber: number): Promise<void> {
     const pr = await this.d.codeHost.pr(prNumber).catch(() => null);
     if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
+    // Only the pull request on the run's own branch is its own: another branch's is never handed over.
+    if (pr.branch !== run.branch) {
+      const own = await this.d.codeHost.prForBranch(run.branch).catch(() => null);
+      return own != null
+        ? this.nudge(run, `Pull request #${prNumber} is not on your branch ${run.branch}; your pull request is #${own}. End with READY PR ${own}.`, `pull request #${prNumber} is not on the run's branch (its own is #${own})`)
+        : this.nudge(run, `Pull request #${prNumber} is not on your branch ${run.branch}. Push the branch and open its own pull request against ${this.d.baseBranch}, then end with READY PR <number>.`, `pull request #${prNumber} is not on the run's branch`);
+    }
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
     if (pr.state !== "open") return this.finishReady(run, pr.number, pr.url, `it is ${pr.state}`);
