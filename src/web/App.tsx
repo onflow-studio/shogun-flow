@@ -245,7 +245,9 @@ export function App() {
               onClick={() => (live ? setMode("dry") : state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = "#/settings"))}
             >
               <span data-on={!live}>off</span>
-              <span data-on={live}>live</span>
+              <span data-on={live} className={live ? "flow-bar" : undefined}>
+                live
+              </span>
             </button>
           </>
         )}
@@ -310,7 +312,7 @@ export function App() {
         {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
         {outdated && (
           <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
-            a new version of the board is ready · reload
+            <span className="flow-text">a new version of the board is ready · reload</span>
           </button>
         )}
         <span className="flex-1" />
@@ -383,7 +385,7 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   );
 }
 
-function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
+export function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
   const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
   const started = row?.started ?? true;
   const live = row?.mode === "live" && started;
@@ -408,7 +410,10 @@ function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { pro
           </span>
         )}
         {working > 0 && (
-          <span className="text-12 text-muted max-[1100px]:hidden">
+          <span className="flex flex-none items-center gap-1 text-12 text-muted max-[1100px]:hidden">
+            <span className="rail-orb" aria-hidden="true">
+              <Orb state="working" />
+            </span>
             {working}
             <span className="sr-only"> working</span>
           </span>
