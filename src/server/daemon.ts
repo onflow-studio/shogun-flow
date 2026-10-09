@@ -2,9 +2,11 @@
 // workspace, roles, run manager and dispatch mode. Shared: the database, the tmux socket, the
 // machine guard and the cap over every project. Bound to 127.0.0.1 only.
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
-import { makeAgents } from "../adapters/agents.ts";
+import { agentsInUse, makeAgents } from "../adapters/agents.ts";
+import type { ClaudeAgent } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
@@ -23,7 +25,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
-import { SandboxProbe } from "../probe.ts";
+import { probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
@@ -325,6 +327,37 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     }
   }
 
+  /**
+   * The sandbox probe in a throwaway session, when one is due (`SandboxProbe.due`): for `project`, or
+   * the first project whose roles run on Claude Code, with its sandbox settings.
+   */
+  const probeEagerly = (project?: string) => {
+    if (!probe.due()) return;
+    const p = [...served.values()].find((s) => (!project || s.project === project) && agentsInUse(s.config.agent.kind, s.roles()).includes("claude"));
+    if (!p) return;
+    const data = repoPaths(p.repo).data;
+    void probe
+      .eager(p.project, (out) =>
+        probeSession(
+          {
+            agent: agents.claude as ClaudeAgent,
+            repo: p.repo,
+            project: p.project,
+            portFile: homeFiles.port,
+            guardCommand: `${node} ${shq(GUARD_BIN)}`,
+            permissions: permissionsHere(db, p.project, p.config) ?? "ask",
+            model: p.config.agent.model ?? null,
+            envFile: envFileLaunch(p.config.agent.envFile, p.repo, node),
+            closedDirs: [join(data, "runs"), join(data, "hr")],
+            ...(p.config.agent.hosts?.length ? { hosts: p.config.agent.hosts } : {}),
+          },
+          out,
+        ),
+      )
+      .then(() => changed())
+      .catch(() => {});
+  };
+
   await reload();
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
@@ -343,6 +376,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
       for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
       if (probe.collect()) changed();
+      probeEagerly();
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
   ];
@@ -375,6 +409,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       void dispatch();
     },
     changed,
+    probe: { running: () => probe.running(), now: (project) => probeEagerly(project) },
     listeners,
     devOrigin: process.env.SHOGUN_DEV_ORIGIN,
     startedAt,
@@ -385,6 +420,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   writeFileSync(homeFiles.daemon, JSON.stringify({ port, pid: process.pid, token }), { mode: 0o600 });
   chmodSync(homeFiles.daemon, 0o600);
   writeFileSync(homeFiles.port, JSON.stringify({ port }));
+  // With the port written, the probe can try it: proven before any run.
+  probeEagerly();
 
   return {
     url: `http://127.0.0.1:${port}`,

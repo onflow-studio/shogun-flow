@@ -45,8 +45,14 @@ export interface SetupView {
    * this project's cards reach it. The setup asks for the phone only when the machine has none.
    */
   phone: { machine: boolean; on: boolean; project: boolean };
+  /**
+   * The sandbox probe's verdict, said before Start: `proven` (everything closed), `failed` (open,
+   * unsandboxed or could not run: Start asks first, `SANDBOX_ASK`), or neither (not run yet, running).
+   * Null when no Claude Code session runs here.
+   */
+  probe: { proven: boolean; failed: boolean; detail: string } | null;
   /** What starting now would do, from the latest dry run. */
-  preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
+  preview:{ builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
 
 export interface SetupInput {
@@ -110,6 +116,8 @@ export function autoMergeHere(db: Db, project: string, config: Config): boolean 
 
 /** What auto-merge with no branch protection asks before it is turned on, on the setup page and in settings. */
 export const UNPROTECTED_ASK = "auto-merge with no branch protection: the guard is all that keeps an agent off main. Turn it on anyway?";
+/** What going live with a failed sandbox probe asks first. */
+export const SANDBOX_ASK = "the sandbox probe failed on this machine: a session may reach what the sandbox should keep closed. Start anyway?";
 /** What prompts off leaves outside the sandbox, said under it on the setup page. */
 export const OUTSIDE_SANDBOX = "gh and git's remote commands run outside the sandbox, as you; the guard decides what they may do.";
 
@@ -150,6 +158,15 @@ function tools(checks: Check[]): string[] {
 }
 
 const AGENT_NAMES: Record<string, string> = { claude: "claude code", codex: "codex" };
+
+/** The probe's line before Start: `sandbox proven 2 min ago: …`, what failed, or that it has not run. */
+function probeVerdict(probe: Check | undefined): SetupView["probe"] {
+  if (!probe) return null;
+  if (probe.warn) return { proven: false, failed: true, detail: `${probe.name}, ${probe.detail}` };
+  // A probe that ran says when: `2 min ago: …`; one not run yet, or running, says so.
+  const ran = /^\S+ \S+ ago: /.test(probe.detail);
+  return { proven: ran, failed: false, detail: ran ? `sandbox proven ${probe.detail}` : `${probe.name}, ${probe.detail}` };
+}
 
 export function setupView(i: SetupInput): SetupView {
   const { config, plan } = i;
@@ -222,5 +239,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, phone: { machine: machine.set, on: machine.on, project }, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, probe: probeVerdict(i.probe), phone: { machine: machine.set, on: machine.on, project }, preview };
 }

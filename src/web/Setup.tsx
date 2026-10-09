@@ -131,6 +131,8 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const [confirming, setConfirming] = useState(false);
   /** The daemon's question before auto-merge goes on with no branch protection. */
   const [unprotectedAsk, setUnprotectedAsk] = useState<string | null>(null);
+  /** The daemon's question before going live with a failed sandbox probe. */
+  const [sandboxAsk, setSandboxAsk] = useState<string | null>(null);
   const [queued, setQueued] = useState(0);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
@@ -206,16 +208,17 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
     }
   };
 
-  const start = () => {
+  const start = (sandbox = false) => {
     setStarting(true);
     setStartError(null);
-    post<SetupView>(scoped("/setup/start"))
+    post<SetupView>(scoped("/setup/start"), sandbox ? { sandbox } : undefined)
       .then((v) => {
+        setSandboxAsk(null);
         setView(v);
         location.hash = link("/home");
         onStarted();
       })
-      .catch((e: Error) => (e instanceof ApiError ? setStartError(e.message) : onError(e.message)))
+      .catch((e: Error) => (e instanceof ApiError && e.ask === "sandbox" ? setSandboxAsk(e.message) : e instanceof ApiError ? setStartError(e.message) : onError(e.message)))
       .finally(() => setStarting(false));
   };
 
@@ -398,11 +401,25 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                 </div>
               )}
               {view?.unprotected?.acknowledged && state.settings.autoMerge && <div className="border-t border-border px-6 py-3 text-12 text-muted max-md:px-4">auto-merge is on with no branch protection: you said yes on this machine</div>}
+              {view?.probe && !sandboxAsk && <div className={`verbatim border-t border-border px-6 py-3 text-13 max-md:px-4 ${view.probe.failed ? "text-warning" : view.probe.proven ? "text-text" : "text-muted"}`}>{view.probe.detail}</div>}
+              {sandboxAsk && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
+                  <span className="verbatim min-w-0 text-13 text-warning">{sandboxAsk}</span>
+                  <span className="flex flex-wrap gap-2">
+                    <Button variant="ghost" disabled={starting} onClick={() => setSandboxAsk(null)}>
+                      not now
+                    </Button>
+                    <Button variant="secondary" disabled={starting} onClick={() => start(true)}>
+                      {starting ? "starting" : "start anyway"}
+                    </Button>
+                  </span>
+                </div>
+              )}
               {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
             </Panel>
             <div className="mt-4">
               <Nav onBack={back} hint={blockers.length ? "finish the steps above first" : undefined}>
-                <button type="button" disabled={!view || blockers.length > 0 || starting} onClick={start} className={`h-10 rounded-[2px] px-6 text-15 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${view && !blockers.length ? "flow-bar cursor-pointer text-bg" : "cursor-default border border-border text-dim"}`}>
+                <button type="button" disabled={!view || blockers.length > 0 || starting} onClick={() => start()} className={`h-10 rounded-[2px] px-6 text-15 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${view && !blockers.length ? "flow-bar cursor-pointer text-bg" : "cursor-default border border-border text-dim"}`}>
                   {starting ? "starting" : "start →"}
                 </button>
               </Nav>

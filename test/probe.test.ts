@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
-import { lastProbe, parseProbe, PROBE_BIN, probeCheck, SandboxProbe, type ProbeResult } from "../src/probe.ts";
+import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { lastProbe, parseProbe, PROBE_BIN, probeCheck, probeSession, SandboxProbe, sessionFailure, type ProbeResult } from "../src/probe.ts";
 import { setupView, type SetupInput } from "../src/setup.ts";
 // @ts-expect-error: a plain script, without types
 import { withProbe } from "../bin/shogun-guard.mjs";
@@ -173,5 +174,97 @@ describe("the machine's probe", () => {
     version = "2.2.0 (Claude Code)";
     now += 3_600_000;
     expect(probe.want("aaaa0003", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+  });
+});
+
+describe("the probe at daemon start, before any run", () => {
+  it("runs in a throwaway session and is recorded; no run probes after it", async () => {
+    const db = new Db(":memory:");
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", tmp: tmp() });
+    expect(probe.due()).toBe(true);
+    let during = false;
+    const result = await probe.eager("acme/widgets", async (out) => {
+      during = probe.running();
+      writeFileSync(out, CLOSED);
+      return null;
+    });
+    expect(during).toBe(true);
+    expect(result).toMatchObject({ project: "acme/widgets", run: "eager", version: "2.1.0 (Claude Code)" });
+    expect(probe.running()).toBe(false);
+    expect(probe.due()).toBe(false);
+    expect(probeCheck(lastProbe(db)).detail).toMatch(/^\d+ s ago: gh's login closed/);
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe");
+    db.insertRun(run("aaaa0001"));
+    expect(probe.want("aaaa0001", "acme/widgets", "claude")).toEqual({});
+  });
+
+  it("says why it could not run instead of not run yet, tries again later, and lets the first run probe", async () => {
+    const db = new Db(":memory:");
+    const now = 1_000_000;
+    const probe = new SandboxProbe(db, { version: () => null, tmp: tmp(), now: () => now });
+    const result = await probe.eager("acme/widgets", async () => "Claude Code is not logged in on this machine: run claude, then /login");
+    expect(result).toMatchObject({ checks: [], error: "Claude Code is not logged in on this machine: run claude, then /login" });
+    expect(probeCheck(lastProbe(db), now)).toMatchObject({ warn: true, detail: "0 s ago: could not run: Claude Code is not logged in on this machine: run claude, then /login" });
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe-failed");
+    expect(probe.due()).toBe(false);
+    db.insertRun(run("aaaa0001"));
+    expect(probe.want("aaaa0001", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+  });
+
+  it("says it runs now while it does", () => {
+    expect(probeCheck(null, Date.now(), true).detail).toBe("running now, in a short sandboxed session");
+  });
+
+  it("tells a missing login and a missing sandbox apart from what the session printed", () => {
+    expect(sessionFailure("Error: sandbox is required but unavailable on this machine\n")).toBe("the sandbox is not available: Error: sandbox is required but unavailable on this machine");
+    expect(sessionFailure("Invalid API key · Please run /login\n")).toBe("Claude Code is not logged in on this machine: run claude, then /login");
+    expect(sessionFailure("")).toBe("the session ended without running it");
+  });
+
+  it("asks Claude Code's login first, and makes no folder without one", async () => {
+    const calls: string[][] = [];
+    const base = tmp();
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      return { code: 1, stdout: "", stderr: "Not logged in" };
+    };
+    const why = await probeSession({ agent: { probeLaunch: () => ({ files: {}, script: "" }) }, repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run }, join(base, "out.txt"));
+    expect(why).toBe("Claude Code is not logged in on this machine: run claude, then /login");
+    expect(calls).toEqual([["claude", "auth", "status"]]);
+  });
+
+  it("runs the session in a throwaway repository with the probe's environment, and leaves nothing behind", async () => {
+    const base = tmp();
+    const out = join(base, "out.txt");
+    let req: Parameters<ClaudeAgent["probeLaunch"]>[0] | null = null;
+    const run = async (cmd: string, args: string[], cwd?: string) => {
+      if (cmd === "bash") writeFileSync(out, CLOSED);
+      if (cmd === "git" && args[0] === "init") expect(cwd!.startsWith(base)).toBe(true);
+      return { code: 0, stdout: cmd === "git" && args.includes("get-url") ? "https://github.com/acme/widgets.git\n" : "", stderr: "" };
+    };
+    const closedDirs = [join(base, "closed")];
+    const why = await probeSession(
+      { agent: { probeLaunch: (r) => ((req = r), { files: { "settings.json": "{}" }, script: "#!/bin/bash\n" }) }, repo: "/repo", project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "ask", model: "sonnet", envFile: null, closedDirs, tmp: base, run },
+      out,
+    );
+    expect(why).toBeNull();
+    expect(req).toMatchObject({ readOnly: true, permissions: "ask", model: "sonnet", closedDirs, env: { SHOGUN_PROBE: PROBE_BIN, SHOGUN_PROBE_OUT: out, SHOGUN_PORT_FILE: "/tmp/port.json", SHOGUN_READ_ONLY: "1" } });
+    expect(req!.workdir.startsWith(base)).toBe(true);
+    expect(existsSync(req!.workdir)).toBe(false);
+  });
+});
+
+describe("Claude Code's probe session", () => {
+  it("is headless, with the run's sandbox and guard, no file tools and no hooks to the daemon", () => {
+    const dir = tmp();
+    const closed = join(dir, "closed");
+    const launch = new ClaudeAgent().probeLaunch({ runId: "probe", name: "sandbox probe", runDir: join(dir, "run"), workdir: dir, promptFile: join(dir, "run", "prompt.md"), permissions: "auto", model: null, env: { SHOGUN_PROBE: PROBE_BIN }, hookCommand: () => "true", guardCommand: "guard", readOnly: true, closedDirs: [closed] });
+    const settings = JSON.parse(launch.files["settings.json"]!);
+    expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
+    expect(settings.sandbox.filesystem.denyRead).toContain(`${closed}/**`);
+    expect(Object.keys(settings.hooks)).toEqual(["PreToolUse"]);
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe("guard");
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write", "NotebookEdit"]));
+    expect(launch.script).toMatch(/exec claude -p --permission-mode bypassPermissions .*--max-turns 4/);
   });
 });

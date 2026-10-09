@@ -34,7 +34,7 @@ import { lastProbe, probeCheck } from "../probe.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
-import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, UNPROTECTED_ASK } from "../setup.ts";
+import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
@@ -85,6 +85,8 @@ export interface ApiDeps {
   /** Reads the list of projects again. */
   reload(): Promise<void>;
   changed(): void;
+  /** The machine's sandbox probe: whether one runs now, and running one in a throwaway session for a project going live, when one is due. */
+  probe?: { running(): boolean; now(project: string): void };
   listeners: Set<() => void>;
   /** The board's origin while it runs from vite. */
   devOrigin?: string;
@@ -189,7 +191,7 @@ export function makeApi(d: ApiDeps): Hono {
     return checks;
   };
   /** The machine's last sandbox probe, for a project whose roles run on Claude Code: the one agent it runs in. */
-  const probeOf = (p: Served): { probe?: Check } => (agentsInUse(p.config.agent.kind, p.roles()).includes("claude") ? { probe: probeCheck(lastProbe(db)) } : {});
+  const probeOf = (p: Served): { probe?: Check } => (agentsInUse(p.config.agent.kind, p.roles()).includes("claude") ? { probe: probeCheck(lastProbe(db), Date.now(), d.probe?.running() ?? false) } : {});
   const setup = async (p: Served, fresh = false) => {
     let linearKey = { set: false, error: null as string | null };
     if (p.config.tracker.kind === "linear") {
@@ -538,6 +540,9 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const view = await setup(p, true);
     if (view.blockers.length) return c.json({ error: `finish setup first: ${view.blockers.map((b) => b.detail).join("; ")}` }, 400);
+    // A failed sandbox probe asks the owner first: the sandbox is what keeps a session off the logins.
+    const { sandbox } = z.object({ sandbox: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));
+    if (view.probe?.failed && !sandbox) return c.json({ error: `${SANDBOX_ASK} ${view.probe.detail}`, ask: "sandbox" }, 400);
     await refuseOther(p);
     // What this machine chose is written down, so a later pull of the shared config changes neither.
     db.setSetting(`${p.project}:permissions`, permissionsHere(db, p.project, p.config)!);
@@ -546,6 +551,8 @@ export function makeApi(d: ApiDeps): Hono {
     d.setMode(p.project, "live");
     db.addEvent(p.project, null, "owner", "mode", "went live");
     db.addEvent(p.project, null, "owner", "setup", "started: the project went live");
+    if (view.probe?.failed) db.addEvent(p.project, null, "owner", "setup", `started with the sandbox probe failing: ${view.probe.detail}`);
+    d.probe?.now(p.project);
     void d.dispatch();
     d.changed();
     return c.json(await setup(p));

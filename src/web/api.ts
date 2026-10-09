@@ -310,6 +310,8 @@ export interface SetupView {
   unprotected: { acknowledged: boolean } | null;
   /** The phone is the machine's: `machine`, set up (a topic is set); `on`, for every project; `project`, this project's cards reach it. */
   phone: { machine: boolean; on: boolean; project: boolean };
+  /** The sandbox probe's verdict before Start; `failed`: `setup/start` asks first (`ask: "sandbox"`, then `{ sandbox: true }`). Null when no Claude Code session runs here. */
+  probe: { proven: boolean; failed: boolean; detail: string } | null;
   /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
