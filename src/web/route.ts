@@ -1,7 +1,7 @@
 // The board's addresses: `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages,
 // and `?role=<name>` after History's to filter it by a role.
 
-export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"] as const;
+export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
 /** Pages that moved: an old address lands on its new page. */

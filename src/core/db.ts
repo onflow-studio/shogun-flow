@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { type ActivityKind, type ActivityRow, KIND_TYPES } from "../activity.ts";
 import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS events (
   actor TEXT NOT NULL, type TEXT NOT NULL, summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
+CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL,
   kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
@@ -39,6 +41,8 @@ type Row = Record<string, unknown>;
 
 /** A touch: the owner stepped in on a run. Acknowledging the hand-over report is not one. */
 const TOUCH = "e.actor = 'owner' AND e.type IN ('answer', 'card.dismissed', 'reply', 'keys', 'run.stop') AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')";
+/** The daemon's own merge (auto-merge): the owner's carries the actor `owner`, one seen on the code host `code-host`. */
+const MERGED_ON_ITS_OWN = "e.type = 'pr.merged' AND e.actor = 'shogun'";
 
 /** A run as stored. A database from before issues had keys keeps them in an INTEGER column: they come back as text all the same. */
 function run(r: Row): Run {
@@ -141,6 +145,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** The pull requests the daemon merged on its own since `since` (auto-merge, not the owner). */
+  autoMergedPrs(since: number, project?: string): number[] {
+    return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND (? IS NULL OR p.project = ?)`).all(since, project ?? null, project ?? null) as Array<{ pr: number }>).map((r) => r.pr);
+  }
+
   /**
    * Pull requests merged since `since` and the owner's touches on them. A pull request's touches
    * are those on its run and on the earlier runs of the same issue that led to it (a retry is a new run).
@@ -215,6 +224,7 @@ export class Db {
     return (this.db
       .prepare(
         `SELECT r.project, r.issue, r.title, r.url, r.pr, r.merged_at, r.id AS run_id,
+           EXISTS (SELECT 1 FROM events e JOIN runs m ON m.id = e.run_id WHERE m.project = r.project AND m.pr = r.pr AND ${MERGED_ON_ITS_OWN}) AS auto,
            (SELECT COUNT(*) FROM events e JOIN runs p ON p.id = e.run_id
             WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
               AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr) AND ${TOUCH}) AS touches,
@@ -224,7 +234,7 @@ export class Db {
            AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
          GROUP BY r.id ORDER BY r.merged_at DESC LIMIT ?`,
       )
-      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue) }));
+      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue), auto: !!r.auto }));
   }
 
   /** Tokens of the runs started since `since`, live or finished. */
@@ -259,6 +269,37 @@ export class Db {
 
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
+  }
+
+  /**
+   * The Activity page: the events of these projects, newest first, each with its run's issue, title and role.
+   * `kind` keeps one kind (see `activity.ts`); `q` keeps the rows whose summary, type, actor, role, issue or title
+   * holds it; `before` (an event id) reads on past the rows already shown. One more row than `limit` says there are more.
+   */
+  activity(projects: string[], o: { kind?: ActivityKind | null; q?: string | null; before?: number | null; limit?: number } = {}): { events: ActivityRow[]; more: boolean } {
+    if (!projects.length) return { events: [], more: false };
+    const limit = o.limit ?? 100;
+    const where = [`e.project IN (${projects.map(() => "?").join(",")})`];
+    const args: Array<string | number> = [...projects];
+    if (o.before != null) where.push("e.id < ?"), args.push(o.before);
+    if (o.kind) {
+      const of = ({ types, prefixes }: { types: string[]; prefixes: string[] }) => {
+        args.push(...types, ...prefixes.map((x) => `${x}%`));
+        return `(e.type IN (${types.map(() => "?").join(",")})${prefixes.map(() => " OR e.type LIKE ?").join("")})`;
+      };
+      if (o.kind === "runs") where.push(`NOT (${Object.values(KIND_TYPES).map(of).join(" OR ")})`);
+      else where.push(of(KIND_TYPES[o.kind]));
+    }
+    const q = o.q?.trim().toLowerCase();
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push(`(${["e.summary", "e.type", "e.actor", "r.role", "r.title", "'#' || r.issue"].map((c) => `LOWER(${c}) LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+      args.push(...Array(6).fill(like));
+    }
+    const rows = this.db
+      .prepare(`SELECT e.*, r.issue AS issue, r.title AS title, r.role AS role FROM events e LEFT JOIN runs r ON r.id = e.run_id WHERE ${where.join(" AND ")} ORDER BY e.id DESC LIMIT ?`)
+      .all(...args, limit + 1) as unknown as ActivityRow[];
+    return { events: rows.slice(0, limit), more: rows.length > limit };
   }
 
   // ---- cards ----

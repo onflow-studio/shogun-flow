@@ -2,6 +2,7 @@
 // grouped by where it runs, and the feed of what the agents are doing. Pure: the daemon reads the
 // roles, the config and the database and hands them in.
 import type { Config } from "./config.ts";
+import { type Ending, endingOf } from "./core/outcome.ts";
 import { isOn, type Place, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
 import type { EventRow, RoleStats, Run } from "./core/types.ts";
 
@@ -121,6 +122,8 @@ export interface FeedItem {
 
 export interface FeedRun {
   run: Pick<Run, "id" | "issue" | "title" | "role" | "status" | "pr" | "started_at" | "ended_at">;
+  /** How the run ended, in History's words; null while it is live. */
+  ending: Ending | null;
   /** Newest first. */
   items: FeedItem[];
 }
@@ -253,6 +256,7 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
 export function feedView(rows: Array<{ run: Run; events: EventRow[] }>): FeedRun[] {
   return rows.map(({ run, events }) => ({
     run: { id: run.id, issue: run.issue, title: run.title, role: run.role, status: run.status, pr: run.pr, started_at: run.started_at, ended_at: run.ended_at },
+    ending: run.ended_at === null ? null : endingOf(run),
     items: feedItems(events),
   }));
 }

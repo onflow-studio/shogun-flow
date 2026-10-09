@@ -104,6 +104,7 @@ textarea {
 .md {
   min-width: 0;
   overflow-wrap: anywhere;
+  container: md / inline-size;
 }
 .md > * + * {
   margin-top: 6px;
@@ -187,6 +188,51 @@ textarea {
 }
 .md tbody tr + tr td {
   border-top: 1px solid var(--color-border);
+}
+/* More of the table to one side: that edge fades out. */
+.md .md-table[data-fade="right"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.md .md-table[data-fade="left"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+.md .md-table[data-fade="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+}
+/* A narrow panel: each row stacks as label: value lines, so nothing is cut. */
+@container md (width < 360px) {
+  .md .md-table {
+    overflow-x: visible;
+    mask-image: none;
+  }
+  .md table,
+  .md tbody,
+  .md tr,
+  .md td {
+    display: block;
+  }
+  .md thead {
+    display: none;
+  }
+  .md tbody tr {
+    padding: 4px 8px;
+  }
+  .md tbody tr + tr {
+    border-top: 1px solid var(--color-border);
+  }
+  .md tbody tr + tr td {
+    border-top: 0;
+  }
+  .md td {
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left !important;
+  }
+  .md td[data-label]:not([data-label=""])::before {
+    content: attr(data-label) ": ";
+    color: var(--color-muted);
+  }
 }
 
 /* ---- rail ---- */

@@ -1,5 +1,6 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { activityLink } from "./Activity.tsx";
 import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
@@ -11,13 +12,14 @@ const Square = ({ s }: { s: StageSummary }) => <span className="inline-block siz
 
 /**
  * The headline at 20: when quiet, in the slowly moving light; otherwise the needs-you count in `--signal`, breathing,
- * and the stopped count in `--warning`. The words are the server's.
+ * and the stopped count in `--warning`. The words are the server's. `href` opens what happened: the Activity page.
  */
-export function Headline({ text, needs, stopped }: { text: string; needs: number; stopped: number }) {
+export function Headline({ text, needs, stopped, href }: { text: string; needs: number; stopped: number; href?: string }) {
+  const open = (body: ReactNode) => (href ? <a href={href} className="text-inherit no-underline hover:underline">{body}</a> : body);
   if (!needs && !stopped) {
     return (
       <h1 className="px-3 pt-6 pb-5 text-20 font-semibold">
-        <span className="flow-text">{text}</span>
+        {open(<span className="flow-text">{text}</span>)}
       </h1>
     );
   }
@@ -33,7 +35,7 @@ export function Headline({ text, needs, stopped }: { text: string; needs: number
   });
   return (
     <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text" title="needs you: open cards and pull requests handed over to you · stopped: what quietly stopped moving, with why">
-      {parts}
+      {open(parts)}
     </h1>
   );
 }
@@ -127,7 +129,7 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
 }
 
 /** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. `small` is a project's row on the overview. */
-export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string; small?: boolean }) {
+export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined; small?: boolean }) {
   return (
     <nav className={`grid gap-px bg-border ${small ? "grid-cols-[repeat(auto-fit,minmax(88px,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(140px,1fr))] border-b border-border"}`} aria-label="stages">
       {stages.map((s) => (
@@ -209,7 +211,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
   return (
     <div className="mx-auto max-w-[960px]">
-      <Headline text={view.headline} needs={view.needs.length} stopped={view.stopped.length} />
+      <Headline text={view.headline} needs={view.needs.length} stopped={view.stopped.length} href={activityLink(state.project)} />
 
       {!quiet && (
         <>
@@ -223,7 +225,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       )}
 
       <Section title="stages">
-        <Strip stages={view.stages} href={(key) => link(STAGES[key].page)} />
+        <Strip stages={view.stages} href={(key) => (key === "merged" ? activityLink(state.project, "merges") : link(STAGES[key].page))} />
       </Section>
     </div>
   );

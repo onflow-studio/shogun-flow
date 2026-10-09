@@ -1,6 +1,6 @@
 // What a run's final message and screen say. The final message is the primary signal; the
 // screen is read only for what an agent cannot report itself (a dialog it is held on).
-import type { Choice } from "./types.ts";
+import type { Choice, Run } from "./types.ts";
 
 export type Outcome = { kind: "ready"; pr: number } | { kind: "blocked"; reason: string } | { kind: "none" };
 
@@ -29,6 +29,27 @@ export function classifyPlan(text: string): Plan | null {
   const m = [...text.matchAll(/^\W*PLAN (?:(READY)\b|BLOCKED:\s*(.+))$/gm)].at(-1);
   if (!m) return null;
   return m[1] ? { kind: "ready" } : { kind: "blocked", reason: m[2]!.replace(/[\s*_`]+$/, "") };
+}
+
+/** How an ended run ended, in the one vocabulary History's rows, its filter, a run's header and the Team feed share. */
+export const ENDINGS = ["handed over", "merged", "review ok", "changes asked", "blocked", "failed", "stopped", "lost"] as const;
+export type Ending = (typeof ENDINGS)[number];
+
+/**
+ * An ended run's ending; null while it is live. Lost is a run whose session died under it; blocked, one
+ * stopped while it was held on `BLOCKED:`; a role that only reported or planned hands its word over.
+ */
+export function endingOf(run: Pick<Run, "status" | "outcome" | "merged_at" | "last_message">): Ending | null {
+  if (run.merged_at) return "merged";
+  if (run.status === "failed") return /^the session (is gone|ended)/.test(run.outcome ?? "") ? "lost" : "failed";
+  if (run.status === "stopped") {
+    const said = run.last_message ?? "";
+    return classifyMessage(said).kind === "blocked" || classifyPlan(said)?.kind === "blocked" ? "blocked" : "stopped";
+  }
+  if (run.status !== "done") return null;
+  if (run.outcome === "changes") return "changes asked";
+  if (run.outcome === "ok") return "review ok";
+  return "handed over";
 }
 
 export function findPr(text: string): number | null {

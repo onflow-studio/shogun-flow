@@ -23,6 +23,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
     { keys: "g m", does: "merge" },
     { keys: "g n", does: "done" },
     { keys: "g y", does: "history" },
+    { keys: "g v", does: "activity" },
     { keys: "g t", does: "team" },
     { keys: "g s", does: "settings" },
   ];

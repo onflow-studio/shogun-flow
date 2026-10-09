@@ -67,7 +67,7 @@ describe("the pipeline", () => {
     expect(v.stages.map((s) => s.key)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged"]);
     expect(v.stages.every((s) => s.state === "empty" && s.count === 0)).toBe(true);
     expect(stage(v, "waiting").detail).toBe("nothing ready to start");
-    expect(v.merged).toEqual({ day: 0, week: 0 });
+    expect(v.merged).toEqual({ day: 0, week: 0, auto: 0 });
   });
 
   it("leaves planning out while the planner is off", () => {
@@ -181,8 +181,11 @@ describe("the pipeline", () => {
     ];
     const v = pipelineView(input({ merged }));
     expect(ids(v, "merged")).toEqual(["19", "20"]);
-    expect(v.merged).toEqual({ day: 1, week: 2 });
+    expect(v.merged).toEqual({ day: 1, week: 2, auto: 0 });
     expect(stage(v, "merged")).toMatchObject({ state: "moving", detail: "1 today · 2 this week" });
+    const own = pipelineView(input({ merged, autoMerged: [61] }));
+    expect(own.merged).toEqual({ day: 1, week: 2, auto: 1 });
+    expect(stage(own, "merged").detail).toBe("1 today · 2 this week · 1 on their own");
   });
 });
 
@@ -207,8 +210,9 @@ describe("GET /api/p/:project/pipeline", () => {
     const now = Date.now();
     db.insertRun(run("31", { started_at: now }));
     db.insertRun(run("32", { status: "done", outcome: "ready", pr: 70, started_at: now - HOUR, ended_at: now }));
-    db.insertRun(run("33", { status: "done", outcome: "ready", pr: 71, started_at: now - HOUR, ended_at: now, merged_at: now }));
+    db.insertRun(run("33", { id: "merged-33", status: "done", outcome: "ready", pr: 71, started_at: now - HOUR, ended_at: now, merged_at: now }));
     db.insertRun(run("34", { project: "acme/gadgets", started_at: now }));
+    db.addEvent("acme/widgets", "merged-33", "shogun", "pr.merged", "pull request #71 merged (squash): reviewed, nothing must change, green, no conflicts");
     const app = makeApi({
       db,
       sessions: {} as Sessions,
@@ -235,7 +239,7 @@ describe("GET /api/p/:project/pipeline", () => {
     expect(ids(v, "building")).toEqual(["31"]);
     expect(ids(v, "ready")).toEqual(["32"]);
     expect(ids(v, "merged")).toEqual(["33"]);
-    expect(v.merged).toEqual({ day: 1, week: 1 });
+    expect(v.merged).toEqual({ day: 1, week: 1, auto: 1 });
 
     const history = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/history`, { headers: { host: "127.0.0.1:4700" } });
     expect(history.status).toBe(200);
@@ -262,7 +266,8 @@ describe("Development and History", () => {
     expect(historyRuns(all, { role: null, outcome: null }).map((r) => r.issue)).toEqual(["42", "41", "40"]);
     expect(historyRuns(all, { role: "builder", outcome: null }).map((r) => r.issue)).toEqual(["42", "40"]);
     expect(historyRuns(all, { role: null, outcome: "failed" }).map((r) => r.issue)).toEqual(["41"]);
-    expect(historyRuns(all, { role: "reviewer", outcome: "done" })).toEqual([]);
+    expect(historyRuns(all, { role: "reviewer", outcome: "handed over" })).toEqual([]);
+    expect(historyRuns(all, { role: null, outcome: "handed over" }).map((r) => r.issue)).toEqual(["40"]);
     expect(historyRoles([old, failed, stopped])).toEqual(["builder", "reviewer"]);
   });
 });
