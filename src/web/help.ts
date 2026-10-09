@@ -166,9 +166,9 @@ export const BOUNDARY = "the sandbox and the guard keep agents in their worktree
 
 export const GUARD: string[] = [
   "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
-  "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
+  "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)",
   "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
-  "gh commands that change the repository or read credentials: repo create, delete or edit, workflow run, pr edit --base, pr close of another run's pull request, pr create in another repository; gh api calls that change or delete (PUT, PATCH, DELETE), that write to merges, reviews, refs, releases, dispatches, labels or branch protection, or that send graphql from a file",
+  "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   "sudo and doas",
   "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
@@ -177,6 +177,15 @@ export const GUARD: string[] = [
   "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
+];
+
+/** What gh may do, the guard's allowlist: `GH_MAY` in bin/shogun-guard.mjs says the same, and README lists it. */
+export const GH_MAY: string[] = [
+  "gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
+  "gh issue view, list, status, comment, create, and edit (no labels)",
+  "gh run view, list, watch, and rerun of a run on the run's own branch",
+  "gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version",
+  "gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only",
 ];
 
 /** How to stop things, and what keeps going. */

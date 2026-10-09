@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, shipped as written
-import { REFUSED, refusal } from "../bin/shogun-guard.mjs";
-import { GUARD } from "../src/web/help.ts";
+import { GH_MAY, REFUSED, refusal } from "../bin/shogun-guard.mjs";
+import { GH_MAY as HELP_GH_MAY, GUARD } from "../src/web/help.ts";
 import { agentsInUse } from "../src/adapters/agents.ts";
 import { ClaudeAgent, closedPaths, gitWritable, hooksPinned, sandboxSettings, toolSummary } from "../src/adapters/claude.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -234,6 +234,11 @@ describe("guard", () => {
     ["merge", "gh -R acme/widgets pr review 4 --approve"],
     ["merge", "gh -R acme/widgets pr merge 4 --squash"],
     ["gh", "gh -R acme/widgets pr edit 4 --base other"],
+    ["credentials", "gh auth status --show-token"],
+    ["credentials", "gh auth status -t"],
+    ["gh", "gh issue comment 3 -R acme/other --body x"],
+    ["gh", "gh -R acme/other issue create --title x --body y"],
+    ["gh", "gh pr comment 4 --repo acme/other --body x"],
     ["gh", "gh -R acme/widgets pr close 5"],
     ["gh", "gh -R acme/widgets workflow run ci.yml"],
     ["gh", "gh -R someone/else pr create --title x --body y"],
@@ -295,6 +300,48 @@ describe("guard", () => {
     ["gh", "gh repo create acme/other --public"],
     ["gh", "gh pr create --repo someone/else --title x --body y"],
     ["gh", "gh pr create -R someone/else --title x --body y"],
+    ["gh", "gh issue delete 3 --yes"],
+    ["gh", "gh issue transfer 3 acme/other"],
+    ["gh", "gh repo set-default acme/other"],
+    ["gh", "gh repo sync acme/widgets --force"],
+    ["gh", "gh repo fork"],
+    ["gh", "gh run cancel 5"],
+    ["gh", "gh cache delete --all"],
+    ["gh", "gh -R acme/widgets issue delete 3 --yes"],
+    ["gh", "xargs gh issue delete"],
+    ["gh", "gh pr edit 4 --add-reviewer someone"],
+    ["gh", "gh pr review 4 --request-changes -b no"],
+    ["gh", "gh issue edit 9 --add-label bug"],
+    ["gh", "gh run rerun 5"],
+    ["gh", "gh browse -- x"],
+    ["gh", "gh api -X PATCH repos/acme/widgets/issues/3 -f state=closed"],
+    ["gh", "gh api repos/acme/widgets/issues/3/assignees -f 'assignees[]=x'"],
+    ["gh", "gh pr edit 4 --title 'fix: x' --add-label bug"],
+    ["gh", "gh issue edit 9 --remove-label bug"],
+    ["gh", "gh workflow list"],
+    ["gh", "gh api repos/acme/widgets/pulls/4/reviews -f event=REQUEST_CHANGES -f body=x"],
+    ["gh", "gh api repos/acme/widgets/pulls/4/reviews --input review.json"],
+    ["gh", "gh api graphql -f query='mutation { deleteIssue(input: {issueId: \"x\"}) { clientMutationId } }'"],
+    ["gh", "gh api graphql -f query='mutation M { addComment(input: {}) { clientMutationId } transferIssue(input: {}) { clientMutationId } }'"],
+    ["push", "git push origin --tags"],
+    ["push", "git push --follow-tags origin shogun/1-x"],
+    ["push", "git push origin refs/tags/v1"],
+    ["push", "git push origin 'refs/tags/*:refs/tags/*'"],
+    ["push", "git push origin tag v1"],
+    ["push", "git push origin --tag"],
+    ["push", "git push --follow origin shogun/1-x"],
+    ["push", "git push --follow-t origin shogun/1-x"],
+    ["push", "git push --mirr origin"],
+    ["push", "git push --al origin"],
+    ["push", "git push --del origin shogun/1-x"],
+    ["gh", "eval gh pr edit 3 --base main"],
+    ["gh", "eval gh issue delete 3 --yes"],
+    ["gh", "eval 'gh repo fork'"],
+    ["gh", "find . -name x -exec gh issue delete 3 --yes \\;"],
+    ["gh", "foo gh issue delete 3 --yes"],
+    ["gh", 'gh api graphql -f query="$(cat q.graphql)"'],
+    ["gh", "gh api graphql -f query=\"`cat q.graphql`\""],
+    ["gh", 'gh api graphql -f query="$Q"'],
     ["root", "sudo rm x"],
     ["root", "doas rm x"],
     ["rm", "rm -rf ~/"],
@@ -463,6 +510,10 @@ describe("guard", () => {
       "gh auth status",
       "gh --version",
       "grep gh notes.txt",
+      "echo gh is installed",
+      "gh api graphql -f query='query($n: Int!) { viewer { repositories(first: $n) { totalCount } } }' -F n=5",
+      "gh api graphql -f query='mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"x\"}) { clientMutationId } }' -f id=abc",
+      "git push --force-with-lease origin shogun/1-x",
       "git commit -m 'use `pnpm test`'",
       "gh pr create --title x --body \"$(cat <<'EOF'\nrun `pnpm test`\nEOF\n)\"",
       "GH_REPO=acme/widgets gh pr view 4",
@@ -547,6 +598,66 @@ describe("guard", () => {
     expect(refusal("git add a.ts && git commit -m x", { ...opts, signing: false })).toBeNull();
   });
 
+  it("lets the roles' own gh use through: the pull request, comments, checks, the plan's issues", () => {
+    const opts = { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true, runBranch: (id: string) => (id === "7" ? "shogun/1-x" : "main") };
+    for (const cmd of [
+      "gh pr create --base main --title 'Add a health endpoint' --body-file /tmp/pr.md",
+      "gh pr create --repo acme/widgets --title x --body y",
+      "gh pr view 4",
+      "gh pr view 4 --comments",
+      "gh pr view 4 --json mergeable,statusCheckRollup",
+      "gh pr diff 4",
+      "gh pr checks 4",
+      "gh pr checks 4 --watch",
+      "gh pr list --head shogun/1-x",
+      "gh pr comment 4 --body done",
+      "gh pr edit 4 --title 'Better title' --body-file /tmp/pr.md",
+      "gh pr ready 4",
+      "gh pr review 4 --comment --body-file /tmp/review.md",
+      "gh pr close",
+      "gh issue view 9 --comments",
+      "gh issue list --label ready",
+      "gh issue comment 9 --body 'see the plan'",
+      "gh issue create --title 'Part one' --body-file /tmp/one.md",
+      "gh issue edit 9 --body-file /tmp/plan.md",
+      "gh run list --branch shogun/1-x",
+      "gh run view 7 --log-failed",
+      "gh run watch 7",
+      "gh run rerun 7 --failed",
+      "gh auth status",
+      "gh repo view --json defaultBranchRef",
+      "gh label list",
+      "gh search issues 'health endpoint' --repo acme/widgets",
+      "gh status",
+      "gh browse 4 --no-browser",
+      "gh --version",
+      "gh pr --help",
+      "gh api repos/acme/widgets/pulls/4/files --paginate",
+      "gh api -X GET search/issues -f q=repo:acme/widgets",
+      "gh api repos/acme/widgets/issues/9/comments -f body=x",
+      "gh api repos/{owner}/{repo}/pulls/4/comments -f body=x -f commit_id=abc -f path=a.ts -F line=3",
+      "gh api repos/acme/widgets/pulls/4/reviews -f event=COMMENT -f body=x",
+      "gh api -X POST repos/{owner}/{repo}/issues/9/sub_issues -F sub_issue_id=5",
+      "gh api -X POST repos/acme/widgets/issues/9/dependencies/blocked_by -F issue_id=5",
+      "gh api graphql -f query='query { repository(owner: \"acme\", name: \"widgets\") { id } }'",
+      "gh api graphql -f query='mutation { addSubIssue(input: {issueId: \"a\", subIssueId: \"b\"}) { clientMutationId } }'",
+      "grep gh notes.txt",
+      "git push -u origin shogun/1-x",
+      "git push --no-follow-tags origin HEAD",
+    ]) {
+      expect(refusal(cmd, opts), cmd).toBeNull();
+    }
+    expect(refusal("gh run rerun 8", opts)).toMatch(/ran on main/);
+    expect(refusal("gh api repos/acme/other/issues/3/comments -f body=x", opts)).toMatch(/another repository/);
+  });
+
+  it("lists what gh may do the same on the help screen and in the README", () => {
+    expect(HELP_GH_MAY).toEqual(GH_MAY);
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const listed = readme.split("What gh may do:\n\n")[1]?.split("\n\n")[0] ?? "";
+    expect(listed.split("\n").map((l) => l.replace(/^  - /, ""))).toEqual(GH_MAY);
+  });
+
   it("refuses every row of what the guard refuses", () => {
     for (const [, cmd] of REFUSES) expect(refusal(cmd, { ...run, signing: true }), cmd).toBeTypeOf("string");
     expect(new Set(REFUSES.map(([row]) => row))).toEqual(new Set(Object.keys(REFUSED)));
@@ -603,7 +714,7 @@ describe("guard", () => {
     const own = { ...run, labels: ["go", "bot:hold"], project: "acme/widgets" };
     expect(refusal("gh issue edit 9 --add-label go", own)).toMatch(/go label/);
     expect(refusal("gh pr edit 4 --remove-label bot:hold", own)).toMatch(/bot:hold label/);
-    expect(refusal("gh issue edit 9 --add-label ready", own)).toBeNull();
+    expect(refusal("gh issue create --title x --body y --label ready", own)).toBeNull();
     expect(refusal("gh pr create --repo acme/widgets --title x --body y", own)).toBeNull();
     expect(refusal("gh -R acme/widgets pr create --title x --body y", own)).toBeNull();
     expect(refusal("GH_REPO=acme/widgets gh pr view 4", own)).toBeNull();
@@ -654,9 +765,6 @@ describe("guard", () => {
       "tmux -L dev ls",
       "cat .shogun/roles/builder.md",
       "gh pr review 4 --comment --body-file /tmp/review.md",
-      "gh pr review 4 --request-changes -b 'see the notes'",
-      "gh pr edit 4 --title 'fix: x' --add-label bug",
-      "gh issue edit 9 --remove-label bug",
       "gh issue create --title x --body y --label bug",
       "gh label list",
       "gh pr close",
@@ -665,7 +773,6 @@ describe("guard", () => {
       "gh api repos/acme/widgets/pulls/4/reviews",
       "gh api repos/acme/widgets/releases/latest --jq .tag_name",
       "gh api graphql -f query='query { viewer { login } }'",
-      "gh workflow list",
       "gh run view 12 --log-failed",
       "git remote -v",
       "git config user.name",
