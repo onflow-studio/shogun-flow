@@ -300,7 +300,7 @@ export class RunManager {
     this.launching.add(id);
     this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
-    if (!after) await this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`).catch((e) => this.event(run, "tracker", "tracker.warn", `claim failed: ${(e as Error).message}`));
+    if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
     try {
       await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
     } catch (e) {
@@ -783,7 +783,7 @@ export class RunManager {
     }
     this.setStatus(run, "done", { outcome: "plan" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`).catch((e) => this.event(run, "tracker", "tracker.warn", `release failed: ${(e as Error).message}`));
+    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
     await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message.slice(-1500)}`.trim(), choices: PLAN_CHOICES });
     this.cleanup(run);
   }
@@ -815,14 +815,14 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
-    await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
+    await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.cleanup(run);
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`).catch((e) => this.event(run, "tracker", "tracker.warn", `hand-over failed: ${(e as Error).message}`));
+    await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
     await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
     this.cleanup(run);
   }
@@ -830,7 +830,7 @@ export class RunManager {
   private async fail(run: Run, reason: string, detail?: string): Promise<void> {
     this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run failed");
-    if (!this.onProject(run)) await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`).catch(() => {});
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`), `released ${issueRef(run.issue)}: the run failed`);
     await this.openCard(run, "failed", reason, { detail: detail ?? null, choices: [{ label: "retry" }, { label: "leave it" }] });
     this.cleanup(run);
   }
@@ -872,7 +872,7 @@ export class RunManager {
 
     if (card.kind === "plan") {
       close();
-      if (a.option === 0) await this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow marked this issue ready.`);
+      if (a.option === 0) await this.track(run, this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow marked this issue ready.`), `marked ${issueRef(run.issue)} ready to build`, "marking it ready failed", by);
       return;
     }
     if (card.kind === "failed") {
@@ -948,7 +948,7 @@ export class RunManager {
     this.setStatus(run, "stopped", { outcome: `stopped by ${by}` });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
-    if (!this.onProject(run)) await this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`).catch(() => {});
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
     for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
     await this.tidy(run);
   }
@@ -1004,7 +1004,7 @@ export class RunManager {
       this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by the owner");
     }
     this.event(run, "owner", "pr.merged", `pull request #${pr} merged (${method}) by the owner, green, no conflicts`);
-    await this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`).catch((e) => this.event(run, "tracker", "tracker.warn", `the issue was not updated: ${(e as Error).message}`));
+    await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.d.changed();
   }
 
@@ -1249,6 +1249,19 @@ export class RunManager {
 
   private event(run: Run, actor: string, type: string, summary: string): void {
     this.d.db.addEvent(run.project, run.id, actor, type, summary);
+  }
+
+  /**
+   * A write to the tracker (a label or a state): an event when it is done, so the activity feed shows it;
+   * a warning when it fails, or nothing when `failed` is null (a write the run can do without).
+   */
+  private async track(run: Run, write: Promise<void>, done: string, failed: string | null = null, actor = "shogun"): Promise<void> {
+    try {
+      await write;
+      this.event(run, actor, "tracker", done);
+    } catch (e) {
+      if (failed !== null) this.event(run, "tracker", "tracker.warn", `${failed}: ${(e as Error).message}`);
+    }
   }
 
   private async openCard(run: Run, kind: CardKind, question: string, extra: { detail?: string | null; choices?: Choice[]; recommended?: number | null } = {}): Promise<Card> {

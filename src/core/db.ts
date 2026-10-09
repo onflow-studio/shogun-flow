@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { type ActivityKind, type ActivityRow, KIND_TYPES } from "../activity.ts";
 import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS events (
   actor TEXT NOT NULL, type TEXT NOT NULL, summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
+CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL,
   kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
@@ -248,6 +250,37 @@ export class Db {
 
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
+  }
+
+  /**
+   * The Activity page: the events of these projects, newest first, each with its run's issue, title and role.
+   * `kind` keeps one kind (see `activity.ts`); `q` keeps the rows whose summary, type, actor, role, issue or title
+   * holds it; `before` (an event id) reads on past the rows already shown. One more row than `limit` says there are more.
+   */
+  activity(projects: string[], o: { kind?: ActivityKind | null; q?: string | null; before?: number | null; limit?: number } = {}): { events: ActivityRow[]; more: boolean } {
+    if (!projects.length) return { events: [], more: false };
+    const limit = o.limit ?? 100;
+    const where = [`e.project IN (${projects.map(() => "?").join(",")})`];
+    const args: Array<string | number> = [...projects];
+    if (o.before != null) where.push("e.id < ?"), args.push(o.before);
+    if (o.kind) {
+      const of = ({ types, prefixes }: { types: string[]; prefixes: string[] }) => {
+        args.push(...types, ...prefixes.map((x) => `${x}%`));
+        return `(e.type IN (${types.map(() => "?").join(",")})${prefixes.map(() => " OR e.type LIKE ?").join("")})`;
+      };
+      if (o.kind === "runs") where.push(`NOT (${Object.values(KIND_TYPES).map(of).join(" OR ")})`);
+      else where.push(of(KIND_TYPES[o.kind]));
+    }
+    const q = o.q?.trim().toLowerCase();
+    if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push(`(${["e.summary", "e.type", "e.actor", "r.role", "r.title", "'#' || r.issue"].map((c) => `LOWER(${c}) LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+      args.push(...Array(6).fill(like));
+    }
+    const rows = this.db
+      .prepare(`SELECT e.*, r.issue AS issue, r.title AS title, r.role AS role FROM events e LEFT JOIN runs r ON r.id = e.run_id WHERE ${where.join(" AND ")} ORDER BY e.id DESC LIMIT ?`)
+      .all(...args, limit + 1) as unknown as ActivityRow[];
+    return { events: rows.slice(0, limit), more: rows.length > limit };
   }
 
   // ---- cards ----

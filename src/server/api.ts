@@ -8,6 +8,7 @@ import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { isKind } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type IssueAudit } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
@@ -200,6 +201,14 @@ export function makeApi(d: ApiDeps): Hono {
     return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: db.getRun(card.run_id) }));
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
+
+  /** The Activity page: `?kind=` one kind, `?q=` a search, `?before=` an event id to read on from. */
+  const activity = (c: Context, projects: string[]) => {
+    const kind = c.req.query("kind");
+    const before = Number(c.req.query("before"));
+    return db.activity(projects, { kind: isKind(kind) ? kind : null, q: c.req.query("q")?.slice(0, 200) ?? null, before: Number.isInteger(before) && before > 0 ? before : null });
+  };
+  app.get("/api/activity", (c) => c.json(activity(c, d.projects().map((p) => p.project))));
 
   /** The board's first page with more than one project: each project in a row, the machine, today's tokens, every card. */
   app.get("/api/overview", (c) => {
@@ -828,7 +837,7 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ message: `removed .shogun/roles/${name}.md${existsSync(join(BUILT_IN_ROLES, `${name}.md`)) ? `: the built-in ${name} runs again` : ""}. the change is left uncommitted` });
   });
 
-  app.get("/api/p/:project/activity", (c) => c.json({ events: db.events(200, served(c).project) }));
+  app.get("/api/p/:project/activity", (c) => c.json(activity(c, [served(c).project])));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
     return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets)), p.phone.check()] });
