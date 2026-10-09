@@ -123,6 +123,14 @@ export const HOSTS = [
   "rubygems.org",
 ];
 
+/**
+ * The macOS keychains, closed to a sandboxed shell: Claude Code's sandbox always lets a command ask
+ * securityd, so without this `security find-generic-password -s gh:github.com -w` hands it gh's token
+ * and git's osxkeychain helper the github.com password (scripts/sandbox-probe.sh). gh and git's
+ * remote commands read them outside the sandbox. Codex keeps them open: its gh reads its login inside.
+ */
+export const KEYCHAINS = ["~/Library/Keychains/**"];
+
 /** This machine, refused to a sandboxed shell whatever `agent.hosts` says: the daemon listens there. */
 export const LOOPBACK = ["localhost", "*.localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
 
@@ -182,8 +190,8 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
     excludedCommands: [...UNSANDBOXED, ...(req.env.SHOGUN_HR === "1" ? ["shogun-hr", "shogun-hr *"] : [])],
     filesystem: {
       allowWrite: [...gitWritable(gitDir, ownGitDir), req.runDir, "/tmp", "/private/tmp", ...CACHES],
-      denyWrite: closed.write,
-      denyRead: closed.read,
+      denyWrite: [...closed.write, ...(process.platform === "darwin" ? KEYCHAINS : [])],
+      denyRead: [...closed.read, ...(process.platform === "darwin" ? KEYCHAINS : [])],
     },
     network: {
       allowedDomains: [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h)),
