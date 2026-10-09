@@ -117,6 +117,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const [moving, setMoving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [queued, setQueued] = useState(0);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
@@ -177,6 +178,14 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .finally(() => setStarting(false));
   };
 
+  const confirmAutoMerge = () => {
+    setConfirming(true);
+    post<SetupView>(scoped("/setup/auto-merge"), { on: true })
+      .then(setView)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setConfirming(false));
+  };
+
   const heads: Partial<Record<SetupSection["key"], Head>> = {};
   for (const k of STEPS) {
     if (k === "start") continue;
@@ -188,7 +197,25 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
           {(k === "phone" || k === "issues") && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-muted">optional</span>}
         </span>
       ),
-      ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span> } : {}),
+      ...(s
+        ? {
+            about: (
+              <>
+                <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span>
+                {s.notes?.length ? (
+                  <span className="mt-2 block">
+                    <span className="block text-text">how it works differently</span>
+                    {s.notes.map((n) => (
+                      <span key={n} className="block">
+                        · {n}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
+              </>
+            ),
+          }
+        : {}),
     };
   }
   const blockers = view?.blockers ?? [];
@@ -281,6 +308,14 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                 </div>
               )}
               <div className="border-t border-border bg-bg px-6 py-3 text-12 text-muted max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · turn it off any time</div>
+              {view?.sharedAutoMerge && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
+                  <span className="text-13 text-warning">auto-merge is on in the shared config: turn it on here too? until you do, pull requests wait for you.</span>
+                  <Button variant="secondary" disabled={confirming} onClick={confirmAutoMerge}>
+                    {confirming ? "turning it on" : "turn it on here"}
+                  </Button>
+                </div>
+              )}
               {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
             </Panel>
             <div className="mt-4">

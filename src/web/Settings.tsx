@@ -8,6 +8,9 @@ const MODES = [
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
+/** What prompts on means for codex: its own sandbox, not a card per command. */
+const CODEX_ASK = "codex works in its own sandbox (workspace-write): it writes in its worktree and the repository's git folder, and anything beyond that becomes a card in your inbox. safer, and slower.";
+
 const METHODS = ["squash", "merge", "rebase"] as const;
 
 /** The fields each section saves, by their path in `shogun.config.json`. */
@@ -589,7 +592,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
       .then(([v, s]) => {
         setView(v);
-        setDraft(structuredClone(v.config));
+        const draft = structuredClone(v.config);
+        // Not chosen on this machine yet: the shared config's answer is picked as the suggestion, to be saved.
+        if (!draft.agent.permissions && v.shared.permissions) draft.agent.permissions = v.shared.permissions;
+        setDraft(draft);
         setCap(String(v.home.maxAgents));
         setReadyBy(v.config.tracker.readyState ? "state" : "label");
         setSecrets(s.secrets);
@@ -824,14 +830,14 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">
           <div className="text-15 font-medium">how agents may act</div>
-          <div className="mt-1 text-13 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
+          <div className="mt-1 text-13 text-muted">{saved.agent.permissions ? "what an agent may do without asking you, on this machine" : view.shared.permissions ? <span className="text-warning">the shared config says prompts {view.shared.permissions === "auto" ? "off" : "on"}, picked below. each machine chooses for itself: save to choose it here.</span> : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             {MODES.map((m) => (
               <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
                 <span className="dot mt-1.5 flex-none" aria-hidden="true" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-0">
                   <span className="block text-15 font-medium">{m.title}</span>
-                  <span className="mt-1 block text-13 leading-relaxed text-muted">{m.text}</span>
+                  <span className="mt-1 block text-13 leading-relaxed text-muted">{codex && m.value === "ask" ? CODEX_ASK : m.text}</span>
                 </span>
               </button>
             ))}

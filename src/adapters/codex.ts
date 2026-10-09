@@ -7,8 +7,9 @@
 // user's or the repository's own Codex configuration.
 //
 // What Codex does not report:
-// - questions with choices: Codex has no tool that asks the owner one outside plan mode, so a
-//   question ends the turn and becomes an idle card with the agent's message;
+// - questions with choices: Codex has no tool that asks the owner one outside plan mode, so its
+//   roles' `{{ask}}` tells it to end the turn on the question and lettered options, which the run
+//   manager reads (`textQuestion`) into a card, and the owner's answer is typed back;
 // - progress: there is no hook for its plan, so a run shows no stage;
 // - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
@@ -105,6 +106,14 @@ export class CodexAgent implements Agent {
   readonly kind = "codex";
   readonly bin = "codex";
   readonly setup = { install: "install the Codex CLI: npm install -g @openai/codex (macOS: brew install codex)", status: ["login", "status"], login: "run: codex login" };
+  readonly ask = "ask one question at a time by ending your turn with it: the question on a line of its own, then two or three short options, each on its own line lettered `A)`, `B)`, `C)`, your recommendation first and marked `(Recommended)`. Nothing after the options. shogun-flow turns it into a card in the owner's inbox and types the answer back to you.";
+  readonly asksInText = true;
+  readonly differences = [
+    "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
+    "no live stage: codex reports no plan, so a run shows no stage while it works",
+    "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
+    "hooks run with --dangerously-bypass-hook-trust: that also runs, unreviewed, any hook in your or the repository's own codex config",
+  ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });

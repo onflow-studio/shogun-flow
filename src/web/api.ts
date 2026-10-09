@@ -126,7 +126,10 @@ export type { Config };
 export type { Uncommitted } from "../uncommitted.ts";
 
 export interface ConfigView {
+  /** How agents may act and auto-merge as this machine chose them; the rest as the file has it. */
   config: Config;
+  /** How agents may act and auto-merge as the committed file has them: a suggestion until chosen on this machine. */
+  shared: { permissions: "auto" | "ask" | null; autoMerge: boolean };
   defaults: Config;
   home: { maxAgents: number };
   homeDefaults: { maxAgents: number };
@@ -256,6 +259,8 @@ export interface SetupSection {
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
+  /** What to know before going on: the agent's differences from Claude Code. */
+  notes?: string[];
 }
 
 /**
@@ -271,6 +276,8 @@ export interface SetupView {
   sections: SetupSection[];
   /** What must be done before Start, each with the section that does it. Empty when it may start. */
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
+  /** Auto-merge is on in the shared config and not on this machine: `POST /api/p/:project/setup/auto-merge` `{ on }` turns it on here. */
+  sharedAutoMerge: boolean;
   /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }

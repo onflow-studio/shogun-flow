@@ -31,7 +31,7 @@ import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githu
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
-import { isStarted, setupView } from "../setup.ts";
+import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
@@ -166,7 +166,7 @@ export function makeApi(d: ApiDeps): Hono {
       }
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project) });
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config) });
   };
 
   /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
@@ -186,6 +186,16 @@ export function makeApi(d: ApiDeps): Hono {
     return made;
   };
 
+  /** The config as this machine acts on it: how agents may act and auto-merge, as chosen here. */
+  const here = (p: Served) => configHere(db, p.project, p.config);
+  /** Going live is refused while another daemon works the project: one machine runs a repository. */
+  const refuseOther = async (p: Served) => {
+    const other = otherDaemon(p.project, (await p.tracker.working?.()) ?? [], db, p.config.tracker.workingLabel);
+    if (other) {
+      db.addEvent(p.project, null, "shogun", "setup.refused", other);
+      throw new Error(other);
+    }
+  };
   const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
 
   // ---- every project ----
@@ -243,7 +253,7 @@ export function makeApi(d: ApiDeps): Hono {
       projects: projects.map((p) => ({
         project: p.project,
         mode: d.mode(p.project),
-        permissions: p.config.agent.permissions ?? null,
+        permissions: permissionsHere(db, p.project, p.config),
         maxAgents: p.config.dispatch.maxAgents,
         runs: db.liveRuns(p.project).length,
         queue: p.plan ? p.plan.start.length + p.plan.waiting.length : 0,
@@ -308,7 +318,7 @@ export function makeApi(d: ApiDeps): Hono {
       project: p.project,
       baseBranch: p.baseBranch,
       mode: d.mode(p.project),
-      settings: settingsView(p.config),
+      settings: settingsView(here(p)),
       machine: d.machine(p),
       plan: p.plan,
       runs: live,
@@ -327,7 +337,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -382,7 +392,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     // GitHub's issues are numbers, Linear's are keys (`ENG-123`).
     const { issue } = z.object({ issue: z.union([z.number().int().positive().transform(String), z.string().regex(/^[\w-]{1,64}$/)]) }).parse(await c.req.json());
-    if (!p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
+    if (!permissionsHere(db, p.project, p.config)) throw new Error("choose how agents may act first (settings)");
     const found = await p.tracker.issue(issue);
     if (!found) throw new Error(`${issueRef(issue)} was not found`);
     return c.json({ run: await p.runs.start(found, "owner") });
@@ -428,7 +438,8 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const { mode: next } = z.object({ mode: z.enum(["dry", "live"]) }).parse(await c.req.json());
     if (next === "live" && !isStarted(db, p.project)) throw new Error("finish setup and press start first");
-    if (next === "live" && !p.config.agent.permissions) throw new Error("choose how agents may act first (settings)");
+    if (next === "live" && !permissionsHere(db, p.project, p.config)) throw new Error("choose how agents may act first (settings)");
+    if (next === "live") await refuseOther(p);
     d.setMode(p.project, next);
     db.addEvent(p.project, null, "owner", "mode", next === "live" ? "went live" : "turned off");
     void d.dispatch();
@@ -444,11 +455,34 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const view = await setup(p, true);
     if (view.blockers.length) return c.json({ error: `finish setup first: ${view.blockers.map((b) => b.detail).join("; ")}` }, 400);
+    await refuseOther(p);
+    // What this machine chose is written down, so a later pull of the shared config changes neither.
+    db.setSetting(`${p.project}:permissions`, permissionsHere(db, p.project, p.config)!);
+    db.setSetting(`${p.project}:merge.auto`, autoMergeHere(db, p.project, p.config) ? "on" : "off");
     db.setSetting(`${p.project}:started`, "yes");
     d.setMode(p.project, "live");
     db.addEvent(p.project, null, "owner", "mode", "went live");
     db.addEvent(p.project, null, "owner", "setup", "started: the project went live");
     void d.dispatch();
+    d.changed();
+    return c.json(await setup(p));
+  });
+
+  /** Turns auto-merge on or off on this machine; turned on, the owner hears of its first merge on its own. */
+  const setAutoMerge = (p: Served, on: boolean, by: "owner" | "hr" = "owner") => {
+    db.setSetting(`${p.project}:merge.auto`, on ? "on" : "off");
+    if (on) db.setSetting(`${p.project}:${AUTO_MERGE_TOLD}`, "no");
+    db.addEvent(p.project, null, by, "settings", `on this machine: auto-merge ${on ? "on" : "off"}`);
+  };
+
+  /** The setup page's answer to "auto-merge is on in the shared config: turn it on here too?". */
+  app.post("/api/p/:project/setup/auto-merge", async (c) => {
+    const p = served(c);
+    const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
+    if (on && !p.config.merge.auto) throw new Error("auto-merge is off in shogun.config.json: turn it on in settings");
+    setAutoMerge(p, on);
+    // Turning it on makes the hold label, as Settings does.
+    if (on) await p.codeHost.setup().catch(() => {});
     d.changed();
     return c.json(await setup(p));
   });
@@ -519,7 +553,7 @@ export function makeApi(d: ApiDeps): Hono {
       hit.items.catch(() => mergeCache.delete(p.project));
     }
     // The merge line is the daemon's own state: read at each ask, so it moves as it merges.
-    return c.json({ autoMerge: p.config.merge.auto, method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, line: p.runs.mergeLineView(), pullRequests: await hit.items });
+    return c.json({ autoMerge: autoMergeHere(db, p.project, p.config), method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, line: p.runs.mergeLineView(), pullRequests: await hit.items });
   });
 
   /** The owner's merge button: the daemon merges a green pull request without conflicts, or answers 400 with why it did not. */
@@ -550,7 +584,8 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/config", (c) => {
     const p = served(c);
-    return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
+    // How agents may act and auto-merge as this machine has them; `shared`, as the committed file has them.
+    return c.json({ config: here(p), shared: { permissions: p.config.agent.permissions ?? null, autoMerge: p.config.merge.auto }, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
   /** The settings and the role files that differ from what is committed: commit them to share them. Null outside a git repository. */
@@ -582,7 +617,7 @@ export function makeApi(d: ApiDeps): Hono {
       return { status: 400 as const, body: { error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), fields } };
     }
     // How agents may act has no default on purpose: it can change, never be unset.
-    if (p.config.agent.permissions && !parsed.data.agent.permissions) return { status: 400 as const, body: { error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } } };
+    if ((p.config.agent.permissions || permissionsHere(db, p.project, p.config)) && !parsed.data.agent.permissions) return { status: 400 as const, body: { error: "agent.permissions: choose prompts off or on; it cannot be unset", fields: { "agent.permissions": "choose prompts off or on; it cannot be unset" } } };
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
@@ -591,15 +626,23 @@ export function makeApi(d: ApiDeps): Hono {
       const why = `there is no branch ${base} in this repository or on origin`;
       return { status: 400 as const, body: { error: `workspace.baseBranch: ${why}`, fields: { "workspace.baseBranch": why } } };
     }
-    if (!changed.length) return { status: 200 as const, body: { config: p.config, changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
-    const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
+    // How agents may act and auto-merge are chosen per machine too: a patch naming them is this machine's choice.
+    const wanted = (patch.agent as { permissions?: unknown } | undefined)?.permissions;
+    if (wanted !== undefined && parsed.data.agent.permissions && parsed.data.agent.permissions !== permissionsHere(db, p.project, p.config)) {
+      db.setSetting(`${p.project}:permissions`, parsed.data.agent.permissions);
+      db.addEvent(p.project, null, by === "hr" ? "hr" : "owner", "settings", `on this machine: ${parsed.data.agent.permissions === "auto" ? "prompts off" : "prompts on"}`);
+    }
+    const mergeWanted = (patch.merge as { auto?: unknown } | undefined)?.auto;
+    const autoMergeOn = mergeWanted === true && parsed.data.merge.auto && !autoMergeHere(db, p.project, p.config);
+    if (typeof mergeWanted === "boolean" && parsed.data.merge.auto === mergeWanted && mergeWanted !== autoMergeHere(db, p.project, p.config)) setAutoMerge(p, mergeWanted, by);
+    if (autoMergeOn && !changed.length) await p.codeHost.setup().catch(() => {});
+    if (!changed.length) return { status: 200 as const, body: { config: here(p), changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
     // In place: the tracker, the notifier and the run manager read the config through this object.
     for (const [k, v] of Object.entries(parsed.data)) (p.config as Record<string, unknown>)[k] = v;
     saveConfig(p.repo, p.config);
     const what = changed.map((k) => `${k}=${after.get(k) ?? "default"}`).join(" ");
     if (by === "hr") p.hr?.changedByHr("settings", `HR changed ${what}`);
     else db.addEvent(p.project, null, "owner", "settings", what);
-    if (autoMergeOn) db.setSetting(`${p.project}:${AUTO_MERGE_TOLD}`, "no");
     const reserved = changed.some((k) => RESERVE.includes(k));
     let warning: string | null = null;
     if (reserved) {
@@ -816,7 +859,7 @@ export function makeApi(d: ApiDeps): Hono {
   });
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
-    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: p.config, stats: db.roleStats(p.project) });
+    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: here(p), stats: db.roleStats(p.project) });
     // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
     const home = d.userHome ?? homedir();
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));

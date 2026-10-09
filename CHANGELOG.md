@@ -10,12 +10,14 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - One daemon per machine (127.0.0.1 only) serves every repository on your list; `start`, `stop`, `status`, `add`, `remove`, `list` and `doctor` manage it.
 - `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
 - Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.
+- macOS and Linux (WSL on Windows); `doctor` on Windows says it is not supported and to use WSL. The README says how to upgrade and how to remove it, with what stays behind.
 
 ### The work
 
 - Dispatch: ready issues start under a cap per machine, shared fairly between repositories; an issue another open one blocks, or one with open sub-issues, waits.
 - Each run gets its own git worktree and branch, and ends with a pull request handed to you, or a question.
 - Roles: builder, reviewer (one round of changes at most), CI fixer for a red pull request, planner for an issue too large to build at once, and your own in `.shogun/roles/`, each run at a place in the pipeline or on a schedule.
+- Working with others: how agents may act and auto-merge are confirmed on each machine, whatever the committed config says, and a daemon refuses to go live on a repository another one works.
 - Opt-in auto-merge through a merge line, one pull request at a time; or merge from the Merge page. Only the daemon merges, never an agent. A merged pull request can be reverted from the board.
 - Trackers: GitHub Issues, and Linear. Agents: Claude Code and Codex.
 

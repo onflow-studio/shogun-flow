@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,3 +27,6 @@ export function repoPaths(repo: string) {
     gitignore: join(data, ".gitignore"),
   };
 }
+
+/** The version in the package's own package.json. */
+export const packageVersion = (): string => (JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as { version: string }).version;

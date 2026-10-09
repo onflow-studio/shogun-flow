@@ -61,6 +61,8 @@ export interface Tracker {
   merged(issue: string, pr: number, note: string): Promise<void>;
   /** The owner reverted the issue's merged pull request: the issue is open again, off both queues, with the note as a comment. */
   reopen(issue: string, note: string): Promise<void>;
+  /** Open issues marked as worked on by an agent, by id: a daemon going live reads them to find another daemon on the project. Left out, it cannot tell. */
+  working?(): Promise<string[]>;
 }
 
 /** Where the code and its pull requests live. */
@@ -181,6 +183,12 @@ export interface Agent {
   readonly bin: string;
   /** How to install the CLI, the arguments that exit 0 only when it is logged in, and how to log in. */
   readonly setup: { install: string; status: string[]; login: string };
+  /** How a role's prompt tells this agent to ask the owner a question (its `{{ask}}`): one clause, lowercase. */
+  readonly ask: string;
+  /** Questions end the turn as text with lettered options (`textQuestion`), and an answer is typed back, not picked on screen. */
+  readonly asksInText?: boolean;
+  /** How it works differently from Claude Code, said up front where it is chosen: setup's agent step and `doctor`. */
+  readonly differences?: string[];
   /** Files to write into the run's directory and the script that starts the session. */
   launch(req: LaunchRequest): { files: Record<string, string>; script: string };
   /** Turns one of the agent's own events into signals. */

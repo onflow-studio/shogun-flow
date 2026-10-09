@@ -12,7 +12,7 @@ import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { isStarted, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
+import { autoMergeHere, isStarted, permissionsHere, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
 
 // The checks shell out to git, gh and tmux: answered here, so the tests see what they set.
 vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn() }));
@@ -26,7 +26,9 @@ const PHONE_OFF: Check = { name: "phone (ntfy)", ok: true, detail: "off: to turn
 
 function input(over: Partial<SetupInput> & { configIn?: unknown } = {}): SetupInput {
   const { configIn, ...rest } = over;
-  return { config: ConfigSchema.parse(configIn ?? {}), plan: null, checks: CHECKS, phone: PHONE_OFF, linearKey: { set: false, error: null }, started: false, ...rest };
+  const config = ConfigSchema.parse(configIn ?? {});
+  // Chosen on this machine, as the config says, unless a test says otherwise.
+  return { config, permissions: config.agent.permissions ?? null, autoMerge: config.merge.auto, plan: null, checks: CHECKS, phone: PHONE_OFF, linearKey: { set: false, error: null }, started: false, ...rest };
 }
 const section = (v: SetupView, key: string) => v.sections.find((s) => s.key === key)!;
 
@@ -47,6 +49,13 @@ describe("the setup page", () => {
     expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent")).toMatchObject({ state: "done", detail: "claude code, prompts off" });
     expect(section(setupView(input({ configIn: { agent: { permissions: "auto", model: "opus" } } })), "agent").detail).toBe("claude code on opus, prompts off");
     expect(section(setupView(input({ configIn: { agent: { kind: "codex", permissions: "ask" } } })), "agent").detail).toBe("codex, prompts on");
+  });
+
+  it("says up front how codex works differently", () => {
+    const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
+    expect(notes).toHaveLength(4);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*bypass-hook-trust/);
+    expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });
 
@@ -99,6 +108,43 @@ describe("the setup page", () => {
   });
 });
 
+describe("what is chosen per machine", () => {
+  it("asks how agents may act on a machine that has not chosen, with the shared config's answer as the suggestion", () => {
+    const v = setupView(input({ configIn: { agent: { permissions: "auto" } }, permissions: null }));
+    expect(section(v, "agent")).toMatchObject({ state: "todo", detail: "the shared config says prompts off: choose how agents may act on this machine" });
+    expect(v.blockers).toEqual([{ section: "agent", detail: "the shared config says prompts off: choose how agents may act on this machine" }]);
+  });
+
+  it("asks whether to turn auto-merge on here when the shared config has it on", () => {
+    expect(setupView(input({ configIn: { agent: { permissions: "auto" }, merge: { auto: true } }, autoMerge: false })).sharedAutoMerge).toBe(true);
+    expect(setupView(input({ configIn: { agent: { permissions: "auto" }, merge: { auto: true } }, autoMerge: true })).sharedAutoMerge).toBe(false);
+    expect(setupView(input({ configIn: { agent: { permissions: "auto" } } })).sharedAutoMerge).toBe(false);
+  });
+
+  it("reads a fresh home's choices as unmade, whatever the committed config says", () => {
+    const db = new Db(":memory:");
+    const config = ConfigSchema.parse({ agent: { permissions: "auto" }, merge: { auto: true } });
+    expect(permissionsHere(db, "acme/widgets", config)).toBeNull();
+    expect(autoMergeHere(db, "acme/widgets", config)).toBe(false);
+    db.setSetting("acme/widgets:permissions", "ask");
+    expect(permissionsHere(db, "acme/widgets", config)).toBe("ask");
+    db.setSetting("acme/widgets:merge.auto", "on");
+    expect(autoMergeHere(db, "acme/widgets", config)).toBe(true);
+    // Turned on here, it still follows the shared config turning it off.
+    expect(autoMergeHere(db, "acme/widgets", ConfigSchema.parse({ merge: { auto: false } }))).toBe(false);
+  });
+
+  it("keeps what the config says for a project that went live here before this was asked per machine", () => {
+    const db = new Db(":memory:");
+    const config = ConfigSchema.parse({ agent: { permissions: "auto" }, merge: { auto: true } });
+    db.addEvent("acme/widgets", null, "owner", "mode", "went live");
+    expect(permissionsHere(db, "acme/widgets", config)).toBe("auto");
+    expect(autoMergeHere(db, "acme/widgets", config)).toBe(true);
+    db.setSetting("acme/widgets:merge.auto", "off");
+    expect(autoMergeHere(db, "acme/widgets", config)).toBe(false);
+  });
+});
+
 describe("whether a project was started", () => {
   it("reads the setting, and falls back on having gone live before", () => {
     const db = new Db(":memory:");
@@ -119,11 +165,13 @@ describe("whether a project was started", () => {
 describe("the setup page through the API", () => {
   beforeEach(() => vi.mocked(runChecks).mockReset().mockResolvedValue(CHECKS));
 
-  function setup(configIn: unknown = { agent: { permissions: "auto" } }) {
+  function setup(configIn: unknown = { agent: { permissions: "auto" } }, o: { fresh?: boolean; working?: string[] } = {}) {
     const home = tmp();
     const repo = tmp();
     const db = new Db(":memory:");
     const config = ConfigSchema.parse(configIn);
+    // This machine answered the question, unless it is a fresh home with a committed config.
+    if (config.agent.permissions && !o.fresh) db.setSetting("acme/widgets:permissions", config.agent.permissions);
     saveConfig(repo, config);
     saveHome({ maxAgents: 3, port: 4700, projects: [repo] }, home);
     const store = secretStore({}, home);
@@ -135,8 +183,8 @@ describe("the setup page through the API", () => {
       repo,
       baseBranch: "main",
       config,
-      tracker: { kind: config.tracker.kind, open: async () => void opened.n++ } as unknown as Tracker,
-      codeHost: {} as CodeHost,
+      tracker: { kind: config.tracker.kind, open: async () => void opened.n++, working: async () => o.working ?? [] } as unknown as Tracker,
+      codeHost: { setup: async () => [] } as unknown as CodeHost,
       runs: { mergeLineView: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
@@ -242,6 +290,56 @@ describe("the setup page through the API", () => {
     db.addEvent("acme/widgets", null, "owner", "mode", "went live");
     expect((await get(`${p}/setup`)).body.started).toBe(true);
     expect((await get(`${p}/state`)).body.started).toBe(true);
+  });
+
+  it("asks a fresh home how agents may act, though the committed config says, and starts once it is chosen here", async () => {
+    const { db, get, post, p, mode } = setup({ agent: { permissions: "auto" } }, { fresh: true });
+    const view = (await get(`${p}/setup`)).body as SetupView;
+    expect(view.blockers).toEqual([{ section: "agent", detail: "the shared config says prompts off: choose how agents may act on this machine" }]);
+    expect((await get(`${p}/state`)).body.settings.permissions).toBeNull();
+    const config = (await get(`${p}/config`)).body;
+    expect(config.config.agent.permissions).toBeUndefined();
+    expect(config.shared).toEqual({ permissions: "auto", autoMerge: false });
+    expect((await post(`${p}/setup/start`)).status).toBe(400);
+    expect(mode()).toBe("dry");
+
+    // Choosing the suggestion changes nothing in the file, and answers the question on this machine.
+    expect((await post(`${p}/config`, { patch: { agent: { permissions: "auto" } } })).status).toBe(200);
+    expect(db.setting("acme/widgets:permissions")).toBe("auto");
+    expect((await get(`${p}/state`)).body.settings.permissions).toBe("auto");
+    expect((await post(`${p}/setup/start`)).status).toBe(200);
+    expect(mode()).toBe("live");
+  });
+
+  it("does not auto-merge on a fresh home until it is confirmed here", async () => {
+    const { db, get, post, p } = setup({ agent: { permissions: "auto" }, merge: { auto: true } });
+    expect(((await get(`${p}/setup`)).body as SetupView).sharedAutoMerge).toBe(true);
+    expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(false);
+    expect((await post(`${p}/setup/start`)).status).toBe(200);
+    // Started without confirming: off here, and a later pull of the shared config does not turn it on.
+    expect(db.setting("acme/widgets:merge.auto")).toBe("off");
+    expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(false);
+
+    const on = await post(`${p}/setup/auto-merge`, { on: true });
+    expect(on.status).toBe(200);
+    expect((on.body as SetupView).sharedAutoMerge).toBe(false);
+    expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(true);
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: auto-merge on");
+  });
+
+  it("refuses to go live on a project another daemon works", async () => {
+    const { db, post, p, mode } = setup(undefined, { working: ["7", "9"] });
+    db.insertRun({ id: "aaaa0009", project: "acme/widgets", issue: "9", title: "issue 9", url: "https://example.com/acme/widgets/issues/9", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: 1, ended_at: null, last_event_at: 1, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null });
+    const refused = await post(`${p}/setup/start`);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe("another shogun-flow is working acme/widgets: #7 carries shogun:working and no run on this machine took it. one machine should run a repository: stop the other daemon, or take shogun:working off when it is left over");
+    expect(mode()).toBe("dry");
+    expect(db.setting("acme/widgets:started")).toBeNull();
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("setup.refused");
+
+    db.setSetting("acme/widgets:started", "yes");
+    expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(400);
+    expect(mode()).toBe("dry");
   });
 
   it("never says a secret", async () => {

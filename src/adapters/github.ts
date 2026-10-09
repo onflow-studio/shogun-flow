@@ -144,6 +144,10 @@ export class GithubTracker extends Gh implements Tracker {
     return this.labelled(this.labels().plan);
   }
 
+  async working(): Promise<string[]> {
+    return (await this.labelled(this.labels().working)).map((i) => i.id);
+  }
+
   private async labelled(label: string): Promise<Issue[]> {
     const out = await this.gh(["issue", "list", "--state", "open", "--label", label, "--limit", "50", "--json", ISSUE_FIELDS]);
     return (JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id));
