@@ -88,7 +88,7 @@ Setup asks which mode agents run in and explains the trade, on every machine: th
 
 ## Rules
 
-- Bind to 127.0.0.1 only, keep the guard on the API (the daemon's token on every request: the board's page carries it, the CLI reads it from `daemon.json`, a session gets only its run's secret, good on its own `/api/hooks/<run>/*` and HR's `/api/hr/<id>/*`; `src/token.ts`), same-origin and JSON-only, and never add an endpoint that runs arbitrary commands.
+- Bind to 127.0.0.1 only, keep the guard on the API (the daemon's token on every request: the board's page carries it, the CLI reads it from `daemon.json`, a session gets only its run's secret, good on its own `/api/hooks/<run>/*` and HR's `/api/hr/<id>/*`; `src/token.ts`; kept in a file in the run's folder, never in its launch script or environment, every run's folder closed to every session: `src/core/rundir.ts`), same-origin and JSON-only, and never add an endpoint that runs arbitrary commands.
 - Everything that changes the world writes an event, so the activity feed is complete.
 - Prefer hook payloads and worktree state to reading the screen.
 - The inbox is the only place the owner answers anything, but for HR's questions: they belong to the chat on the Team page.

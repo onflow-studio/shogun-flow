@@ -154,8 +154,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     const phone = new Phone(() => config.notify.ntfy, secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
-    // A session gets the port alone and its run's own secret, never the daemon's token.
-    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_HOOK_SECRET: runSecret(token, id), SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
+    // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
+    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
+    const hookSecret = (id: string) => runSecret(token, id);
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
       repo,
@@ -192,6 +193,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
+        hookSecret,
         changed,
         keepRunsDays: () => config.dispatch.keepRunsDays,
       }),
@@ -208,6 +210,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         guardCommand,
         hrCommand: `${node} ${shq(HR_BIN)}`,
         env,
+        hookSecret,
         unreadable: () => (config.agent.envFile ? [envFilePath(config.agent.envFile, repo)] : []),
         changed,
       }),
