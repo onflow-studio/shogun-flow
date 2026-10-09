@@ -21,6 +21,8 @@ interface HrState {
   agent: string;
   status: Exclude<HrStatus, "none">;
   started_at: number;
+  /** Since when the session has waited on the owner (idle or asking), when it does. */
+  quiet_since?: number;
 }
 
 export interface HrView {
@@ -28,6 +30,8 @@ export interface HrView {
   messages: HrMessage[];
   /** How to watch the session from a terminal; null when there is none. */
   attach: string | null;
+  /** Since when a live session has waited on the owner; null while it works or when there is none. */
+  quietSince: number | null;
 }
 
 export interface HrDeps {
@@ -56,6 +60,8 @@ export interface HrDeps {
 
 /** How HR's session ids begin: the hooks endpoint tells them from a run's by it. */
 export const HR_PREFIX = "hr-";
+/** A session that has waited on the owner this long is let go: the conversation stays. */
+export const HR_IDLE_END_MS = 60 * 60 * 1000;
 /** The lines of the chat a new session is told, when the one before it ended. */
 const HISTORY = 20;
 /** A role file HR writes is at most this long. */
@@ -105,7 +111,8 @@ export class HrChat {
   private setStatus(status: HrState["status"]): void {
     const s = this.state();
     if (!s || s.status === status) return;
-    this.save({ ...s, status });
+    const quiet = status === "idle" || status === "waiting";
+    this.save({ ...s, status, quiet_since: quiet ? (s.quiet_since ?? Date.now()) : undefined });
     this.d.changed();
   }
 
@@ -128,7 +135,12 @@ export class HrChat {
   async view(): Promise<HrView> {
     const live = await this.alive().catch(() => this.state());
     const s = this.state();
-    return { status: s?.status ?? "none", messages: this.d.db.hrMessages(this.d.project), attach: live ? this.d.sessions.attachCommand(live.session) : null };
+    return {
+      status: s?.status ?? "none",
+      messages: this.d.db.hrMessages(this.d.project),
+      attach: live ? this.d.sessions.attachCommand(live.session) : null,
+      quietSince: live && s?.quiet_since ? s.quiet_since : null,
+    };
   }
 
   /** The owner says something: to the session when it runs, or to a new one. An open question takes it as its answer in words. */
@@ -174,6 +186,19 @@ export class HrChat {
     this.d.db.closeHrQuestions(this.d.project, "dismissed");
     this.note("you ended the conversation. the changes HR made stay.");
     this.d.changed();
+  }
+
+  /** Lets a session go that has waited on the owner for an hour; what the owner says next starts a new one. */
+  async endIfIdle(now = Date.now()): Promise<boolean> {
+    const s = this.state();
+    if (!s || (s.status !== "idle" && s.status !== "waiting") || !s.quiet_since || now - s.quiet_since < HR_IDLE_END_MS) return false;
+    await this.d.sessions.kill(s.session);
+    this.save({ ...s, status: "ended", quiet_since: undefined });
+    this.d.db.closeHrQuestions(this.d.project, "dismissed");
+    this.d.db.addEvent(this.d.project, null, "shogun", "hr.idle-end", "HR's session ended after an hour idle");
+    this.note("HR's session ended after an hour idle. the conversation stays: what you say next starts a new one, told it.");
+    this.d.changed();
+    return true;
   }
 
   /** A change HR made: a line in the chat and an event, so the activity feed is complete. */

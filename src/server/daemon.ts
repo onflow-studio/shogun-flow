@@ -269,6 +269,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
     setInterval(() => {
       for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
+      for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
   ];

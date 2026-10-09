@@ -8,7 +8,7 @@ import { Hr } from "../src/web/Hr.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const message = (id: number): HrMessage => ({ id, project: "acme/widgets", ts: 0, who: id % 2 ? "owner" : "hr", text: `line ${id}`, choices: [], status: null });
-const view: HrView = { status: "ended", messages: Array.from({ length: 30 }, (_, i) => message(i + 1)), attach: null };
+const view: HrView = { status: "ended", messages: Array.from({ length: 30 }, (_, i) => message(i + 1)), attach: null, quietSince: null };
 
 let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => {

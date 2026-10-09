@@ -113,6 +113,11 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
         <span className="label-caps">hr</span>
         {working && <Orb state="composing" label="hr is working" />}
         <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-muted"}`}>{STATUS[status]}</span>
+        {live && view?.quietSince && now - view.quietSince >= 60_000 && (
+          <span className="whitespace-nowrap text-11 text-muted" title="HR's session ends on its own after an hour idle; the conversation stays">
+            · idle {ago(view.quietSince, now)}
+          </span>
+        )}
         {live && (
           <button type="button" className="ml-auto whitespace-nowrap text-12 text-muted hover:text-text" onClick={stop} title="let HR's session go; the changes stay">
             end
