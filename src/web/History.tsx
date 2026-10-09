@@ -1,65 +1,102 @@
-import { useEffect, useState } from "react";
-import { ago, type FinishedRun, get, issueRef, link, scoped, tokens, useNow } from "./api.ts";
-import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES, outcomeWhy } from "./history.ts";
+import { useEffect, useRef, useState } from "react";
+import { ago, type FinishedRun, get, issueRef, link, type Run, scoped, tokens, useNow } from "./api.ts";
+import { historyIssues, historyRoles, type HistoryRun, type IssueFilter, type IssueHistory, ISSUE_STATES, type IssueState, outcomeChip, outcomeWhy, runPage, stateHue } from "./history.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { docs } from "./help.ts";
-import { Empty, Pill, RoleSquare, RunMark, Section } from "./ui.tsx";
+import { Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
 
-export function EndedRow({ run, open, compact, roleIndex, now }: { run: FinishedRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
+const tokensTitle = (r: Pick<Run, "tokens_in" | "tokens_out" | "tokens_cache_read" | "tokens_cache_write">) =>
+  `tokens in and out (${TOKENS}): ${tokens(r.tokens_in)} in · ${tokens(r.tokens_out)} out · cache ${tokens(r.tokens_cache_read)} read · ${tokens(r.tokens_cache_write)} written`;
+
+/** One run under its issue: its role, how it ended (or that it is at work), why, and its numbers. */
+export function EndedRow({ run, open, compact, roleIndex, now }: { run: HistoryRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
   const used = run.tokens_in + run.tokens_out;
-  const chip = outcomeChip(run);
+  const live = run.ended_at === null;
+  const chip = live ? { label: "at work", color: stateHue("at work") } : outcomeChip(run);
   return (
-    <a href={link(`/history/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
+    <a href={link(`/${runPage(run)}/${run.id}`)} className={`row no-underline ${open ? "focused" : ""}`} data-run={run.id}>
       <span className="flex w-5 flex-none justify-center">
         <RunMark run={run} />
       </span>
-      <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
-      <span className="verbatim min-w-0 flex-1 truncate text-muted">{run.title}</span>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`}>{outcomeWhy(run)}</span>
-      <span className="flex w-28 flex-none justify-end" data-outcome={chip.label}>
-        <Pill hue={chip.color}>{chip.label}</Pill>
-      </span>
-      <span className={`flex flex-none items-center gap-2 text-12 text-muted ${compact ? "" : "w-24 max-md:hidden"}`} title={run.role} data-role={run.role}>
+      <span className="min-w-12 flex-none" />
+      <span className="flex min-w-0 flex-1 items-center gap-2 truncate pl-3 text-12 text-muted" title={run.role} data-role={run.role}>
         <RoleSquare index={roleIndex} />
-        {!compact && run.role}
+        {run.role}
+        <span className={`verbatim hidden min-w-0 truncate ${compact ? "" : "lg:inline"}`}>{outcomeWhy(run)}</span>
+      </span>
+      <span className="flex w-28 flex-none justify-end" data-outcome={chip.label}>
+        <Pill hue={chip.color} moving={live}>
+          {chip.label}
+        </Pill>
       </span>
       <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
         {run.touches ? `${run.touches} ${run.touches === 1 ? "touch" : "touches"}` : ""}
       </span>
-      <span className={`w-14 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={`tokens in and out (${TOKENS}): ${tokens(run.tokens_in)} in · ${tokens(run.tokens_out)} out · cache ${tokens(run.tokens_cache_read)} read · ${tokens(run.tokens_cache_write)} written`}>
+      <span className={`w-14 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={tokensTitle(run)}>
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-muted">{`${ago(run.ended_at!, now)} ago`}</span>
+      <span className="w-16 flex-none text-right text-11 text-muted">{live ? `since ${ago(run.started_at, now)}` : `${ago(run.ended_at!, now)} ago`}</span>
     </a>
   );
 }
 
-/** The columns' names over the rows, each with what it counts on hover; the widths are `EndedRow`'s. */
+/** An issue's line: where it ended up, its pull request and when, its runs' touches and tokens added up. */
+export function IssueRow({ item, focused, now, onFocus }: { item: IssueHistory; focused: boolean; now: number; onFocus(): void }) {
+  const ref = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [focused]);
+  const touches = item.runs.reduce((n, r) => n + (r.touches ?? 0), 0);
+  const used = item.runs.reduce((n, r) => n + r.tokens_in + r.tokens_out, 0);
+  const last = item.runs.at(-1)!;
+  return (
+    <a ref={ref} href={link(`/${runPage(last)}/${last.id}`)} onClick={onFocus} className={`row focusable no-underline ${focused ? "focused" : ""}`} data-issue={item.issue}>
+      <span className="w-5 flex-none" />
+      <span className="min-w-12 flex-none">{issueRef(item.issue)}</span>
+      <span className="verbatim min-w-0 flex-1 truncate">{item.title}</span>
+      <span className="flex w-28 flex-none justify-end" data-state={item.state}>
+        <Pill hue={stateHue(item.state)} moving={item.state === "at work"}>
+          {item.state}
+        </Pill>
+      </span>
+      <span className="w-16 flex-none text-right text-12 text-muted max-md:hidden" title={TOUCH}>
+        {touches ? `${touches} ${touches === 1 ? "touch" : "touches"}` : ""}
+      </span>
+      <span className="w-14 flex-none text-right text-12 text-muted max-md:hidden" title={`tokens in and out over its runs, without the cache. ${TOKENS}`}>
+        {used ? tokens(used) : ""}
+      </span>
+      <span className="w-12 flex-none text-right text-12 text-muted">{item.pr ? `pr ${item.pr}` : ""}</span>
+      <span className="w-16 flex-none text-right text-11 text-muted">{`${ago(item.at, now)} ago`}</span>
+    </a>
+  );
+}
+
+/** The columns' names over the rows, each with what it counts on hover; the widths are the rows'. */
 export function EndedHeader({ compact }: { compact: boolean }) {
   const wide = `max-md:hidden ${compact ? "hidden" : ""}`;
   return (
     <div className="flex h-7 items-center gap-3 border-b border-border pr-3 pl-[14px] text-11 text-muted" data-history-header>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">issue</span>
-      <span className="min-w-0 flex-1">title</span>
-      <span className="w-20 flex-none text-right" title="how the run ended: merged, ready (a pull request handed over), changes (a review asked for them), done, failed or stopped">outcome</span>
-      <span className={`w-24 flex-none ${wide}`}>role</span>
+      <span className="min-w-0 flex-1" title="the issue, and under it each run on it: the role, and why it ended that way">title · runs</span>
+      <span className="w-28 flex-none text-right" title="where the issue ended up (merged, with you, blocked, failed, stopped, at work); under it, how each run ended">state</span>
       <span className={`w-16 flex-none text-right ${wide}`} title={TOUCH}>touches</span>
       <span className={`w-14 flex-none text-right ${wide}`} title={`tokens in and out, without the cache. ${TOKENS}`}>tokens</span>
-      <span className="w-12 flex-none text-right" title="the pull request the run opened or worked on">pr</span>
-      <span className="w-16 flex-none text-right" title="when the run ended">ended</span>
+      <span className="w-12 flex-none text-right" title="the pull request the issue ended on, or the run opened or worked on">pr</span>
+      <span className="w-16 flex-none text-right" title="when the issue got there, or the run ended">when</span>
     </div>
   );
 }
 
-/** Every finished, failed and stopped run, newest first, by role and by outcome. A live run lives on Development. */
+/** Every issue a run ended on, newest first: where it ended up, its runs under it. A live run lives on Development. */
 export function History({ project, openId, tick, role, roleIndex, onError }: { project: string; openId: string | null; tick: number; role: string | null; roleIndex(role: string): number; onError(e: string): void }) {
   const now = useNow();
-  const [runs, setRuns] = useState<FinishedRun[] | null>(null);
+  const [data, setData] = useState<{ runs: FinishedRun[]; live: Run[] } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [filter, setFilter] = useState<HistoryFilter>({ role, outcome: null });
+  const [filter, setFilter] = useState<IssueFilter>({ role, state: null });
+  const [focus, setFocus] = useState(0);
   // An address that names a role (Team's run count links here) filters by it.
   useEffect(() => {
     if (role) setFilter((f) => ({ ...f, role }));
@@ -67,25 +104,56 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
 
   useEffect(() => {
     let alive = true;
-    get<{ runs: FinishedRun[] }>(scoped("/history", project))
-      .then((d) => alive && (setRuns(d.runs), setFailed(null)))
+    get<{ runs: FinishedRun[]; live?: Run[] }>(scoped("/history", project))
+      .then((d) => alive && (setData({ runs: d.runs, live: d.live ?? [] }), setFailed(null)))
       .catch((e: Error) => alive && setFailed(e.message));
     return () => {
       alive = false;
     };
   }, [project, tick]);
 
-  const shown = runs ? historyRuns(runs, filter) : [];
-  const roles = runs ? historyRoles(runs) : [];
+  const issues = data ? historyIssues(data.runs, data.live, filter) : [];
+  const roles = data ? historyRoles(data.runs) : [];
   if (filter.role && !roles.includes(filter.role)) roles.push(filter.role);
+  const at = Math.min(focus, Math.max(0, issues.length - 1));
+
+  // A run opened from a link focuses its issue.
+  useEffect(() => {
+    if (!openId) return;
+    const i = issues.findIndex((it) => it.runs.some((r) => r.id === openId));
+    if (i >= 0) setFocus(i);
+  }, [openId, data]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e) || !issues.length) return;
+      if (e.key === "j" || e.key === "ArrowDown") setFocus(Math.min(issues.length - 1, at + 1));
+      else if (e.key === "k" || e.key === "ArrowUp") setFocus(Math.max(0, at - 1));
+      else if (e.key === "Enter") {
+        const last = issues[at]!.runs.at(-1)!;
+        location.hash = link(`/${runPage(last)}/${last.id}`);
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [issues, at]);
 
   return (
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section
-          title={runs ? `history · ${shown.length} ${shown.length === 1 ? "run" : "runs"}` : "history"}
+          title={data ? `history · ${issues.length} ${issues.length === 1 ? "issue" : "issues"}` : "history"}
           right={
             <div className="flex items-center gap-2">
+              <select className="field h-7 text-12" aria-label="state" value={filter.state ?? ""} onChange={(e) => setFilter({ ...filter, state: (e.target.value || null) as IssueState | null })}>
+                <option value="">every state</option>
+                {ISSUE_STATES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
               <select className="field h-7 text-12" aria-label="role" value={filter.role ?? ""} onChange={(e) => setFilter({ ...filter, role: e.target.value || null })}>
                 <option value="">every role</option>
                 {roles.map((r) => (
@@ -94,32 +162,29 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
                   </option>
                 ))}
               </select>
-              <select className="field h-7 text-12" aria-label="outcome" value={filter.outcome ?? ""} onChange={(e) => setFilter({ ...filter, outcome: (e.target.value || null) as Outcome | null })}>
-                <option value="">every outcome</option>
-                {OUTCOMES.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
             </div>
           }
         >
-          {failed && !runs ? (
+          {failed && !data ? (
             <div className="verbatim px-3 py-3 text-danger">could not read the history: {failed}</div>
-          ) : !runs ? (
+          ) : !data ? (
             <Empty title="loading" />
-          ) : shown.length ? (
+          ) : issues.length ? (
             <>
               <EndedHeader compact={!!openId} />
-              {shown.map((r) => (
-                <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />
+              {issues.map((it, i) => (
+                <div key={it.issue} className="border-b border-border" data-issue-group={it.issue}>
+                  <IssueRow item={it} focused={i === at} now={now} onFocus={() => setFocus(i)} />
+                  {it.runs.map((r) => (
+                    <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />
+                  ))}
+                </div>
               ))}
             </>
-          ) : runs.length ? (
-            <Empty title="no run matches" hint="pick another role or outcome" />
+          ) : data.runs.length ? (
+            <Empty title="no issue matches" hint="pick another state or role" />
           ) : (
-            <Empty title="no finished run yet" hint="a run shows up here once it ends" docs={docs("the-board")} />
+            <Empty title="no finished run yet" hint="an issue shows up here once one of its runs ends" docs={docs("the-board")} />
           )}
         </Section>
       </div>

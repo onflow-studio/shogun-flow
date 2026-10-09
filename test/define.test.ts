@@ -27,7 +27,7 @@ describe("every number explained", () => {
 
   it("names History's columns, each touch and token column with its definition", () => {
     const html = renderToStaticMarkup(h(EndedHeader, { compact: false }));
-    for (const name of ["issue", "title", "outcome", "role", "touches", "tokens", "pr", "ended"]) expect(html).toContain(`>${name}</span>`);
+    for (const name of ["issue", "title · runs", "state", "touches", "tokens", "pr", "when"]) expect(html).toContain(`>${name}</span>`);
     expect(html).toContain(attr(TOUCH));
     expect(html).toContain(attr(TOKENS));
   });
