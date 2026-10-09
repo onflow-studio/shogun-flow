@@ -48,7 +48,7 @@ class FakeTracker implements Tracker, CodeHost {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files } : null;
+    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files } : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
   mergedPrs = new Set<number>();
@@ -519,6 +519,23 @@ describe("a run", () => {
     expect(db.getRun(run.id)!.pr).toBeNull();
     await look(41);
     expect(db.getRun(run.id)!.pr).toBe(41);
+  });
+
+  it("never hands over a pull request from another branch", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const theirs = await tracker.pr(41);
+    tracker.pr = async (n: number) => (n === 99 ? { ...theirs!, number: 99, url: "https://github.com/acme/widgets/pull/99", branch: "shogun/9-something-else" } : null);
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 99" });
+    expect(status(run.id)).toBe("working");
+    expect(db.getRun(run.id)!.pr).toBeNull();
+    expect(tracker.log).not.toContain("handOver 7 99");
+    expect(sessions.sent.at(-1)).toContain("your pull request is #41. End with READY PR 41.");
+    // With no pull request of its own yet, it is asked to open one.
+    tracker.prForBranch = async () => null;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 99" });
+    expect(db.getRun(run.id)!.pr).toBeNull();
+    expect(sessions.sent.at(-1)).toContain("open its own pull request");
   });
 
   it("stops on request and ignores hooks afterwards", async () => {
