@@ -1,5 +1,7 @@
 import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
+import type { ChipKind } from "./chips.ts";
+import { Explain } from "./Explain.tsx";
 import { docs, type HelpSection, openHelp } from "./help.ts";
 import { ago, elapsed, projectIndex, type Run, useNow } from "./api.ts";
 
@@ -76,7 +78,7 @@ export function Button({ variant = "secondary", shortcut, children, className = 
   );
 }
 
-const DOT: Record<Run["status"], { color: string; ring?: boolean; label: string }> = {
+export const DOT: Record<Run["status"], { color: string; ring?: boolean; label: string }> = {
   starting: { color: "var(--color-accent)", label: "starting" },
   working: { color: "var(--color-accent)", label: "working" },
   checking: { color: "var(--color-info)", label: "waiting on checks" },
@@ -158,12 +160,12 @@ export function Live({ hue, orb, label, edge = "left", className = "", style, ch
   );
 }
 
-/** A state in its hue (checks, an outcome) as a small bordered chip; a pending one has a moving border. */
-export function Pill({ hue, moving, title, children }: { hue: string; moving?: boolean; title?: string; children: ReactNode }) {
+/** A state in its hue (checks, an outcome) as a small bordered chip; a pending one has a moving border. It explains itself in a popover: `kind` in the chips' dictionary, `facts` the ones behind this one. */
+export function Pill({ hue, moving, kind, facts, focusable, children }: { hue: string; moving?: boolean; kind: ChipKind; facts?: string[]; focusable?: boolean; children: ReactNode }) {
   return (
-    <span className={`pill ${moving ? "flow-border" : ""}`} style={{ "--hue": hue } as CSSProperties} title={title}>
+    <Explain kind={kind} facts={facts} focusable={focusable} className={`pill ${moving ? "flow-border" : ""}`} style={{ "--hue": hue } as CSSProperties}>
       {children}
-    </span>
+    </Explain>
   );
 }
 

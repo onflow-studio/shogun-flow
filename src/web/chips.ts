@@ -1,0 +1,157 @@
+// What every chip on the board means: one dictionary next to the chips' definitions, read by the popover a chip opens on hover, focus or a tap.
+import type { Ending } from "../core/outcome.ts";
+import type { LineState } from "../core/runs.ts";
+import type { Verb } from "../inbox.ts";
+import type { StageKey } from "../pipeline.ts";
+import type { AuditIssue } from "../audit.ts";
+import { STAGE_MEANS } from "./define.ts";
+import type { HelpSection } from "./help.ts";
+import type { IssueState } from "./history.ts";
+import type { Run } from "../core/types.ts";
+
+/** What a chip says about itself: its meaning in a sentence, what happens next (and whether the owner is needed), and the help section that says more. */
+export interface ChipMeaning {
+  means: string;
+  next: string;
+  help: HelpSection;
+}
+
+type Checks = "green" | "red" | "pending" | "none" | "unknown";
+type Review = "ok" | "changes" | "none" | "reread" | "updated" | "changed";
+
+/** Every kind of chip the board can render. */
+export type ChipKind =
+  | `checks:${Checks}`
+  | `review:${Review}`
+  | "conflicts:yes"
+  | "conflicts:no"
+  | "conflicts:unknown"
+  | "files"
+  | "hold-label"
+  | "held"
+  | "doing"
+  | "paused"
+  | "revert"
+  | "example"
+  | "held-by-you"
+  | `line:${LineState}`
+  | `ending:${Ending}`
+  | `state:${IssueState}`
+  | `verb:${Verb}`
+  | `stage:${StageKey}`
+  | `status:${Run["status"]}`
+  | `flag:${AuditIssue["flags"][number]}`
+  | `audit:${Exclude<AuditIssue["state"], "open">}`;
+
+/** A line as a sentence: capitalised, with its full stop. */
+const sentence = (line: string) => `${line[0]!.toUpperCase()}${line.slice(1)}.`;
+
+const NOTHING = "Nothing to do: ";
+const YOURS = "Your call: ";
+
+export const CHIPS: Record<ChipKind, ChipMeaning> = {
+  "checks:green": { means: "The pull request's checks all passed on the code host.", next: `${NOTHING}with a review and no conflicts it can merge.`, help: "merging-from-the-board" },
+  "checks:red": { means: "At least one of the pull request's checks failed on the code host.", next: "Nothing merges it while it is red: a ci-fixer takes it when there is a free place, or fix it yourself.", help: "merging-from-the-board" },
+  "checks:pending": { means: "The pull request's checks are still running on the code host. Auto-merge waits for them to pass.", next: `${NOTHING}it merges once they're green.`, help: "merging-from-the-board" },
+  "checks:none": { means: "The code host reports no checks on this pull request, so nothing has tested it.", next: `${YOURS}read it closely before you merge; auto-merge never merges one without checks.`, help: "merging-from-the-board" },
+  "checks:unknown": { means: "The code host did not say how the checks stand, for now.", next: `${NOTHING}shogun-flow asks again on its next look.`, help: "merging-from-the-board" },
+
+  "review:ok": { means: "A reviewer read the pull request and passed it.", next: `${NOTHING}it merges once green, or on your click with auto-merge off.`, help: "roles" },
+  "review:changes": { means: "A reviewer asked for changes; a builder makes them, once.", next: `${YOURS}wait for the builder, merge it anyway, or reply to the reviewer on the pull request.`, help: "roles" },
+  "review:none": { means: "No reviewer has read this pull request.", next: `${YOURS}auto-merge never merges it unreviewed; your click on merge can.`, help: "roles" },
+  "review:reread": { means: "An update to the base touched the files the reviewer read, so a reviewer reads it again before it merges.", next: `${NOTHING}the earlier verdict stands until the new one.`, help: "roles" },
+  "review:updated": { means: "The base was merged into the branch after the review; the update did not touch what the reviewer read, so the review holds.", next: `${NOTHING}it merges once green.`, help: "roles" },
+  "review:changed": { means: "The branch changed after the review in a way the reviewer did not read.", next: `${YOURS}read what changed before you merge.`, help: "roles" },
+
+  "conflicts:yes": { means: "The branch conflicts with its base and cannot merge as it is.", next: `${NOTHING}a ci-fixer resolves it when there is a free place, then a reviewer reads it again.`, help: "merging-from-the-board" },
+  "conflicts:no": { means: "The branch merges into its base without conflicts.", next: "Nothing to do.", help: "merging-from-the-board" },
+  "conflicts:unknown": { means: "The code host has not worked out yet whether the branch conflicts with its base.", next: `${NOTHING}shogun-flow asks again on its next look.`, help: "merging-from-the-board" },
+
+  files: { means: "How many files the pull request changes, as the code host counts them.", next: "Nothing to do: a measure of how much there is to read.", help: "merging-from-the-board" },
+  "hold-label": { means: "The pull request carries the hold label: auto-merge leaves it to you.", next: `${YOURS}merge it on Merge, or take the label off to let auto-merge take it.`, help: "merging-from-the-board" },
+  held: { means: "Auto-merge held this pull request back instead of merging it on its own, like one that changes the agents' own setup.", next: `${YOURS}read it, then merge it from here or on Merge.`, help: "merging-from-the-board" },
+  doing: { means: "What shogun-flow is doing with the pull request right now, like bringing it up to date with its base.", next: `${NOTHING}it says when it is done.`, help: "merging-from-the-board" },
+  paused: { means: "The run is paused on this card: its agent waits for your answer and does nothing meanwhile.", next: `${YOURS}answer it here; the run goes on at once.`, help: "the-board" },
+  revert: { means: "This pull request undoes a merged one, made at your request.", next: `${YOURS}only your click merges a revert.`, help: "merging-from-the-board" },
+  example: { means: "An example card, to show what one looks like. It is counted nowhere and its buttons send nothing.", next: "Nothing to do: close it when you've seen it.", help: "the-board" },
+  "held-by-you": { means: "Issues kept from starting by a label you put on them, like a skip label.", next: `${YOURS}take the label off when you want them to start; nothing happens until then.`, help: "the-board" },
+
+  "line:merging": { means: "shogun-flow is merging this pull request now.", next: "Nothing to do.", help: "merging-from-the-board" },
+  "line:updating": { means: "Its branch is being brought up to date with its base before it merges.", next: `${NOTHING}its checks run again, then it merges once green.`, help: "merging-from-the-board" },
+  "line:checks": { means: "It is up to date and waits for its checks before it merges.", next: `${NOTHING}it merges once they're green.`, help: "merging-from-the-board" },
+  "line:next": { means: "It is next in the merge line; pull requests merge one at a time.", next: `${NOTHING}it merges when the one before it is done.`, help: "merging-from-the-board" },
+  "line:waiting": { means: "It waits for its place in the merge line.", next: `${NOTHING}the line moves one pull request at a time.`, help: "merging-from-the-board" },
+  "line:conflict": { means: "Updating it with its base gave a conflict; a ci-fixer is at work on it.", next: `${NOTHING}a reviewer reads it again once the conflict is resolved.`, help: "merging-from-the-board" },
+  "line:red": { means: "Its checks turned red; a ci-fixer is at work on it.", next: `${NOTHING}it comes back to the line once green.`, help: "merging-from-the-board" },
+  "line:reread": { means: "An update touched what the reviewer read, so a reviewer reads it again.", next: `${NOTHING}it goes back in line once the reviewer passes it.`, help: "merging-from-the-board" },
+
+  "ending:handed over": { means: "The run ended on a green pull request, handed over to you.", next: `${YOURS}merge it on Merge, unless auto-merge takes it.`, help: "what-it-does" },
+  "ending:merged": { means: "The pull request this run worked on is merged.", next: "Nothing to do.", help: "what-it-does" },
+  "ending:review ok": { means: "A reviewer passed the pull request.", next: `${NOTHING}it moves on to merge.`, help: "roles" },
+  "ending:changes asked": { means: "A reviewer asked for changes; a builder takes them, once.", next: `${NOTHING}a builder starts on them when there is a free place.`, help: "roles" },
+  "ending:blocked": { means: "The agent could not go on and said why; a card holds its reason.", next: `${YOURS}answer it in the inbox.`, help: "the-board" },
+  "ending:failed": { means: "The run failed before it reached an outcome.", next: `${YOURS}retry it from its card, or leave it.`, help: "the-board" },
+  "ending:stopped": { means: "The run was stopped before it ended on its own; its branch is kept.", next: "Nothing to do, unless you want it started again.", help: "the-board" },
+  "ending:lost": { means: "The run's session died under it, without an outcome.", next: `${YOURS}retry it from its card, or leave it.`, help: "the-board" },
+
+  "state:merged": { means: "The issue's pull request is merged.", next: "Nothing to do.", help: "what-it-does" },
+  "state:with you": { means: "The issue ended on something handed to you: a pull request or a plan.", next: `${YOURS}merge it, or answer its card.`, help: "what-it-does" },
+  "state:blocked": { means: "The issue's last run could not go on and said why.", next: `${YOURS}answer its card in the inbox.`, help: "the-board" },
+  "state:failed": { means: "The issue's last run failed or was lost.", next: `${YOURS}retry it, or leave it.`, help: "the-board" },
+  "state:stopped": { means: "The issue's last run was stopped.", next: "Nothing to do, unless you want it started again.", help: "the-board" },
+  "state:at work": { means: "A run is at work on the issue now.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
+
+  "verb:ANSWER": { means: "An agent asks you something, and its run waits for the answer.", next: `${YOURS}pick a choice, or type an answer.`, help: "the-board" },
+  "verb:ALLOW": { means: "With prompts on, a tool wants to run and waits for your permission.", next: `${YOURS}allow or deny it.`, help: "how-agents-may-act" },
+  "verb:UNBLOCK": { means: "An agent cannot go on and says why.", next: `${YOURS}answer it, or acknowledge it.`, help: "the-board" },
+  "verb:DECIDE": { means: "A planner wrote a plan and waits for you to decide.", next: `${YOURS}build it, or not yet.`, help: "roles" },
+  "verb:APPLY": { means: "HR proposes a change to the team only you can make.", next: `${YOURS}apply it, or dismiss it.`, help: "roles" },
+  "verb:MERGE": { means: "A pull request is handed over to you to merge.", next: `${YOURS}merge it, or reply to the reviewer.`, help: "merging-from-the-board" },
+  "verb:RETRY": { means: "A run failed or was lost.", next: `${YOURS}retry it, or leave it.`, help: "the-board" },
+
+  "stage:waiting": { means: sentence(STAGE_MEANS.waiting), next: `${NOTHING}they start when a place is free and nothing blocks them.`, help: "what-it-does" },
+  "stage:planning": { means: sentence(STAGE_MEANS.planning), next: "A plan that is ready waits for you in the inbox.", help: "what-it-does" },
+  "stage:building": { means: sentence(STAGE_MEANS.building), next: `${NOTHING}anything they need from you lands in the inbox.`, help: "what-it-does" },
+  "stage:reviewing": { means: sentence(STAGE_MEANS.reviewing), next: `${NOTHING}a passed one moves to ready to merge.`, help: "roles" },
+  "stage:ready": { means: sentence(STAGE_MEANS.ready), next: `${YOURS}merge them on Merge, unless auto-merge takes them.`, help: "merging-from-the-board" },
+  "stage:merged": { means: sentence(STAGE_MEANS.merged), next: "Nothing to do.", help: "the-board" },
+
+  "status:starting": { means: "The run's session is starting in its worktree.", next: `${NOTHING}it gets to work in a moment.`, help: "the-board" },
+  "status:working": { means: "The agent is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
+  "status:checking": { means: "The run opened its pull request and waits for its checks.", next: `${NOTHING}red checks send it back to fix them.`, help: "the-board" },
+  "status:waiting": { means: "The run is paused on a card: its agent waits for you.", next: `${YOURS}answer its card in the inbox.`, help: "the-board" },
+  "status:idle": { means: "The session went quiet without an outcome.", next: `${YOURS}tell it what to do from its card, or stop it.`, help: "the-board" },
+  "status:done": { means: "The run ended on an outcome.", next: "Nothing to do.", help: "the-board" },
+  "status:stopped": { means: "The run was stopped; its branch is kept.", next: "Nothing to do.", help: "the-board" },
+  "status:failed": { means: "The run failed before it reached an outcome.", next: `${YOURS}retry it from its card, or leave it.`, help: "the-board" },
+
+  "flag:no-done-when": { means: "The issue does not say when it is done, so an agent has to guess.", next: `${YOURS}add a \"done when\" before it is queued.`, help: "what-it-does" },
+  "flag:large": { means: "The issue looks large for one run.", next: `${YOURS}split it, or queue it to plan first.`, help: "what-it-does" },
+  "flag:parent": { means: "The issue has sub-issues; it waits until they are closed.", next: `${NOTHING}queue its sub-issues instead.`, help: "what-it-does" },
+  "audit:ready": { means: "The issue carries the ready label: a builder starts on it when there is a free place.", next: `${NOTHING}it starts on its own.`, help: "what-it-does" },
+  "audit:plan": { means: "The issue is queued to plan: a planner writes it up first.", next: `${NOTHING}a card asks you to build the plan.`, help: "what-it-does" },
+  "audit:working": { means: "A run is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
+  "audit:review": { means: "The issue's pull request is handed over to you.", next: `${YOURS}merge it on Merge.`, help: "merging-from-the-board" },
+  "audit:skipped": { means: "A skip label keeps the issue from starting at all.", next: `${YOURS}take the label off to let it be queued.`, help: "the-board" },
+};
+
+/** The checks' chip kind; null when the code host did not say. */
+export const checksKind = (checks: string | null): ChipKind => (checks && `checks:${checks}` in CHIPS ? (`checks:${checks}` as ChipKind) : "checks:unknown");
+
+/** The review's chip kind, by what its label says: re-read, changes asked, none, updated or changed since, or passed. */
+export function reviewKind(review: { verdict: "ok" | "changes" | "none"; reread?: boolean; updated?: string | null; changed?: string | null }): ChipKind {
+  if (review.reread) return "review:reread";
+  if (review.verdict === "changes") return "review:changes";
+  if (review.verdict === "none") return "review:none";
+  if (review.updated) return "review:updated";
+  if (review.changed) return "review:changed";
+  return "review:ok";
+}
+
+/** The conflicts' chip kind. */
+export const conflictsKind = (mergeable: boolean | null): ChipKind => (mergeable === false ? "conflicts:yes" : mergeable ? "conflicts:no" : "conflicts:unknown");
+
+/** The facts behind a review chip: what the reviewer said, and what changed since. */
+export function reviewFacts(review: { reason: string | null; updated?: string | null; changed?: string | null }): string[] {
+  return [review.reason && `the reviewer: ${review.reason}`, review.updated && `updated to ${review.updated} since the review`, review.changed && `since the review: ${review.changed}`].filter((s): s is string => !!s);
+}
