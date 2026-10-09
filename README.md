@@ -223,6 +223,8 @@ The Merge page shows the line while it moves: each pull request in it with its p
 
 The Merge page lists the pull requests handed to you: each with its issue, the reviewer's verdict, its checks, conflicts, the hold label and what auto-merge does with it. Press merge and the daemon merges it through the code host, with `merge.method`, when its checks are green and it has no conflicts; otherwise the button says why it cannot. Unlike auto-merge, your click also merges a pull request that was not reviewed, changed after the review or carries the hold label. The merge goes into the activity feed and closes the run's cards, as an auto-merge does.
 
+A merge that was wrong has a way back: `revert` on a row of Done, or on the merged run's page, asks once more, then the daemon opens a revert pull request through the code host (GitHub's own revert, titled `Revert #N: …`) and opens the issue again, off both queues, with a comment. The revert lands on Merge marked `revert of #N`; auto-merge never takes it and no ci-fixer pushes to it, so it waits for your click. A revert that conflicts is not forced: the board says so and links the pull request to revert by hand.
+
 ## The board
 
 Press `?` on any page (or the `?` in the status bar) for the shortcuts, what each label does, the cards and how to answer them, the outcomes, what the guard refuses and what only you decide. Esc closes it.

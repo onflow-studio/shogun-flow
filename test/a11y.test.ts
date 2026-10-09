@@ -167,7 +167,7 @@ describe("every page of the board", () => {
     const other: Served = { ...project, project: "acme/gadgets", repo: repo2 };
     const now = Date.now();
     const roles = loadRoles(new URL("../roles", import.meta.url).pathname, repo);
-    const merging: MergeItem = { issue: "8", title: "issue 8", url: "https://example.com/acme/widgets/issues/8", run: "aaaa0002", role: "builder", pr: 3, prUrl: "https://example.com/acme/widgets/pull/3", review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, auto: "auto-merge is off", refused: null, at: now };
+    const merging: MergeItem = { issue: "8", title: "issue 8", url: "https://example.com/acme/widgets/issues/8", run: "aaaa0002", role: "builder", pr: 3, prUrl: "https://example.com/acme/widgets/pull/3", review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, at: now };
     const run = { id: "aaaa0001", project: P, issue: "7", title: "issue 7", url: "https://example.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status: "working" as const, stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null, last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null };
     db.insertRun(run);
     db.insertRun({ ...run, id: "aaaa0002", issue: "8", title: "issue 8", status: "done", outcome: "READY PR 3", pr: 3, ended_at: now });

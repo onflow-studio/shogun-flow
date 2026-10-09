@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS runs (
   role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, pr INTEGER,
   branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, session_id TEXT, resumes INTEGER NOT NULL DEFAULT 0, last_message TEXT, outcome TEXT,
   started_at INTEGER NOT NULL, ended_at INTEGER, last_event_at INTEGER NOT NULL, cleaned_at INTEGER,
-  merged_at INTEGER, pr_closed_at INTEGER, resumed_at INTEGER, head TEXT,
+  merged_at INTEGER, pr_closed_at INTEGER, resumed_at INTEGER, head TEXT, reverts INTEGER,
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, tokens_cache_read INTEGER NOT NULL DEFAULT 0, tokens_cache_write INTEGER NOT NULL DEFAULT 0, model TEXT
 );
 CREATE TABLE IF NOT EXISTS run_usage (
@@ -62,7 +62,7 @@ export class Db {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec(SCHEMA);
     const columns = (this.db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name);
-    for (const column of ["cleaned_at", "merged_at", "pr_closed_at", "resumed_at"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
+    for (const column of ["cleaned_at", "merged_at", "pr_closed_at", "resumed_at", "reverts"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
     if (!columns.includes("head")) this.db.exec("ALTER TABLE runs ADD COLUMN head TEXT");
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
     for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
@@ -144,6 +144,12 @@ export class Db {
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(project?: string): Run[] {
     return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
+  }
+
+  /** The revert pull request opened for a merged one and not closed; null when there is none. */
+  revertOf(project: string, pr: number): number | null {
+    const r = this.db.prepare("SELECT pr FROM runs WHERE project = ? AND reverts = ? AND pr_closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(project, pr) as { pr: number } | undefined;
+    return r?.pr ?? null;
   }
 
   /** Runs whose pull request merged since `since`, oldest first. */
@@ -229,7 +235,8 @@ export class Db {
   mergedPrs(limit = 200, project?: string): MergedPr[] {
     return (this.db
       .prepare(
-        `SELECT r.project, r.issue, r.title, r.url, r.pr, r.merged_at, r.id AS run_id,
+        `SELECT r.project, r.issue, r.title, r.url, r.pr, r.merged_at, r.id AS run_id, r.reverts,
+           (SELECT v.pr FROM runs v WHERE v.project = r.project AND v.reverts = r.pr AND v.pr_closed_at IS NULL ORDER BY v.started_at DESC LIMIT 1) AS reverted_by,
            EXISTS (SELECT 1 FROM events e JOIN runs m ON m.id = e.run_id WHERE m.project = r.project AND m.pr = r.pr AND ${MERGED_ON_ITS_OWN}) AS auto,
            (SELECT COUNT(*) FROM events e JOIN runs p ON p.id = e.run_id
             WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
@@ -240,7 +247,7 @@ export class Db {
            AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
          GROUP BY r.id ORDER BY r.merged_at DESC LIMIT ?`,
       )
-      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue), auto: !!r.auto }));
+      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue), auto: !!r.auto, reverts: (r.reverts as number | null) ?? null, reverted_by: (r.reverted_by as number | null) ?? null }));
   }
 
   /** Tokens of the runs started since `since`, live or finished. */
