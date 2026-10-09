@@ -9,7 +9,7 @@ import { Merge } from "./Merge.tsx";
 import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard, useNow } from "./api.ts";
 import { Help } from "./Help.tsx";
-import { type HelpSection, OPEN_HELP, statusShortcuts } from "./help.ts";
+import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { Home } from "./Home.tsx";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox } from "./Inbox.tsx";
@@ -379,7 +379,6 @@ export function App() {
           </button>
         )}
         <span className="flex-1" />
-        <span className="truncate text-muted max-md:hidden">{statusShortcuts(view, needs, many).map((k) => `${k.keys} ${k.does}`).join(" · ")}</span>
         {helpButton}
       </footer>
       {helpOverlay}

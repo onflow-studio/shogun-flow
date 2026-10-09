@@ -3,11 +3,9 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Help } from "../src/web/Help.tsx";
-import { docs, type HelpSection, helpShortcuts, statusShortcuts } from "../src/web/help.ts";
+import { docs, type HelpSection, helpShortcuts } from "../src/web/help.ts";
 import { DocsLink } from "../src/web/ui.tsx";
-import type { View } from "../src/web/route.ts";
 
-const VIEWS: View[] = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"];
 const noop = () => {};
 
 describe("help", () => {
@@ -15,21 +13,6 @@ describe("help", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
     expect(html).toContain("shogun-flow stop");
     expect(html).toMatch(/go on in tmux/);
-  });
-
-  it("lists every shortcut the status bar shows, on every page", () => {
-    for (const many of [false, true])
-      for (const view of VIEWS)
-        for (const needs of [0, 2]) {
-          const help = helpShortcuts(many).map((s) => s.keys);
-          for (const s of statusShortcuts(view, needs, many)) expect(help).toContain(s.keys);
-        }
-  });
-
-  it("shows the inbox's keys in the status bar only while the inbox has cards", () => {
-    expect(statusShortcuts("inbox", 2, false).map((s) => s.keys)).toContain("j k");
-    expect(statusShortcuts("inbox", 0, false).map((s) => s.keys)).not.toContain("j k");
-    expect(statusShortcuts("home", 2, false).map((s) => s.keys)).not.toContain("a b c");
   });
 
   it("names the overview's key only with more than one project", () => {
