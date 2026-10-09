@@ -539,6 +539,34 @@ describe("a role on another agent", () => {
     expect(db.openCards(run.id)).toMatchObject([{ kind: "blocked", question: "the issue does not say which port" }]);
   });
 
+  it("tells Codex to ask in text, and makes its question a card whose answer is typed back", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}. Ask only what the owner alone can answer: {{ask}}", "repository")];
+    const run = await runs.start(ISSUE, "dispatcher");
+    const prompt = readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8");
+    expect(prompt).toContain("ending your turn with it");
+    expect(prompt).toContain("lettered `A)`, `B)`, `C)`");
+    expect(prompt).not.toContain("question tool");
+    expect(prompt).not.toContain("{{ask}}");
+    await runs.onHook(run.id, "SessionStart", { session_id: "019a-codex" });
+    // A fictional rollout: the turn ends on the question, read from the transcript.
+    const rollout = join(deps.dataDir, "rollout.jsonl");
+    const said = "The issue does not say where the endpoint lives.\n\nWhich path should it answer on?\n\nA) /health (Recommended)\nB) /healthz";
+    writeFileSync(rollout, [JSON.stringify({ type: "session_meta", payload: { id: "019a-codex" } }), JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: said } })].join("\n") + "\n");
+    await runs.onHook(run.id, "Stop", { transcript_path: rollout });
+    const [card] = db.openCards(run.id);
+    expect(card).toMatchObject({ kind: "ask", question: "Which path should it answer on?", choices: [{ label: "/health (Recommended)" }, { label: "/healthz" }], recommended: 0 });
+    expect(status(run.id)).toBe("waiting");
+    await runs.answer(card!.id, { option: 1 });
+    expect(sessions.sent).toEqual(["text:B) /healthz"]);
+    expect(status(run.id)).toBe("working");
+  });
+
+  it("fills Claude Code's way to ask into a role's prompt", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\n---\nAsk only what the owner alone can answer: {{ask}}", "repository")];
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8")).toContain("with your question tool");
+  });
+
   it("resumes a Codex conversation by its session id", async () => {
     extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
     const run = await runs.start(ISSUE, "dispatcher");

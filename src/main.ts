@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { agentsInUse } from "./adapters/agents.ts";
+import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
@@ -242,6 +242,13 @@ export async function main(args: string[]): Promise<void> {
     console.log("");
     printChecks(checks);
     console.log("");
+    for (const kind of await agentKinds(process.cwd())) {
+      const differences = agentDifferences(kind);
+      if (!differences.length) continue;
+      console.log(`  ${kind} works differently from claude code:`);
+      for (const d of differences) console.log(`    - ${d}`);
+      console.log("");
+    }
     process.exitCode = checks.every((c) => c.ok) ? 0 : 1;
     return;
   }

@@ -20,7 +20,7 @@ You are in a git worktree of the repository, at the tip of `{{base}}`. You chang
 
 1. Read the repository's own instructions first (CLAUDE.md, AGENTS.md, README, CONTRIBUTING): the plan follows them.
 2. Read the issue (`gh issue view {{number}} --comments`), then the code it touches. Find where the change goes, what already exists that it can use, and how the repository tests that kind of change.
-3. Decide what you can from the code and the repository's conventions. Ask the owner only what the owner alone can answer: what the product should do, a trade only they can weigh. Ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.
+3. Decide what you can from the code and the repository's conventions. Ask the owner only what the owner alone can answer (what the product should do, a trade only they can weigh): {{ask}}
 4. Write the plan into the issue's description, keeping what the owner wrote at the top. Write the new description to a file outside the worktree (for example with a heredoc into `$TMPDIR`), then `gh issue edit {{number}} --body-file <file>`. The plan has three parts:
    - `## What to do`: the change, in steps a builder can follow, naming the files and functions it touches.
    - `## Decisions`: each decision taken, by you or the owner, with its reason.

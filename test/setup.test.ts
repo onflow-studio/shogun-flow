@@ -49,6 +49,13 @@ describe("the setup page", () => {
     expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent")).toMatchObject({ state: "done", detail: "claude code, prompts off" });
     expect(section(setupView(input({ configIn: { agent: { permissions: "auto", model: "opus" } } })), "agent").detail).toBe("claude code on opus, prompts off");
     expect(section(setupView(input({ configIn: { agent: { kind: "codex", permissions: "ask" } } })), "agent").detail).toBe("codex, prompts on");
+  });
+
+  it("says up front how codex works differently", () => {
+    const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
+    expect(notes).toHaveLength(4);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*bypass-hook-trust/);
+    expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });
 

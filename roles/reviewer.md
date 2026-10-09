@@ -32,7 +32,7 @@ You are in a git worktree of the repository, at the tip of the pull request's br
 
 - Something must change only when it is wrong: the issue is not met, a bug, a missing test for new behaviour, a broken convention the repository states. Taste and small improvements are suggestions, and suggestions alone are `REVIEW OK`.
 - Never merge or close the pull request, never push, never edit files.
-- Decide yourself. Ask the owner only what the owner alone can answer, one question at a time with your question tool.
+- Decide yourself. Ask the owner only what the owner alone can answer: {{ask}}
 
 ## How to end
 

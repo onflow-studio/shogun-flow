@@ -99,6 +99,7 @@ export class ClaudeAgent implements Agent {
   readonly kind = "claude";
   readonly bin = "claude";
   readonly setup = { install: "install Claude Code: https://claude.com/claude-code", status: ["auth", "status"], login: "run: claude, then /login" };
+  readonly ask = "ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.";
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });

@@ -2,6 +2,7 @@
 // (the checks, the config, the secrets, the phone), and Start goes live once nothing blocks it.
 // Pure, but for `isStarted`: the API gathers the inputs. It names the trackers and the agents, so
 // it lives outside the core.
+import { agentDifferences } from "./adapters/agents.ts";
 import type { Check } from "./checks.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./core/db.ts";
@@ -17,6 +18,8 @@ export interface SetupSection {
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
+  /** What to know before going on: the agent's differences from Claude Code. Left out, none. */
+  notes?: string[];
 }
 
 /** `GET /api/p/:project/setup`, as the board's `SetupView`. */
@@ -148,6 +151,8 @@ export function setupView(i: SetupInput): SetupView {
     section("agent", "done", `${name}${model}, ${prompts(i.permissions)}`);
   } else if (config.agent.permissions) section("agent", "todo", `the shared config says ${prompts(config.agent.permissions)}: choose how agents may act on this machine`);
   else section("agent", "todo", "choose how agents may act");
+  const differences = agentDifferences(config.agent.kind);
+  if (differences.length) sections.at(-1)!.notes = differences;
 
   // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
   // An issue kept out by a skip label, or one that already has a run, is not queued.

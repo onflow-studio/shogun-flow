@@ -259,6 +259,8 @@ export interface SetupSection {
   optional: boolean;
   /** One line: what is true now, or exactly what to do. Never a secret's value. */
   detail: string;
+  /** What to know before going on: the agent's differences from Claude Code. */
+  notes?: string[];
 }
 
 /**

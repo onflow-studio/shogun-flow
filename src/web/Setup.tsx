@@ -197,7 +197,25 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
           {(k === "phone" || k === "issues") && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-muted">optional</span>}
         </span>
       ),
-      ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span> } : {}),
+      ...(s
+        ? {
+            about: (
+              <>
+                <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span>
+                {s.notes?.length ? (
+                  <span className="mt-2 block">
+                    <span className="block text-text">how it works differently</span>
+                    {s.notes.map((n) => (
+                      <span key={n} className="block">
+                        · {n}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
+              </>
+            ),
+          }
+        : {}),
     };
   }
   const blockers = view?.blockers ?? [];
