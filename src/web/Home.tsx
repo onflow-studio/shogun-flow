@@ -275,7 +275,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
       {!quiet && (
         <>
-          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
+          <Section title="needs you" right={view.needs.length ? <a href={link("/inbox")} className="text-12 font-medium text-signal no-underline hover:underline" title="open cards and pull requests handed over to you: the inbox, this project's" aria-label={`${view.needs.length} in the inbox`}>{view.needs.length}</a> : undefined}>
             {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
           </Section>
           <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>

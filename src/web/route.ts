@@ -1,5 +1,6 @@
 // The board's addresses: `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages,
-// and `?role=<name>` after History's to filter it by a role.
+// `?role=<name>` after History's to filter it by a role, and `?project=<owner>/<name>` after the Inbox's
+// to show one project's.
 
 export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
 export type View = (typeof VIEW_KEYS)[number];
@@ -21,13 +22,20 @@ export interface Route {
   unknown: string | null;
   /** History filtered by this role (`?role=`), when the address names one. */
   role?: string;
+  /** The Inbox filtered to this project (`?project=`), when the address names one. */
+  filter?: string;
 }
 
 export function parseRoute(hash: string): Route {
   const [path = "", query = ""] = hash.split("?");
-  const role = new URLSearchParams(query).get("role");
+  const params = new URLSearchParams(query);
+  const role = params.get("role");
   const route = parsePath(path);
-  return role && route.view === "history" ? { ...route, role } : route;
+  if (role && route.view === "history") return { ...route, role };
+  // A project has no inbox of its own: its old address is the main Inbox filtered to it.
+  if (route.view === "inbox" && route.project) return { project: null, view: "inbox", id: null, moved: `#/inbox?project=${route.project}`, unknown: null, filter: route.project };
+  const filter = params.get("project");
+  return filter && route.view === "inbox" ? { ...route, filter } : route;
 }
 
 function parsePath(hash: string): Route {
