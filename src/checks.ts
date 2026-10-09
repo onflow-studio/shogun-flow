@@ -100,6 +100,9 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
   return checks;
 }
 
+/** GitHub's 403 when the plan has no branch protection or rulesets for a private repository. */
+const PLAN = /Upgrade to GitHub Pro|make this repository public/i;
+
 /**
  * Whether the base branch requires a pull request and refuses force pushes, from its rulesets or
  * its classic protection. What holds when an agent gets past the guard is outside the machine, so
@@ -110,6 +113,7 @@ export async function protectionCheck(slug: string, base: string, run: Run = exe
   let pr = false;
   let noForce = false;
   let unread: string | null = null;
+  let plan = false;
   const rules = await run("gh", ["api", `repos/${slug}/rules/branches/${encodeURIComponent(base)}`]);
   const found = rules.code === 0 ? parse<Array<{ type?: string }>>(rules.stdout) : null;
   if (Array.isArray(found)) {
@@ -119,6 +123,7 @@ export async function protectionCheck(slug: string, base: string, run: Run = exe
   } else unread = rules.stderr;
   if (!pr || !noForce) {
     const classic = await run("gh", ["api", `repos/${slug}/branches/${encodeURIComponent(base)}/protection`]);
+    plan = PLAN.test(rules.stderr) || PLAN.test(classic.stderr);
     const p = classic.code === 0 ? parse<{ required_pull_request_reviews?: unknown; allow_force_pushes?: { enabled?: boolean } }>(classic.stdout) : null;
     if (p) {
       pr ||= !!p.required_pull_request_reviews;
@@ -128,6 +133,7 @@ export async function protectionCheck(slug: string, base: string, run: Run = exe
     else unread ??= classic.stderr;
   }
   if (pr && noForce) return { name, ok: true, detail: `${base} requires a pull request and refuses force pushes` };
+  if (plan) return { name, ok: true, warn: true, detail: "branch protection isn't available for a private repository on this GitHub plan: the sandbox and the guard are the boundary; to add one, make the repository public or upgrade" };
   const missing = [...(pr ? [] : ["require a pull request before merging"]), ...(noForce ? [] : ["block force pushes"])];
   const why = unread ? ` (could not read its rules: ${first(unread).replace(/^gh: /, "").replace(/ \(HTTP \d+\)$/, "")})` : "";
   return { name, ok: true, warn: true, detail: `${base} isn't protected${why}: an agent that got past the guard could push to it`, fix: `on ${base}, ${missing.join(" and ")}: https://github.com/${slug}/settings/branches` };
