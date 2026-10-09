@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, without types
-import { refusal } from "../bin/shogun-guard.mjs";
+import { closedIn, daemonRefusal, refusal } from "../bin/shogun-guard.mjs";
 import { Db } from "../src/core/db.ts";
 import type { Sessions } from "../src/core/types.ts";
 import { SecretStore } from "../src/secrets.ts";
 import { makeApi } from "../src/server/api.ts";
-import { daemonToken, runSecret, TOKEN_HEADER } from "../src/token.ts";
+import { daemonToken, runSecret, tokenCookie, TOKEN_HEADER } from "../src/token.ts";
 
 const TOKEN = "a".repeat(64);
 const HOST = "127.0.0.1:4700";
@@ -65,21 +65,50 @@ describe("the daemon's token", () => {
     expect((await call("POST", "/api/projects/reload", { [TOKEN_HEADER]: TOKEN })).status).toBe(200);
   });
 
-  it("is carried by the page the daemon serves, and only that page is open without it", async () => {
+  it("is handed to the board in a cookie, never in the page's text, and only the page is open without it", async () => {
     const { call } = api();
     for (const path of ["/", "/index.html", "/some/route"]) {
       const page = await call("GET", path);
       expect(page.status).toBe(200);
-      expect(await page.text()).toContain(`<meta name="shogun-token" content="${TOKEN}" /></head>`);
+      expect(await page.text()).not.toContain(TOKEN);
+      expect(page.headers.get("set-cookie")).toBe(`shogun_token_4700=${TOKEN}; Path=/api; HttpOnly; SameSite=Strict`);
     }
   });
 
-  it("may come in the query on the live updates only, which an EventSource sends no header to", async () => {
+  it("lets the board in with its cookie, and refuses a fetch of the page then the API without a cookie jar", async () => {
     const { call } = api();
-    const events = await call("GET", `/api/events?token=${TOKEN}`);
+    const cookie = (await call("GET", "/")).headers.get("set-cookie")!.split(";")[0]!;
+    expect((await call("GET", "/api/projects", { cookie })).status).toBe(200);
+    expect((await call("POST", "/api/projects/reload", { cookie })).status).toBe(200);
+    const events = await call("GET", "/api/events", { cookie });
     expect(events.status).toBe(200);
     await events.body?.cancel();
+    expect((await call("GET", "/api/projects")).status).toBe(403);
+    // Another daemon's cookie, or a wrong token, is no good here.
+    expect((await call("GET", "/api/projects", { cookie: `${tokenCookie("127.0.0.1:4701")}=${TOKEN}` })).status).toBe(403);
+    expect((await call("GET", "/api/projects", { cookie: `shogun_token_4700=${"b".repeat(64)}` })).status).toBe(403);
+  });
+
+  it("is no longer taken from the query", async () => {
+    const { call } = api();
+    expect((await call("GET", `/api/events?token=${TOKEN}`)).status).toBe(403);
     expect((await call("GET", `/api/projects?token=${TOKEN}`)).status).toBe(403);
+  });
+
+  it("refuses a request a browser marks as coming from another site, whatever it carries", async () => {
+    const { call } = api();
+    for (const site of ["cross-site", "same-site"]) {
+      expect((await call("GET", "/api/projects", { cookie: `shogun_token_4700=${TOKEN}`, "sec-fetch-site": site })).status, site).toBe(403);
+      expect((await call("POST", "/api/projects/reload", { [TOKEN_HEADER]: TOKEN, "sec-fetch-site": site })).status, site).toBe(403);
+    }
+    expect((await call("GET", "/api/projects", { cookie: `shogun_token_4700=${TOKEN}`, "sec-fetch-site": "same-origin" })).status).toBe(200);
+  });
+
+  it("keeps the page out of every frame", async () => {
+    const { call } = api();
+    const page = await call("GET", "/");
+    expect(page.headers.get("x-frame-options")).toBe("DENY");
+    expect(page.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
   });
 
   it("is made once, kept in a file only its owner reads, and the same after a restart", () => {
@@ -138,5 +167,28 @@ describe("the guard", () => {
     expect(refusal("cat ~/.shogun/daemon.json")).toMatch(/secrets is refused/);
     expect(refusal("cat $HOME/.shogun/token")).toMatch(/secrets is refused/);
     expect(refusal("cat ~/.shogun/port.json")).toBeNull();
+  });
+
+  it("refuses a command that names the daemon's port, its file or its token wherever SHOGUN_HOME puts them", () => {
+    const daemon = { home: "/srv/shogun", port: 4700 };
+    for (const command of [
+      "curl http://127.0.0.1:4700/",
+      "curl -s localhost:4700/api/projects",
+      "wget http://0.0.0.0:4700",
+      "curl 'http://[::1]:4700/'",
+      "cat /srv/shogun/daemon.json",
+      "jq -r .token daemon.json",
+      "cat /srv/shogun/token",
+    ])
+      expect(daemonRefusal(command, daemon, "/home/alex"), command).toMatch(/daemon is refused/);
+    for (const command of ["curl http://127.0.0.1:47001/", "curl localhost:3000", "grep -rn token src/", "pnpm test"]) expect(daemonRefusal(command, daemon, "/home/alex"), command).toBeNull();
+    expect(daemonRefusal("cat ~/.shogun/token", { home: "/home/alex/.shogun" }, "/home/alex")).toMatch(/daemon is refused/);
+  });
+
+  it("refuses what Claude Code's file rules close, for a Codex session, as a path, under ~ or $HOME", () => {
+    const closed = ["~/.aws/**", "~/.claude/*.json", "/srv/shogun/**", "/home/alex/.config/widgets.env"];
+    for (const text of ["cat ~/.aws/credentials", "ls $HOME/.aws", "cat /home/alex/.claude/settings.json", "cat /srv/shogun/secrets.json", "source ~/.config/widgets.env", JSON.stringify({ input: "*** Update File: /home/alex/.aws/config\n" })])
+      expect(closedIn(text, closed, "/home/alex"), text).not.toBeNull();
+    for (const text of ["cat ~/.awsrc", "cat ~/.claude/projects/x/out.txt", "cat /srv/shogunx/a", "pnpm test"]) expect(closedIn(text, closed, "/home/alex"), text).toBeNull();
   });
 });

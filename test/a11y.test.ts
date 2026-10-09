@@ -13,7 +13,7 @@ import type { MergeItem, RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
-import { makeApi, withToken, type Served } from "../src/server/api.ts";
+import { makeApi, type Served } from "../src/server/api.ts";
 import { App } from "../src/web/App.tsx";
 import { Button } from "../src/web/ui.tsx";
 
@@ -192,11 +192,9 @@ describe("every page of the board", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    // The page the daemon serves carries its token; the board sends it on every request.
-    document.head.insertAdjacentHTML("beforeend", withToken("</head>", "test-token").replace("</head>", ""));
     request = async (path, init = {}) => {
       try {
-        return await app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1:4700" } });
+        return await app.request(path, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1:4700", cookie: "shogun_token_4700=test-token" } });
       } catch {
         return new Response(JSON.stringify({ error: "not here" }), { status: 500 });
       }

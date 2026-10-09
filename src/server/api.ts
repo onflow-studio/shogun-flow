@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSyn
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
@@ -35,7 +36,7 @@ import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, set
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
-import { runSecret, same, TOKEN_HEADER } from "../token.ts";
+import { runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -111,12 +112,15 @@ export function makeApi(d: ApiDeps): Hono {
   const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
-  // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (a
-  // session's hooks carry their run's secret instead, good for that run only), same origin, JSON
-  // bodies only (no form posts).
+  // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (the
+  // board's in its cookie, the CLI's in the header; a session's hooks carry their run's secret
+  // instead, good for that run only), no request a browser marks as coming from another site, same
+  // origin, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
     if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
+    const site = c.req.header("sec-fetch-site");
+    if (c.req.path.startsWith("/api/") && site && site !== "same-origin" && site !== "none") return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET") {
       const origin = c.req.header("origin");
@@ -125,9 +129,10 @@ export function makeApi(d: ApiDeps): Hono {
     }
     await next();
   });
-  /** The token, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). The live updates may carry it in the query: an EventSource sends no header. */
+  /** The token, in the board's cookie or the CLI's header, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). */
   function allowed(c: Context): boolean {
-    const given = c.req.header(TOKEN_HEADER) ?? (c.req.path === "/api/events" ? c.req.query("token") : undefined);
+    if (same(getCookie(c, tokenCookie(c.req.header("host") ?? "")), d.token)) return true;
+    const given = c.req.header(TOKEN_HEADER);
     if (same(given, d.token)) return true;
     const [, kind, id] = c.req.path.match(/^\/api\/(hooks|hr)\/([^/]+)\/./) ?? [];
     if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
@@ -1100,18 +1105,18 @@ export function makeApi(d: ApiDeps): Hono {
     // The page is asked for again each time, so a new build shows on a plain reload; the files it
     // names carry their content's hash, so they never change and are kept for good.
     const hashed = target.startsWith(join(webDir, "assets") + sep);
-    // The page carries the token, read by the board only: another site's page cannot read this one.
-    if (target === join(webDir, "index.html")) return c.html(withToken(readFileSync(target, "utf8"), d.token), 200, { "cache-control": "no-cache" });
+    // The page hands the board the token in a cookie only its requests to the API carry, never in
+    // its text; no page may hold it in a frame.
+    c.header("x-frame-options", "DENY");
+    c.header("content-security-policy", "frame-ancestors 'none'");
+    if (target === join(webDir, "index.html")) {
+      setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api" });
+      return c.html(readFileSync(target, "utf8"), 200, { "cache-control": "no-cache" });
+    }
     return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
   return app;
-}
-
-/** The board's page with the daemon's token in a meta tag, which `web/api.ts` sends on every request. */
-export function withToken(html: string, token: string): string {
-  const meta = `<meta name="shogun-token" content="${token}" />`;
-  return html.includes("</head>") ? html.replace("</head>", `${meta}</head>`) : `${meta}${html}`;
 }
 
 /** The built board's id: the hash of its `index.html`, read again when the file changes. Null before a build. */

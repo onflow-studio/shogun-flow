@@ -356,7 +356,9 @@ describe("the Codex agent", () => {
     expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
     const hooks = files["hooks.toml"]!;
     expect(hooks.startsWith("hooks={SessionStart=[{hooks=[{type=\"command\",command=\"hook SessionStart\",timeout=5}]}]")).toBe(true);
-    expect(hooks).toContain(`PreToolUse=[{matcher="^Bash$",hooks=[{type="command",command="guard",timeout=5}]}]`);
+    // The guard takes Claude Code's file rules: closed to reading for shell commands, to changing for file edits.
+    expect(hooks).toMatch(/PreToolUse=\[\{matcher="\^Bash\$",hooks=\[\{type="command",command="guard --closed '\[[^']*~\/\.ssh\/\*\*/);
+    expect(hooks).toMatch(/\{matcher="\^\(apply_patch\|Edit\|Write\)\$",hooks=\[\{type="command",command="guard --files --closed '\[[^']*\/tmp\/r1\/hooks\.toml/);
     for (const e of ["UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"]) expect(hooks).toContain(`command="hook ${e}"`);
     // One line: a `-c` value is one TOML assignment.
     expect(hooks.trimEnd().split("\n")).toHaveLength(1);
