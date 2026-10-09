@@ -102,3 +102,11 @@ export const GUARD: string[] = [
   "piping a download into a shell",
   "git commands that destroy work outside the run",
 ];
+
+/** How to stop things, and what keeps going. */
+export const STOPPING: Array<{ what: string; how: string }> = [
+  { what: "shogun-flow stop", how: "stops the daemon and the board; agent sessions go on in tmux, and shogun-flow start watches them again" },
+  { what: "shogun-flow status", how: "whether the daemon runs, on which port, and what it serves" },
+  { what: "a run", how: "stop it from its panel on development" },
+  { what: "hr", how: "end on its panel; it ends on its own after an hour idle, and the conversation stays" },
+];

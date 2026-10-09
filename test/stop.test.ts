@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,4 +48,37 @@ describe("shogun-flow start", () => {
     expect(existsSync(daemonFile)).toBe(false);
     await reader.cancel().catch(() => {});
   }, 40_000);
+});
+
+describe("shogun-flow stop and status", () => {
+  it("stops a running daemon through its file and says so; status says whether it runs", async () => {
+    const home = mkdtempSync(join(tmpdir(), "shogun-stop-cmd-"));
+    const cwd = mkdtempSync(join(tmpdir(), "shogun-stop-cmd-cwd-"));
+    const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+    const env = { ...process.env, SHOGUN_HOME: home };
+    const run = (cmd: string) => spawnSync(process.execPath, ["--import", tsx, cli, cmd], { cwd, env, encoding: "utf8" });
+    const child = spawn(process.execPath, ["--import", tsx, cli, "start", "--no-open", "--port", "47931"], { cwd, env, stdio: "ignore" });
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    const daemonFile = join(home, "daemon.json");
+    expect(await until(() => existsSync(daemonFile), 20_000)).toBe(true);
+    const { port } = JSON.parse(readFileSync(daemonFile, "utf8")) as { port: number };
+
+    const status = run("status");
+    expect(status.status).toBe(0);
+    expect(status.stdout).toContain(`shogun-flow is running: http://127.0.0.1:${port} (pid ${child.pid})`);
+
+    const stop = run("stop");
+    expect(stop.status).toBe(0);
+    expect(stop.stdout).toContain(`stopped shogun-flow (pid ${child.pid}`);
+    expect(stop.stdout).toContain("go on in tmux");
+    const code = await Promise.race([exited, new Promise<"alive">((r) => setTimeout(() => r("alive"), 5_000))]);
+    if (code === "alive") child.kill("SIGKILL");
+    expect(code).toBe(0);
+    expect(existsSync(daemonFile)).toBe(false);
+
+    expect(run("stop").stdout).toContain("shogun-flow is not running");
+    const after = run("status");
+    expect(after.status).toBe(1);
+    expect(after.stdout).toContain("shogun-flow is not running");
+  }, 60_000);
 });
