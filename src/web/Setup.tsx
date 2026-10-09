@@ -1,13 +1,23 @@
 import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { IssuesPanel } from "./Issues.tsx";
-import { type Head, Panel, type SectionControls, Settings, TAB_HUES } from "./Settings.tsx";
+import { PhonePanel } from "./Machine.tsx";
+import { type Head, OnOff, Panel, type SectionControls, Settings, TAB_HUES } from "./Settings.tsx";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
 
 /** The setup's steps, in order. */
 const STEPS: Step[] = ["checks", "tracker", "agent", "issues", "phone", "start"];
+
+/**
+ * Whether a project's setup asks for the phone: only while the machine has none, since the phone is
+ * one for every project. Decided when its setup is first read, so setting the phone up there keeps the step.
+ */
+const withPhone = new Map<string, boolean>();
+/** The steps, with the phone's or without it. */
+export const setupSteps = (phone: boolean): Step[] => (phone ? STEPS : STEPS.filter((k) => k !== "phone"));
+const stepsOf = (project: string): Step[] => setupSteps(withPhone.get(project) !== false);
 const NAMES: Record<Step, string> = { checks: "What it needs", tracker: "Where issues come from", agent: "The agent", issues: "Your issues", phone: "Your phone", start: "Start" };
 /** Each step's hue, from the role palette; Start takes the moving light. */
 const HUE: Record<SetupSection["key"], string> = { checks: TAB_HUES.checks!, tracker: TAB_HUES.tracker!, agent: TAB_HUES.agent!, issues: HUES[3]!, phone: TAB_HUES.phone! };
@@ -32,15 +42,16 @@ function preview(view: SetupView, readyLabel: string): React.ReactNode {
 }
 
 /** The step an address names: `step-3` is the third. Null for none or a step that does not exist. */
-function stepOf(id: string | null): number | null {
+function stepOf(id: string | null, steps: Step[]): number | null {
   const n = Number(/^step-(\d+)$/.exec(id ?? "")?.[1]);
-  return Number.isInteger(n) && n >= 1 && n <= STEPS.length ? n - 1 : null;
+  return Number.isInteger(n) && n >= 1 && n <= steps.length ? n - 1 : null;
 }
 
 /** The breadcrumb's name for a setup address: `Step 3 · The agent`. */
-export function setupStepName(id: string | null): string {
-  const i = stepOf(id);
-  return i === null ? "Step 1" : `Step ${i + 1} · ${NAMES[STEPS[i]!]}`;
+export function setupStepName(id: string | null, project: string): string {
+  const steps = stepsOf(project);
+  const i = stepOf(id, steps);
+  return i === null ? "Step 1" : `Step ${i + 1} · ${NAMES[steps[i]!]}`;
 }
 
 const goTo = (i: number, replace = false) => {
@@ -57,11 +68,11 @@ const passed = (view: SetupView | null, key: Step) => {
 };
 
 /** The numbered steps across the top, and the light filling up to where you are. */
-function Stepper({ view, at, reach, onPick }: { view: SetupView | null; at: number; reach: number; onPick(i: number): void }) {
+function Stepper({ steps, view, at, reach, onPick }: { steps: Step[]; view: SetupView | null; at: number; reach: number; onPick(i: number): void }) {
   return (
     <div className="mb-6">
       <ol className="flex items-start gap-2">
-        {STEPS.map((key, i) => {
+        {steps.map((key, i) => {
           const s = sectionOf(view, key);
           const done = key !== "start" && s?.state === "done";
           const failing = s?.state === "failing";
@@ -83,7 +94,7 @@ function Stepper({ view, at, reach, onPick }: { view: SetupView | null; at: numb
         })}
       </ol>
       <div className="mt-4 h-0.5 overflow-hidden rounded-full bg-border">
-        <div className="flow-bar h-full transition-[width] duration-150" style={{ width: `${(at / (STEPS.length - 1)) * 100}%` }} />
+        <div className="flow-bar h-full transition-[width] duration-150" style={{ width: `${(at / (steps.length - 1)) * 100}%` }} />
       </div>
     </div>
   );
@@ -121,7 +132,11 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const [queued, setQueued] = useState(0);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
-  const fetchView = () => get<SetupView>(scoped("/setup"));
+  const fetchView = () =>
+    get<SetupView>(scoped("/setup")).then((v) => {
+      if (!withPhone.has(state.project)) withPhone.set(state.project, !v.phone.machine);
+      return v;
+    });
   useEffect(() => {
     let alive = true;
     fetchView()
@@ -136,22 +151,46 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
     };
   }, [state.project, state.mode, state.started, state.settings.permissions, state.plan?.at, queue, bump]);
 
+  const steps = stepsOf(state.project);
   /** How far you may go: every step up to the first one that still needs you. */
-  const firstOpen = STEPS.findIndex((k) => k !== "start" && !passed(view, k));
-  const reach = firstOpen === -1 ? STEPS.length - 1 : firstOpen;
-  const asked = stepOf(step);
+  const firstOpen = steps.findIndex((k) => k !== "start" && !passed(view, k));
+  const reach = firstOpen === -1 ? steps.length - 1 : firstOpen;
+  const asked = stepOf(step, steps);
   // An address without a step, or past where you may go, opens on the first step that still needs you.
   const at = asked === null || (view && asked > reach) ? (view ? reach : 0) : asked;
   useEffect(() => {
     if (view && at !== asked) goTo(at, true);
   }, [view, at, asked]);
   const setAt = (i: number) => goTo(i);
-  const key = STEPS[at]!;
+  const key = steps[at]!;
   const back = at > 0 ? () => setAt(at - 1) : null;
+
+  /** This project's urgent cards to the phone, or not: the phone itself is the machine's. */
+  const [cards, setCards] = useState(false);
+  const setProjectPhone = (on: boolean) => {
+    setCards(true);
+    post(scoped("/config"), { patch: { notify: { ntfy: { enabled: on } } } })
+      .then(() => fetchView())
+      .then(setView)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setCards(false));
+  };
+
+  /** The phone's step saves as it goes: read the setup again, and go on. */
+  const nextFromPhone = () => {
+    setMoving(true);
+    fetchView()
+      .then((v) => {
+        setView(v);
+        setAt(at + 1);
+      })
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setMoving(false));
+  };
 
   /** Saves the step when it has changes, then goes on if it is now behind you. */
   const next = async (c: SectionControls) => {
-    if (key === "start" || key === "issues") return;
+    if (key === "start" || key === "issues" || key === "phone") return;
     setMoving(true);
     try {
       if (c.dirty(key) && !(await c.save(key))) return;
@@ -187,7 +226,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   };
 
   const heads: Partial<Record<SetupSection["key"], Head>> = {};
-  for (const k of STEPS) {
+  for (const k of steps) {
     if (k === "start") continue;
     const s = sectionOf(view, k);
     heads[k] = {
@@ -229,7 +268,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
     <div className="mx-auto max-w-[880px] px-6 py-8 max-md:px-0 max-md:py-0">
       <div className="mb-6 max-md:mb-4 max-md:px-4 max-md:pt-5">
         <div className="text-12 text-muted">
-          step {at + 1} of {STEPS.length}
+          step {at + 1} of {steps.length}
         </div>
         <h1 className="mt-1 text-20 font-semibold normal-case">
           Set up <span className="flow-text verbatim">{state.project}</span>
@@ -238,7 +277,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       </div>
 
       <div className="max-md:px-4">
-        <Stepper view={view} at={at} reach={reach} onPick={setAt} />
+        <Stepper steps={steps} view={view} at={at} reach={reach} onPick={setAt} />
       </div>
 
       <div key={key} className="step-in">
@@ -251,13 +290,22 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
               </Button>
             </Nav>
           </div>
+        ) : key === "phone" ? (
+          <div className="grid gap-4">
+            <PhonePanel id="setup-phone" title={heads.phone!.title} about={<>{heads.phone!.about} <span className="block mt-1">set up once on this machine, for every project: the next project you add skips this step.</span></>} onChanged={() => setBump((n) => n + 1)} onError={onError} />
+            <Nav onBack={back}>
+              <Button variant="primary" disabled={moving} onClick={nextFromPhone}>
+                {moving ? "reading" : sectionOf(view, "phone")?.state === "done" ? "next →" : "skip →"}
+              </Button>
+            </Nav>
+          </div>
         ) : key !== "start" ? (
           <Settings
             state={state}
             tab={null}
             onError={onError}
             layout="stacked"
-            sections={[key as Exclude<Step, "start" | "issues">]}
+            sections={[key as Exclude<Step, "start" | "issues" | "phone">]}
             heads={heads}
             onSaved={() => setBump((n) => n + 1)}
             footer={(c) => {
@@ -289,7 +337,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                           <span className="dot" aria-hidden="true" style={{ background: "var(--color-danger)" }} />
                           <span className="verbatim min-w-0 text-text">{b.detail}</span>
                         </span>
-                        <Button variant="ghost" onClick={() => setAt(STEPS.indexOf(b.section))}>
+                        <Button variant="ghost" onClick={() => setAt(steps.indexOf(b.section))}>
                           {NAMES[b.section].toLowerCase()} ←
                         </Button>
                       </li>
@@ -313,6 +361,17 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                 </div>
               )}
               <div className="border-t border-border bg-bg px-6 py-3 text-12 text-muted max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · turn it off any time</div>
+              {view?.phone.machine && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
+                  <span className="min-w-0 text-13 text-muted">
+                    send this project's urgent cards to your phone
+                    {!view.phone.on && <span className="text-warning"> · the phone is off for every project</span>} · <a href="#/machine">phone settings →</a>
+                  </span>
+                  <span className={cards ? "opacity-60" : undefined}>
+                    <OnOff label="send this project's urgent cards to your phone" on={view.phone.project} onChange={(on) => !cards && setProjectPhone(on)} />
+                  </span>
+                </div>
+              )}
               {view?.sharedAutoMerge && (
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
                   <span className="text-13 text-warning">auto-merge is on in the shared config: turn it on here too? until you do, pull requests wait for you.</span>

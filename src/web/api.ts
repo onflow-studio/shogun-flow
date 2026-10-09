@@ -118,6 +118,21 @@ export interface ServiceView {
   line: string;
 }
 
+/** The phone as the machine has it, for every project: set up (a topic is set), on, its server, and what its check says. */
+export interface MachinePhone {
+  set: boolean;
+  on: boolean;
+  server: string;
+  check: Check;
+}
+
+/** `GET /api/machine`: the machine's own settings. `POST /api/machine` `{ maxAgents?, phone?: { on?, server? } }` answers it too; `POST /api/machine/phone/test` sends a test. */
+export interface MachineView {
+  home: { maxAgents: number; port: number };
+  defaults: { maxAgents: number; server: string };
+  phone: MachinePhone;
+}
+
 export interface Check {
   name: string;
   ok: boolean;
@@ -287,6 +302,8 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** Auto-merge is on in the shared config and not on this machine: `POST /api/p/:project/setup/auto-merge` `{ on }` turns it on here. */
   sharedAutoMerge: boolean;
+  /** The phone is the machine's: `machine`, set up (a topic is set); `on`, for every project; `project`, this project's cards reach it. */
+  phone: { machine: boolean; on: boolean; project: boolean };
   /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }

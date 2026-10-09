@@ -23,12 +23,14 @@ const issue = (id: string): Issue => ({ id, title: `issue ${id}`, body: "", url:
 const ok = (name: string): Check => ({ name, ok: true, detail: "fine" });
 const CHECKS = [ok("node"), ok("git repository"), ok("gh"), ok("gh login"), ok("github repository"), ok("tmux"), ok("claude"), ok("claude login")];
 const PHONE_OFF: Check = { name: "phone (ntfy)", ok: true, detail: "off: to turn it on, set SHOGUN_NTFY_TOPIC" };
+const NO_PHONE = { set: false, on: true, server: "https://ntfy.sh" };
+const PHONE_SET = { ...NO_PHONE, set: true };
 
 function input(over: Partial<SetupInput> & { configIn?: unknown } = {}): SetupInput {
   const { configIn, ...rest } = over;
   const config = ConfigSchema.parse(configIn ?? {});
   // Chosen on this machine, as the config says, unless a test says otherwise.
-  return { config, permissions: config.agent.permissions ?? null, autoMerge: config.merge.auto, plan: null, checks: CHECKS, phone: PHONE_OFF, linearKey: { set: false, error: null }, started: false, ...rest };
+  return { config, permissions: config.agent.permissions ?? null, autoMerge: config.merge.auto, plan: null, checks: CHECKS, phone: PHONE_OFF, machinePhone: NO_PHONE, linearKey: { set: false, error: null }, started: false, ...rest };
 }
 const section = (v: SetupView, key: string) => v.sections.find((s) => s.key === key)!;
 
@@ -89,10 +91,18 @@ describe("the setup page", () => {
   });
 
   it("keeps the phone optional, and done only when it would notify", () => {
-    expect(section(setupView(input()), "phone")).toMatchObject({ state: "todo", optional: true, detail: "a push to your phone when a card blocks a run" });
+    const fresh = setupView(input());
+    expect(section(fresh, "phone")).toMatchObject({ state: "todo", optional: true, detail: "a push to your phone when a card blocks a run: set it up once, for every project" });
+    expect(fresh.phone).toEqual({ machine: false, on: true, project: true });
     const on = { name: "phone (ntfy)", ok: true, detail: "on, through https://ntfy.sh" };
-    expect(section(setupView(input({ phone: on })), "phone")).toMatchObject({ state: "done", detail: "on, through https://ntfy.sh" });
-    expect(section(setupView(input({ phone: on, configIn: { notify: { ntfy: { enabled: false } } } })), "phone").state).toBe("todo");
+    const set = setupView(input({ phone: on, machinePhone: PHONE_SET }));
+    expect(section(set, "phone")).toMatchObject({ state: "done", detail: "on, through https://ntfy.sh" });
+    expect(set.phone).toEqual({ machine: true, on: true, project: true });
+    const projectOff = setupView(input({ phone: on, machinePhone: PHONE_SET, configIn: { notify: { ntfy: { enabled: false } } } }));
+    expect(section(projectOff, "phone")).toMatchObject({ state: "todo", detail: "your phone is set up, and this project's cards are turned off" });
+    expect(projectOff.phone).toEqual({ machine: true, on: true, project: false });
+    const machineOff = setupView(input({ phone: on, machinePhone: { ...PHONE_SET, on: false } }));
+    expect(section(machineOff, "phone")).toMatchObject({ state: "todo", detail: "your phone is turned off for every project, on the machine's settings" });
     const broken = setupView(input({ phone: { name: "phone (ntfy)", ok: false, detail: "the topic is too short" }, configIn: { agent: { permissions: "auto" } } }));
     expect(section(broken, "phone")).toMatchObject({ state: "failing", detail: "the topic is too short" });
     expect(broken.blockers).toEqual([]);
@@ -181,7 +191,7 @@ describe("the setup page through the API", () => {
     // This machine answered the question, unless it is a fresh home with a committed config.
     if (config.agent.permissions && !o.fresh) db.setSetting("acme/widgets:permissions", config.agent.permissions);
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {} }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     let mode: Mode = "dry";
     const dispatched = { n: 0 };

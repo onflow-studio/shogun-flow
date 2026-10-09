@@ -1,7 +1,9 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { SkipLabels, UncommittedLine } from "../src/web/Settings.tsx";
+import type { MachineView } from "../src/web/api.ts";
+import { PhoneLine, SkipLabels, UncommittedLine } from "../src/web/Settings.tsx";
+import { setupSteps } from "../src/web/Setup.tsx";
 
 const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
 
@@ -26,5 +28,21 @@ describe("the settings' own pieces", () => {
     const two = text(renderToStaticMarkup(h(UncommittedLine, { value: { keys: ["dispatch.intervalSec", "tracker.skipLabels"], roles: ["audit.md"] } })));
     expect(two).toContain("2 settings aren't committed: commit shogun.config.json to share them. dispatch.intervalSec tracker.skipLabels");
     expect(two).toContain("1 role file isn't committed: commit .shogun/roles/ to share it. audit.md");
+  });
+
+  it("sends a project's phone settings to the machine's, and says how the phone stands", () => {
+    const machine = (phone: Partial<MachineView["phone"]>): MachineView => ({ home: { maxAgents: 3, port: 4700 }, defaults: { maxAgents: 3, server: "https://ntfy.sh" }, phone: { set: true, on: true, server: "https://ntfy.sh", check: { name: "phone (ntfy)", ok: true, detail: "" }, ...phone } });
+    const line = (v: MachineView | null) => renderToStaticMarkup(h(PhoneLine, { machine: v }));
+    expect(line(machine({}))).toContain('href="#/machine"');
+    expect(text(line(machine({})))).toContain("on for every project, through ntfy.sh");
+    expect(text(line(machine({ set: false })))).toContain("not set up yet: set it up once, for every project");
+    expect(text(line(machine({ on: false })))).toContain("turned off for every project");
+  });
+});
+
+describe("the setup's steps", () => {
+  it("ask for the phone only while the machine has none", () => {
+    expect(setupSteps(true)).toEqual(["checks", "tracker", "agent", "issues", "phone", "start"]);
+    expect(setupSteps(false)).toEqual(["checks", "tracker", "agent", "issues", "start"]);
   });
 });
