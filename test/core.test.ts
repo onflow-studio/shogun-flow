@@ -10,7 +10,7 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -136,6 +136,20 @@ describe("classifyMessage", () => {
     expect(classifyMessage("READY PR 3\nBLOCKED: checks cannot run")).toEqual({ kind: "blocked", reason: "checks cannot run" });
     expect(classifyMessage("BLOCKED: waiting\nREADY PR 3")).toEqual({ kind: "ready", pr: 3 });
     expect(classifyMessage("I will end with READY PR 3 once it is green")).toEqual({ kind: "none" });
+  });
+});
+
+describe("messageTail", () => {
+  it("keeps a short message whole", () => {
+    expect(messageTail("all of it", 100)).toBe("all of it");
+  });
+  it("cuts at a paragraph from the end, never mid-sentence", () => {
+    const text = "First paragraph, long enough to go.\n\nSecond one stays.\n\nBLOCKED: no access";
+    expect(messageTail(text, 45)).toBe("…\n\nSecond one stays.\n\nBLOCKED: no access");
+  });
+  it("falls back to lines, then to the characters, when a paragraph is longer than the room", () => {
+    expect(messageTail("one long line here\nlast line", 12)).toBe("…\n\nlast line");
+    expect(messageTail("abcdefghij", 4)).toBe("…ghij");
   });
 });
 

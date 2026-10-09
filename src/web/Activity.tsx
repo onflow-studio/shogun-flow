@@ -176,7 +176,7 @@ function BlockHeader({ block }: { block: ProjectBlock }) {
   );
 }
 
-/** A run's consecutive events under its issue's title, which opens the run; past `FOLD` rows the rest open on a click. */
+/** An issue's events of the day, every run of it, under its title, which opens its newest run; past `FOLD` rows the rest open on a click. */
 function Group({ group, open, onOpen, roleIndex }: { group: IssueGroup; open: boolean; onOpen(): void; roleIndex?(role: string): number }) {
   const shown = open ? group.items : group.items.slice(0, FOLD);
   const hidden = group.items.length - shown.length;
@@ -186,6 +186,7 @@ function Group({ group, open, onOpen, roleIndex }: { group: IssueGroup; open: bo
         <a href={link(`/history/${encodeURIComponent(group.run_id)}`, group.project)} className="flex min-w-0 items-center gap-2 no-underline" title={group.title ?? group.run_id}>
           {group.issue && <span className="flex-none text-muted">{issueRef(group.issue)}</span>}
           <span className="verbatim min-w-0 truncate text-accent">{group.title ?? group.run_id}</span>
+          {group.runs.length > 1 && <span className="flex-none text-muted" data-runs={group.runs.length}>{group.runs.length} runs</span>}
         </a>
       </div>
       {shown.map((item) => (

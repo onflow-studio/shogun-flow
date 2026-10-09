@@ -8,6 +8,7 @@ import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
 import { get, issueRef, link, type Overview as OverviewData, post, type Role, scoped, useBoard, useNow } from "./api.ts";
+import { useExplain } from "./Explain.tsx";
 import { Help } from "./Help.tsx";
 import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { Home } from "./Home.tsx";
@@ -290,11 +291,7 @@ export function App() {
                 </Button>
               </>
             )}
-            {state.settings.autoMerge && (
-              <a href={link("/settings/roles")} className="flex-none rounded-[2px] border border-warning/40 px-1.5 text-11 text-warning no-underline hover:bg-raised" title="auto-merge is on: a pull request the reviewer passed, green and without conflicts, is merged with no one in the loop. Settings, Roles turns it off" data-auto-merge>
-                auto-merge
-              </a>
-            )}
+            {state.settings.autoMerge && <AutoMergeChip />}
             <button
               type="button"
               role="switch"
@@ -396,6 +393,17 @@ export function App() {
 }
 
 /** The heartbeat on the status line, ticking every second. */
+/** The header's auto-merge chip: it opens Settings, Roles, where it is turned off, and explains itself. */
+function AutoMergeChip() {
+  const explain = useExplain("auto-merge");
+  return (
+    <a href={link("/settings/roles")} {...explain.props} className="explains flex-none rounded-[2px] border border-warning/40 px-1.5 text-11 text-warning no-underline hover:bg-raised" data-auto-merge>
+      auto-merge
+      {explain.nodes}
+    </a>
+  );
+}
+
 function Beat({ beat }: { beat: (Partial<Heartbeat> & { startedAt: number }) | undefined }) {
   const now = useNow();
   if (!beat?.startedAt) return null;
