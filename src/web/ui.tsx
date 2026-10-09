@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
 import { projectIndex, type Run } from "./api.ts";
 
@@ -103,6 +103,21 @@ export function runOrb(run: Pick<Run, "status" | "role">): OrbState | null {
 export function RunMark({ run }: { run: Pick<Run, "status" | "role"> }) {
   const orb = runOrb(run);
   return orb ? <Orb state={orb} label={statusLabel(run)} /> : <StatusDot status={run.status} />;
+}
+
+/**
+ * Anything at work, in its hue: the moving edge (left of a row, top of a pane), a soft glow, and an orb before
+ * what it holds. When `orb` is null it is at rest: no edge, no glow, no orb. Under reduced motion the light holds still.
+ */
+export function Live({ hue, orb, edge = "left", className = "", style, children }: { hue: string; orb: OrbState | null; edge?: "left" | "top"; className?: string; style?: CSSProperties; children: ReactNode }) {
+  const live = orb !== null;
+  const lit = live ? `flow-edge glow ${edge === "top" ? "flow-edge-top" : ""}` : "";
+  return (
+    <div className={`${lit} ${className}`} style={{ ...style, ["--hue" as string]: hue }} data-live={live || undefined}>
+      {live && <Orb state={orb} />}
+      {children}
+    </div>
+  );
 }
 
 export function Empty({ title, hint, orb }: { title: string; hint?: string; orb?: OrbState }) {
