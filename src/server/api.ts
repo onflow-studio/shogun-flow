@@ -23,7 +23,7 @@ import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
-import { AUTO_MERGE_TOLD, type MergeItem, type RunManager } from "../core/runs.ts";
+import { type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
@@ -297,6 +297,7 @@ export function makeApi(d: ApiDeps): Hono {
       startedAt,
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
+      runs: projects.flatMap((p) => db.liveRuns(p.project)),
       machine: projects[0] ? d.machine(projects[0]) : null,
       tokensToday: total,
       projects: projects.map((p) => ({
@@ -525,10 +526,9 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(await setup(p));
   });
 
-  /** Turns auto-merge on or off on this machine; turned on, the owner hears of its first merge on its own. */
+  /** Turns auto-merge on or off on this machine. */
   const setAutoMerge = (p: Served, on: boolean, by: "owner" | "hr" = "owner") => {
     db.setSetting(`${p.project}:merge.auto`, on ? "on" : "off");
-    if (on) db.setSetting(`${p.project}:${AUTO_MERGE_TOLD}`, "no");
     db.addEvent(p.project, null, by, "settings", `on this machine: auto-merge ${on ? "on" : "off"}`);
   };
 
@@ -995,7 +995,7 @@ export function makeApi(d: ApiDeps): Hono {
         db.deleteSetting(proposalKey(open));
       }
     }
-    const card = db.openCard({ project: p.project, run_id: p.hr.id() ?? "hr", kind: "proposal", question, detail, choices: [{ label: "apply", description: "make the change HR proposes" }, { label: "leave it", description: "change nothing" }], recommended: null, replace: false });
+    const card = db.openCard({ project: p.project, run_id: p.hr.id() ?? "hr", kind: "proposal", question, detail, choices: [{ label: "apply", description: "make the change HR proposes" }, { label: "reject", description: "change nothing" }], recommended: null, replace: false });
     db.setSetting(proposalKey(card), JSON.stringify(proposal));
     p.hr.changedByHr("hr.proposal", `HR proposes to ${proposal.what}: the owner decides, in the inbox`);
   };
@@ -1029,9 +1029,9 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const declineProposal = (p: Served, card: Card) => {
     const proposal = proposalOf(card);
-    db.closeCard(card.id, "dismissed", "leave it");
+    db.closeCard(card.id, "dismissed", "reject");
     db.deleteSetting(proposalKey(card));
-    const summary = `the owner left HR's proposal: ${proposal?.what ?? card.question.split("\n")[0]}`;
+    const summary = `the owner rejected HR's proposal: ${proposal?.what ?? card.question.split("\n")[0]}`;
     db.addEvent(p.project, null, "owner", "hr.proposal.declined", summary);
     db.addHrMessage({ project: p.project, who: "note", text: summary });
     d.changed();

@@ -109,9 +109,11 @@ export function Section({ id, title, right, children }: { id?: string; title: st
 }
 
 /** An agent at work, as a dotted orb (thinking-orbs): light ink, since the board is dark only. */
-export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 64; label?: string }) {
+export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 64 | 160; label?: string }) {
   // A canvas with `role="img"`: read as its label; without one, the text beside it says the same, and it is hidden.
-  return <ThinkingOrb state={state} size={size} theme="dark" aria-label={label} aria-hidden={label ? undefined : true} className="flex-none" />;
+  // The library tunes 20 and 64 only: the empty inbox's 160 is the 64 drawn larger (its canvas holds twice the pixels).
+  const big = size === 160 ? { width: 160, height: 160 } : undefined;
+  return <ThinkingOrb state={state} size={size === 160 ? 64 : size} theme="dark" aria-label={label} aria-hidden={label ? undefined : true} className="flex-none" style={big} />;
 }
 
 /** How a role thinks while it works, as an orb: each role in its own way. */

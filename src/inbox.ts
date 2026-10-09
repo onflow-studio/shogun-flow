@@ -1,0 +1,155 @@
+import { type Card, LIVE, type Run } from "./core/types.ts";
+
+/** What the owner is asked to do, as the inbox's chip says it. */
+export type Verb = "ANSWER" | "ALLOW" | "MERGE" | "DECIDE" | "APPLY" | "RETRY" | "UNBLOCK";
+
+/** The inbox's groups, in the order they block: an agent paused on you first, a retry last. */
+export type Group = "waiting" | "permissions" | "decisions" | "merge" | "stopped";
+
+export const GROUPS: Array<{ key: Group; label: string }> = [
+  { key: "waiting", label: "agents waiting on you" },
+  { key: "permissions", label: "permissions" },
+  { key: "decisions", label: "decisions" },
+  { key: "merge", label: "to merge" },
+  { key: "stopped", label: "stopped" },
+];
+
+type InboxCard = Card & { run: Run | null };
+
+/** One card as the inbox shows it: its verb, a title a person reads, what it is about and what it needs. */
+export interface InboxItem {
+  card: InboxCard;
+  verb: Verb;
+  group: Group;
+  /** The issue's own title, never the card's sentence. */
+  title: string;
+  /** A few words: the question's start, the command, why auto-merge held it. */
+  what: string;
+  /** One plain sentence: what the owner is asked to do. */
+  needs: string;
+  /** Why auto-merge left a pull request to the owner, when it did. */
+  hold: string | null;
+  /** The agent's run is paused until the owner answers. */
+  paused: boolean;
+  /** The pull request's address, when the card names one. */
+  prUrl: string | null;
+  /** The card's own text without the addresses already shown as links; null when there is none. */
+  message: string | null;
+  /** The message is a screen (a terminal's lines), not markdown. */
+  screen: boolean;
+  /** What dismissing it means, or null when its choices already say so. */
+  dismiss: string | null;
+  /** A reply in the owner's own words goes to the agent. */
+  takesText: boolean;
+}
+
+const VERBS: Record<Card["kind"], Verb> = {
+  ask: "ANSWER",
+  screen: "ANSWER",
+  idle: "ANSWER",
+  permission: "ALLOW",
+  report: "MERGE",
+  plan: "DECIDE",
+  proposal: "APPLY",
+  failed: "RETRY",
+  blocked: "UNBLOCK",
+};
+
+/** A text cut to about `max` characters at a word, never in the middle of one. */
+export function words(text: string, max = 80): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max + 1);
+  const end = cut.lastIndexOf(" ");
+  return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
+}
+
+/** A card that needs nothing: a report on a pull request already merged or closed. */
+export function needsYou(card: InboxCard): boolean {
+  return !(card.kind === "report" && (card.run?.merged_at != null || card.run?.pr_closed_at != null));
+}
+
+/** What the hand-over said about the pull request: the part after "is ready, ". */
+function handOver(question: string): string {
+  return question.match(/ is ready, (.+)$/s)?.[1] ?? question;
+}
+
+/** Why auto-merge left it to the owner, as a person says it: "it changes CLAUDE.md". */
+export function holdOf(question: string): string | null {
+  const why = handOver(question).match(/; not merged on its own: (.+)$/s)?.[1] ?? handOver(question).match(/; merging it failed: (.+)$/s)?.[0].slice(2);
+  if (!why) return null;
+  return why.replace(/^it changes the agents' own setup: /, "it changes ");
+}
+
+function workdirName(run: Run | null): string | null {
+  return run?.workdir.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
+}
+
+/** The pull request's address in a card's text. */
+export function prUrlOf(text: string | null): string | null {
+  return text?.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
+}
+
+/** The card's text without a leading address that the item already links to. */
+function messageOf(card: InboxCard): string | null {
+  const text = card.detail?.trim();
+  if (!text) return null;
+  const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked") ? text.split("\n").slice(1).join("\n").trim() : text;
+  return rest || null;
+}
+
+/** One card as the inbox shows it. */
+export function inboxItem(card: InboxCard): InboxItem {
+  const run = card.run;
+  const role = run?.role ?? "agent";
+  const live = !!run && LIVE.includes(run.status);
+  const verb = card.kind === "report" && !run?.pr ? "UNBLOCK" : VERBS[card.kind];
+  const title = run?.title ?? words(card.question.split("\n")[0]!, 120);
+  const first = card.question.split("\n")[0]!;
+  const base = { card, verb, title, hold: null, paused: false, prUrl: prUrlOf(card.detail), message: messageOf(card), screen: false, takesText: false };
+  switch (card.kind) {
+    case "ask":
+      return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };
+    case "screen":
+      return { ...base, group: "waiting", what: words(first), needs: `Answer the prompt on the ${role}'s screen${live ? "; its run is paused" : ""}.`, paused: live, screen: true, dismiss: "dismiss: nothing to answer", takesText: true };
+    case "idle":
+      return { ...base, group: "waiting", what: words(first), needs: `The ${role} stopped and waits for you: reply to set it going again.`, paused: live, screen: true, dismiss: "dismiss: let it be", takesText: true };
+    case "permission": {
+      const what = first.replace(/^allow:\s*/, "");
+      const where = workdirName(run);
+      return { ...base, group: "permissions", what: words(what), needs: `Allow or deny: \`${words(what, 120)}\`${where ? ` in ${where}` : ""}.`, paused: live, screen: true, dismiss: "dismiss: nothing to allow", takesText: true };
+    }
+    case "plan":
+      return { ...base, group: "decisions", what: "the plan is written", needs: "Decide: build the plan, or not now.", dismiss: null };
+    case "proposal":
+      return { ...base, title: words(first.replace(/^HR proposes:?\s*/, "HR proposes "), 120), group: "decisions", what: "HR proposes a change to the team", needs: "Apply HR's change, or reject it.", screen: true, dismiss: null };
+    case "failed":
+      return { ...base, group: "stopped", what: words(first), needs: `The ${role}'s run failed: retry it, or leave it.`, dismiss: null };
+    case "blocked": {
+      if (card.choices.length) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is stuck: try again, or stop the run.`, paused: live, dismiss: null, takesText: live };
+      if (live) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is blocked on something only you can give: reply with it, or dismiss.`, paused: true, dismiss: "dismiss: nothing to give", takesText: true };
+      return { ...base, group: "stopped", what: words(first), needs: `The ${role} stopped on something only you can sort out; read why below.`, dismiss: "dismiss: nothing to do" };
+    }
+    case "report": {
+      if (!run?.pr) return { ...base, group: "stopped", what: words(first), needs: `The ${role} reported; read it below.`, dismiss: "dismiss: nothing to do" };
+      const said = handOver(first);
+      const hold = holdOf(first);
+      const asks = said.match(/the (\S+) asks for changes/);
+      const what = hold ? `auto-merge held it: ${hold.replace(/^it /, "")}` : asks ? `the ${asks[1]} asks for changes` : words(said);
+      const needs = hold
+        ? `Merge it. Auto-merge held it because ${hold}.`
+        : asks
+          ? `The ${asks[1]} asks for changes: merge it anyway, or leave it.`
+          : /^reviewed, nothing must change$/.test(said)
+            ? "Merge it. The reviewer passed it and auto-merge is off."
+            : `Merge it, or leave it: ${words(said, 120)}.`;
+      return { ...base, group: "merge", what, needs, hold, dismiss: "dismiss: handled elsewhere" };
+    }
+  }
+}
+
+/** Newest first within each group, the groups in the order they block. */
+export function inboxView(cards: InboxCard[]): Array<{ group: Group; label: string; items: InboxItem[] }> {
+  const items = cards.filter(needsYou).map(inboxItem);
+  return GROUPS.map(({ key, label }) => ({ group: key, label, items: items.filter((i) => i.group === key).sort((a, b) => b.card.ts - a.card.ts) })).filter((g) => g.items.length);
+}

@@ -91,6 +91,8 @@ export interface Overview {
   startedAt: number;
   maxAgents: number;
   live: number;
+  /** The runs at work in the projects the board serves. */
+  runs: Run[];
   machine: (Machine & { limits: MachineLimits }) | null;
   tokensToday: Usage;
   projects: ProjectRow[];

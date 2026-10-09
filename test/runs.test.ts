@@ -902,7 +902,7 @@ describe("a planner", () => {
     expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
     expect(db.liveRuns()).toEqual([]);
     const [card] = db.openCards();
-    expect(card).toMatchObject({ kind: "plan", choices: [{ label: "build it" }, { label: "not yet" }] });
+    expect(card).toMatchObject({ kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] });
     expect(card!.question).toContain("#8 Add a version endpoint");
     expect(card!.detail).toContain("adds GET /version");
     expect(tracker.log).toEqual(["claim 8", "release 8"]);
@@ -944,7 +944,7 @@ describe("a planner", () => {
     await runs.answer(card!.id, { option: 1 });
     expect(tracker.log).toEqual(["claim 8", "release 8"]);
     expect(db.openCards()).toEqual([]);
-    expect(db.runEvents(run.id).map((e) => e.summary)).toContain("plan: not yet");
+    expect(db.runEvents(run.id).map((e) => e.summary)).toContain("plan: not now");
   });
 
   it("that says PLAN BLOCKED opens a blocked card and passes the owner's reply on", async () => {
@@ -1010,8 +1010,8 @@ describe("auto-merge", () => {
     const event = db.runEvents(run.id).find((e) => e.type === "pr.merged")!;
     expect(event).toMatchObject({ actor: "shogun" });
     expect(event.summary).toContain("pull request #41 merged (rebase)");
-    // The first merge on its own says so, once, on a card that only tells.
-    expect(db.openCards(undefined, "acme/widgets")).toMatchObject([{ kind: "report", question: expect.stringContaining("auto-merge merged pull request #41 on its own") }]);
+    // A merge on its own needs nobody: no card, the event and Done say so.
+    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
     expect(db.mergedPrs()).toMatchObject([{ pr: 41, auto: true }]);
     // It counts as a merged pull request at once and the tracker is not asked about it again.
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
@@ -1038,13 +1038,6 @@ describe("auto-merge", () => {
     expect(agentSetupFiles(["src/shogun.config.json.ts", ".github/CODEOWNERS", "README.md", "src/claude.ts", "docs/MYCLAUDE.md"])).toEqual([]);
     const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: null };
     expect(keptForOwner(pr, "1f3a9c0")).toBe("the files it changes are not known");
-  });
-
-  it("tells the owner only once after auto-merge was turned on", async () => {
-    db.setSetting("acme/widgets:autoMerge.told", "yes");
-    await reviewed();
-    expect(merges()).toHaveLength(1);
-    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
   });
 
   it("is held by the label", async () => {

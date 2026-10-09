@@ -1,0 +1,151 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { Card, Run } from "../src/core/types.ts";
+import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
+import { InboxEmpty, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
+
+const NOW = Date.UTC(2026, 9, 9, 12);
+const noop = () => {};
+const run = (over: Partial<Run> = {}): Run => ({
+  id: "r1",
+  project: "acme/widgets",
+  issue: "52",
+  title: "Add a health endpoint",
+  url: "https://example.com/acme/widgets/issues/52",
+  role: "builder",
+  role_version: "v1",
+  agent: "claude",
+  status: "waiting",
+  stage: null,
+  pr: null,
+  branch: "shogun/52",
+  workdir: "/home/alex/widgets/.shogun/worktrees/issue-52",
+  session: "s1",
+  session_id: null,
+  resumes: 0,
+  resumed_at: null,
+  last_message: null,
+  outcome: null,
+  started_at: NOW - 600_000,
+  ended_at: null,
+  last_event_at: NOW,
+  cleaned_at: null,
+  merged_at: null,
+  pr_closed_at: null,
+  head: null,
+  tokens_in: 0,
+  tokens_out: 0,
+  tokens_cache_read: 0,
+  tokens_cache_write: 0,
+  model: null,
+  ...over,
+});
+let id = 0;
+const card = (kind: Card["kind"], question: string, over: Partial<Card & { run: Run | null }> = {}) => ({ id: ++id, project: "acme/widgets", run_id: "r1", ts: NOW - id * 1000, kind, question, detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, run: run(), ...over });
+
+const done = run({ status: "done", ended_at: NOW - 1000, pr: 218 });
+const every = [
+  card("failed", "the session ended without a pull request", { choices: [{ label: "retry" }, { label: "leave it" }], run: run({ status: "failed", ended_at: NOW }) }),
+  card("report", "#52 Add a health endpoint: pull request #218 is ready, reviewed, nothing must change; not merged on its own: it changes the agents' own setup: CLAUDE.md", { detail: "https://example.com/acme/widgets/pull/218\n\nAll **done**.", run: done }),
+  card("plan", "#52 Add a health endpoint: the plan is written, build it?", { choices: [{ label: "build it" }, { label: "not now" }], run: run({ role: "planner", status: "done", ended_at: NOW }) }),
+  card("proposal", "HR proposes: dispatch.maxAgents 3 → 4", { run: null, choices: [{ label: "apply" }, { label: "reject" }] }),
+  card("permission", "allow: git push --force", { choices: [{ label: "Yes" }, { label: "No" }] }),
+  card("ask", "Which port should the health endpoint listen on? The service already uses 8080 for metrics.", { choices: [{ label: "3000" }, { label: "8081" }], recommended: 1 }),
+  card("blocked", "the tests fail, after 3 attempts to fix it", { choices: [{ label: "try again" }, { label: "stop the run" }] }),
+];
+
+describe("the inbox's items", () => {
+  it("gives every kind its verb, the issue's own title and a sentence saying what it needs", () => {
+    const items = every.map(inboxItem);
+    expect(items.map((i) => i.verb)).toEqual(["RETRY", "MERGE", "DECIDE", "APPLY", "ALLOW", "ANSWER", "UNBLOCK"]);
+    for (const i of items) {
+      expect(i.needs).toMatch(/^[A-Z].*\.$/);
+      expect(i.title).not.toContain("pull request #218 is ready");
+    }
+    const merge = items[1]!;
+    expect(merge.title).toBe("Add a health endpoint");
+    expect(merge.what).toBe("auto-merge held it: changes CLAUDE.md");
+    expect(merge.needs).toBe("Merge it. Auto-merge held it because it changes CLAUDE.md.");
+    // The address is a link of its own, not part of the message.
+    expect(merge.message).toBe("All **done**.");
+    expect(items[4]!.needs).toBe("Allow or deny: `git push --force` in issue-52.");
+    expect(items[5]!.needs).toBe("Answer the builder's question; its run is paused.");
+    expect(items[3]!.title).toBe("HR proposes dispatch.maxAgents 3 → 4");
+  });
+
+  it("orders by what blocks first: answers, permissions, decisions, merges, then retries; newest first in each", () => {
+    const groups = inboxView(every);
+    expect(groups.map((g) => g.group)).toEqual(["waiting", "permissions", "decisions", "merge", "stopped"]);
+    expect(groups[0]!.items.map((i) => i.verb)).toEqual(["ANSWER", "UNBLOCK"]);
+    expect(groups[2]!.items.map((i) => i.verb)).toEqual(["DECIDE", "APPLY"]);
+  });
+
+  it("leaves out what needs nothing: a report on a pull request already merged or closed", () => {
+    const merged = card("report", "#52 x: pull request #218 is ready, reviewed, nothing must change", { run: run({ status: "done", pr: 218, ended_at: NOW, merged_at: NOW }) });
+    expect(needsYou(merged)).toBe(false);
+    expect(inboxView([merged])).toEqual([]);
+  });
+
+  it("cuts a long line at a word, never in the middle of one", () => {
+    expect(words("Which port should the health endpoint listen on? The service already uses 8080", 40)).toBe("Which port should the health endpoint…");
+    expect(words("short")).toBe("short");
+  });
+
+  it("reads why auto-merge held a pull request", () => {
+    expect(holdOf("#7 x: pull request #3 is ready, reviewed, nothing must change; not merged on its own: its checks are red")).toBe("its checks are red");
+    expect(holdOf("#7 x: pull request #3 is ready, reviewed, nothing must change")).toBeNull();
+  });
+});
+
+describe("the open item", () => {
+  const detail = (c: ReturnType<typeof card>, merge?: Parameters<typeof ItemDetail>[0]["merge"]) =>
+    renderToStaticMarkup(h(ItemDetail, { item: inboxItem(c), merge, roleIndex: () => 0, onBack: noop, onError: noop, mergeArmed: false, setMergeArmed: noop }));
+
+  it("shows its own actions, primary first, and never a bare done", () => {
+    for (const c of every) expect(detail(c)).not.toContain(`<span class="label">done</span>`);
+    expect(detail(every[0]!)).toMatch(/retry[\s\S]*leave it/);
+    expect(detail(every[2]!)).toMatch(/build it[\s\S]*not now/);
+    expect(detail(every[3]!)).toMatch(/apply[\s\S]*reject/);
+    const ask = detail(every[5]!);
+    expect(ask.match(/btn-recommended/g)).toHaveLength(1);
+    expect(ask).toContain("dismiss: nothing to answer");
+  });
+
+  it("merges a merge item through the board, with its facts as chips", () => {
+    const merge = { method: "squash", holdLabel: "hold", item: { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: "https://example.com/acme/widgets/pull/218", review: { verdict: "ok" as const, reason: null }, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, files: 3, at: NOW } };
+    const html = detail(every[1]!, merge);
+    expect(html).toMatch(/btn-flow[\s\S]*merge/);
+    expect(html).toContain("checks green");
+    expect(html).toContain("reviewed: ok");
+    expect(html).toContain("3 files changed");
+    expect(html).toContain("no conflicts");
+    expect(html).toContain("held: changes CLAUDE.md");
+    expect(html).toContain("open pull request");
+  });
+
+  it("is still while a pull request's facts are read: merge waits", () => {
+    expect(detail(every[1]!)).toContain("cannot merge: reading the pull request");
+  });
+});
+
+describe("the empty inbox", () => {
+  it("says nothing needs you, with a large orb, what is running and the last merge", () => {
+    const html = renderToStaticMarkup(h(InboxEmpty, { runs: [run({ id: "a", issue: "212" }), run({ id: "b", issue: "211" })], merged: { issue: "210", title: "Fix the docs", pr: 220, at: NOW - 60_000, project: "acme/widgets" }, dry: false }));
+    expect(html).toContain("Nothing needs you.");
+    expect(html).toContain("width:160px");
+    expect(html).toContain("2 agents at work: ");
+    expect(html).toContain("#212");
+    expect(html).toContain("Fix the docs");
+  });
+
+  it("finds the last merge across projects or in one", () => {
+    const recent = [
+      { kind: "merged" as const, issue: "1", title: "a", pr: 1, run: null, at: 5, page: "done", project: "acme/widgets" },
+      { kind: "merged" as const, issue: "2", title: "b", pr: 2, run: null, at: 9, page: "done", project: "acme/gadgets" },
+    ];
+    const overview = { pipeline: { recent } } as unknown as Parameters<typeof lastMerged>[0];
+    expect(lastMerged(overview, null, null)?.issue).toBe("2");
+    expect(lastMerged(overview, "acme/widgets", null)?.issue).toBe("1");
+  });
+});
