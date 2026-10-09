@@ -1,0 +1,132 @@
+import { readFileSync } from "node:fs";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { Run } from "../src/core/types.ts";
+import type { MergeItem, MergedPr } from "../src/web/api.ts";
+import { LiveRow } from "../src/web/Development.tsx";
+import { MergedRow } from "../src/web/Done.tsx";
+import { outcomeChip } from "../src/web/history.ts";
+import { pageStage } from "../src/web/hues.ts";
+import { CardView } from "../src/web/Inbox.tsx";
+import { PrRow } from "../src/web/Merge.tsx";
+import { HUES } from "../src/web/ui.tsx";
+
+const css = readFileSync(new URL("../src/web/index.css", import.meta.url), "utf8");
+const NOW = Date.UTC(2026, 9, 9, 12);
+const noop = () => {};
+const run = (over: Partial<Run> = {}): Run => ({
+  id: "r1",
+  project: "acme/widgets",
+  issue: "7",
+  title: "Add a health endpoint",
+  url: "https://example.com/acme/widgets/issues/7",
+  role: "builder",
+  role_version: "v1",
+  agent: "claude",
+  status: "working",
+  stage: null,
+  pr: null,
+  branch: "shogun/7",
+  workdir: "/tmp/x",
+  session: "s1",
+  session_id: null,
+  resumes: 0,
+  resumed_at: null,
+  last_message: null,
+  outcome: null,
+  started_at: NOW - 60_000,
+  ended_at: null,
+  last_event_at: NOW,
+  cleaned_at: null,
+  merged_at: null,
+  pr_closed_at: null,
+  head: null,
+  tokens_in: 0,
+  tokens_out: 0,
+  tokens_cache_read: 0,
+  tokens_cache_write: 0,
+  model: null,
+  ...over,
+});
+
+describe("the page header", () => {
+  it("gives each stage page its stage, and no other page one", () => {
+    expect(pageStage("planning")).toBe("planning");
+    expect(pageStage("development")).toBe("building");
+    expect(pageStage("merge")).toBe("ready");
+    expect(pageStage("done")).toBe("merged");
+    for (const v of ["home", "inbox", "history", "team", "settings"]) expect(pageStage(v)).toBeNull();
+  });
+});
+
+describe("development", () => {
+  const row = (over: Partial<Run>) => renderToStaticMarkup(h(LiveRow, { run: run(over), open: false, compact: false, roleIndex: 2, now: NOW, onError: noop }));
+
+  it("lights a working run in its role's hue, its orb lit", () => {
+    const html = row({});
+    expect(html).toContain("flow-edge");
+    expect(html).toContain(`--hue:${HUES[2]}`);
+    expect(html).toContain("orb-lit");
+  });
+
+  it("glows a run waiting for the owner in the signal, without the moving edge", () => {
+    const html = row({ status: "waiting" });
+    expect(html).toContain("glow-signal");
+    expect(html).toContain("--hue:var(--color-signal)");
+    expect(html).not.toContain("flow-edge");
+  });
+});
+
+describe("merge", () => {
+  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, auto: "auto-merge is off", refused: null, at: NOW, ...over });
+  const row = (over: Partial<MergeItem> = {}) => renderToStaticMarkup(h(PrRow, { item: item(over), method: "squash", holdLabel: "hold", now: NOW, reviewerIndex: 1, onMerged: noop, onError: noop }));
+
+  it("shows the checks as pills in their colour, a pending one moving", () => {
+    expect(row()).toContain("--hue:var(--color-stage-merged)");
+    expect(row({ checks: "red" })).toContain("--hue:var(--color-danger)");
+    expect(row({ checks: "pending" })).toMatch(/pill flow-border/);
+    expect(row()).not.toContain("flow-border");
+  });
+
+  it("says the verdict in the reviewer's hue", () => {
+    expect(row()).toContain(`color:${HUES[1]}`);
+    expect(row({ review: { verdict: "none", reason: null } })).not.toContain(`color:${HUES[1]}`);
+  });
+
+  it("lights the merge button only when it can merge", () => {
+    expect(row()).toContain("btn-flow");
+    expect(row({ refused: "checks red", checks: "red" })).not.toContain("btn-flow");
+  });
+});
+
+describe("done", () => {
+  const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+  it("marks a merged row green, and a merge in the last minute glows", () => {
+    const fresh = renderToStaticMarkup(h(MergedRow, { item: pr(10_000), now: NOW }));
+    expect(fresh).toContain("background:var(--color-stage-merged)");
+    expect(fresh).toContain("afterglow-merged");
+    expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW }))).not.toContain("afterglow-merged");
+  });
+});
+
+describe("history", () => {
+  it("names each outcome in its colour", () => {
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "review", merged_at: NOW }))).toEqual({ label: "merged", color: "var(--color-stage-merged)" });
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "review" })).label).toBe("ready");
+    expect(outcomeChip(run({ status: "done", pr: 12, outcome: "changes" }))).toEqual({ label: "changes", color: "var(--color-info)" });
+    expect(outcomeChip(run({ status: "failed", outcome: "the session died" }))).toEqual({ label: "failed", color: "var(--color-danger)" });
+    expect(outcomeChip(run({ status: "stopped" }))).toEqual({ label: "stopped", color: "var(--color-dim)" });
+  });
+});
+
+describe("inbox", () => {
+  it("edges the open card from the signal to the info, and outlines the recommended choice", () => {
+    const card = { id: 1, project: "acme/widgets", run_id: "r1", ts: NOW, kind: "ask" as const, question: "Which port?", detail: null, choices: [{ label: "3000" }, { label: "8080" }], recommended: 1, status: "open" as const, answer: null, answered_at: null, run: run() };
+    const html = renderToStaticMarkup(h(CardView, { card, focused: false, roleIndex: 0, onFocus: noop, onError: noop, fresh: false, named: false }));
+    expect(html).toContain("flow-edge flow-edge-signal");
+    expect(html.match(/btn-recommended/g)).toHaveLength(1);
+    expect(css).toMatch(/\.flow-edge-signal::before\s*\{[^}]*--color-signal[^}]*--color-info/);
+  });
+});

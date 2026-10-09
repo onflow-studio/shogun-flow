@@ -12,6 +12,9 @@ export interface PlanningPlan {
 }
 
 const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
+const QUEUED = "queued: the next pass picks it up";
+/** The reasons of an issue that goes as soon as its turn comes. */
+const MOVING = ["next to start", "next to plan", QUEUED];
 
 /** What the dispatcher says, or would say on its next pass, of a queued issue the pipeline does not list. */
 function dispatcherReason(id: string, waits: string | null, d: PlanningPlan | undefined): string {
@@ -22,8 +25,9 @@ function dispatcherReason(id: string, waits: string | null, d: PlanningPlan | un
   if (waits) return waits;
   if (plan?.held) return plan.held;
   if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find((w) => forAPlace(w.reason))?.reason ?? `the cap of ${d!.cap} is reached`;
-  return "queued: the next pass picks it up";
+  return QUEUED;
 }
+
 
 export interface PlanningRow {
   issue: string;
@@ -34,6 +38,8 @@ export interface PlanningRow {
   run: string | null;
   /** Why it does not move yet, or what is happening to it. */
   why: string;
+  /** Whether something holds it beyond its turn: not the next to go, nor only waiting for a place. */
+  held: boolean;
 }
 
 export interface Planning {
@@ -53,11 +59,11 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
       .map((i) => {
         const known = stage(key)?.items.find((x) => x.issue === i.id && x.run == null);
         const why = known ? (known.held ?? (key === "waiting" ? "next to start" : "next to plan")) : dispatcherReason(i.id, i.waits, dispatch);
-        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why };
+        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why, held: !MOVING.includes(why) && !forAPlace(why) };
       });
   const at = (stage("planning")?.items ?? [])
     .filter((x) => x.run != null)
-    .map((x): PlanningRow => (x.held ? { issue: x.issue, title: x.title, url: x.url, kind: "needs", run: x.run, why: x.held } : { issue: x.issue, title: x.title, url: x.url, kind: "run", run: x.run, why: "the planner is writing it up" }));
+    .map((x): PlanningRow => (x.held ? { issue: x.issue, title: x.title, url: x.url, kind: "needs", run: x.run, why: x.held, held: false } : { issue: x.issue, title: x.title, url: x.url, kind: "run", run: x.run, why: "the planner is writing it up", held: false }));
   const started = new Set(at.map((r) => r.issue));
   return {
     waiting: queued("ready", "waiting"),

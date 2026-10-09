@@ -1,21 +1,25 @@
 import { useState } from "react";
 import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from "./api.ts";
 import { RunPanel } from "./RunPanel.tsx";
-import { Button, Empty, RoleSquare, RunMark, Section, statusLabel } from "./ui.tsx";
+import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel } from "./ui.tsx";
 
-/** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. */
-function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number; onError(e: string): void }) {
+/** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
+export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number; onError(e: string): void }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const href = link(`/development/${run.id}`);
   const stop = () => {
     setConfirmStop(false);
     post(scoped(`/runs/${run.id}/stop`)).catch((e: Error) => onError(e.message));
   };
+  const orb = runOrb(run);
+  const waiting = run.status === "waiting";
   return (
-    <div className={`row cursor-default ${open ? "focused" : ""}`}>
-      <span className="flex w-5 flex-none justify-center">
-        <RunMark run={run} />
-      </span>
+    <Live hue={waiting ? "var(--color-signal)" : roleHue(roleIndex)} orb={orb} label={statusLabel(run)} className={`row cursor-default ${open ? "focused" : ""} ${waiting ? "glow-signal" : ""}`}>
+      {!orb && (
+        <span className="flex w-5 flex-none justify-center">
+          <StatusDot status={run.status} />
+        </span>
+      )}
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline">
         {run.title}
@@ -47,7 +51,7 @@ function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; op
           </Button>
         </>
       )}
-    </div>
+    </Live>
   );
 }
 

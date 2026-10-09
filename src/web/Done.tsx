@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
+import { stageHue } from "./hues.ts";
 import { Empty, Section } from "./ui.tsx";
+
+/** How long a merge stays fresh: a row that merged within it glows merged green as it appears. */
+const AFTERGLOW_MS = 60_000;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -11,18 +15,21 @@ function ratio(s: TouchStats): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
-function Tile({ label, value, detail, on }: { label: string; value: string; detail: string; on: boolean }) {
+/** A number on top, in its hue (merged green, touches in the accent, tokens in the info) when there is one. */
+function Tile({ label, value, detail, on, hue }: { label: string; value: string; detail: string; on: boolean; hue: string }) {
   return (
     <div className="flex-1 bg-surface px-4 py-3">
       <div className="text-12 text-muted">{label}</div>
-      <div className={`mt-1 text-20 font-semibold ${on ? "text-text" : "text-dim"}`}>{value}</div>
+      <div className={`mt-1 text-20 font-semibold ${on ? "" : "text-dim"}`} style={on ? { color: hue } : undefined}>
+        {value}
+      </div>
       <div className="mt-1 text-12 text-dim">{detail}</div>
     </div>
   );
 }
 
 const touchTile = (s: TouchStats) => (
-  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
+  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} hue="var(--color-accent)" detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
 );
 
 function tokenTile(s: TokenStats) {
@@ -33,17 +40,18 @@ function tokenTile(s: TokenStats) {
       label={`last ${s.days} days`}
       value={s.merged ? `${per(s.input)} in · ${per(s.output)} out` : "–"}
       on={s.merged > 0}
+      hue="var(--color-info)"
       detail={s.merged ? `cache ${per(s.cacheRead)} read · ${per(s.cacheWrite)} written · ${plural(s.merged, "merged pull request", "merged pull requests")}` : "no merged pull request"}
     />
   );
 }
 
-function MergedRow({ item, now }: { item: MergedPr; now: number }) {
+export function MergedRow({ item, now }: { item: MergedPr; now: number }) {
   const prUrl = /\/issues\/\d+$/.test(item.url) ? item.url.replace(/\/issues\/\d+$/, `/pull/${item.pr}`) : null;
   const used = item.input + item.output;
   return (
-    <div className="row cursor-default max-md:flex-wrap">
-      <span className="dot" style={{ background: "var(--color-accent)" }} />
+    <div className={`row cursor-default max-md:flex-wrap ${now - item.merged_at < AFTERGLOW_MS ? "afterglow-merged" : ""}`}>
+      <span className="dot" style={{ background: stageHue("merged") }} />
       <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
       <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)}>
         {item.title}
@@ -91,8 +99,8 @@ export function Done({ project, tick }: { project: string; tick: number }) {
     <div className="h-full min-h-0 overflow-auto">
       <Section title="merged">
         <div className="flex gap-px border-b border-border bg-border">
-          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} detail={plural(view.merged.day, "pull request", "pull requests")} />
-          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} detail={plural(view.merged.week, "pull request", "pull requests")} />
+          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} hue={stageHue("merged")} detail={plural(view.merged.day, "pull request", "pull requests")} />
+          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} hue={stageHue("merged")} detail={plural(view.merged.week, "pull request", "pull requests")} />
         </div>
       </Section>
       <Section title="your touches per merged pull request">

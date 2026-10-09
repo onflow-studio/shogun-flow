@@ -60,3 +60,15 @@ describe("planning page", () => {
     expect(planningView(audit([]), null, []).planOn).toBe(true);
   });
 });
+
+describe("planning page holds", () => {
+  it("marks a row held when something holds it beyond its turn, not when it only waits for a place", () => {
+    const a = audit([issue("3", "ready"), issue("4", "ready"), issue("5", "ready")]);
+    const p = pipeline([item("3", { held: "waits for #2" }), item("4", { held: "the cap of 2 is reached" }), item("5")], null);
+    expect(planningView(a, p, []).waiting.map((r) => [r.issue, r.held])).toEqual([
+      ["3", true],
+      ["4", false],
+      ["5", false],
+    ]);
+  });
+});

@@ -15,6 +15,11 @@ export function stageHue(key: StageKey): string {
   return `var(--color-stage-${key})`;
 }
 
+/** The stage a page belongs to, whose hue its title and the edge under the header take; null for a page of no stage. */
+export function pageStage(view: string): StageKey | null {
+  return ({ planning: "planning", development: "building", merge: "ready", done: "merged" } as Record<string, StageKey>)[view] ?? null;
+}
+
 /** The orb a stage with work in it shows next to its count: the way its role thinks (DESIGN.md, Run row). Null for a stage nobody works in. */
 export const STAGE_ORB: Partial<Record<StageKey, "composing" | "working" | "searching">> = {
   planning: "composing",

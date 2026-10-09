@@ -29,8 +29,11 @@ export function Ninja({ className = "size-5" }: { className?: string }) {
   );
 }
 
+/** A role's hue, by its index in the order roles are defined. */
+export const roleHue = (index: number): string => HUES[Math.max(0, index) % HUES.length]!;
+
 export function RoleSquare({ index }: { index: number }) {
-  return <span className="inline-block size-2 flex-none" style={{ background: HUES[Math.max(0, index) % HUES.length] }} />;
+  return <span className="inline-block size-2 flex-none" style={{ background: roleHue(index) }} />;
 }
 
 /** A project's identity: a square in its hue before its name. */
@@ -105,18 +108,36 @@ export function RunMark({ run }: { run: Pick<Run, "status" | "role"> }) {
   return orb ? <Orb state={orb} label={statusLabel(run)} /> : <StatusDot status={run.status} />;
 }
 
+/** An orb at work, a size up and glowing in its hue (`--hue`, from where it sits or `hue`). */
+export function LitOrb({ state, hue, label }: { state: OrbState; hue?: string; label?: string }) {
+  return (
+    <span className="orb-lit" style={hue ? ({ "--hue": hue } as CSSProperties) : undefined}>
+      <Orb state={state} label={label} />
+    </span>
+  );
+}
+
 /**
- * Anything at work, in its hue: the moving edge (left of a row, top of a pane), a soft glow, and an orb before
- * what it holds. When `orb` is null it is at rest: no edge, no glow, no orb. Under reduced motion the light holds still.
+ * Anything at work, in its hue: the moving edge (left of a row, top of a pane), a soft glow, and its orb, lit,
+ * before what it holds. When `orb` is null it is at rest: no edge, no glow, no orb. Under reduced motion the light holds still.
  */
-export function Live({ hue, orb, edge = "left", className = "", style, children }: { hue: string; orb: OrbState | null; edge?: "left" | "top"; className?: string; style?: CSSProperties; children: ReactNode }) {
+export function Live({ hue, orb, label, edge = "left", className = "", style, children }: { hue: string; orb: OrbState | null; label?: string; edge?: "left" | "top"; className?: string; style?: CSSProperties; children: ReactNode }) {
   const live = orb !== null;
   const lit = live ? `flow-edge glow ${edge === "top" ? "flow-edge-top" : ""}` : "";
   return (
     <div className={`${lit} ${className}`} style={{ ...style, ["--hue" as string]: hue }} data-live={live || undefined}>
-      {live && <Orb state={orb} />}
+      {live && <LitOrb state={orb} label={label} />}
       {children}
     </div>
+  );
+}
+
+/** A state in its hue (checks, an outcome) as a small bordered chip; a pending one has a moving border. */
+export function Pill({ hue, moving, title, children }: { hue: string; moving?: boolean; title?: string; children: ReactNode }) {
+  return (
+    <span className={`pill ${moving ? "flow-border" : ""}`} style={{ "--hue": hue } as CSSProperties} title={title}>
+      {children}
+    </span>
   );
 }
 
