@@ -20,8 +20,8 @@ import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Con
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
-import { checkRole, HR_PREFIX, settingPatch, type HrChat } from "../core/hr.ts";
-import { triggerText, type Role } from "../core/roles.ts";
+import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
+import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { AUTO_MERGE_TOLD, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
@@ -426,13 +426,20 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
     const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
+    if (card.kind === "proposal") {
+      if (body.option === 0) await applyProposal(p, card);
+      else declineProposal(p, card);
+      return c.json({ ok: true });
+    }
     await p.runs.answer(card.id, body);
     return c.json({ ok: true });
   });
 
   app.post("/api/p/:project/cards/:id/dismiss", (c) => {
     const p = served(c);
-    p.runs.dismiss(cardOf(p, c.req.param("id")).id);
+    const card = cardOf(p, c.req.param("id"));
+    if (card.kind === "proposal") declineProposal(p, card);
+    else p.runs.dismiss(card.id);
     return c.json({ ok: true });
   });
 
@@ -893,6 +900,95 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(await hrOf(p).view());
   });
 
+  // ---- HR's proposals: what only the owner decides, applied from the inbox ----
+
+  type Proposal = { kind: "setting"; key: string; value: unknown; what: string } | { kind: "role"; name: string; content: string | null; what: string };
+  const proposalKey = (card: Card) => `${card.project}:hr.proposal:${card.id}`;
+  const proposalOf = (card: Card): Proposal | null => {
+    const raw = db.setting(proposalKey(card));
+    return raw ? (JSON.parse(raw) as Proposal) : null;
+  };
+  const ownersMessage = (reasons: string[]) => `that's the owner's: ${reasons.join(", ")}. a card in the inbox asks them, with the change; nothing changes until they apply it`;
+  /** A role's file as it is now: the repository's, or the built-in one. */
+  const roleFile = (p: Served, name: string): string | null => {
+    const role = p.roles().find((r) => r.name === name);
+    if (!role) return null;
+    const own = join(p.rolesDir, `${name}.md`);
+    const file = role.source === "repository" && existsSync(own) ? own : join(BUILT_IN_ROLES, `${name}.md`);
+    return existsSync(file) ? readFileSync(file, "utf8") : role.prompt;
+  };
+  const builtInRole = (name: string): Role | null => {
+    const file = join(BUILT_IN_ROLES, `${name}.md`);
+    return existsSync(file) ? parseRole(`${name}.md`, readFileSync(file, "utf8"), "built-in") : null;
+  };
+  /**
+   * What of a patch only the owner decides, with every setting it changes as `key: before → after`.
+   * Auto-merge and how agents may act are compared with this machine's choice.
+   */
+  const ownersChange = (p: Served, patch: Record<string, unknown>, next: Config) => {
+    const touched = [...leaves(patch).keys()];
+    const now = leaves(p.config);
+    const after = leaves(next);
+    const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : now.get(k)) ?? "null";
+    const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => t === k || k.startsWith(`${t}.`))).map((k): [string, [string, string]] => [k, [here(k), after.get(k) ?? "null"]]));
+    const reasons = ownersSettings(owned, rolesOff(p.config), rolesOff(next), p.roles());
+    const keys = [...new Set([...now.keys(), ...after.keys()])].filter((k) => now.get(k) !== after.get(k));
+    for (const [k, [a, b]] of owned) if (a !== b && !keys.includes(k)) keys.push(k);
+    const lines = keys.map((k) => `${k}: ${owned.get(k)?.[0] ?? now.get(k) ?? "default"} → ${after.get(k) ?? "default"}`);
+    return { reasons, lines };
+  };
+  /** Opens a card for one of HR's changes that only the owner applies; an open one for the same setting or role is replaced. */
+  const propose = (p: Served & { hr: HrChat }, proposal: Proposal, question: string, detail: string) => {
+    const same = (x: Proposal) => (x.kind === "setting" && proposal.kind === "setting" && x.key === proposal.key) || (x.kind === "role" && proposal.kind === "role" && x.name === proposal.name);
+    for (const open of db.openCards(undefined, p.project).filter((x) => x.kind === "proposal")) {
+      const old = proposalOf(open);
+      if (old && same(old)) {
+        db.closeCard(open.id, "dismissed", "replaced");
+        db.deleteSetting(proposalKey(open));
+      }
+    }
+    const card = db.openCard({ project: p.project, run_id: p.hr.id() ?? "hr", kind: "proposal", question, detail, choices: [{ label: "apply", description: "make the change HR proposes" }, { label: "leave it", description: "change nothing" }], recommended: null, replace: false });
+    db.setSetting(proposalKey(card), JSON.stringify(proposal));
+    p.hr.changedByHr("hr.proposal", `HR proposes to ${proposal.what}: the owner decides, in the inbox`);
+  };
+  /** The owner's click: HR's proposal is made, checked again as it is now. */
+  const applyProposal = async (p: Served, card: Card) => {
+    const proposal = proposalOf(card);
+    if (!proposal) {
+      db.closeCard(card.id, "dismissed", null);
+      throw new Error("this proposal is gone: ask HR again");
+    }
+    if (proposal.kind === "setting") {
+      const r = await applyConfig(p, settingPatch(proposal.key, proposal.value), "owner");
+      if (r.status !== 200) throw new Error((r.body as { error: string }).error);
+    } else {
+      const file = join(p.rolesDir, `${proposal.name}.md`);
+      if (proposal.content === null) {
+        if (existsSync(file)) unlinkSync(file);
+      } else {
+        const checked = checkRole(proposal.name, proposal.content, p.roles(), AGENT_KINDS);
+        if ("error" in checked) throw new Error(checked.error);
+        mkdirSync(p.rolesDir, { recursive: true });
+        writeFileSync(file, proposal.content);
+      }
+    }
+    db.closeCard(card.id, "answered", "apply");
+    db.deleteSetting(proposalKey(card));
+    const summary = `the owner applied HR's proposal: ${proposal.what}${proposal.kind === "role" ? ", left uncommitted" : ""}`;
+    db.addEvent(p.project, null, "owner", "hr.proposal.applied", summary);
+    db.addHrMessage({ project: p.project, who: "change", text: summary });
+    d.changed();
+  };
+  const declineProposal = (p: Served, card: Card) => {
+    const proposal = proposalOf(card);
+    db.closeCard(card.id, "dismissed", "leave it");
+    db.deleteSetting(proposalKey(card));
+    const summary = `the owner left HR's proposal: ${proposal?.what ?? card.question.split("\n")[0]}`;
+    db.addEvent(p.project, null, "owner", "hr.proposal.declined", summary);
+    db.addHrMessage({ project: p.project, who: "note", text: summary });
+    d.changed();
+  };
+
   // What `shogun-hr` asks for, from inside HR's session: the session's id says which project it is.
   const hrSession = (c: Context): Served & { hr: NonNullable<Served["hr"]> } => {
     const id = c.req.param("id") ?? "";
@@ -925,7 +1021,17 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/hr/:id/settings", async (c) => {
     const p = hrSession(c);
     const { key, value } = z.object({ key: z.string().min(1).max(100), value: z.unknown() }).parse(await c.req.json());
-    const r = await applyConfig(p, settingPatch(key, value), "hr");
+    const patch = settingPatch(key, value);
+    const next = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
+    if (next.success) {
+      const owners = ownersChange(p, patch, next.data);
+      if (owners.reasons.length) {
+        const what = owners.lines.map((l) => l.replace(/: .* → /, "=")).join(" ");
+        propose(p, { kind: "setting", key, value, what: `change ${what}` }, `HR proposes: ${what}`, owners.lines.join("\n"));
+        return c.json({ message: ownersMessage(owners.reasons) });
+      }
+    }
+    const r = await applyConfig(p, patch, "hr");
     if (r.status !== 200) return c.json(r.body, r.status);
     const body = r.body as { changed: string[]; warning: string | null };
     const message = body.changed.length ? `changed ${body.changed.join(", ")} in shogun.config.json, left uncommitted${body.warning ? `. ${body.warning}` : ""}` : "nothing changed: it was already so";
@@ -938,6 +1044,11 @@ export function makeApi(d: ApiDeps): Hono {
     const checked = checkRole(name, content.endsWith("\n") ? content : `${content}\n`, p.roles(), AGENT_KINDS);
     if ("error" in checked) throw new Error(checked.error);
     const file = join(p.rolesDir, `${name}.md`);
+    if (ownersRole(name, checked.role, p.roles())) {
+      const text = content.endsWith("\n") ? content : `${content}\n`;
+      propose(p, { kind: "role", name, content: text, what: `${p.roles().some((x) => x.name === name) ? "change" : "add"} role ${name} (${triggerText(checked.role.trigger)}) · .shogun/roles/${name}.md` }, `HR proposes a change to the ${name} role`, `.shogun/roles/${name}.md\n${lineDiff(roleFile(p, name) ?? "", text)}`);
+      return c.json({ message: ownersMessage([`the ${name} role runs ${triggerText(checked.role.trigger)}`]) });
+    }
     const added = !existsSync(file);
     mkdirSync(p.rolesDir, { recursive: true });
     writeFileSync(file, content.endsWith("\n") ? content : `${content}\n`);
@@ -950,6 +1061,11 @@ export function makeApi(d: ApiDeps): Hono {
     const name = c.req.param("name");
     const file = join(p.rolesDir, `${name}.md`);
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || !existsSync(file)) throw new Error(`.shogun/roles/ has no ${name}.md: a built-in role is turned off with roles.off`);
+    if (ownersRole(name, builtInRole(name), p.roles())) {
+      const built = existsSync(join(BUILT_IN_ROLES, `${name}.md`)) ? readFileSync(join(BUILT_IN_ROLES, `${name}.md`), "utf8") : "";
+      propose(p, { kind: "role", name, content: null, what: `remove role ${name} · .shogun/roles/${name}.md` }, `HR proposes removing .shogun/roles/${name}.md`, `.shogun/roles/${name}.md${built ? ": the built-in one runs again" : ""}\n${lineDiff(readFileSync(file, "utf8"), built)}`);
+      return c.json({ message: ownersMessage([`the ${name} role is one only the owner changes`]) });
+    }
     unlinkSync(file);
     p.hr.changedByHr("role.remove", `HR removed role ${name} · .shogun/roles/${name}.md, left uncommitted`);
     return c.json({ message: `removed .shogun/roles/${name}.md${existsSync(join(BUILT_IN_ROLES, `${name}.md`)) ? `: the built-in ${name} runs again` : ""}. the change is left uncommitted` });

@@ -323,7 +323,8 @@ export interface TokenStats extends Usage {
   merged: number;
 }
 
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed";
+/** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
 
 export interface Choice {
   label: string;
