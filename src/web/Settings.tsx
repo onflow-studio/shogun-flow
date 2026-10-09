@@ -82,7 +82,7 @@ export function Panel({ id, title, about, mark, right, children }: { id?: string
       <header className="flex items-start justify-between gap-4 border-b border-border bg-raised px-6 py-5 max-md:flex-wrap max-md:gap-y-2 max-md:px-4">
         <div className="min-w-0 max-md:flex-1 max-md:basis-56">
           <h2 className="text-20 font-semibold normal-case">{title}</h2>
-          <p className="verbatim mt-1 text-13 text-muted">{about}</p>
+          <p className="verbatim measure mt-1 text-13 text-muted">{about}</p>
         </div>
         {(mark || right) && (
           <div className="flex flex-none items-center gap-3">
@@ -920,7 +920,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
   return (
     <div className="h-full overflow-auto">
-      <div className="mx-auto grid max-w-[1120px] gap-x-8 gap-y-4 px-6 py-6 md:grid-cols-[176px_minmax(0,1fr)] max-md:px-0 max-md:py-0">
+      <div className="grid gap-x-8 gap-y-4 px-6 py-6 md:grid-cols-[176px_minmax(0,1fr)] max-md:px-0 max-md:py-0">
         <nav className="flex gap-1 max-md:overflow-x-auto max-md:border-b max-md:border-border max-md:px-3 max-md:py-2 md:sticky md:top-0 md:flex-col md:self-start" aria-label="settings sections">
           {TABS.map((t) => {
             const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;

@@ -220,7 +220,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
         <>
           {run.last_message && (
             <div className="min-h-0 flex-1 overflow-auto">
-              <Markdown text={run.last_message} className="screen m-3 p-2 text-12 text-muted" />
+              <Markdown text={run.last_message} className="screen measure m-3 p-2 text-12 text-muted" />
             </div>
           )}
           <div className={`${run.last_message ? "" : "flex-1"} flex min-h-0 flex-col border-t border-border`}>

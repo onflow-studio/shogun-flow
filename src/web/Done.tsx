@@ -26,7 +26,7 @@ export const mergedDetail = (merged: number, auto: number) => `${plural(merged, 
 /** A number on top, in its hue (merged green, touches in the accent, tokens in the info) when there is one. */
 function Tile({ label, value, detail, on, hue, means }: { label: string; value: string; detail: string; on: boolean; hue: string; means: string }) {
   return (
-    <div className="flex-1 bg-surface px-4 py-3" title={means}>
+    <div className="flex-1 bg-surface px-page py-3" title={means}>
       <div className="text-12 text-muted">{label}</div>
       <div className={`mt-1 text-20 font-semibold ${on ? "" : "text-muted"}`} style={on ? { color: hue } : undefined}>
         {value}
@@ -63,7 +63,7 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
     <div className={`row cursor-default max-md:flex-wrap ${(now ?? Date.now()) - item.merged_at < AFTERGLOW_MS ? "afterglow-merged" : ""}`}>
       <span className="dot" aria-hidden="true" style={{ background: stageHue("merged") }} />
       <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
-      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)}>
+      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)} title={item.title}>
         {item.title}
       </a>
       <span className="w-16 flex-none text-right text-12 text-muted">
@@ -123,7 +123,7 @@ export function Done({ project, tick, onError }: { project: string; tick: number
 
   return (
     <div className="h-full min-h-0 overflow-auto">
-      <p className="px-3 pt-3 pb-3 text-12 text-muted" data-define="touch">
+      <p className="measure px-page pt-3 pb-3 text-12 text-muted" data-define="touch">
         {TOUCH} · tokens: {TOKENS}
       </p>
       <Section title="merged">

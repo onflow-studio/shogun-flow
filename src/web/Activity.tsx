@@ -71,8 +71,8 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
   };
 
   return (
-    <div className="mx-auto max-w-[1100px]">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-3">
+    <div>
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-page py-3">
         <nav className="flex flex-wrap gap-2" aria-label="kinds">
           <a href={activityLink(project)} className="chip no-underline" aria-current={kind ? undefined : "page"}>
             everything
@@ -87,7 +87,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
         <input className="field w-64 max-md:w-full" type="search" aria-label="search activity" placeholder="search" spellCheck={false} autoComplete="off" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {kind === "merges" && (
-        <p className="border-b border-border px-3 py-2 text-12 text-muted">
+        <p className="border-b border-border px-page py-2 text-12 text-muted">
           the merges only · <a href={activityLink(project, "prs")}>every pull request</a>
         </p>
       )}
@@ -135,7 +135,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
 function DayLine({ ts }: { ts: number }) {
   const now = useNow(60_000);
   return (
-    <div role="listitem" className="border-b border-border bg-surface px-3 py-1 text-11 text-muted" data-day={dayKey(ts)}>
+    <div role="listitem" className="border-b border-border bg-surface px-page py-1 text-11 text-muted" data-day={dayKey(ts)}>
       {dayLabel(ts, now)}
     </div>
   );
@@ -157,18 +157,18 @@ function ActivityLine({ e, across, roleIndex }: { e: ActivityRow; across: boolea
       <span className="w-28 flex-none truncate text-muted" title={e.type}>
         {typeName(e.type)}
       </span>
-      <span className="verbatim min-w-0 flex-1 truncate text-muted max-md:basis-full" title={e.summary}>
+      <span className="verbatim min-w-0 flex-[3_1_0%] truncate text-muted max-md:basis-full" title={e.summary}>
         {e.summary}
       </span>
       {e.run_id && (
-        <span className="flex w-56 min-w-0 flex-none items-center gap-2 max-md:w-auto" title={e.title ?? e.run_id}>
+        <span className="flex min-w-0 flex-[2_1_14rem] items-center gap-2 max-md:basis-full" title={e.title ?? e.run_id}>
           {e.issue && <span className="flex-none text-muted">{issueRef(e.issue)}</span>}
           <span className="verbatim min-w-0 truncate text-accent">{e.title ?? e.run_id}</span>
         </span>
       )}
     </>
   );
-  const row = "flex items-center gap-3 border-b border-border px-3 py-1 text-12 max-md:flex-wrap";
+  const row = "flex items-center gap-3 border-b border-border px-page py-1 text-12 max-md:flex-wrap";
   return e.run_id ? (
     <div role="listitem" data-type={e.type}>
       <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className={`${row} text-text no-underline hover:bg-surface`} aria-label={`${typeName(e.type)}: ${e.summary} · open the run${e.issue ? ` of ${issueRef(e.issue)}` : ""}`}>

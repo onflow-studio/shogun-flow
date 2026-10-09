@@ -24,10 +24,10 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
         </span>
       )}
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
-      <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline">
+      <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline" title={run.title}>
         {run.title}
       </a>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`}>{run.stage ?? statusLabel(run)}</span>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`} title={run.stage ?? statusLabel(run)}>{run.stage ?? statusLabel(run)}</span>
       <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
         <RoleSquare index={roleIndex} />
         {run.role}
@@ -117,13 +117,13 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
           }
         >
           {plan?.error ? (
-            <div className="verbatim px-3 py-3 text-danger">could not read the issues: {plan.error}</div>
+            <div className="verbatim px-page py-3 text-danger">could not read the issues: {plan.error}</div>
           ) : queued.length ? (
             queued.map(({ issue, reason, stuck }) => (
               <div key={issue.id} className="row cursor-default">
                 <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
-                <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
+                <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer" title={issue.title}>
                   {issue.title}
                 </a>
                 <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held || stuck ? "text-warning" : "text-muted"}`}><Ticks text={reason} /></span>

@@ -19,7 +19,7 @@ export function Headline({ text, needs, stopped, href }: { text: string; needs: 
   const open = (body: ReactNode) => (href ? <a href={href} aria-label={text} className="text-inherit no-underline hover:underline">{body}</a> : body);
   if (!needs && !stopped) {
     return (
-      <h1 className="px-3 pt-6 pb-5 text-20 font-semibold">
+      <h1 className="px-page pt-6 pb-5 text-20 font-semibold">
         {open(<span className="flow-text">{text}</span>)}
       </h1>
     );
@@ -35,7 +35,7 @@ export function Headline({ text, needs, stopped, href }: { text: string; needs: 
     return part;
   });
   return (
-    <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text" title="needs you: open cards and pull requests handed over to you · stopped: what quietly stopped moving, with why">
+    <h1 className="px-page pt-6 pb-5 text-20 font-semibold text-text" title="needs you: open cards and pull requests handed over to you · stopped: what quietly stopped moving, with why">
       {open(parts)}
     </h1>
   );
@@ -44,7 +44,7 @@ export function Headline({ text, needs, stopped, href }: { text: string; needs: 
 const name = (x: { issue: string | null; title: string }) => (
   <>
     {x.issue && <span className="flex-none text-muted">{issueRef(x.issue)}</span>}
-    <span className="verbatim min-w-0 truncate">{x.title}</span>
+    <span className="verbatim min-w-0 truncate" title={x.title}>{x.title}</span>
   </>
 );
 
@@ -54,7 +54,7 @@ function NeedRow({ item, now }: { item: NeedItem; now?: number }) {
       <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
       <span className="w-20 flex-none text-12 text-signal max-md:w-auto">{item.label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
-      <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5"><Ticks text={item.detail} /></span>
+      <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5" title={item.detail.replaceAll("`", "")}><Ticks text={item.detail} /></span>
       <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden"><Ago ts={item.at} now={now} /> ago</span>
     </a>
   );
@@ -140,7 +140,7 @@ export function HeldLine({ count, items, href }: { count: number; items?: Stoppe
   const why = [...reasons].map(([reason, n]) => `${n} ${reason}`).join(", ");
   const Tag = href ? "a" : "div";
   return (
-    <Tag {...(href ? { href } : {})} className="row cursor-default gap-3 px-3 py-1.5 text-12 text-muted no-underline" data-held={count} title={items?.map((x) => `${issueRef(x.issue!)} ${x.title}: ${x.reason}`).join("\n")}>
+    <Tag {...(href ? { href } : {})} className="row cursor-default gap-3 py-1.5 text-12 text-muted no-underline" data-held={count} title={items?.map((x) => `${issueRef(x.issue!)} ${x.title}: ${x.reason}`).join("\n")}>
       <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
       <span className="min-w-0 flex-1 truncate">
         {`held by you · ${count} ${count === 1 ? "issue" : "issues"}`}
@@ -173,7 +173,7 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
     <a href={link("/planning", project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-next={next.items.length}>
       <span className="dot" aria-hidden="true" style={next.items.length ? { background: stageHue("waiting") } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
-      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`}><Ticks text={next.line} /></span>
+      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`} title={next.line.replaceAll("`", "")}><Ticks text={next.line} /></span>
       {refs && <span className="verbatim min-w-0 flex-[2] truncate text-12 text-muted" title={next.items.map((x) => `${issueRef(x.issue)} ${x.title}`).join("\n")}>{next.items.length === 1 ? `${refs} ${next.items[0]!.title}` : refs}</span>}
     </a>
   );
@@ -231,7 +231,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
   const edge = moving ? "flow-edge flow-edge-top" : "";
-  const className = `bg-surface no-underline ${edge} ${glow ? "afterglow-merged" : ""} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
+  const className = `bg-surface no-underline ${edge} ${glow ? "afterglow-merged" : ""} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-page py-3"}`;
   const hue = stageHue(s.key);
   const style = {
     "--hue": hue,
@@ -269,17 +269,17 @@ export function Home({ state, tick }: { state: State; tick: number }) {
   const quiet = !view.needs.length && !view.stopped.length;
 
   return (
-    <div className="mx-auto max-w-[960px]">
+    <div>
       <Headline text={view.headline} needs={view.needs.length} stopped={view.stopped.length} href={activityLink(state.project)} />
       <HeldLine count={view.held.length} items={view.held} href={link("/planning")} />
 
       {!quiet && (
         <>
           <Section title="needs you" right={view.needs.length ? <a href={link("/inbox")} className="text-12 font-medium text-signal no-underline hover:underline" title="open cards and pull requests handed over to you: the inbox, this project's" aria-label={`${view.needs.length} in the inbox`}>{view.needs.length}</a> : undefined}>
-            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
+            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
           </Section>
           <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>
-            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">everything that was started is moving</div>}
+            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">everything that was started is moving</div>}
           </Section>
         </>
       )}
@@ -289,12 +289,12 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       </Section>
 
       <Section title="recent" right={<a href={link("/done")} className="text-12 text-muted">done</a>}>
-        {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+        {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">nothing merged or handed over this week</div>}
       </Section>
       <Section title="next">
         <NextRow next={view.next} />
         {!view.next.items.length && !view.stages.some((s) => (s.key === "waiting" || s.key === "planning") && s.count > 0) && (
-          <div className="px-4 pb-3 pl-9 text-12 text-muted">
+          <div className="pr-(--page-x) pb-3 pl-[calc(var(--page-x)+24px)] text-12 text-muted">
             <FirstIssue />
           </div>
         )}

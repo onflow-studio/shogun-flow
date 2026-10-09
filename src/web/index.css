@@ -564,6 +564,18 @@ code.tick {
   }
 }
 
+/* ---- page width ----
+   Pages use the width they have: tables and lists run to the page's edges with a side padding of
+   24px (16px on a phone), `--page-x`; a side pane sets its own. Prose keeps its measure (`measure`, at the end of this file). */
+main {
+  --page-x: 24px;
+}
+@media (max-width: 767px) {
+  main {
+    --page-x: 16px;
+  }
+}
+
 /* ---- rows ---- */
 .row {
   position: relative;
@@ -571,7 +583,7 @@ code.tick {
   align-items: center;
   gap: 12px;
   min-height: 32px;
-  padding: 0 12px 0 14px;
+  padding: 0 var(--page-x, 12px) 0 calc(var(--page-x, 12px) + 2px);
   border-bottom: 1px solid var(--color-border);
   cursor: pointer;
   transition: background-color 80ms;
@@ -1311,4 +1323,12 @@ code.tick {
     transition-duration: 0ms !important;
     animation: none !important;
   }
+}
+
+/* The page's side padding and the measure of prose: see `page width` above. */
+@utility px-page {
+  padding-inline: var(--page-x, 12px);
+}
+@utility measure {
+  max-width: 80ch;
 }
