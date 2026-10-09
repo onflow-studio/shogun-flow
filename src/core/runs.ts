@@ -91,6 +91,11 @@ const REVIEWED = "reviewed, nothing must change";
 /** The event on a ci-fixer run started on a reviewed pull request that conflicts: what it pushes is read again before it merges. */
 const FIX_CONFLICT = "fix.conflict";
 
+/** The role a revert pull request is kept under: the owner's, never an agent's, and never merged on its own. */
+export const REVERT_ROLE = "revert";
+/** What auto-merge does with a revert, on the Merge page. */
+const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your click";
+
 /** The setting, per project, that says the owner was told auto-merge merged something; turning auto-merge on resets it. */
 export const AUTO_MERGE_TOLD = "autoMerge.told";
 
@@ -139,6 +144,8 @@ export interface MergeItem {
   checks: Checks | null;
   mergeable: boolean | null;
   held: boolean;
+  /** The merged pull request it reverts, when it is the owner's revert. */
+  reverts: number | null;
   /** What auto-merge does with it, in a line. */
   auto: string;
   /** Why the merge button cannot merge it; null when it can. */
@@ -1165,9 +1172,9 @@ export class RunManager {
         const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
         const review = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
         const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
-        const auto = !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
+        const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : mergeRefused(pr);
-        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, auto, refused, at: run.ended_at ?? run.started_at };
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, at: run.ended_at ?? run.started_at };
       }),
     );
   }
@@ -1202,9 +1209,74 @@ export class RunManager {
       this.d.db.updateRun(r.id, { merged_at: now });
       this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by the owner");
     }
-    this.event(run, "owner", "pr.merged", `pull request #${pr} merged (${method}) by the owner, green, no conflicts`);
-    await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    this.event(run, "owner", "pr.merged", `${run.reverts ? `revert of #${run.reverts}, ` : ""}pull request #${pr} merged (${method}) by the owner, green, no conflicts`);
+    // A revert leaves its issue open: the work it undid is to be done again.
+    if (!run.reverts) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.d.changed();
+  }
+
+  /**
+   * The owner reverted a merged pull request: the code host opens a revert pull request, kept under
+   * a run of the `revert` role so it lands on Merge for the owner's click (auto-merge and the
+   * ci-fixer never take it), and the issue is opened again with a comment. A revert that conflicts
+   * is not forced: it throws with the reason and the pull request's address.
+   */
+  async revert(pr: number): Promise<Run> {
+    const merged = this.d.db.prRuns(this.d.project, pr).filter((r) => r.merged_at != null).at(-1);
+    if (!merged) throw new Error(`pull request #${pr} was not merged from a run`);
+    const open = this.d.db.revertOf(this.d.project, pr);
+    if (open != null) throw new Error(`pull request #${pr} is already reverted in #${open}`);
+    if (merged.reverts) throw new Error(`pull request #${pr} is a revert: open the original again instead`);
+    let made: { number: number; url: string; branch: string };
+    try {
+      made = await this.d.codeHost.revert(pr);
+    } catch (e) {
+      const url = (await this.d.codeHost.pr(pr).catch(() => null))?.url;
+      const reason = `pull request #${pr} was not reverted: ${(e as Error).message}${url ? `; revert it on the code host: ${url}` : ""}`;
+      this.event(merged, "owner", "pr.revert.failed", reason);
+      throw new Error(reason);
+    }
+    const now = Date.now();
+    const run: Run = {
+      id: randomBytes(4).toString("hex"),
+      project: this.d.project,
+      issue: merged.issue,
+      title: `Revert #${pr}: ${merged.title}`,
+      url: merged.url,
+      role: REVERT_ROLE,
+      role_version: "",
+      agent: "owner",
+      status: "done",
+      stage: null,
+      pr: made.number,
+      branch: made.branch,
+      workdir: "",
+      session: "",
+      session_id: null,
+      resumes: 0,
+      resumed_at: null,
+      last_message: `Reverts pull request #${pr}, opened from the board by the owner: ${made.url}`,
+      outcome: "ready",
+      started_at: now,
+      ended_at: now,
+      last_event_at: now,
+      cleaned_at: now,
+      merged_at: null,
+      pr_closed_at: null,
+      head: null,
+      tokens_in: 0,
+      tokens_out: 0,
+      tokens_cache_read: 0,
+      tokens_cache_write: 0,
+      model: null,
+      reverts: pr,
+    };
+    this.d.db.insertRun(run);
+    this.event(merged, "owner", "pr.revert", `pull request #${pr} reverted in #${made.number}: it waits on Merge for your click`);
+    this.event(run, "owner", "pr.revert", `opened #${made.number}, the revert of #${pr}`);
+    await this.track(run, this.d.tracker.reopen(run.issue, `Pull request #${pr} was reverted from shogun-flow's board by the owner, in #${made.number}. The issue is open again; it is not queued.`), `opened ${issueRef(run.issue)} again: #${pr} reverted in #${made.number}`, "the issue was not opened again", "owner");
+    this.d.changed();
+    return run;
   }
 
   /** The runs that handed each open pull request over, by pull request, oldest first. */
@@ -1237,7 +1309,8 @@ export class RunManager {
     if (!pr) return;
     if (pr.state === "open") {
       this.noteChecks(run, pr);
-      return this.mend(run, pr);
+      // A revert is the owner's: no ci-fixer pushes to it.
+      return run.reverts ? undefined : this.mend(run, pr);
     }
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });

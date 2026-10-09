@@ -99,6 +99,8 @@ export interface Overview {
 
 export interface RunDetail {
   run: Run;
+  /** The open revert pull request of the run's merged one, if the owner reverted it. */
+  revertedBy?: number | null;
   events: EventRow[];
   cards: Card[];
   screen: string;

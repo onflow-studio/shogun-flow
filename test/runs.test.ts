@@ -47,7 +47,7 @@ class FakeTracker implements Tracker, CodeHost {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 || number === 42 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held } : null;
+    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held } : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
   mergedPrs = new Set<number>();
@@ -75,6 +75,15 @@ class FakeTracker implements Tracker, CodeHost {
   };
   touched = async (pr: number, from: string, to: string) => (this.log.push(`touched ${pr} ${from}...${to}`), this.touches);
   merged = async (n: string, pr: number) => void this.log.push(`merged ${n} ${pr}`);
+  reopen = async (n: string) => void this.log.push(`reopen ${n}`);
+  /** Set to make the code host refuse a revert. */
+  revertRefuses: string | null = null;
+  /** A revert opens pull request 43. */
+  revert = async (pr: number) => {
+    if (this.revertRefuses) throw new Error(this.revertRefuses);
+    this.log.push(`revert ${pr}`);
+    return { number: 43, url: "https://github.com/acme/widgets/pull/43", branch: `revert-${pr}-shogun/7-add-a-health-endpoint` };
+  };
 }
 
 class FakeWorkspace implements Workspace {
@@ -1598,6 +1607,62 @@ describe("the owner's merge", () => {
   it("refuses a pull request that is not waiting for the owner", async () => {
     await expect(runs.mergeByOwner(42)).rejects.toThrow("pull request #42 is not waiting for you");
     expect(merges()).toEqual([]);
+  });
+});
+
+describe("a revert", () => {
+  /** Pull request 41, reviewed and merged on its own; returns the run that merged it. */
+  const mergedOnItsOwn = async () => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
+    expect(db.getRun(reviewer.id)!.merged_at).toBeTypeOf("number");
+    return db.getRun(reviewer.id)!;
+  };
+  const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+
+  it("opens a revert pull request, opens the issue again, and leaves the revert to the owner's click", async () => {
+    const merged = await mergedOnItsOwn();
+    const run = await runs.revert(41);
+    expect(tracker.log.slice(-2)).toEqual(["revert 41", "reopen 7"]);
+    expect(run).toMatchObject({ issue: "7", role: "revert", pr: 43, reverts: 41, title: "Revert #41: Add a health endpoint", outcome: "ready" });
+    expect(db.runEvents(merged.id).find((e) => e.type === "pr.revert")).toMatchObject({ actor: "owner", summary: "pull request #41 reverted in #43: it waits on Merge for your click" });
+    expect(db.runEvents(run.id).map((e) => e.type).sort()).toEqual(["pr.revert", "tracker"]);
+    expect(db.mergedPrs()).toMatchObject([{ pr: 41, reverted_by: 43 }]);
+    // On Merge, marked as a revert; auto-merge and the ci-fixer never take it, however green it is.
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 43, reverts: 41, role: "revert", auto: "a revert: auto-merge never takes it, it waits for your click", refused: null }]);
+    const before = merges().length;
+    tracker.mergedPrs.delete(41);
+    await runs.monitor();
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(merges()).toHaveLength(before);
+    expect(db.liveRuns()).toEqual([]);
+    // The owner's click merges it, and the issue stays open.
+    tracker.checks = "green";
+    await runs.mergeByOwner(43);
+    expect(merges().at(-1)).toBe("merge 43 squash 1f3a9c0");
+    expect(tracker.log.at(-1)).toBe("merge 43 squash 1f3a9c0");
+    expect(db.runEvents(run.id).find((e) => e.type === "pr.merged")!.summary).toBe("revert of #41, pull request #43 merged (squash) by the owner, green, no conflicts");
+  });
+
+  it("refuses a second revert, and one of a pull request not merged", async () => {
+    await mergedOnItsOwn();
+    await runs.revert(41);
+    await expect(runs.revert(41)).rejects.toThrow("pull request #41 is already reverted in #43");
+    await expect(runs.revert(42)).rejects.toThrow("pull request #42 was not merged from a run");
+  });
+
+  it("forces nothing when the revert conflicts: it says so with the pull request's address", async () => {
+    const merged = await mergedOnItsOwn();
+    tracker.revertRefuses = "gh api graphql: could not revert automatically";
+    await expect(runs.revert(41)).rejects.toThrow("pull request #41 was not reverted: gh api graphql: could not revert automatically; revert it on the code host: https://github.com/acme/widgets/pull/41");
+    expect(db.runEvents(merged.id).some((e) => e.type === "pr.revert.failed")).toBe(true);
+    expect(tracker.log).not.toContain("reopen 7");
+    expect(await runs.mergeQueue()).toEqual([]);
   });
 });
 

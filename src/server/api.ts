@@ -369,7 +369,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
-    return c.json({ run, events: db.runEvents(run.id), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
+    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
   });
 
   app.post("/api/p/:project/runs", async (c) => {
@@ -523,6 +523,15 @@ export function makeApi(d: ApiDeps): Hono {
     mergeCache.delete(p.project);
     await p.runs.mergeByOwner(pr);
     return c.json({ ok: true });
+  });
+
+  /** The owner's revert of a merged pull request: a revert pull request waits on Merge, and the issue is open again; 400 with why when it is not opened. */
+  app.post("/api/p/:project/revert/:pr", async (c) => {
+    const p = served(c);
+    const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
+    const run = await p.runs.revert(pr);
+    mergeCache.delete(p.project);
+    return c.json({ ok: true, pr: run.pr });
   });
 
   /** `look now`: a dispatch pass at once, every project's tracker read again. */

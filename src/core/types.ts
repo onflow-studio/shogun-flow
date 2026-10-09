@@ -59,6 +59,8 @@ export interface Tracker {
   release(issue: string, note: string): Promise<void>;
   /** The run's pull request was merged: nothing is left for the owner on the issue. */
   merged(issue: string, pr: number, note: string): Promise<void>;
+  /** The owner reverted the issue's merged pull request: the issue is open again, off both queues, with the note as a comment. */
+  reopen(issue: string, note: string): Promise<void>;
 }
 
 /** Where the code and its pull requests live. */
@@ -79,6 +81,12 @@ export interface CodeHost {
   updateBranch(pr: number, head: string): Promise<void>;
   /** The files of the pull request's own diff that the commits from `from` to `to` change. */
   touched(pr: number, from: string, to: string): Promise<string[]>;
+  /**
+   * Opens a pull request that reverts a merged one, titled `Revert #N: <its title>`, on a branch of
+   * its own from the base. Throws with the reason when the code host refuses (a revert that conflicts
+   * is never forced).
+   */
+  revert(pr: number): Promise<{ number: number; url: string; branch: string }>;
 }
 
 /** Where a run happens. */
@@ -260,6 +268,8 @@ export interface Run {
   tokens_cache_write: number;
   /** The model the run's session last used, as the agent names it. */
   model: string | null;
+  /** On the owner's revert: the merged pull request its pull request reverts. Never merged on its own. */
+  reverts?: number | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */
@@ -286,6 +296,10 @@ export interface MergedPr extends Usage {
   touches: number;
   /** Merged by the daemon on its own (auto-merge), not by the owner. */
   auto: boolean;
+  /** The pull request it reverts, when it is a revert. */
+  reverts: number | null;
+  /** The revert pull request opened for it and not closed, when the owner reverted it. */
+  reverted_by: number | null;
 }
 
 /** Tokens per merged pull request over the last `days`: the sums over the runs that led to them. */
