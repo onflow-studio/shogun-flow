@@ -97,7 +97,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
       {error && !rows ? (
         <Empty title="activity could not be read" hint={error} />
       ) : !rows ? (
-        <div className="p-6 text-dim">loading</div>
+        <div className="p-6 text-muted">loading</div>
       ) : !rows.length ? (
         <Empty title={search || kind ? "nothing matches" : "nothing happened yet"} hint={search || kind ? "try another kind or search" : "what shogun-flow, its agents and you do shows here"} docs={docs("the-board")} />
       ) : (
@@ -123,11 +123,11 @@ function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: numb
   const agent = e.actor === "agent" && e.role;
   return (
     <div role="listitem" className="flex items-center gap-3 border-b border-border px-3 py-1 text-12 max-md:flex-wrap" data-type={e.type}>
-      <span className="w-12 flex-none text-right text-11 text-dim" title={new Date(e.ts).toLocaleString()}>
+      <span className="w-12 flex-none text-right text-11 text-muted" title={new Date(e.ts).toLocaleString()}>
         {ago(e.ts, now)}
       </span>
       {across && <ProjectName project={e.project} name={e.project.split("/").pop()} className="w-28 flex-none text-muted" />}
-      <span className={`flex w-24 flex-none items-center gap-2 truncate ${e.actor === "owner" ? "text-text" : "text-dim"}`} data-who={who(e)}>
+      <span className={`flex w-24 flex-none items-center gap-2 truncate ${e.actor === "owner" ? "text-text" : "text-muted"}`} data-who={who(e)}>
         {agent && !across && roleIndex && <RoleSquare index={roleIndex(e.role!)} />}
         <span className="truncate">{who(e)}</span>
       </span>
@@ -138,7 +138,7 @@ function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: numb
       {e.run_id && (
         <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className="flex w-56 min-w-0 flex-none items-center gap-2 no-underline max-md:w-auto" title={e.title ?? e.run_id}>
           {e.issue && <span className="flex-none text-muted">{issueRef(e.issue)}</span>}
-          <span className="verbatim min-w-0 truncate text-dim">{e.title ?? e.run_id}</span>
+          <span className="verbatim min-w-0 truncate text-muted">{e.title ?? e.run_id}</span>
         </a>
       )}
     </div>

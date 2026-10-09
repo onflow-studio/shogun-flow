@@ -16,7 +16,7 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
       </span>
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate text-muted">{run.title}</span>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{outcomeWhy(run)}</span>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`}>{outcomeWhy(run)}</span>
       <span className="flex w-28 flex-none justify-end" data-outcome={chip.label}>
         <Pill hue={chip.color}>{chip.label}</Pill>
       </span>
@@ -27,11 +27,11 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
       <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
         {run.touches ? `${run.touches} ${run.touches === 1 ? "touch" : "touches"}` : ""}
       </span>
-      <span className={`w-14 flex-none text-right text-12 text-dim max-md:hidden ${compact ? "hidden" : ""}`} title={`tokens in and out (${TOKENS}): ${tokens(run.tokens_in)} in · ${tokens(run.tokens_out)} out · cache ${tokens(run.tokens_cache_read)} read · ${tokens(run.tokens_cache_write)} written`}>
+      <span className={`w-14 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={`tokens in and out (${TOKENS}): ${tokens(run.tokens_in)} in · ${tokens(run.tokens_out)} out · cache ${tokens(run.tokens_cache_read)} read · ${tokens(run.tokens_cache_write)} written`}>
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-dim">{`${ago(run.ended_at!, now)} ago`}</span>
+      <span className="w-16 flex-none text-right text-11 text-muted">{`${ago(run.ended_at!, now)} ago`}</span>
     </a>
   );
 }
@@ -40,7 +40,7 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
 export function EndedHeader({ compact }: { compact: boolean }) {
   const wide = `max-md:hidden ${compact ? "hidden" : ""}`;
   return (
-    <div className="flex h-7 items-center gap-3 border-b border-border pr-3 pl-[14px] text-11 text-dim" data-history-header>
+    <div className="flex h-7 items-center gap-3 border-b border-border pr-3 pl-[14px] text-11 text-muted" data-history-header>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">issue</span>
       <span className="min-w-0 flex-1">title</span>

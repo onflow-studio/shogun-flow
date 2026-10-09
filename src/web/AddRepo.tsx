@@ -128,7 +128,7 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
         {ownersError ? (
           <div className="verbatim text-13 text-danger">{ownersError}</div>
         ) : !owners ? (
-          <div className="flex h-8 items-center gap-3 text-dim">
+          <div className="flex h-8 items-center gap-3 text-muted">
             <Orb state="searching" label="reading the accounts" />
             reading your github accounts
           </div>
@@ -146,7 +146,7 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
             {owners.map((o) => (
               <button key={o.login} type="button" className="chip cursor-pointer" aria-pressed={owner === o.login} onClick={() => pickOwner(o.login)}>
                 <span className="verbatim truncate">{o.login}</span>
-                {o.kind === "user" && <span className="text-11 text-dim">you</span>}
+                {o.kind === "user" && <span className="text-11 text-muted">you</span>}
               </button>
             ))}
           </div>
@@ -157,12 +157,12 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
         <div className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
           <div className="flex items-center gap-3 border-b border-border bg-raised px-3 py-2">
             <input className="field verbatim min-w-0 flex-1" aria-label="filter repositories" placeholder={`filter ${owner}'s repositories`} spellCheck={false} autoComplete="off" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            {repos && <span className="flex-none text-12 text-dim max-md:hidden">{filter.trim() ? `${shown.length} of ${repos.length}` : `${repos.length} repositories`}</span>}
+            {repos && <span className="flex-none text-12 text-muted max-md:hidden">{filter.trim() ? `${shown.length} of ${repos.length}` : `${repos.length} repositories`}</span>}
           </div>
           {list && "error" in list ? (
             <div className="verbatim px-3 py-4 text-13 text-danger">{list.error}</div>
           ) : !repos ? (
-            <div className="flex items-center gap-3 px-3 py-4 text-dim">
+            <div className="flex items-center gap-3 px-3 py-4 text-muted">
               <Orb state="searching" label="reading the repositories" />
               <span>
                 reading <span className="verbatim">{owner}</span>'s repositories
@@ -241,7 +241,7 @@ export function AddPlan({ slug, clone, path }: { slug: string; clone: boolean; p
           write <span className="verbatim text-text">shogun.config.json</span> and a <span className="verbatim text-text">.shogun/</span> folder in <span className="verbatim text-text">{where}</span>, uncommitted
         </li>
       </ol>
-      <p className="mt-2 text-13 text-dim">nothing starts until you press start on its setup page.</p>
+      <p className="mt-2 text-13 text-muted">nothing starts until you press start on its setup page.</p>
     </div>
   );
 }
@@ -257,9 +257,9 @@ function RepoRow({ repo, selected, onPick }: { repo: RepoChoice; selected: boole
           <span className={`verbatim truncate ${why ? "text-muted" : "text-text"} ${selected ? "font-medium" : ""}`}>{repo.slug}</span>
           {repo.private && <span className="flex-none rounded-[2px] border border-border px-1.5 text-11 leading-4 text-muted">private</span>}
         </span>
-        <span className="verbatim min-w-0 flex-1 truncate text-muted max-md:basis-full">{repo.description || <span className="text-dim">no description</span>}</span>
-        <span className="w-24 flex-none whitespace-nowrap text-right text-11 text-dim max-md:order-last max-md:w-auto">{why ?? (Number.isFinite(pushed) ? `${ago(pushed)} ago` : "")}</span>
-        <span className={`w-44 flex-none truncate text-right text-12 text-dim max-md:w-auto max-md:flex-1 max-md:text-left ${repo.local ? "verbatim" : ""}`} title={repo.local ?? undefined}>
+        <span className="verbatim min-w-0 flex-1 truncate text-muted max-md:basis-full">{repo.description || <span className="text-muted">no description</span>}</span>
+        <span className="w-24 flex-none whitespace-nowrap text-right text-11 text-muted max-md:order-last max-md:w-auto">{why ?? (Number.isFinite(pushed) ? `${ago(pushed)} ago` : "")}</span>
+        <span className={`w-44 flex-none truncate text-right text-12 text-muted max-md:w-auto max-md:flex-1 max-md:text-left ${repo.local ? "verbatim" : ""}`} title={repo.local ?? undefined}>
           {repo.local ? short(repo.local) : "not on this machine"}
         </span>
       </button>

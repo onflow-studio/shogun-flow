@@ -35,12 +35,12 @@ export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, na
         {named && (
           <>
             <ProjectName project={card.project} className="flex-none max-md:max-w-[40%]" />
-            <span className="text-dim">·</span>
+            <span className="text-dim" aria-hidden="true">·</span>
           </>
         )}
-        <span className="dot" style={{ background: card.kind === "report" || card.kind === "plan" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
+        <span className="dot" aria-hidden="true" style={{ background: card.kind === "report" || card.kind === "plan" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
         <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind}</span>
-        <span className="text-dim">·</span>
+        <span className="text-dim" aria-hidden="true">·</span>
         <RoleSquare index={roleIndex} />
         <span>{card.run?.role ?? "agent"}</span>
         {card.run && (
@@ -48,7 +48,7 @@ export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, na
             {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
-        <span className="ml-auto flex-none text-11 text-dim">{ago(card.ts, now)}</span>
+        <span className="ml-auto flex-none text-11 text-muted">{ago(card.ts, now)}</span>
       </div>
 
       <div className="verbatim mt-2 text-15 font-medium text-text">{card.question}</div>
@@ -138,14 +138,14 @@ export function Inbox({ cards: every, projects, filter, working, dry, roleIndex,
   const chips = many && (
     <nav className="flex flex-wrap gap-2 border-b border-border px-3 py-2 text-12" aria-label="filter by project">
       <a href="#/inbox" className="chip no-underline" aria-current={filter ? undefined : "page"}>
-        all <span className={every.length ? "text-signal" : "text-dim"}>{every.length}</span>
+        all <span className={every.length ? "text-signal" : "text-muted"}>{every.length}</span>
       </a>
       {projects.map((p) => {
         const n = every.filter((c) => c.project === p).length;
         return (
           <a key={p} href={link("/inbox", p)} className="chip no-underline" aria-current={filter === p ? "page" : undefined}>
             <ProjectName project={p} />
-            <span className={n ? "text-signal" : "text-dim"}>{n}</span>
+            <span className={n ? "text-signal" : "text-muted"}>{n}</span>
           </a>
         );
       })}
