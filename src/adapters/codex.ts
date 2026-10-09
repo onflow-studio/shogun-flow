@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { envFileLines, shq } from "./exec.ts";
+import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -157,7 +157,7 @@ export class CodexAgent implements Agent {
       `unset ${SESSION_MARKERS.join(" ")}`,
       // An exported OPENAI_API_KEY wins; otherwise one set on the board, read at launch and never written here.
       ...(req.secretCommand ? [`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(${req.secretCommand("OPENAI_API_KEY")})"; [ -z "$k" ] || export OPENAI_API_KEY="$k"; unset k; }`] : []),
-      `cd ${shq(req.workdir)}`,
+      ...workdirLines(req.workdir),
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");

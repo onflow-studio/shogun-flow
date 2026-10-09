@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
-import { get, issueRef, link, scoped } from "./api.ts";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, dayKey, dayLabel, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
+import { get, issueRef, link, scoped, useNow } from "./api.ts";
 import { Ago, Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
 
 /** Where the page lives: a project's, or every project's (`project` null). `kind` is the filter in the address. */
@@ -104,7 +104,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
             title="nothing happened yet"
             hint={
               <>
-                what shogun-flow, its agents and you do shows here · the daemon's own rows (serving, spools, cleanup) are under <a href={activityLink(project, "daemon")}>daemon</a>
+                what shogun-flow, its agents and you do shows here · the daemon's own plumbing (serving, spools, cleanup) is under <a href={activityLink(project, "daemon")}>daemon</a>
               </>
             }
             docs="the-board"
@@ -112,8 +112,11 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
         )
       ) : (
         <div role="list" aria-label="activity">
-          {rows.map((e) => (
-            <ActivityLine key={e.id} e={e} across={!project} roleIndex={roleIndex} />
+          {rows.map((e, i) => (
+            <Fragment key={e.id}>
+              {(i === 0 || dayKey(e.ts) !== dayKey(rows[i - 1]!.ts)) && <DayLine ts={e.ts} />}
+              <ActivityLine e={e} across={!project} roleIndex={roleIndex} />
+            </Fragment>
           ))}
           {more && (
             <div className="flex justify-center p-3">
@@ -124,6 +127,16 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The line above a day's rows: today, yesterday, or its date. It turns over at midnight on its own clock. */
+function DayLine({ ts }: { ts: number }) {
+  const now = useNow(60_000);
+  return (
+    <div role="listitem" className="border-b border-border bg-surface px-3 py-1 text-11 text-muted" data-day={dayKey(ts)}>
+      {dayLabel(ts, now)}
     </div>
   );
 }
