@@ -104,7 +104,7 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
   const clone = !!picked && !picked.local;
 
   return (
-    <div className="mx-auto max-w-[880px] px-6 py-8 max-md:px-0 max-md:py-0">
+    <div className="px-6 py-8 max-md:px-0 max-md:py-0">
       <div className="mb-6 max-md:mb-4 max-md:px-4 max-md:pt-5">
         <div className="text-12 text-muted">before setup</div>
         <h1 className="mt-1 text-20 font-semibold normal-case">

@@ -99,7 +99,7 @@ export function StatusDot({ status }: { status: Run["status"] }) {
 export function Section({ id, title, right, children }: { id?: string; title: string; right?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} className="mb-6 scroll-mt-2">
-      <div className="flex h-8 items-center justify-between border-b border-border px-3">
+      <div className="flex h-8 items-center justify-between border-b border-border px-page">
         <span className="label-caps">{title}</span>
         {right}
       </div>
@@ -212,7 +212,7 @@ const ticked = (node: ReactNode) => (typeof node === "string" ? <Ticks text={nod
 
 export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactNode; orb?: OrbState; docs?: HelpSection }) {
   return (
-    <div className="flex flex-col items-center px-3 py-8 text-center">
+    <div className="flex flex-col items-center px-page py-8 text-center">
       {orb && (
         <div className="mb-3">
           <Orb state={orb} size={64} />

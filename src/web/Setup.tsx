@@ -265,7 +265,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const blockers = view?.blockers ?? [];
 
   return (
-    <div className="mx-auto max-w-[880px] px-6 py-8 max-md:px-0 max-md:py-0">
+    <div className="px-6 py-8 max-md:px-0 max-md:py-0">
       <div className="mb-6 max-md:mb-4 max-md:px-4 max-md:pt-5">
         <div className="text-12 text-muted">
           step {at + 1} of {steps.length}
