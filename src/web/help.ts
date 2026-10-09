@@ -152,15 +152,16 @@ export const CLOSED_FILES =
 export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
 
 export const GUARD: string[] = [
-  "merging a pull request, with gh pr merge or through gh api",
+  "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
   "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
-  "gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)",
+  "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
+  "gh commands that change the repository or read credentials: repo create, delete or edit, workflow run, pr edit --base, pr close of another run's pull request, pr create in another repository; gh api calls that change or delete (PUT, PATCH, DELETE), that write to merges, reviews, refs, releases, dispatches, labels or branch protection, or that send graphql from a file",
   "sudo and doas",
   "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
-  "running a download: piped into a shell, or saved and then run",
-  "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
+  "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
+  "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
 ];
 
 /** How to stop things, and what keeps going. */
