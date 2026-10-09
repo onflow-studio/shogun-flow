@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
@@ -756,9 +756,9 @@ export class RunManager {
       await this.verify(run, outcome.pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", outcome.reason, { detail: message.slice(-1500) });
+      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
     } else if (apiError) {
-      await this.stoppedOnApiError(run, apiError, message.slice(-1500));
+      await this.stoppedOnApiError(run, apiError, messageTail(message));
     } else if (asks) {
       await this.asked(run, [asks]);
     } else if (reports && place === "after-build") {
@@ -890,7 +890,7 @@ export class RunManager {
     this.nudges.set(run.id, n);
     if (n > MAX_NUDGES) {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", `${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message?.slice(-1500) ?? null, choices: [{ label: "try again" }, { label: "stop the run" }] });
+      await this.openCard(run, "blocked", `${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message ? messageTail(run.last_message) : null, choices: [{ label: "try again" }, { label: "stop the run" }] });
       return;
     }
     this.event(run, "shogun", "nudge", why);
@@ -1288,13 +1288,13 @@ export class RunManager {
   private async planned(run: Run, plan: Plan, message: string): Promise<void> {
     if (plan.kind === "blocked") {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", plan.reason, { detail: message.slice(-1500) });
+      await this.openCard(run, "blocked", plan.reason, { detail: messageTail(message) });
       return;
     }
     this.setStatus(run, "done", { outcome: "plan" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
-    await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message.slice(-1500)}`.trim(), choices: PLAN_CHOICES });
+    await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message}`.trim(), choices: PLAN_CHOICES });
     this.cleanup(run);
   }
 
@@ -2116,7 +2116,7 @@ export class RunManager {
           continue;
         }
         const text = run.last_message ?? "";
-        await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: text.slice(-1500) || null });
+        await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: messageTail(text) || null });
       } else if (!open.length && ((run.status === "starting" && now - run.started_at >= START_QUIET_MS) || (run.status === "working" && now - run.last_event_at >= WORK_QUIET_MS))) {
         const screen = await this.d.sessions.capture(run.session, 40);
         const choices = screenChoices(screen);

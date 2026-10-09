@@ -919,6 +919,15 @@ describe("a planner", () => {
     expect(db.liveRuns()).toEqual([]);
   });
 
+  it("keeps a long plan whole on its card, from its start", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    const plan = `## Plan\n\n**Add a version service:** a new services/version.ts.\n\n${"A step of the plan, in a sentence.\n\n".repeat(80)}PLAN READY`;
+    await says(run.id, plan);
+    const [card] = db.openCards();
+    expect(card!.detail).toContain("## Plan\n\n**Add a version service:**");
+    expect(card!.detail!.length).toBeGreaterThan(plan.length);
+  });
+
   it("writes an event for each tracker write, with who made it", async () => {
     const run = await runs.plan(OTHER, "dispatcher");
     await says(run.id, "PLAN READY");

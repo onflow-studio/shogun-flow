@@ -34,6 +34,8 @@ export type ChipKind =
   | "revert"
   | "example"
   | "held-by-you"
+  | "auto-merge"
+  | "trigger-label"
   | `line:${LineState}`
   | `ending:${Ending}`
   | `state:${IssueState}`
@@ -74,6 +76,8 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   paused: { means: "The run is paused on this card: its agent waits for your answer and does nothing meanwhile.", next: `${YOURS}answer it here; the run goes on at once.`, help: "the-board" },
   revert: { means: "This pull request undoes a merged one, made at your request.", next: `${YOURS}only your click merges a revert.`, help: "merging-from-the-board" },
   example: { means: "An example card, to show what one looks like. It is counted nowhere and its buttons send nothing.", next: "Nothing to do: close it when you've seen it.", help: "the-board" },
+  "auto-merge": { means: "Auto-merge is on for this project: a pull request the reviewer passed, green and without conflicts, merges with no one in the loop.", next: `${YOURS}Settings, Roles turns it off.`, help: "merging-from-the-board" },
+  "trigger-label": { means: "The label that queues an issue to build: an issue that carries it starts once there is a free place.", next: `${YOURS}put it on an issue that says when it is done.`, help: "the-board" },
   "held-by-you": { means: "Issues kept from starting by a label you put on them, like a skip label.", next: `${YOURS}take the label off when you want them to start; nothing happens until then.`, help: "the-board" },
 
   "line:merging": { means: "shogun-flow is merging this pull request now.", next: "Nothing to do.", help: "merging-from-the-board" },
