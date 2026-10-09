@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ActivityKind, eventKind, isKind, summaryOf, who } from "../src/activity.ts";
+import { type ActivityKind, eventKind, isKind, summaryOf, typeName, who } from "../src/activity.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
 import { parseRoute } from "../src/web/route.ts";
@@ -130,9 +130,15 @@ describe("a row's summary", () => {
   });
 });
 
+describe("type names", () => {
+  it("names the merge line's steps in plain words, and leaves any other type as it is", () => {
+    expect(["merge.wait", "merge.update", "merge.conflict", "fix.conflict", "pr.merged"].map(typeName)).toEqual(["in line", "updating branch", "conflict", "resolving conflict", "pr.merged"]);
+  });
+});
+
 describe("kinds", () => {
   it("sorts every event type into one kind, runs being the rest", () => {
-    expect(["pr.merged", "merge.refused", "pr"].map(eventKind)).toEqual(["prs", "prs", "prs"]);
+    expect(["pr.merged", "merge.refused", "pr", "fix.conflict"].map(eventKind)).toEqual(["prs", "prs", "prs", "prs"]);
     expect(["card", "card.dismissed", "answer", "notify.warn"].map(eventKind)).toEqual(["cards", "cards", "cards", "cards"]);
     expect(["settings", "mode", "hr.start", "role.change", "secret"].map(eventKind)).toEqual(["settings", "settings", "settings", "settings", "settings"]);
     expect(["tracker", "tracker.warn", "issues.unmark"].map(eventKind)).toEqual(["labels", "labels", "labels"]);

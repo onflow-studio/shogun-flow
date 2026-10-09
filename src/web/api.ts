@@ -4,11 +4,11 @@ import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role as CoreRole } from "../core/roles.ts";
-import type { MergeItem } from "../core/runs.ts";
+import type { LineItem, MergeItem } from "../core/runs.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, HrMessage, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
+export type { Card, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
@@ -232,6 +232,8 @@ export interface MergeQueue {
   autoMerge: boolean;
   method: "squash" | "merge" | "rebase";
   holdLabel: string;
+  /** The merge line: the reviewed pull requests auto-merge merges one at a time, first first, then the ones out of line for now. */
+  line: LineItem[];
   pullRequests: MergeItem[];
 }
 

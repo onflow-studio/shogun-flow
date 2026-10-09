@@ -158,6 +158,7 @@ describe("the API", () => {
         stop: async (id: string) => void answered.push(`${name} stop ${id}`),
         onHook: async (id: string, event: string) => void answered.push(`${name} hook ${id} ${event}`),
         mergeQueue: async () => [],
+        mergeLineView: () => [],
         mergeByOwner: async (pr: number) => {
           if (pr !== 41) throw new Error(`pull request #${pr} was not merged: its checks are red`);
           answered.push(`${name} merge ${pr}`);
@@ -203,7 +204,7 @@ describe("the API", () => {
 
   it("merges on the owner's click, says why it refused, and keeps its same-origin and JSON-only guard", async () => {
     const { answered, get, post, p, app, host } = setup();
-    expect(await (await get(`${p("acme/widgets")}/merge`)).json()).toEqual({ autoMerge: false, method: "squash", holdLabel: "shogun:hold", pullRequests: [] });
+    expect(await (await get(`${p("acme/widgets")}/merge`)).json()).toEqual({ autoMerge: false, method: "squash", holdLabel: "shogun:hold", line: [], pullRequests: [] });
     expect((await post(`${p("acme/widgets")}/merge/41`)).status).toBe(200);
     const red = await post(`${p("acme/widgets")}/merge/42`);
     expect(red.status).toBe(400);

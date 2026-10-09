@@ -128,7 +128,8 @@ export function attentionView(i: AttentionInput): AttentionView {
   };
 
   // Needs you: every open card but a report on a pull request listed below, then the pull requests handed over.
-  const ready = stage("ready");
+  // What is in the merge line waits for shogun-flow, not for the owner.
+  const ready = stage("ready").filter((x) => !x.line);
   const readyPrs = new Set(ready.map((x) => x.pr));
   const needs: NeedItem[] = i.cards
     .filter((c) => !(c.kind === "report" && c.run?.pr != null && readyPrs.has(c.run.pr)))
@@ -179,7 +180,7 @@ export function attentionView(i: AttentionInput): AttentionView {
 function recentOf(pipeline: PipelineView): RecentItem[] {
   const items = (key: StageKey, kind: RecentItem["kind"]) =>
     (pipeline.stages.find((s) => s.key === key)?.items ?? [])
-      .filter((x) => x.at != null)
+      .filter((x) => x.at != null && !x.line)
       .map((x): RecentItem => ({ kind, issue: x.issue, title: x.title, pr: x.pr, run: x.run, at: x.at!, page: kind === "merged" || !x.run ? "/done" : `/development/${x.run}` }));
   return [...items("merged", "merged"), ...items("ready", "handed")].sort((a, b) => b.at - a.at).slice(0, RECENT);
 }

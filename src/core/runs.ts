@@ -146,6 +146,28 @@ export interface MergeItem {
   at: number;
 }
 
+/** Where a reviewed pull request stands in the merge line. */
+export type LineState = "merging" | "updating" | "checks" | "next" | "waiting" | "conflict" | "reread";
+
+/** A pull request in the merge line, as the Merge page shows it. */
+export interface LineItem {
+  /** Its place in line, first is 1; null for one out of line until a ci-fixer or a reviewer is done with it. */
+  place: number | null;
+  issue: string;
+  title: string;
+  url: string;
+  /** The run that holds it: the deciding reviewer in line, or the ci-fixer or reviewer at work on it. */
+  run: string;
+  role: string;
+  pr: number;
+  state: LineState;
+  /** Its state in plain words. */
+  text: string;
+}
+
+/** What a merge.wait says, by why it waits; its summary ends with it. */
+const WAITS = { checks: "its checks are running", updating: "its branch is being updated with" } as const;
+
 /** What a run on a schedule works on: the project, named after its role. */
 export function scheduledIssue(role: Role): Issue {
   return { id: `${SCHEDULED}${role.name}`, title: role.title, body: role.description || "(no description)", url: "", labels: [] };
@@ -778,11 +800,54 @@ export class RunManager {
     return this.d.db.liveRuns(this.d.project).filter((r) => r.status === "checking" && this.placeOfRun(r) === "after-build").sort((a, b) => a.started_at - b.started_at);
   }
 
-  /** Waits in the merge line, saying why once. */
+  /** Waits in the merge line, saying why each time it changes. */
   private queue(run: Run, why: string): void {
-    if (run.status === "checking") return;
-    this.event(run, "shogun", "merge.wait", `pull request #${run.pr} waits to merge: ${why}`);
+    const summary = `pull request #${run.pr} waits to merge: ${why}`;
+    if (run.status !== "checking" || this.d.db.latestEvent(run.id, ["merge.wait"])?.summary !== summary) {
+      this.event(run, "shogun", "merge.wait", summary);
+      this.d.changed();
+    }
     this.setStatus(run, "checking");
+  }
+
+  /**
+   * The merge line as the owner reads it: each reviewed pull request in line, first first, with what
+   * it waits for; then the ones out of line for now, a conflict a ci-fixer resolves or an update a
+   * reviewer reads again, which come back at the end of the line.
+   */
+  mergeLineView(): LineItem[] {
+    const base = this.d.baseBranch;
+    const item = (r: Run, place: number | null, state: LineState): LineItem => ({ place, issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, pr: r.pr!, state, text: "" });
+    const line = this.mergeLine().map((r, i) => {
+      if (this.landing === r.pr) return item(r, i + 1, "merging");
+      const last = this.d.db.latestEvent(r.id, ["merge.wait", "merge.update", "merge.updated"]);
+      const state: LineState = last?.type === "merge.update" || (last?.type === "merge.wait" && last.summary.includes(WAITS.updating)) ? "updating" : last?.type === "merge.wait" && last.summary.endsWith(WAITS.checks) ? "checks" : "waiting";
+      return item(r, i + 1, state);
+    });
+    // The first one not busy merging goes next; the rest wait behind it.
+    const next = line.find((x) => x.state === "waiting");
+    if (next) next.state = "next";
+    const inLine = new Set(line.map((x) => x.pr));
+    const out: LineItem[] = [];
+    for (const r of this.d.db.liveRuns(this.d.project).filter((r) => r.pr != null && !inLine.has(r.pr))) {
+      if (this.d.db.latestEvent(r.id, [FIX_CONFLICT])) out.push(item(r, null, "conflict"));
+      else if (this.placeOfRun(r) === "after-build") {
+        // What came before this reader and its fellow readers: an update read again, or a resolved conflict.
+        const before = this.d.db.prRuns(this.d.project, r.pr!).filter((p) => p.started_at <= r.started_at && p.id !== r.id && !(LIVE.includes(p.status) && this.placeOfRun(p) === "after-build")).at(-1);
+        if (before && this.d.db.latestEvent(before.id, ["merge.reread", FIX_CONFLICT])) out.push(item(r, null, "reread"));
+      }
+    }
+    const words: Record<LineState, (x: LineItem) => string> = {
+      merging: () => "merging",
+      updating: () => `updating its branch with ${base}`,
+      checks: () => "waiting for checks",
+      next: () => "next",
+      waiting: (x) => `in line behind #${line[x.place! - 2]!.pr}`,
+      conflict: () => `conflict: the ci-fixer is at work`,
+      reread: () => "read again before it merges",
+    };
+    for (const x of [...line, ...out]) x.text = words[x.state](x);
+    return [...line, ...[...new Map(out.map((x) => [x.pr, x])).values()]];
   }
 
   /**
@@ -802,6 +867,7 @@ export class RunManager {
       await this.landNow(run, state === undefined ? await this.d.codeHost.pr(pr).catch(() => null) : state);
     } finally {
       this.landing = null;
+      this.d.changed();
     }
     // Merged or gone to someone: the next in line goes on, so several reviewed together merge one by one.
     const next = this.mergeLine()[0];

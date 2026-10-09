@@ -213,6 +213,8 @@ Pull requests built in parallel often trip over each other: the first to merge m
 - When the merge is refused because the base moved, the daemon updates the branch through the code host (a merge commit, never a force-push), waits for green and merges. That still counts as unchanged since the review when no file the pull request changes moved; otherwise a reviewer reads it again, and its one round of changes is still there.
 - When it conflicts, a ci-fixer resolves it at once, in the place its issue holds, ahead of new builds and whatever ran on it today; a reviewer reads what it pushed before it merges. Only a ci-fixer that ends on `BLOCKED` brings it to you, with what it could not resolve.
 
+The Merge page shows the line while it moves: each pull request in it with its place and what it waits for (`next`, `updating its branch`, `waiting for checks`, `merging`), then the ones out of line for now (`conflict: the ci-fixer is at work`, `read again before it merges`), which come back at the end. Home's ready-to-merge stage counts them (`2 in line`), and Activity names each step in plain words.
+
 ### Merging from the board
 
 The Merge page lists the pull requests handed to you: each with its issue, the reviewer's verdict, its checks, conflicts, the hold label and what auto-merge does with it. Press merge and the daemon merges it through the code host, with `merge.method`, when its checks are green and it has no conflicts; otherwise the button says why it cannot. Unlike auto-merge, your click also merges a pull request that was not reviewed, changed after the review or carries the hold label. The merge goes into the activity feed and closes the run's cards, as an auto-merge does.
