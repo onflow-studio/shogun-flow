@@ -150,6 +150,7 @@ describe("settings through the API", () => {
       saveHome: (c) => saveHome(c, home),
       reserve: async (name) => void calls.push(`reserve ${name}`),
       secrets: store,
+      run: async () => ({ code: 1, stdout: "", stderr: "not here" }),
       dispatch: async () => {},
       reload: async () => {},
       changed: () => {},

@@ -320,7 +320,8 @@ describe("a Linear setup", () => {
   });
 
   it("is told by doctor when the key is missing", async () => {
-    const checks = await runChecks("/tmp", [], ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), env());
+    const offline = async () => ({ code: 1, stdout: "", stderr: "not here" });
+    const checks = await runChecks("/tmp", [], ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }), env(), "darwin", offline);
     expect(checks.find((c) => c.name === "linear key")).toMatchObject({ ok: false, detail: "LINEAR_API_KEY is not set" });
   });
 });
