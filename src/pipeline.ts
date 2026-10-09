@@ -34,8 +34,10 @@ export interface PipelineItem {
 export interface PipelineStage {
   key: StageKey;
   count: number;
-  /** One line: what is in it and, when it is held, why. */
+  /** One line: what is in it and, when it is held, why; merged's has a line per figure. */
   detail: string;
+  /** Merged only: the window its count covers, named once in its head (`this week`, `since the project started, 4 days`). */
+  window?: string;
   /** `held`: nothing in it moves. */
   state: "empty" | "moving" | "held";
   items: PipelineItem[];
@@ -76,10 +78,12 @@ const PLANNER = "planner";
 /** Cards that hold a run until the owner answers; a report or a plan only tells. */
 const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
 
-/** Merged today and this week; on a project younger than a week, the week is its whole life, and on one younger than a day, today is. */
-function mergedWindows(day: number, week: number, since: number | null, now: number): string {
-  if (coversAll(1, since, now)) return `${day} since the project started, ${ageText(since!, now)}`;
-  return `${day} today · ${week} ${coversAll(7, since, now) ? `since the project started, ${ageText(since!, now)}` : "this week"}`;
+/** The window merged's count covers: this week, or on a project younger than a week its whole life. */
+const mergedWindow = (since: number | null, now: number): string => (coversAll(7, since, now) ? `since the project started, ${ageText(since!, now)}` : "this week");
+
+/** Merged's lines under its count: today's (unless today is the whole window) and how many merged on their own. */
+function mergedLines(day: number, auto: number, since: number | null, now: number): string {
+  return [coversAll(1, since, now) ? "" : `${day} today`, auto ? `${auto} on their own` : ""].filter(Boolean).join("\n");
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -196,9 +200,9 @@ export function pipelineView(i: PipelineInput): PipelineView {
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
     stage("ready", ready, (n) => [inLine.length ? `${inLine.length} in line` : "", n > inLine.length ? `${n - inLine.length} ${i.config.merge.auto ? "kept for you" : "for you to merge"}` : ""].filter(Boolean).join(" · ")),
-    stage("merged", merged, () => `${mergedWindows(day, merged.length, i.since ?? null, i.now)}${auto ? ` · ${auto} on their own` : ""}`),
+    stage("merged", merged, () => mergedLines(day, auto, i.since ?? null, i.now)),
   ];
-  if (!merged.length && coversAll(7, i.since ?? null, i.now)) stages.at(-1)!.detail = "nothing since the project started";
+  stages.at(-1)!.window = mergedWindow(i.since ?? null, i.now);
   return { stages, merged: { day, week: merged.length, auto } };
 }
 
@@ -208,5 +212,5 @@ const EMPTY: Record<StageKey, string> = {
   building: "no builder at work",
   reviewing: "nothing under review",
   ready: "nothing to merge",
-  merged: "nothing this week",
+  merged: "nothing merged",
 };

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { get, issueRef, type LineItem, type MergeItem, type MergeQueue, post, scoped } from "./api.ts";
 import { stageHue } from "./hues.ts";
-import { docs } from "./help.ts";
 import { Ago, Button, Empty, Pill, RoleSquare, roleHue, Section } from "./ui.tsx";
 
 /** The checks as a pill in their colour: green, red, or pending with a moving border. */
@@ -154,7 +153,7 @@ export function Merge({ project, tick, roleIndex, onError }: { project: string; 
         ) : prs.length ? (
           prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} reviewerIndex={roleIndex("reviewer")} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
         ) : (
-          <Empty title="nothing waits for you to merge" hint="a pull request a run hands over shows up here" docs={docs("merging-from-the-board")} />
+          <Empty title="nothing waits for you to merge" hint="a pull request a run hands over shows up here" docs="merging-from-the-board" />
         )}
       </Section>
     </div>

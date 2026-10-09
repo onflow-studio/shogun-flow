@@ -1,11 +1,10 @@
 import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
-import { Headline, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
+import { Headline, MergedWindow, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { docs } from "./help.ts";
 import { Ago, Empty, HUES, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -92,7 +91,7 @@ export function Overview({ data }: { data: Data }) {
     <div className="mx-auto max-w-[960px]">
       <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
 
-      <Section title="all projects">
+      <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
           <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-4 py-3 no-underline hover:bg-raised" title="open cards and pull requests handed over to you, in every project">
             <div className="text-12 text-muted">needs you</div>
@@ -129,7 +128,7 @@ export function Overview({ data }: { data: Data }) {
       )}
 
       <Section title="projects" right={<span className="text-11 text-muted max-md:hidden" title={TOUCH}>touches per merged pull request, last 30 days</span>}>
-        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} />) : <Empty title="no project is served" docs={docs("several-repositories")} />}
+        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} />) : <Empty title="no project is served" docs="several-repositories" />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
             <span className="verbatim min-w-0 flex-1 truncate text-muted">{p.repo}</span>

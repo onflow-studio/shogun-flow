@@ -255,7 +255,10 @@ export function combinePipelines(rows: Array<ProjectPipeline & { project?: strin
     const busy = each.filter((s) => s.count);
     const state = !count ? "empty" : busy.some((s) => s.state === "moving") ? "moving" : "held";
     const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `in ${busy.length} projects${state === "held" ? " · all held" : ""}`;
-    stages.push({ key, count, detail, state });
+    // Merged names its window once: every project's, or the week when they differ.
+    const windows = new Set(each.map((s) => s.window).filter((w) => w != null));
+    const window = windows.size ? (windows.size === 1 ? [...windows][0] : "this week") : undefined;
+    stages.push({ key, count, detail, state, ...(window ? { window } : {}) });
   }
   const recent = rows
     .flatMap((r) => r.recent.map((x) => ({ ...x, ...(r.project ? { project: r.project } : {}) })))

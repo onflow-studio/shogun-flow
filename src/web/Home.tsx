@@ -158,6 +158,12 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
 }
 
 /** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. `small` is a project's row on the overview. */
+/** The window merged's count covers, for the head of the section its strip is in: `merged this week`. */
+export function MergedWindow({ stages }: { stages: StageSummary[] }) {
+  const window = stages.find((s) => s.key === "merged")?.window;
+  return window ? <span className="text-11 text-muted" data-merged-window>merged {window}</span> : null;
+}
+
 export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined; small?: boolean }) {
   return (
     <nav className={`grid gap-px bg-border ${small ? "grid-cols-[repeat(auto-fit,minmax(88px,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(140px,1fr))] border-b border-border"}`} aria-label="stages">
@@ -198,7 +204,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
         <span className="text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</span>
         {orb && <Orb state={orb} label={`${STAGES[s.key].name}: at work`} />}
       </div>
-      <div className="mt-1 text-12 break-words text-muted"><Ticks text={s.detail} /></div>
+      {s.detail && <div className="mt-1 text-12 break-words whitespace-pre-line text-muted"><Ticks text={s.detail} /></div>}
     </>
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
@@ -209,7 +215,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
     "--hue": hue,
     boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
   } as CSSProperties;
-  const props = { className, style, title: `${STAGES[s.key].name}: ${STAGE_MEANS[s.key]}. ${s.detail.replaceAll("`", "")}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  const props = { className, style, title: `${STAGES[s.key].name}${s.window ? `, ${s.window}` : ""}: ${STAGE_MEANS[s.key]}. ${s.detail.replaceAll("`", "").replaceAll("\n", ", ")}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
   return href ? (
     <a href={href} {...props} className={`${className} hover:bg-raised`}>
       {body}
@@ -255,7 +261,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
         </>
       )}
 
-      <Section title="stages">
+      <Section title="stages" right={<MergedWindow stages={view.stages} />}>
         <Strip stages={view.stages} href={(key) => (key === "merged" ? activityLink(state.project, "merges") : link(STAGES[key].page))} />
       </Section>
 
