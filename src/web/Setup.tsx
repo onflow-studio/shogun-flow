@@ -129,6 +129,8 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  /** The daemon's question before auto-merge goes on with no branch protection. */
+  const [unprotectedAsk, setUnprotectedAsk] = useState<string | null>(null);
   const [queued, setQueued] = useState(0);
   const queue = state.plan ? state.plan.start.length + state.plan.waiting.length : 0;
 
@@ -217,11 +219,14 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .finally(() => setStarting(false));
   };
 
-  const confirmAutoMerge = () => {
+  const confirmAutoMerge = (unprotected = false) => {
     setConfirming(true);
-    post<SetupView>(scoped("/setup/auto-merge"), { on: true })
-      .then(setView)
-      .catch((e: Error) => onError(e.message))
+    post<SetupView>(scoped("/setup/auto-merge"), { on: true, unprotected })
+      .then((v) => {
+        setUnprotectedAsk(null);
+        setView(v);
+      })
+      .catch((e: Error) => (e instanceof ApiError && e.ask === "unprotected" ? setUnprotectedAsk(e.message) : onError(e.message)))
       .finally(() => setConfirming(false));
   };
 
@@ -251,6 +256,11 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                     ))}
                   </span>
                 ) : null}
+                {s.lines?.map((l) => (
+                  <span key={l} className="mt-2 block">
+                    {l}
+                  </span>
+                ))}
                 {s.warnings?.map((w) => (
                   <span key={w} className="mt-2 block text-warning">
                     <Links text={w} />
@@ -374,12 +384,20 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
               )}
               {view?.sharedAutoMerge && (
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
-                  <span className="text-13 text-warning">auto-merge is on in the shared config: turn it on here too? until you do, pull requests wait for you.</span>
-                  <Button variant="secondary" disabled={confirming} onClick={confirmAutoMerge}>
-                    {confirming ? "turning it on" : "turn it on here"}
-                  </Button>
+                  <span className="text-13 text-warning">{unprotectedAsk ?? "auto-merge is on in the shared config: turn it on here too? until you do, pull requests wait for you."}</span>
+                  <span className="flex flex-wrap gap-2">
+                    {unprotectedAsk && (
+                      <Button variant="ghost" disabled={confirming} onClick={() => setUnprotectedAsk(null)}>
+                        not now
+                      </Button>
+                    )}
+                    <Button variant="secondary" disabled={confirming} onClick={() => confirmAutoMerge(!!unprotectedAsk)}>
+                      {confirming ? "turning it on" : unprotectedAsk ? "turn it on anyway" : "turn it on here"}
+                    </Button>
+                  </span>
                 </div>
               )}
+              {view?.unprotected?.acknowledged && state.settings.autoMerge && <div className="border-t border-border px-6 py-3 text-12 text-muted max-md:px-4">auto-merge is on with no branch protection: you said yes on this machine</div>}
               {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
             </Panel>
             <div className="mt-4">
