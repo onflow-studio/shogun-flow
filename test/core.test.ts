@@ -239,6 +239,8 @@ describe("guard", () => {
     ["credentials", "cat ~/.shogun/secrets.json"],
     ["credentials", "node bin/shogun-secret.mjs x OPENAI_API_KEY"],
     ["shogun", "cat $SHOGUN_DAEMON_FILE"],
+    ["shogun", "cat $SHOGUN_PORT_FILE"],
+    ["shogun", "echo $SHOGUN_HOOK_SECRET"],
     ["shogun", "cat $SHOGUN_HOME/secrets.json"],
     ["shogun", "cat ${SHOGUN_HOME}/shogun.db"],
     ["shogun", "sqlite3 /home/sam/.shogun/shogun.db 'select 1'"],

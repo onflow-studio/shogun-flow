@@ -35,7 +35,7 @@ const RULES = [
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
-  [/\$\{?SHOGUN_(HOME|DAEMON_FILE|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
   [/\bshogun-flow\s+(stop|uninstall|remove)\b/, "stopping or removing shogun-flow is the owner's", "shogun"],
@@ -168,7 +168,7 @@ if (direct) {
     const command = payload?.tool_input?.command;
     const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
     const env = process.env;
-    why = env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_DAEMON_FILE, port: daemonPort(env.SHOGUN_DAEMON_FILE) });
+    why = env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port: daemonPort(env.SHOGUN_PORT_FILE) });
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
     if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
