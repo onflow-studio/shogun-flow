@@ -138,14 +138,14 @@ describe("the machine bars", () => {
 });
 
 describe("the frame", () => {
-  it("gives a project with runs at work a small orb in the rail, and one at rest none", async () => {
-    const { ProjectGroup } = await import("../src/web/App.tsx");
+  it("gives a project with runs at work a small orb in the selector's list, and one at rest none", async () => {
+    const { ProjectOption } = await import("../src/web/ProjectSelector.tsx");
     const row = { project: "acme/widgets", mode: "live", started: true, runs: 2 } as unknown as ProjectRow;
-    const props = { project: "acme/widgets", name: "widgets", needs: 0, open: false, onToggle() {}, page: null };
-    const working = renderToStaticMarkup(h(ProjectGroup, { ...props, row }));
+    const props = { project: "acme/widgets", name: "widgets", href: "#/p/acme/widgets/home", current: false };
+    const working = renderToStaticMarkup(h(ProjectOption, { ...props, row }));
     expect(working).toContain("rail-orb");
     expect(working).toContain("2<span class=\"sr-only\"> working</span>");
-    expect(renderToStaticMarkup(h(ProjectGroup, { ...props, row: { ...row, runs: 0 } }))).not.toContain("rail-orb");
+    expect(renderToStaticMarkup(h(ProjectOption, { ...props, row: { ...row, runs: 0 } }))).not.toContain("rail-orb");
   });
 
   it("moves the light on the rail's current page, the live switch and the reload banner", () => {

@@ -1,8 +1,8 @@
-// The rail's project groups: which are open, kept in this browser as the owner left them.
+// The rail's project selector: one project's pages at a time, the others a pick away.
 
-const OPEN_KEY = "shogun.rail.open";
+import type { View } from "./route.ts";
 
-/** Each project's name in the rail: the repository without its owner, unless another project shares that name. */
+/** Each project's short name: the repository without its owner, unless another project shares that name. */
 export function railNames(projects: string[]): Map<string, string> {
   const repo = (p: string) => p.slice(p.indexOf("/") + 1);
   const seen = new Map<string, number>();
@@ -10,49 +10,41 @@ export function railNames(projects: string[]): Map<string, string> {
   return new Map(projects.map((p) => [p, seen.get(repo(p).toLowerCase())! > 1 ? p : repo(p)]));
 }
 
-/** The open groups as stored: a JSON list of slugs. Anything else reads as none open. */
-export function parseOpen(raw: string | null): string[] {
-  try {
-    const list: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Opens a closed group and closes an open one, leaving the others as they are. */
-export function toggleOpen(open: string[], project: string): string[] {
-  return open.includes(project) ? open.filter((p) => p !== project) : [...open, project];
-}
-
-/** The project being looked at opens; the others stay as they were. */
-export function openCurrent(open: string[], current: string | null): string[] {
-  return !current || open.includes(current) ? open : [...open, current];
-}
+/** A project's pages under the selector, in the rail's order. Its inbox is the main one's, filtered. */
+export const PROJECT_PAGES: View[] = ["home", "planning", "development", "merge", "done", "history", "activity", "team", "settings"];
 
 /**
- * The open groups when the rail appears: as kept in this browser, or none, with the project being looked
- * at open too. The rail appears again after every switch of project (the board shows loading meanwhile),
- * so this is where arriving at another project opens its group.
+ * Where picking `project` goes from the page being looked at: the same page in it (Merge to its Merge,
+ * a settings section or an activity filter kept), its Home when that page is not a project's, its Setup
+ * while it is being set up (but Settings, which it has).
  */
-export function restoreOpen(kept: string[] | null, current: string | null): string[] {
-  return openCurrent(kept ?? [], current);
+export function switchTarget(project: string, view: View, id: string | null, started: boolean): string {
+  const keep = view === "settings" || (started && PROJECT_PAGES.includes(view));
+  const page: View = keep ? view : started ? "home" : "setup";
+  const sub = keep && id && (view === "settings" || view === "activity") ? `/${encodeURIComponent(id)}` : "";
+  return `#/p/${project}/${page}${sub}`;
 }
 
-/** The open groups kept in this browser, or null when nothing was kept yet. */
-export function readOpen(): string[] | null {
-  try {
-    const raw = localStorage.getItem(OPEN_KEY);
-    return raw === null ? null : parseOpen(raw);
-  } catch {
-    return null;
-  }
+/** The project before (-1) or after (1) `current` in the owner's order, going round at the ends. */
+export function stepProject(projects: string[], current: string | null, dir: -1 | 1): string | null {
+  if (!projects.length) return null;
+  const i = current ? projects.indexOf(current) : -1;
+  if (i < 0) return projects[dir > 0 ? 0 : projects.length - 1]!;
+  return projects[(i + dir + projects.length) % projects.length]!;
 }
 
-export function writeOpen(open: string[]): void {
-  try {
-    localStorage.setItem(OPEN_KEY, JSON.stringify(open));
-  } catch {}
+/** The small line under the selected project: `live · 2 working`, `off`, `setting up`. */
+export function selectorLine(row: { mode: string; started: boolean; runs: number } | null): string {
+  if (!row) return "";
+  if (!row.started) return "setting up";
+  const mode = row.mode === "live" ? "live" : "off";
+  return row.runs ? `${mode} · ${row.runs} working` : mode;
+}
+
+/** The projects whose slug holds every word typed, in the owner's order. */
+export function filterProjects(projects: string[], query: string): string[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return projects.filter((p) => words.every((w) => p.toLowerCase().includes(w)));
 }
 
 // The rail's width: dragged from its edge, kept in this browser for the whole board, not per project.
@@ -122,11 +114,11 @@ export function applyWidth(w: RailWidth, root: HTMLElement = document.documentEl
   else root.removeAttribute("data-rail-icons");
 }
 
-// The order of the project groups: dragged by a group's row, or moved with Alt+arrows; the daemon keeps it.
+// The order of the projects: dragged in the selector's list, or moved with Alt+arrows; the daemon keeps it.
 
-/** How long a press holds before a group lifts to be dragged: a finger, or any pointer on the icon-only rail. */
+/** How long a press holds before a project lifts to be dragged by a finger. */
 export const LONG_PRESS_MS = 400;
-/** How far a mouse moves a pressed group's row before it is a drag rather than a click. */
+/** How far a mouse moves a pressed project before it is a drag rather than a click. */
 export const DRAG_PX = 4;
 
 /** The list with `item` at `index`, the others in their order. */
@@ -143,12 +135,12 @@ export function moveBy(list: string[], item: string, dir: -1 | 1): string[] | nu
   return i < 0 || to < 0 || to >= list.length ? null : moveTo(list, item, to);
 }
 
-/** Where a dragged group lands: after every other group whose middle is above the pointer. */
+/** Where a dragged project lands: after every other one whose middle is above the pointer. */
 export function dropIndex(y: number, others: Array<{ top: number; height: number }>): number {
   return others.filter((r) => r.top + r.height / 2 < y).length;
 }
 
-/** What a screen reader hears once a group moved. */
+/** What a screen reader hears once a project moved. */
 export function movedText(name: string, order: string[], project: string): string {
   return `moved ${name} to ${order.indexOf(project) + 1} of ${order.length}`;
 }

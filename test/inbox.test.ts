@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
+import { parseRoute } from "../src/web/route.ts";
 
 const NOW = Date.UTC(2026, 9, 9, 12);
 const noop = () => {};
@@ -145,9 +146,12 @@ describe("the empty inbox", () => {
     expect(html).toContain("2 things have stopped → overview");
     expect(renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 0, href: "#/" } }))).not.toContain("stopped");
     const overview = { pipeline: { stopped: 3 }, projects: [{ project: "acme/widgets", pipeline: { stopped: 1 } }] } as unknown as Parameters<typeof inboxStopped>[0];
-    expect(inboxStopped(overview, null)).toEqual({ count: 3, href: "#/" });
-    expect(inboxStopped(overview, "acme/widgets")?.count).toBe(1);
-    expect(inboxStopped(null, null)).toBeNull();
+    expect(inboxStopped(overview, parseRoute("#/inbox"))).toEqual({ count: 3, href: "#/" });
+    // Filtered to one project, or reached by its old address: that project's count, to its Home.
+    for (const hash of ["#/inbox?project=acme/widgets", "#/p/acme/widgets/inbox"]) {
+      expect(inboxStopped(overview, parseRoute(hash))).toEqual({ count: 1, href: expect.stringMatching(/\/home$/) });
+    }
+    expect(inboxStopped(null, parseRoute("#/inbox"))).toBeNull();
   });
 
   it("finds the last merge across projects or in one", () => {
