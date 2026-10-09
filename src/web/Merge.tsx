@@ -12,6 +12,16 @@ export const CHECKS: Record<string, Tone> = {
   none: { label: "no checks", hue: "var(--color-warning)" },
 };
 
+/** What the owner's click merges past that auto-merge would wait on; null when nothing. A revert is never reviewed: its merge is the owner's by design. */
+export function overrides(item: Pick<MergeItem, "held" | "review" | "reverts">): string | null {
+  const past = [
+    item.held && "it's held",
+    item.review.verdict === "none" && item.reverts === null && "it's not reviewed",
+    item.review.verdict === "changes" && "the reviewer asks for changes",
+  ].filter((s): s is string => !!s);
+  return past.length ? `your click merges it though ${past.join(" and ")}` : null;
+}
+
 /** One pull request: what it is, what stands between it and a merge, and the button. */
 export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now?: number; reviewerIndex: number; onMerged(): void; onError(e: string): void }) {
   const [confirm, setConfirm] = useState(false);
@@ -77,7 +87,15 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
         <span className="text-muted">{item.auto}</span>
       </div>
-      {item.refused && <div className="verbatim pl-15 pt-1 text-12 text-warning max-md:pl-0">{`cannot merge: ${item.refused}`}</div>}
+      {item.refused ? (
+        <div className="verbatim pl-15 pt-1 text-12 text-warning max-md:pl-0">{`cannot merge: ${item.refused}`}</div>
+      ) : (
+        overrides(item) && (
+          <div className="pl-15 pt-1 text-12 text-warning max-md:pl-0" data-overrides>
+            {overrides(item)}
+          </div>
+        )
+      )}
     </div>
   );
 }

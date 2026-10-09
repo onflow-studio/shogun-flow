@@ -7,6 +7,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 ### Run it
 
 - `npx shogun-flow` inside a git repository checks what it needs (git, gh logged in, tmux, the agent's CLI) and says exactly what to install or run, asks how agents may act, creates the labels, writes `shogun.config.json` and opens the board on the repository's setup page. Nothing starts until you press Start.
+- Without npm or pnpm: each release carries the packed package, and `npm install -g <its URL>` installs it in one line.
 - One daemon per machine (127.0.0.1 only) serves every repository on your list; `start`, `stop`, `status`, `add`, `remove`, `list` and `doctor` manage it.
 - `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
 - Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.

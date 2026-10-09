@@ -53,6 +53,14 @@ shogun-flow
 ```
 -->
 
+Once a release is out (a version tag attaches the packed package to a GitHub release), one line installs it, with Node 22.13 or later and no pnpm:
+
+```
+npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
+```
+
+Or from source:
+
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
@@ -82,7 +90,7 @@ Everything else (issues from Linear and its key, the labels that keep an issue f
 
 ## Upgrade
 
-Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
+Installed from a release, run its `npm install -g` line again. Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
 
 ```
 git pull && pnpm install && pnpm build
@@ -104,7 +112,7 @@ shogun-flow remove <path>    # take a repository off the list
 shogun-flow stop             # stop the daemon, if it still runs from a terminal
 ```
 
-Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from npm: `npm uninstall -g shogun-flow`).
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from a release or npm: `npm uninstall -g shogun-flow`).
 
 What stays behind, and how to remove it:
 

@@ -1,16 +1,27 @@
 #!/usr/bin/env bash
-# Installs a packed shogun-flow into a fresh folder, as a stranger would, and checks it runs:
-# the version, doctor (it must fail and say what to do for each thing missing), and the daemon
-# with --no-open answering on its port, then stopped. gh is logged out on purpose.
+# Installs a packed shogun-flow with README's one line, `npm install -g <tarball>`, as a stranger
+# would (into a fresh global prefix), and checks it runs: the version, doctor (it must fail and
+# say what to do for each thing missing), and the daemon with --no-open answering on its port,
+# then stopped. gh is logged out on purpose.
 #
 #   scripts/clean-install.sh path/to/shogun-flow-x.y.z.tgz
+#   scripts/clean-install.sh https://github.com/<owner>/<repo>/releases/download/vx.y.z/shogun-flow.tgz
 set -euo pipefail
 
-tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-expected=$(tar -xzOf "$tarball" package/package.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')
 port=${SHOGUN_TEST_PORT:-4799}
-
 tmp=$(mktemp -d)
+case "$1" in
+  http://* | https://*)
+    tarball=$1
+    curl -fsSL "$tarball" -o "$tmp/package.tgz"
+    ;;
+  *)
+    tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+    cp "$tarball" "$tmp/package.tgz"
+    ;;
+esac
+expected=$(tar -xzOf "$tmp/package.tgz" package/package.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')
+
 pid=""
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
@@ -26,10 +37,12 @@ unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN
 step() { printf '\n== %s\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
-step "install $(basename "$tarball")"
-mkdir -p "$tmp/tool"
-npm install --prefix "$tmp/tool" --no-audit --no-fund --loglevel=error "$tarball"
-bin="$tmp/tool/node_modules/.bin/shogun-flow"
+# A global install of its own: README's line, with nothing of this machine's global packages touched.
+export npm_config_prefix="$tmp/global"
+export npm_config_audit=false npm_config_fund=false npm_config_loglevel=error
+step "npm install -g $tarball"
+npm install -g "$tarball"
+bin="$tmp/global/bin/shogun-flow"
 [ -x "$bin" ] || fail "no shogun-flow binary after install"
 
 repo="$tmp/repo"
