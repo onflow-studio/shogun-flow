@@ -80,11 +80,10 @@ export const ConfigSchema = z.object({
     .prefault({}),
   notify: z
     .object({
-      /** Phone notifications for cards that block a run. The topic is a secret: it comes from SHOGUN_NTFY_TOPIC, never from this file. */
+      /** Whether this project's cards that block a run reach the phone. The phone itself (its topic, server, on or off) is the machine's (`home.ts`). */
       ntfy: z
         .object({
           enabled: z.boolean().default(true),
-          server: z.url({ protocol: /^https?$/ }).default("https://ntfy.sh"),
         })
         .prefault({}),
     })

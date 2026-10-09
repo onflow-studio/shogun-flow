@@ -32,8 +32,7 @@
   },
   "notify": {
     "ntfy": {
-      "enabled": true,
-      "server": "https://ntfy.sh"
+      "enabled": true
     }
   },
   "merge": {
