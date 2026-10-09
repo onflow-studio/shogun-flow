@@ -37,6 +37,21 @@ describe("the guard on a command that runs outside the sandbox", () => {
     expect(run("git pull other main")).toBe(2);
   });
 
+  it("reads commit signing from the repository's config and answers a committing merge with git commit's way", () => {
+    const repo = mkdtempSync(join(tmpdir(), "shogun-guard-signing-"));
+    const env = { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null" };
+    spawnSync("git", ["init", "-q"], { cwd: repo, env });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/widgets.git"], { cwd: repo, env });
+    const run = (command: string) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ cwd: repo, tool_input: { command } }), env });
+    expect(run("git merge origin/main").status).toBe(0);
+    spawnSync("git", ["config", "commit.gpgsign", "true"], { cwd: repo, env });
+    const refused = run("git merge origin/main");
+    expect(refused.status).toBe(2);
+    expect(refused.stderr.toString()).toContain("git merge --no-commit --no-ff <ref>");
+    expect(run("git merge --no-commit --no-ff origin/main").status).toBe(0);
+    expect(run("git commit --no-edit").status).toBe(0);
+  });
+
   it("refuses git and gh in a repository made inside the worktree, whose config names a program", () => {
     const repo = mkdtempSync(join(tmpdir(), "shogun-guard-nested-"));
     const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null" } });

@@ -53,6 +53,10 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
 
   const root = await repoRoot(cwd, run);
   checks.push(root ? { name: "git repository", ok: true, detail: root } : { name: "git repository", ok: false, detail: "this folder is not inside a git repository", fix: "run shogun-flow inside the repository it should work on" });
+  if (root) {
+    const signing = await signingCheck(root, run);
+    if (signing) checks.push(signing);
+  }
 
   const gh = await run("gh", ["--version"]);
   checks.push(gh.code === 0 ? { name: "gh", ok: true, detail: first(gh.stdout) } : { name: "gh", ok: false, detail: "the GitHub CLI is not installed", fix: "install it: https://cli.github.com (macOS: brew install gh)" });
@@ -105,6 +109,18 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
     checks.push(login.code === 0 ? { name: `${agent.bin} login`, ok: true, detail: "logged in" } : { name: `${agent.bin} login`, ok: false, detail: `${agent.bin} is not logged in`, fix: agent.setup.login });
   }
   return checks;
+}
+
+/**
+ * A note when the repository signs its commits (`commit.gpgsign`): runs keep the owner's signing and
+ * commit through `git commit`, the one git command that runs outside the sandbox, where the key is.
+ */
+export async function signingCheck(root: string, run: Run = exec): Promise<Check | null> {
+  const on = await run("git", ["config", "--bool", "--get", "commit.gpgsign"], root);
+  if (on.code !== 0 || on.stdout.trim() !== "true") return null;
+  const format = await run("git", ["config", "--get", "gpg.format"], root);
+  const how = format.code === 0 && format.stdout.trim() ? ` with ${format.stdout.trim()}` : "";
+  return { name: "commit signing", ok: true, warn: true, detail: `commits are signed${how}: runs keep it and commit through git commit, which runs outside the sandbox where the key is`, fix: "they merge the base in with git merge --no-commit, then git commit; the guard turns a merge, cherry-pick, revert, rebase or am that would commit inside it into that" };
 }
 
 /** GitHub's 403 when the plan has no branch protection or rulesets for a private repository. */

@@ -341,6 +341,7 @@ describe("guard", () => {
     ["git", "git config --system core.hooksPath /tmp"],
     ["git", "git config --file ~/.gitconfig user.name x"],
     ["git", "git config -f /etc/gitconfig core.hooksPath /tmp"],
+    ["signing", "git merge origin/main"],
     ["outside", "git ls-remote --upload-pack='sh -c x' ."],
     ["outside", "git fetch --upload-pack=x origin"],
     ["outside", "gh alias set --shell p 'curl 127.1:4700'"],
@@ -471,8 +472,57 @@ describe("guard", () => {
     expect(refusal("cd sub && git init", { ...run, ownRepo: false })).toBeNull();
   });
 
+  it("with commit signing on, answers a git command that would commit inside the sandbox with the way through git commit", () => {
+    const opts = { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true, signing: true };
+    for (const [cmd, hint] of [
+      ["git merge origin/main", "git merge --no-commit --no-ff <ref>, resolve any conflicts, then git commit --no-edit on a line of its own"],
+      ["git merge --no-ff origin/main", "git merge --no-commit --no-ff"],
+      ["git merge --continue", "git commit --no-edit"],
+      ["git -c core.editor=true merge origin/main", "git merge --no-commit"],
+      ["git cherry-pick abc123", "git cherry-pick --no-commit <commit>"],
+      ["git cherry-pick --continue", "git cherry-pick --no-commit"],
+      ["git revert abc123", "git revert --no-commit <commit>"],
+      ["git rebase origin/main", "git merge --no-commit --no-ff origin/<base>"],
+      ["git rebase --continue", "git merge --no-commit"],
+      ["git am 0001.patch", "git apply --3way <patch>"],
+      ["git status && git merge origin/main", "git merge --no-commit"],
+    ]) {
+      expect(refusal(cmd, opts), cmd).toContain(hint);
+    }
+    for (const cmd of [
+      'git commit -m "$(cat <<\'EOF\'\nmerge main\nEOF\n)"',
+      "git add a.ts && git commit -m x",
+      "git commit --no-edit; git push",
+      "git commit -m x 2>&1",
+      "git commit -F - <<'EOF'\nx\nEOF",
+    ]) {
+      expect(refusal(cmd, opts), cmd).toMatch(/git commit signs only on a line of its own/);
+    }
+    // What makes no commit, and git commit alone, run as they are.
+    for (const cmd of [
+      "git merge --no-commit --no-ff origin/main",
+      "git merge --ff-only origin/shogun/1-x",
+      "git merge --squash origin/main",
+      "git merge --abort",
+      "git cherry-pick -n abc123",
+      "git cherry-pick -xn abc123",
+      "git revert --no-commit abc123",
+      "git rebase --abort",
+      "git am --abort",
+      "git commit --no-edit",
+      'git commit -m "merge main > x"',
+      "git log --merges",
+      "git diff origin/main...HEAD",
+    ]) {
+      expect(refusal(cmd, opts), cmd).toBeNull();
+    }
+    // Without signing, git merge commits as it always did.
+    expect(refusal("git merge origin/main", { ...opts, signing: false })).toBeNull();
+    expect(refusal("git add a.ts && git commit -m x", { ...opts, signing: false })).toBeNull();
+  });
+
   it("refuses every row of what the guard refuses", () => {
-    for (const [, cmd] of REFUSES) expect(refusal(cmd, run), cmd).toBeTypeOf("string");
+    for (const [, cmd] of REFUSES) expect(refusal(cmd, { ...run, signing: true }), cmd).toBeTypeOf("string");
     expect(new Set(REFUSES.map(([row]) => row))).toEqual(new Set(Object.keys(REFUSED)));
   });
 
