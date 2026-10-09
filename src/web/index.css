@@ -815,6 +815,62 @@ textarea {
 .glow-ready { --hue: var(--color-stage-ready); }
 .glow-merged { --hue: var(--color-stage-merged); }
 .glow-signal { --hue: var(--color-signal); }
+/* ---- Team and HR ---- */
+/* A role card's top edge in its hue; a feed group's left edge in its role's hue at rest. */
+.team-card-hue {
+  box-shadow: inset 0 2px 0 var(--hue, var(--color-border));
+}
+.edge-hue {
+  box-shadow: inset 2px 0 0 var(--hue, var(--color-border));
+}
+/* HR's lines with a faint periwinkle edge, the owner's with a faint cyan one. */
+.edge-hr {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-info) 40%, transparent);
+}
+.edge-owner {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+/* The org chart's connectors: a faint light that fades from the owner down into the hairlines. */
+.team-stem {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-accent) 55%, transparent), color-mix(in srgb, var(--color-info) 35%, transparent));
+}
+.team-bar {
+  border-image: linear-gradient(90deg, color-mix(in srgb, var(--color-info) 20%, transparent), color-mix(in srgb, var(--color-info) 35%, transparent), color-mix(in srgb, var(--color-info) 20%, transparent)) 1;
+}
+.team-stub {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 30%, transparent), color-mix(in srgb, var(--color-info) 20%, transparent));
+}
+.team-spine {
+  border-image: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 20%, transparent), var(--color-border)) 1;
+}
+.team-twig::before {
+  content: "";
+  position: absolute;
+  top: 16px;
+  left: -12px;
+  width: 12px;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-info) 15%, var(--color-border));
+}
+/* A button in the moving light (HR's send): the light shows through its label. */
+.btn-flow {
+  border-color: transparent;
+}
+.btn-flow > .label {
+  color: var(--color-bg);
+  font-weight: 500;
+}
+.btn-flow:hover > .label {
+  background: color-mix(in srgb, var(--color-text) 14%, transparent);
+}
+.btn-flow:disabled {
+  background-image: none;
+  border-color: var(--color-border);
+}
+.btn-flow:disabled > .label {
+  color: var(--color-dim);
+}
+
 /* Something that just merged glows green and fades, as a new card does in the signal colour. */
 @keyframes afterglow-merged {
   from {
