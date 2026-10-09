@@ -1025,10 +1025,6 @@ code.tick {
   animation: afterglow-merged 1200ms var(--ease-snap);
 }
 
-/* The inbox's open card: its left edge moves from the signal to the info. */
-.flow-edge-signal::before {
-  background-image: linear-gradient(180deg, var(--color-signal), var(--color-info), var(--color-signal));
-}
 /* An orb at work, a size up and glowing in its hue. */
 .orb-lit {
   display: inline-flex;
@@ -1071,6 +1067,134 @@ code.tick {
 }
 .btn-recommended {
   border-color: var(--color-info);
+}
+/* ---- the inbox: list and open item ---- */
+/* Words wrap whole; one too long for the line breaks rather than overflow. */
+.wrap-words {
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 0;
+}
+/* What is needed, as a chip in its hue. */
+.verb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--hue) 50%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hue) 12%, transparent);
+  color: var(--hue);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  line-height: 1;
+  text-transform: uppercase;
+}
+.inbox-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 16px 4px;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.inbox-row {
+  display: block;
+  width: 100%;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  transition: background-color 80ms;
+}
+.inbox-row:hover {
+  background: color-mix(in srgb, var(--color-raised) 50%, transparent);
+}
+.inbox-row:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+/* The agent's message: wrapped, never scrolling sideways. */
+.inbox-message .md pre,
+.inbox-message .md pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+.inbox-message .md .md-table {
+  overflow-x: visible;
+  mask-image: none;
+}
+.inbox-message .md th,
+.inbox-message .md td {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.folded-fade {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+/* The projects on top: a roomy segmented control that scrolls sideways when it does not fit. */
+.tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 8px 12px 0;
+  border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+.tabs[data-fade="right"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.tabs[data-fade="left"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+.tabs[data-fade="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+}
+.tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-bottom: 2px solid transparent;
+  border-radius: 2px 2px 0 0;
+  color: var(--color-muted);
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 80ms;
+}
+.tab:hover {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+.tab[aria-current="page"] {
+  background: var(--color-accent-dim);
+  border-bottom-color: var(--color-accent);
+  color: var(--color-text);
+}
+.tab:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-signal) 18%, transparent);
+  color: var(--color-signal);
+  font-size: 11px;
+  font-weight: 600;
 }
 /* The count of what needs you breathes in the signal colour, softly: a light, not a blink. */
 .pulse-signal {

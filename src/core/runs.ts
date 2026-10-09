@@ -70,7 +70,7 @@ export const SCHEDULED = "schedule-";
 /** A merged pull request older than this gets no after-merge run: a role added later does not go back through the history. */
 const AFTER_MERGE_MS = 86_400_000;
 /** The choices on a plan's card: the first one labels the issue ready. */
-const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not yet", description: "the issue stays as it is" }];
+const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not now", description: "the issue stays as it is" }];
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
 const FIX_EVERY_MS = 86_400_000;
 /** How the outcome of a run whose session never started begins. */
@@ -111,9 +111,6 @@ const FIX_CONFLICT = "fix.conflict";
 export const REVERT_ROLE = "revert";
 /** What auto-merge does with a revert, on the Merge page. */
 const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your click";
-
-/** The setting, per project, that says the owner was told auto-merge merged something; turning auto-merge on resets it. */
-export const AUTO_MERGE_TOLD = "autoMerge.told";
 
 /**
  * The paths that make up the agents' own setup: their roles and settings, their instructions, and
@@ -177,6 +174,8 @@ export interface MergeItem {
   auto: string;
   /** Why the merge button cannot merge it; null when it can. */
   refused: string | null;
+  /** How many files it changes; null when the code host did not say. */
+  files: number | null;
   /** When it was handed over. */
   at: number;
 }
@@ -1167,12 +1166,6 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
     await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
-    // The first merge on its own since auto-merge was turned on tells the owner, once.
-    const told = `${run.project}:${AUTO_MERGE_TOLD}`;
-    if (this.d.db.setting(told) !== "yes") {
-      this.d.db.setSetting(told, "yes");
-      await this.openCard(run, "report", `auto-merge merged pull request #${pr} on its own: ${issueRef(run.issue)} ${run.title}`, { detail: `auto-merge is on: a pull request the reviewer passed, green and without conflicts, is merged with no one in the loop. Settings, Roles turns it off. This card shows once.` });
-    }
     this.cleanup(run);
   }
 
@@ -1364,7 +1357,7 @@ export class RunManager {
         const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : mergeRefused(pr);
-        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, at: run.ended_at ?? run.started_at };
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
       }),
     );
   }

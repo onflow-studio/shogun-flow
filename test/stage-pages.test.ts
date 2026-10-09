@@ -10,7 +10,8 @@ import { ENDINGS as OUTCOMES } from "../src/core/outcome.ts";
 import { EndedRow, IssueRow } from "../src/web/History.tsx";
 import { historyIssues, outcomeChip } from "../src/web/history.ts";
 import { pageStage } from "../src/web/hues.ts";
-import { CardView } from "../src/web/Inbox.tsx";
+import { ItemRow } from "../src/web/Inbox.tsx";
+import { inboxItem } from "../src/inbox.ts";
 import { PrRow } from "../src/web/Merge.tsx";
 import { HUES } from "../src/web/ui.tsx";
 
@@ -81,7 +82,7 @@ describe("development", () => {
 });
 
 describe("merge", () => {
-  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, at: NOW, ...over });
+  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, files: 2, at: NOW, ...over });
   const row = (over: Partial<MergeItem> = {}) => renderToStaticMarkup(h(PrRow, { item: item(over), method: "squash", holdLabel: "hold", now: NOW, reviewerIndex: 1, onMerged: noop, onError: noop }));
 
   it("shows the checks as pills in their colour, a pending one moving", () => {
@@ -189,11 +190,12 @@ describe("history", () => {
 });
 
 describe("inbox", () => {
-  it("edges the open card from the signal to the info, and outlines the recommended choice", () => {
+  it("shows a row's verb in its colour, the issue's own title and what it is about", () => {
     const card = { id: 1, project: "acme/widgets", run_id: "r1", ts: NOW, kind: "ask" as const, question: "Which port?", detail: null, choices: [{ label: "3000" }, { label: "8080" }], recommended: 1, status: "open" as const, answer: null, answered_at: null, run: run() };
-    const html = renderToStaticMarkup(h(CardView, { card, focused: false, roleIndex: 0, onFocus: noop, onError: noop, fresh: false, named: false }));
-    expect(html).toContain("flow-edge flow-edge-signal");
-    expect(html.match(/btn-recommended/g)).toHaveLength(1);
-    expect(css).toMatch(/\.flow-edge-signal::before\s*\{[^}]*--color-signal[^}]*--color-info/);
+    const html = renderToStaticMarkup(h(ItemRow, { item: inboxItem(card), selected: false, fresh: false, named: false, onSelect: noop }));
+    expect(html).toContain('data-verb="ANSWER"');
+    expect(html).toContain("--hue:var(--color-signal)");
+    expect(html).toContain("Add a health endpoint");
+    expect(html).toContain("Which port?");
   });
 });

@@ -12,7 +12,7 @@ import { Help } from "./Help.tsx";
 import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { Home } from "./Home.tsx";
 import { pageStage, stageHue } from "./hues.ts";
-import { Inbox } from "./Inbox.tsx";
+import { Inbox, lastMerged } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
@@ -349,7 +349,7 @@ export function App() {
             {view === "overview" && overview && <Overview data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "home" && <Home state={state} tick={tick} />}
-            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.project || r.project === route.project) : state.runs} merged={lastMerged(many ? overview : null, many ? route.project : state.project, state)} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}

@@ -23,7 +23,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 
 ### The board
 
-- One inbox for every question and permission request, with phone notifications through ntfy for the ones that block a run.
+- One inbox for what needs you and nothing else, as a list and the open item: each says what is needed (answer, allow, decide, apply, merge, retry, unblock) in one sentence, with its facts and its own actions, blocking first; a pull request can be merged from it. Phone notifications through ntfy for the ones that block a run.
 - Home says what needs you and what has stopped and why; the pipeline shows every piece of work by stage.
 - Planning, Development, Merge, Done (touches and tokens per merged pull request), Activity (every event), Team (the roles and their numbers, and HR, a chat that changes the team) and Settings, which writes back to `shogun.config.json`.
 - The menu on the left resizes from its edge (by dragging or the arrow keys), folds to its icons when dragged narrow, and keeps its width in the browser; a double click sets it back.

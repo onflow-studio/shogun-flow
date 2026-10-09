@@ -1,161 +1,564 @@
-import { useEffect, useRef, useState } from "react";
-import { issueRef, link, post, scoped, type BoardCard } from "./api.ts";
+import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
+import { type BoardCard, get, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
 import { runPage } from "./history.ts";
-import { Ago, Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
+import { stageHue } from "./hues.ts";
+import { Markdown } from "./Markdown.tsx";
+import { CHECKS } from "./Merge.tsx";
+import { railNames } from "./rail.ts";
+import { Ago, Button, DocsLink, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
 
-function prUrl(card: BoardCard): string | null {
-  return card.detail?.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
+/** Each verb in its colour: what blocks an agent in the signal, a merge in the ready stage's, a plan in planning's. */
+export const VERB_HUES: Record<Verb, string> = {
+  ANSWER: "var(--color-signal)",
+  ALLOW: "var(--color-signal)",
+  UNBLOCK: "var(--color-warning)",
+  DECIDE: stageHue("planning"),
+  APPLY: "var(--color-info)",
+  MERGE: stageHue("ready"),
+  RETRY: "var(--color-danger)",
+};
+
+export function VerbChip({ verb }: { verb: Verb }) {
+  return (
+    <span className="verb" style={{ "--hue": VERB_HUES[verb] } as CSSProperties} data-verb={verb}>
+      {verb}
+    </span>
+  );
 }
 
-export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean; named: boolean }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+/** The last pull request that merged, for the empty inbox. */
+export interface LastMerged {
+  issue: string;
+  title: string;
+  pr: number | null;
+  at: number;
+  project: string;
+}
+
+/** The merge page's view of the pull requests the inbox asks to merge, per project. */
+type MergeFact = { item: MergeItem; method: string; holdLabel: string };
+type MergeFacts = Map<string, MergeFact>;
+/** The last merge: across projects from the overview's recent, or one project's from its finished runs. */
+export function lastMerged(overview: Pick<Overview, "pipeline"> | null, project: string | null, state: Pick<State, "project" | "recent"> | null): LastMerged | null {
+  if (overview) {
+    const hit = overview.pipeline.recent.filter((r) => r.kind === "merged" && (!project || r.project === project)).sort((a, b) => b.at - a.at)[0];
+    return hit ? { issue: hit.issue, title: hit.title, pr: hit.pr, at: hit.at, project: hit.project ?? project ?? "" } : null;
+  }
+  const run = state?.recent.filter((r) => r.merged_at != null).sort((a, b) => b.merged_at! - a.merged_at!)[0];
+  return run ? { issue: run.issue, title: run.title, pr: run.pr, at: run.merged_at!, project: run.project } : null;
+}
+
+const factKey = (project: string, pr: number) => `${project}#${pr}`;
+
+function useMergeFacts(items: InboxItem[]): MergeFacts {
+  const [facts, setFacts] = useState<MergeFacts>(new Map());
+  const wanted = [...new Set(items.filter((i) => i.verb === "MERGE").map((i) => i.card.project))].sort();
+  // Read again whenever the merge items change: one read per project that has any.
+  const key = items.filter((i) => i.verb === "MERGE").map((i) => i.card.id).join(",");
   useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [focused]);
+    if (!wanted.length) return;
+    let gone = false;
+    void Promise.all(wanted.map((p) => get<MergeQueue>(scoped("/merge", p)).then((q) => [p, q] as const).catch(() => null))).then((all) => {
+      if (gone) return;
+      const next: MergeFacts = new Map();
+      for (const got of all) if (got) for (const item of got[1].pullRequests) next.set(factKey(got[0], item.pr), { item, method: got[1].method, holdLabel: got[1].holdLabel });
+      setFacts(next);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [key]);
+  return facts;
+}
 
-  const send = (body: { option?: number; text?: string }) => {
-    setBusy(true);
-    post(scoped(`/cards/${card.id}/answer`, card.project), body)
-      .catch((e: Error) => onError(e.message))
-      .finally(() => setBusy(false));
-  };
-  const url = prUrl(card);
-  const acknowledge = card.kind === "report" || (card.kind === "blocked" && !card.choices.length);
-  const takesText = card.kind !== "report" && card.kind !== "plan" && card.kind !== "failed" && card.kind !== "proposal";
+/** A row that scrolls sideways when it does not fit, its hidden edges fading out. */
+function useFade<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [fade, setFade] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setFade(left && right ? "both" : left ? "left" : right ? "right" : undefined);
+    };
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      ro?.disconnect();
+    };
+  }, []);
+  return { ref, fade };
+}
 
+/** The projects as a segmented control: `all` first, each with its square, its short name and what needs you. */
+export function ProjectTabs({ projects, counts, total, filter }: { projects: string[]; counts: Map<string, number>; total: number; filter: string | null }) {
+  const { ref, fade } = useFade<HTMLElement>();
+  const names = railNames(projects);
+  const badge = (n: number) => (n ? <span className="tab-count">{n}</span> : null);
   return (
-    <div ref={ref} onClick={onFocus} className={`focusable flow-edge flow-edge-signal border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
-      <div className="flex items-center gap-2 text-12 text-muted">
+    <nav ref={ref} className="tabs" data-fade={fade} aria-label="filter by project">
+      <a href="#/inbox" className="tab" aria-current={filter ? undefined : "page"} title="every project">
+        all {badge(total)}
+      </a>
+      {projects.map((p) => (
+        <a key={p} href={link("/inbox", p)} className="tab" aria-current={filter === p ? "page" : undefined} title={p}>
+          <RoleSquare index={projectIndex(p)} />
+          <span className="verbatim">{names.get(p)}</span>
+          {badge(counts.get(p) ?? 0)}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+/** One item in the list: the verb, the issue's title, then what it is about, the project and when. */
+export function ItemRow({ item, selected, fresh, named, onSelect }: { item: InboxItem; selected: boolean; fresh: boolean; named: boolean; onSelect(): void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (selected) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+  const { card } = item;
+  return (
+    <button ref={ref} type="button" onClick={onSelect} className={`inbox-row focusable ${selected ? "focused" : ""} ${fresh ? "arrive" : ""}`} aria-current={selected ? "true" : undefined} data-card={card.id}>
+      <span className="flex items-start gap-2">
+        <VerbChip verb={item.verb} />
+        <span className="wrap-words verbatim min-w-0 flex-1 text-13 font-medium text-text">
+          {card.run && <span className="text-muted">{issueRef(card.run.issue)} </span>}
+          {item.title}
+        </span>
+      </span>
+      <span className="wrap-words mt-1 block text-12 text-muted">
+        <Ticks text={item.what} />
         {named && (
           <>
-            <ProjectName project={card.project} className="flex-none max-md:max-w-[40%]" />
-            <span className="text-dim" aria-hidden="true">·</span>
+            <span className="text-dim" aria-hidden="true"> · </span>
+            <ProjectName project={card.project} name={card.project.slice(card.project.indexOf("/") + 1)} className="align-middle" />
           </>
         )}
-        <span className="dot" aria-hidden="true" style={{ background: card.kind === "report" || card.kind === "plan" || card.kind === "proposal" ? "var(--color-accent)" : card.kind === "failed" ? "var(--color-danger)" : "var(--color-signal)" }} />
-        <span className="flex-none">{card.kind === "ask" ? "question" : card.kind === "screen" ? "prompt on screen" : card.kind === "report" ? (card.run?.merged_at ? "merged" : "ready for review") : card.kind === "plan" ? "plan ready" : card.kind === "proposal" ? "HR proposes" : card.kind}</span>
-        <span className="text-dim" aria-hidden="true">·</span>
-        <RoleSquare index={roleIndex} />
-        <span>{card.run?.role ?? (card.kind === "proposal" ? "HR" : "agent")}</span>
-        {card.run && (
-          <a className="verbatim truncate" href={link(`/${runPage(card.run)}/${card.run.id}`, card.project)} onClick={(e) => e.stopPropagation()}>
-            {issueRef(card.run.issue)} {card.run.title}
-          </a>
-        )}
-        <span className="ml-auto flex-none text-11 text-muted"><Ago ts={card.ts} /></span>
+        <span className="text-dim" aria-hidden="true"> · </span>
+        <span className="whitespace-nowrap text-11">
+          <Ago ts={card.ts} />
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/** A long message folds after about a screen, with `show all`. */
+function Folded({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) setLong(el.scrollHeight > el.clientHeight + 4);
+  });
+  return (
+    <div>
+      <div ref={ref} className={`inbox-message ${open ? "" : "max-h-[60vh] overflow-hidden"} ${long && !open ? "folded-fade" : ""}`}>
+        {children}
       </div>
-
-      <div className="verbatim mt-2 text-15 font-medium text-text">{card.question}</div>
-      {card.detail && <pre className="screen mt-2 max-h-56 p-2 text-muted">{card.detail}</pre>}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {card.choices.map((choice, i) => (
-          <Button key={i} className={card.recommended === i ? "btn-recommended" : ""} shortcut={focused ? LETTERS[i] : undefined} disabled={busy} onClick={() => send({ option: i })} title={choice.description}>
-            <span className="verbatim max-w-[48ch] truncate">{choice.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
-            {card.recommended === i && <span className="text-11 text-info">recommended</span>}
-          </Button>
-        ))}
-        {url && (
-          <a className="btn no-underline" href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
-            <span className="label">open pull request</span>
-          </a>
-        )}
-        {acknowledge && (
-          <Button variant={url ? "primary" : "secondary"} shortcut={focused ? "a" : undefined} disabled={busy} onClick={() => send({})}>
-            done
-          </Button>
-        )}
-        {card.kind !== "report" && (
-          <Button variant="ghost" disabled={busy} onClick={() => post(scoped(`/cards/${card.id}/dismiss`, card.project)).catch((e: Error) => onError(e.message))}>
-            dismiss
-          </Button>
-        )}
-      </div>
-
-      {takesText && (
-        <form
-          className="mt-2 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!text.trim()) return;
-            send({ text: text.trim() });
-            setText("");
-          }}
-        >
-          <input className="field flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.length ? "or answer in your own words" : "reply to the agent"} />
-          <Button type="submit" disabled={busy || !text.trim()}>
-            send
-          </Button>
-        </form>
+      {(long || open) && (
+        <button type="button" className="mt-1 text-12 text-accent hover:underline" onClick={() => setOpen(!open)}>
+          {open ? "show less" : "show all"}
+        </button>
       )}
     </div>
   );
 }
 
+/** The facts that apply: the pull request's checks, review, files and conflicts, why it was held, how long a run has waited. */
+function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFact | undefined; reviewerIndex: number }) {
+  const facts: ReactNode[] = [];
+  const pr = merge?.item;
+  if (pr) {
+    const checks = pr.checks ? CHECKS[pr.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
+    facts.push(
+      <Pill key="checks" hue={checks.hue} moving={checks.moving}>
+        {checks.label}
+      </Pill>,
+    );
+    if (pr.review.verdict !== "none") {
+      facts.push(
+        <Pill key="review" hue={roleHue(reviewerIndex)} title={pr.review.reason ?? undefined}>
+          {pr.review.verdict === "ok" ? "reviewed: ok" : "reviewer asks for changes"}
+        </Pill>,
+      );
+    } else facts.push(<Pill key="review" hue="var(--color-muted)">not reviewed</Pill>);
+    if (pr.files !== null) facts.push(<Pill key="files" hue="var(--color-muted)">{`${pr.files} ${pr.files === 1 ? "file" : "files"} changed`}</Pill>);
+    facts.push(pr.mergeable === false ? <Pill key="conflicts" hue="var(--color-warning)">conflicts</Pill> : pr.mergeable ? <Pill key="conflicts" hue="var(--color-accent)">no conflicts</Pill> : <Pill key="conflicts" hue="var(--color-muted)">conflicts unknown</Pill>);
+    if (pr.held) facts.push(<Pill key="label" hue="var(--color-warning)">{`label ${merge.holdLabel}`}</Pill>);
+  }
+  if (item.hold) facts.push(<Pill key="hold" hue="var(--color-warning)" title={item.hold}>
+        <span className="verbatim">{`held: ${item.hold.replace(/^it /, "")}`}</span>
+      </Pill>);
+  if (item.paused)
+    facts.push(
+      <Pill key="waited" hue="var(--color-signal)">
+        run paused <Ago ts={item.card.ts} />
+      </Pill>,
+    );
+  if (!facts.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2" data-facts>
+      {facts}
+    </div>
+  );
+}
+
+/** The open item: its title, what it needs, its facts, the message, and its own actions, primary first. */
+export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed, setMergeArmed }: { item: InboxItem; merge: MergeFact | undefined; roleIndex(role: string): number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void }) {
+  const { card } = item;
+  const run = card.run;
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const act = (p: Promise<unknown>) => {
+    setBusy(true);
+    p.catch((e: Error) => onError(e.message)).finally(() => setBusy(false));
+  };
+  const answer = (body: { option?: number; text?: string }) => act(post(scoped(`/cards/${card.id}/answer`, card.project), body));
+  const dismiss = () => act(card.kind === "report" ? post(scoped(`/cards/${card.id}/answer`, card.project), {}) : post(scoped(`/cards/${card.id}/dismiss`, card.project)));
+  const prUrl = merge?.item.prUrl ?? item.prUrl;
+  const refused = item.verb === "MERGE" ? (merge ? merge.item.refused : "reading the pull request") : null;
+  const doMerge = () => {
+    setMergeArmed(false);
+    if (run?.pr) act(post(scoped(`/merge/${run.pr}`, card.project)));
+  };
+  const live = run && run.ended_at === null;
+
+  return (
+    <article className="px-6 py-5 max-md:px-4" data-open-card={card.id}>
+      <button type="button" className="mb-3 text-13 text-muted hover:text-text md:hidden" onClick={onBack}>
+        ← inbox
+      </button>
+      <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
+        <VerbChip verb={item.verb} />
+        <ProjectName project={card.project} />
+        {run && (
+          <>
+            <span className="text-dim" aria-hidden="true">·</span>
+            <RoleSquare index={roleIndex(run.role)} />
+            <span>{run.role}</span>
+          </>
+        )}
+        <span className="text-dim" aria-hidden="true">·</span>
+        <span className="whitespace-nowrap">
+          <Ago ts={card.ts} />
+        </span>
+      </div>
+      <h1 className="wrap-words verbatim mt-2 text-20 font-medium text-text">{item.title}</h1>
+      {run && (
+        <div className="mt-1 flex flex-wrap gap-x-3 text-12">
+          <a href={run.url} target="_blank" rel="noreferrer" className="text-muted">
+            issue {issueRef(run.issue)}
+          </a>
+          {run.pr && prUrl && (
+            <a href={prUrl} target="_blank" rel="noreferrer" className="text-muted">
+              pull request #{run.pr}
+            </a>
+          )}
+        </div>
+      )}
+
+      <section className="mt-5">
+        <div className="label-caps">needs you</div>
+        <p className="wrap-words verbatim mt-1 text-15 text-text" data-needs>
+          <Ticks text={item.needs} />
+        </p>
+      </section>
+
+      <div className="mt-3">
+        <Facts item={item} merge={merge} reviewerIndex={roleIndex("reviewer")} />
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-2" data-actions>
+        {item.verb === "MERGE" &&
+          (refused ? (
+            <Button disabled title={`cannot merge: ${refused}`}>
+              merge
+            </Button>
+          ) : mergeArmed ? (
+            <>
+              <Button variant="primary" shortcut="m" disabled={busy} onClick={doMerge}>
+                {`merge it (${merge?.method ?? "squash"})`}
+              </Button>
+              <Button variant="ghost" onClick={() => setMergeArmed(false)}>
+                not yet
+              </Button>
+            </>
+          ) : (
+            <Button className={busy ? "" : "btn-flow"} shortcut="m" disabled={busy} onClick={() => setMergeArmed(true)}>
+              {busy ? "merging" : "merge"}
+            </Button>
+          ))}
+        {card.choices.map((choice, i) => (
+          <Button key={i} variant={i === 0 && !card.recommended ? "primary" : "secondary"} className={card.recommended === i ? "btn-recommended" : ""} shortcut={LETTERS[i]} disabled={busy} onClick={() => answer({ option: i })} title={choice.description}>
+            <span className="wrap-words">{choice.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
+            {card.recommended === i && <span className="text-11 text-info">recommended</span>}
+          </Button>
+        ))}
+        {prUrl && (
+          <a className="btn no-underline" href={prUrl} target="_blank" rel="noreferrer" aria-keyshortcuts="o">
+            <span className="label">open pull request</span>
+            <span className="key max-md:hidden" aria-hidden="true">
+              o
+            </span>
+          </a>
+        )}
+        {run && (
+          <a className="btn no-underline" href={link(`/${runPage(run)}/${run.id}`, card.project)}>
+            <span className="label">{live ? "terminal" : "open run"}</span>
+          </a>
+        )}
+        {item.dismiss && (
+          <Button variant="ghost" disabled={busy} onClick={dismiss}>
+            {item.dismiss}
+          </Button>
+        )}
+      </div>
+      {refused && item.verb === "MERGE" && merge && <p className="wrap-words mt-2 text-12 text-warning">{`cannot merge: ${refused}`}</p>}
+
+      {item.takesText && (
+        <form
+          className="mt-3 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!text.trim()) return;
+            answer({ text: text.trim() });
+            setText("");
+          }}
+        >
+          <input className="field min-w-0 flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.length ? "or answer in your own words" : "reply to the agent"} />
+          <Button type="submit" disabled={busy || !text.trim()}>
+            send
+          </Button>
+        </form>
+      )}
+
+      {item.message && (
+        <section className="mt-6">
+          <div className="label-caps">{card.kind === "report" ? `the ${run?.role ?? "agent"}'s report` : item.screen ? (card.kind === "proposal" ? "the change" : "on the screen") : `what the ${run?.role ?? "agent"} says`}</div>
+          <div className="mt-2">
+            <Folded>{item.screen ? <pre className="screen screen-fit p-2 text-muted">{item.message}</pre> : <Markdown text={item.message} className="text-13" />}</Folded>
+          </div>
+        </section>
+      )}
+    </article>
+  );
+}
+
+/** The empty inbox: a moment, not a footnote. The orb thinks while agents work and breathes when all is quiet. */
+export function InboxEmpty({ runs, merged, dry }: { runs: Run[]; merged: LastMerged | null; dry: boolean }) {
+  return (
+    <div className="flex flex-col items-center px-4 py-16 text-center" data-inbox-empty>
+      <Orb state={runs.length ? "working" : "breathing"} size={160} label={runs.length ? "agents at work" : "quiet"} />
+      <h1 className="verbatim mt-6 text-20 font-medium text-text">Nothing needs you.</h1>
+      <p className="wrap-words mt-3 max-w-[520px] text-13 text-muted">
+        {runs.length ? (
+          <>
+            {`${runs.length} ${runs.length === 1 ? "agent" : "agents"} at work: `}
+            {runs.map((r, i) => (
+              <span key={r.id}>
+                {i > 0 && ", "}
+                <a href={link(`/development/${r.id}`, r.project)} title={r.title}>
+                  {issueRef(r.issue)}
+                </a>
+              </span>
+            ))}
+          </>
+        ) : dry ? (
+          "nothing running: the project is off"
+        ) : (
+          "nothing running"
+        )}
+      </p>
+      {merged && (
+        <p className="wrap-words mt-1 max-w-[520px] text-13 text-muted">
+          last merged:{" "}
+          <a href={link("/done", merged.project)} className="verbatim">
+            {issueRef(merged.issue)} {merged.title}
+          </a>
+          {merged.pr !== null && ` · pull request #${merged.pr}`} · <Ago ts={merged.at} /> ago
+        </p>
+      )}
+      <div className="mt-4">
+        <DocsLink section="the-board" />
+      </div>
+    </div>
+  );
+}
+
+const WIDTH_KEY = "shogun.inbox.width";
+const LIST_DEFAULT = 360;
+const LIST_MIN = 280;
+const LIST_MAX = 560;
+
+function readListWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(WIDTH_KEY));
+    return n >= LIST_MIN && n <= LIST_MAX ? n : LIST_DEFAULT;
+  } catch {
+    return LIST_DEFAULT;
+  }
+}
+
+/** The list's edge, dragged to resize it as the rail's is. */
+function ListEdge({ width, onWidth }: { width: number; onWidth(w: number): void }) {
+  const drag = useRef<{ x: number; from: number } | null>(null);
+  const set = (w: number) => {
+    const next = Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)));
+    onWidth(next);
+    try {
+      localStorage.setItem(WIDTH_KEY, String(next));
+    } catch {}
+  };
+  const end = (e: PointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    e.currentTarget.removeAttribute("data-dragging");
+    document.documentElement.removeAttribute("data-rail-dragging");
+  };
+  return (
+    <div
+      className="rail-edge max-md:hidden"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="resize the list"
+      aria-valuemin={LIST_MIN}
+      aria-valuemax={LIST_MAX}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="drag to resize, double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.setAttribute("data-dragging", "");
+        document.documentElement.setAttribute("data-rail-dragging", "");
+        drag.current = { x: e.clientX, from: width };
+      }}
+      onPointerMove={(e) => drag.current && set(drag.current.from + e.clientX - drag.current.x)}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => set(LIST_DEFAULT)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") set(width - 16);
+        else if (e.key === "ArrowRight") set(width + 16);
+        else return;
+        e.preventDefault();
+      }}
+    />
+  );
+}
+
 /**
- * The cards that need you. With more than one project: every project's cards, each with its
- * project's name, or one project's when `filter` names it.
+ * What needs you, as a list and the open item, like a mail client. With more than one project: every
+ * project's, each naming its project, or one project's when `filter` names it; tabs on top with counts.
  */
-export function Inbox({ cards: every, projects, filter, working, dry, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; working: number; dry: boolean; roleIndex(role: string): number; onError(e: string): void }) {
+export function Inbox({ cards: every, projects, filter, runs, merged, dry, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; roleIndex(role: string): number; onError(e: string): void }) {
   const many = projects.length > 1;
   const cards = filter ? every.filter((c) => c.project === filter) : every;
-  const [focus, setFocus] = useState(0);
+  const groups = useMemo(() => inboxView(cards), [cards]);
+  const items = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  const counts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const g of inboxView(every)) for (const i of g.items) m.set(i.card.project, (m.get(i.card.project) ?? 0) + 1);
+    return m;
+  }, [every]);
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  const facts = useMergeFacts(items);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [mergeArmed, setMergeArmed] = useState(false);
+  const [width, setWidth] = useState(readListWidth);
+  const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
+  const item = items[at];
   const seen = useRef<Set<number> | null>(null);
   const fresh = new Set<number>();
-  // The first look only takes note; a card that lands afterwards glows.
+  // The first look only takes note; an item that lands afterwards glows.
   if (seen.current) for (const c of cards) if (!seen.current.has(c.id)) fresh.add(c.id);
   useEffect(() => {
     seen.current = new Set(cards.map((c) => c.id));
   });
-  const at = Math.min(focus, Math.max(0, cards.length - 1));
+  useEffect(() => setMergeArmed(false), [item?.card.id]);
+  const select = (i: number) => {
+    const next = items[Math.max(0, Math.min(items.length - 1, i))];
+    if (next) setSelectedId(next.card.id);
+  };
+  const mergeOf = (i: InboxItem | undefined) => (i?.card.run?.pr ? facts.get(factKey(i.card.project, i.card.run.pr)) : undefined);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (typing(e) || !cards.length) return;
-      const card = cards[at]!;
-      if (e.key === "j" || e.key === "ArrowDown") setFocus(Math.min(cards.length - 1, at + 1));
-      else if (e.key === "k" || e.key === "ArrowUp") setFocus(Math.max(0, at - 1));
-      else if (e.key === "Enter" && card.run) location.hash = link(`/${runPage(card.run)}/${card.run.id}`, card.project);
-      else {
+      if (typing(e) || !item) return;
+      const { card } = item;
+      if (e.key === "j" || e.key === "ArrowDown") select(at + 1);
+      else if (e.key === "k" || e.key === "ArrowUp") select(at - 1);
+      else if (e.key === "Enter") setOpened(true);
+      else if (e.key === "Escape" && opened) setOpened(false);
+      else if (e.key === "o") {
+        const url = mergeOf(item)?.item.prUrl ?? item.prUrl;
+        if (!url) return;
+        window.open(url, "_blank", "noopener,noreferrer");
+      } else if (e.key === "m" && item.verb === "MERGE") {
+        const merge = mergeOf(item);
+        if (!merge || merge.item.refused || !card.run?.pr) return;
+        if (!mergeArmed) setMergeArmed(true);
+        else {
+          setMergeArmed(false);
+          post(scoped(`/merge/${card.run.pr}`, card.project)).catch((err: Error) => onError(err.message));
+        }
+      } else {
         const i = LETTERS.indexOf(e.key);
-        if (i < 0) return;
-        if (i < card.choices.length) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
-        else if (i === 0 && (card.kind === "report" || (card.kind === "blocked" && !card.choices.length))) post(scoped(`/cards/${card.id}/answer`, card.project), {}).catch((err: Error) => onError(err.message));
-        else return;
+        if (i < 0 || i >= card.choices.length) return;
+        post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
       }
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cards, at, onError]);
+  });
 
-  const chips = many && (
-    <nav className="flex flex-wrap gap-2 border-b border-border px-3 py-2 text-12" aria-label="filter by project">
-      <a href="#/inbox" className="chip no-underline" aria-current={filter ? undefined : "page"}>
-        all <span className={every.length ? "text-signal" : "text-muted"}>{every.length}</span>
-      </a>
-      {projects.map((p) => {
-        const n = every.filter((c) => c.project === p).length;
-        return (
-          <a key={p} href={link("/inbox", p)} className="chip no-underline" aria-current={filter === p ? "page" : undefined}>
-            <ProjectName project={p} />
-            <span className={n ? "text-signal" : "text-muted"}>{n}</span>
-          </a>
-        );
-      })}
-    </nav>
-  );
   return (
-    <div className="mx-auto max-w-[960px]">
-      {chips}
-      {cards.length ? (
-        cards.map((card, i) => <CardView key={card.id} card={card} focused={i === at} roleIndex={roleIndex(card.run?.role ?? "")} onFocus={() => setFocus(i)} onError={onError} fresh={fresh.has(card.id)} named={many && !filter} />)
+    <div className="flex h-full min-h-0 flex-col">
+      {many && <ProjectTabs projects={projects} counts={counts} total={total} filter={filter} />}
+      {items.length && item ? (
+        <div className="flex min-h-0 flex-1">
+          <div className={`relative flex-none overflow-y-auto border-r border-border max-md:w-full! max-md:border-r-0 ${opened ? "max-md:hidden" : ""}`} style={{ width }} data-inbox-list>
+            {groups.map((g) => (
+              <section key={g.group} aria-label={g.label}>
+                <div className="inbox-group label-caps">{g.label}</div>
+                {g.items.map((i) => (
+                  <ItemRow
+                    key={i.card.id}
+                    item={i}
+                    selected={i.card.id === item.card.id}
+                    fresh={fresh.has(i.card.id)}
+                    named={many && !filter}
+                    onSelect={() => {
+                      setSelectedId(i.card.id);
+                      setOpened(true);
+                    }}
+                  />
+                ))}
+              </section>
+            ))}
+            <ListEdge width={width} onWidth={setWidth} />
+          </div>
+          <div className={`min-w-0 flex-1 overflow-y-auto ${opened ? "" : "max-md:hidden"}`} data-inbox-detail>
+            <ItemDetail key={item.card.id} item={item} merge={mergeOf(item)} roleIndex={roleIndex} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} />
+          </div>
+        </div>
       ) : (
-        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: the project is off" : "nothing running"} docs="the-board" {...(working ? { orb: "working" as const } : {})} />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <InboxEmpty runs={runs} merged={merged} dry={dry} />
+        </div>
       )}
     </div>
   );

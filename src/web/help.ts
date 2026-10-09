@@ -36,7 +36,7 @@ export const HOW_IT_WORKS: string[] = [
 /** Each page in one line. */
 export const PAGES: Array<{ page: string; shows: string }> = [
   { page: "home", shows: "what needs you, what has stopped and why, and the stages" },
-  { page: "inbox", shows: "the cards: the only place you answer anything" },
+  { page: "inbox", shows: "what needs you, blocking first: the only place you answer anything" },
   { page: "planning", shows: "what waits to start, what is being planned, the issues not queued yet" },
   { page: "development", shows: "the runs at work and the queue; open one to read its screen or stop it" },
   { page: "merge", shows: "the pull requests handed to you, what stands before each merge, a merge button" },
@@ -96,9 +96,11 @@ export const HISTORY_SHORTCUTS: Shortcut[] = [
 
 /** The keys that work on some pages only, each saying where. */
 const PAGE_SHORTCUTS: Shortcut[] = [
-  { keys: "j k", does: "move: inbox (cards), history (issues)" },
-  { keys: "a b c", does: "answer: inbox" },
-  { keys: "enter", does: "open run: inbox · show runs: history" },
+  { keys: "j k", does: "move: inbox (items), history (issues)" },
+  { keys: "enter", does: "open the item: inbox · show runs: history" },
+  { keys: "a b c", does: "answer with that choice: inbox" },
+  { keys: "m", does: "merge, then m again to confirm: inbox (merge items)" },
+  { keys: "o", does: "open the pull request: inbox" },
 ];
 
 export const HELP_SHORTCUTS: Shortcut[] = [
