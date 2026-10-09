@@ -1585,7 +1585,7 @@ describe("a ci-fixer", () => {
     await runs.monitor();
     const [fixer] = db.liveRuns();
     expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
-    expect(prompt(fixer!.id)).toContain("pull request #41 no longer merges cleanly with main");
+    expect(prompt(fixer!.id)).toContain("Pull request #41 waits for the owner, but it no longer merges cleanly with main");
     await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
     expect(status(fixer!.id)).toBe("working");
     expect(sessions.sent.at(-1)).toContain("still does not merge cleanly with main");
@@ -1880,13 +1880,15 @@ describe("the owner's merge", () => {
     expect(await runs.mergeQueue()).toMatchObject([{ role: "reviewer", review: { verdict: "ok", reason: null }, auto: "auto-merge leaves it to you: it carries the hold label", refused: null }]);
   });
 
-  it("says why the button cannot merge a red or conflicting pull request", async () => {
+  it("says why the button cannot merge a red pull request, and leaves it to queue a conflicting or pending one", async () => {
     await handed();
     tracker.checks = "red";
     expect((await runs.mergeQueue())[0]!.refused).toBe("its checks are red");
+    tracker.checks = "pending";
+    expect((await runs.mergeQueue())[0]!.refused).toBeNull();
     tracker.checks = "green";
     tracker.mergeable = false;
-    expect((await runs.mergeQueue())[0]!.refused).toBe("it conflicts with its base branch");
+    expect((await runs.mergeQueue())[0]).toMatchObject({ refused: null, queued: false });
     tracker.silent = true;
     expect((await runs.mergeQueue())[0]).toMatchObject({ refused: "the code host did not answer", checks: null });
   });
@@ -1916,19 +1918,60 @@ describe("the owner's merge", () => {
     expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
   });
 
-  it("refuses a red or conflicting pull request with the reason, and merges nothing", async () => {
+  it("refuses a red pull request with the reason, and a conflicting one no ci-fixer can resolve, and merges nothing", async () => {
     const run = await handed();
     tracker.checks = "red";
     await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: its checks are red");
-    tracker.checks = "pending";
-    await expect(runs.mergeByOwner(41)).rejects.toThrow("its checks are pending");
     tracker.checks = "green";
     tracker.mergeable = false;
-    await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: it conflicts with its base branch");
+    ciFixer = false;
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("pull request #41 was not merged: it conflicts with its base branch, and no ci-fixer can resolve it now");
     expect(merges()).toEqual([]);
     expect(db.getRun(run.id)!.merged_at).toBeNull();
     expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["report"]);
-    expect(db.runEvents(run.id).filter((e) => e.type === "merge.refused")).toHaveLength(3);
+    expect(db.runEvents(run.id).filter((e) => e.type === "merge.refused")).toHaveLength(2);
+  });
+
+  it("queues the owner's click on a pull request whose checks still run, and merges it once green", async () => {
+    const run = await handed();
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    expect(db.runEvents(run.id).findLast((e) => e.type === "merge.queued")!.summary).toBe("pull request #41 waits to merge: its checks are running; it merges as soon as it's up to date and green");
+    expect(await runs.mergeQueue()).toMatchObject([{ refused: null, queued: true, doing: "waiting for checks · it merges as soon as it's up to date and green" }]);
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.runEvents(run.id).findLast((e) => e.type === "pr.merged")!.summary).toBe("pull request #41 merged (squash) by the owner, green, no conflicts, once it was up to date and green");
+  });
+
+  it("queues the owner's click on a conflicting pull request: the ci-fixer resolves it, and it merges once green and up to date", async () => {
+    const run = await handed();
+    tracker.mergeable = false;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    expect(await runs.mergeQueue()).toMatchObject([{ refused: null, queued: true, doing: "conflict: the ci-fixer is at work · it merges as soon as it's up to date and green" }]);
+    // While the ci-fixer works, the merge waits.
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.mergeable = true;
+    tracker.heads.set(41, "7d8e9f0");
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.openCards().map((c) => [c.kind, c.run_id])).toEqual([["report", fixer.id]]);
+    // Its base moved meanwhile: it is updated first, and merges once green on the update.
+    tracker.behindBase.add(41);
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(tracker.log).toContain("update 41 7d8e9f0");
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 5a6b7c8"]);
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(db.openCards()).toEqual([]);
   });
 
   it("says why when the code host refuses, and keeps the pull request waiting", async () => {
@@ -1947,9 +1990,9 @@ describe("the owner's merge", () => {
     expect(merges()).toEqual([]);
     expect(tracker.log).toContain("update 41 1f3a9c0");
     expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "checks", text: "updating to main · checks running" }]);
-    expect((await runs.mergeQueue())[0]!.refused).toBe("updating to main · checks running");
+    expect(await runs.mergeQueue()).toMatchObject([{ refused: null, queued: true, doing: "updating to main · checks running · it merges as soon as it's up to date and green" }]);
     // A second click does not update it again.
-    expect(await runs.mergeByOwner(41)).toBe("updating");
+    expect(await runs.mergeByOwner(41)).toBe("queued");
     expect(tracker.log.filter((l) => l.startsWith("update "))).toHaveLength(1);
     tracker.checks = "pending";
     await runs.monitor();
@@ -1978,6 +2021,104 @@ describe("the owner's merge", () => {
   it("refuses a pull request that is not waiting for the owner", async () => {
     await expect(runs.mergeByOwner(42)).rejects.toThrow("pull request #42 is not waiting for you");
     expect(merges()).toEqual([]);
+  });
+});
+
+describe("a pull request waiting for the owner", () => {
+  /** A reviewed pull request kept for the owner: it changes the agents' own setup, so auto-merge leaves it. */
+  const kept = async () => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+    tracker.files = ["src/health.ts", ".github/workflows/ci.yml"];
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+    return db.getRun(reviewer.id)!;
+  };
+  const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+
+  it("that conflicts goes to the ci-fixer at once, then a reviewer, and the owner's queued merge happens once green and up to date", async () => {
+    const reviewer = await kept();
+    tracker.mergeable = false;
+    // Every place is taken: a conflict does not wait for one.
+    deps.mayStart = () => false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41, branch: reviewer.branch });
+    expect(readFileSync(join(deps.dataDir, "runs", fixer.id, "prompt.txt"), "utf8")).toContain("Pull request #41 waits for the owner, but it no longer merges cleanly with main");
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.conflict")!.summary).toBe(`pull request #41 waits for the owner and conflicts with main: ci-fixer resolves it · run ${fixer.id}`);
+    // The owner's card stays, with what is being done.
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "conflict", text: "conflict: the ci-fixer is at work" }]);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, refused: null, queued: false, doing: "conflict: the ci-fixer is at work" }]);
+    // The owner presses merge meanwhile: it is queued.
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    await runs.monitor();
+    expect(db.liveRuns()).toHaveLength(1);
+    // The ci-fixer pushes the resolution: a reviewer reads it again.
+    tracker.mergeable = true;
+    tracker.heads.set(41, "7d8e9f0");
+    workspace.at = "7d8e9f0";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Merged main, kept both.\n\nREADY PR 41" });
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41, head: "7d8e9f0" });
+    tracker.checks = "pending";
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    // Auto-merge waits for its checks, then leaves it to the owner again: one card still, the new hand-over's.
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: again.id }]);
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 7d8e9f0"]);
+    expect(db.getRun(again.id)!.merged_at).toBeTypeOf("number");
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("is updated when its base moves, and keeps its review when the update touches none of its files", async () => {
+    const reviewer = await kept();
+    tracker.behindBase.add(41);
+    await runs.monitor();
+    expect(tracker.log).toContain("update 41 1f3a9c0");
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.update")!.summary).toBe("pull request #41 waits for the owner and is behind main: its branch is updated with main, a merge, no force-push");
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "updating", text: "updating to main" }]);
+    expect((await runs.mergeQueue())[0]!.doing).toBe("updating to main");
+    await runs.monitor();
+    expect(tracker.log).toContain("touched 41 1f3a9c0...5a6b7c8");
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.updated")!.summary).toBe("pull request #41 was updated with main; no file it changes moved, so the review still holds");
+    expect(db.liveRuns()).toEqual([]);
+    expect(runs.mergeLineView()).toEqual([]);
+    expect(merges()).toEqual([]);
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+  });
+
+  it("is read again when an update touches its files", async () => {
+    const reviewer = await kept();
+    tracker.behindBase.add(41);
+    tracker.touches = ["src/health.ts"];
+    await runs.monitor();
+    workspace.at = "5a6b7c8";
+    await runs.monitor();
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.reread")!.summary).toBe("pull request #41 waits for the owner and was updated with main, and it changes src/health.ts, which the pull request changes too: it is read again");
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41, head: "5a6b7c8" });
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    expect(merges()).toEqual([]);
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: again.id }]);
+  });
+
+  it("is left alone in a dry run", async () => {
+    await kept();
+    live = false;
+    deps.live = () => false;
+    tracker.behindBase.add(41);
+    tracker.mergeable = false;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log.filter((l) => l.startsWith("update "))).toEqual([]);
   });
 });
 

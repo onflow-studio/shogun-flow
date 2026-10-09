@@ -59,6 +59,10 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
           <Button disabled title={`cannot merge: ${item.refused}`}>
             merge
           </Button>
+        ) : item.queued ? (
+          <Button disabled title={item.doing ?? undefined}>
+            queued
+          </Button>
         ) : confirm ? (
           <>
             <Button variant="primary" onClick={merge}>
@@ -87,6 +91,11 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
         <span className="text-muted">{item.auto}</span>
       </div>
+      {item.doing && (
+        <div className="verbatim pl-15 pt-1 text-12 text-info max-md:pl-0" data-doing>
+          {item.doing}
+        </div>
+      )}
       {item.refused ? (
         <div className="verbatim pl-15 pt-1 text-12 text-warning max-md:pl-0">{`cannot merge: ${item.refused}`}</div>
       ) : (

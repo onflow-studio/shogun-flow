@@ -113,7 +113,7 @@ describe("the open item", () => {
   });
 
   it("merges a merge item through the board, with its facts as chips", () => {
-    const merge = { method: "squash", holdLabel: "hold", item: { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: "https://example.com/acme/widgets/pull/218", review: { verdict: "ok" as const, reason: null }, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, files: 3, at: NOW } };
+    const merge = { method: "squash", holdLabel: "hold", item: { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: "https://example.com/acme/widgets/pull/218", review: { verdict: "ok" as const, reason: null }, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 3, at: NOW } };
     const html = detail(every[1]!, merge);
     expect(html).toMatch(/btn-flow[\s\S]*merge/);
     expect(html).toContain("checks green");
