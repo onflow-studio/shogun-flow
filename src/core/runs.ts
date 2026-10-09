@@ -10,7 +10,7 @@ import { span, WAKE_GRACE_MS } from "./clock.ts";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -73,6 +73,8 @@ const WORK_QUIET_MS = 90_000;
 /** A working session this quiet that is not busy on its screen waits for input nobody gives it. */
 const INPUT_QUIET_MS = 180_000;
 const WAITING_FOR_INPUT = "the session is waiting for input";
+/** A run waiting on its own background work (a shell, a monitor, a subagent) gets a card only after this long. */
+const BACKGROUND_CEILING_MS = 2 * 3_600_000;
 /** How many delivered signal ids are remembered, so one read again from the spool is not applied twice. */
 const HEARD_MAX = 2000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
@@ -184,6 +186,8 @@ export function scheduledIssue(role: Role): Issue {
 export class RunManager {
   private lastTool = new Map<string, string>();
   private idleSince = new Map<string, number>();
+  /** Runs whose turn ended while their own background work runs: what runs, since when, and the line it replaced. */
+  private background = new Map<string, { what: string; since: number; stage: string | null }>();
   private nudges = new Map<string, number>();
   /** Runs whose new session is being started, so two passes of the monitor never resume one twice. */
   private resuming = new Set<string>();
@@ -404,7 +408,7 @@ export class RunManager {
     this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
     this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
-    for (const m of [this.lastTool, this.idleSince]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background]) m.delete(run.id);
     try {
       const promptFile = join(runDir, "resume.txt");
       writeFileSync(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
@@ -530,6 +534,7 @@ export class RunManager {
       case "prompt":
         this.event(run, "agent", "prompt", firstLine(s.text));
         this.idleSince.delete(run.id);
+        this.endBackground(run);
         this.closeCards(run, ["idle", "screen"], "dismissed", "the session is working again");
         if (["idle", "waiting", "starting"].includes(run.status)) this.setStatus(run, "working");
         break;
@@ -553,6 +558,8 @@ export class RunManager {
         break;
 
       case "tool":
+        // A tool call means the agent is at work again, whatever still runs behind it.
+        this.endBackground(run);
         // A permission card opens after its tool's own signal, so the next tool means it was answered.
         if (this.closeCards(run, ["permission"], "answered", "(answered in the terminal)") && run.status === "waiting") this.setStatus(run, "working");
         this.lastTool.set(run.id, s.summary);
@@ -621,9 +628,66 @@ export class RunManager {
     } else if (reports) {
       await this.reported(run, place);
     } else {
-      // A turn can end while background work goes on: the monitor opens the card if it stays quiet.
+      // A turn can end while the agent's own background work goes on: it waits on it, not on the owner.
+      const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+      if (what) return this.waitOnBackground(run, what);
       this.setStatus(run, "idle");
       this.idleSince.set(run.id, Date.now());
+    }
+  }
+
+  /** The turn ended while the agent's own work runs on: no card, a line saying so, and the quiet clocks held. */
+  private waitOnBackground(run: Run, what: string): void {
+    const seen = this.background.get(run.id);
+    if (!seen) this.event(run, "agent", "background", `${ON_BACKGROUND}: ${what}`);
+    this.background.set(run.id, { what, since: seen?.since ?? Date.now(), stage: seen ? seen.stage : run.stage });
+    this.idleSince.delete(run.id);
+    const stage = `${ON_BACKGROUND} · ${what}`;
+    // Told to the board only when the line changes, not on every monitor pass.
+    const current = this.d.db.getRun(run.id);
+    if (current?.status === "working" && current.stage === stage) return;
+    this.setStatus(run, "working", { stage });
+  }
+
+  /** The background wait is over: the line it replaced comes back. */
+  private endBackground(run: Run): boolean {
+    const seen = this.background.get(run.id);
+    if (!seen) return false;
+    this.background.delete(run.id);
+    if (this.d.db.getRun(run.id)?.stage?.startsWith(ON_BACKGROUND)) {
+      this.d.db.updateRun(run.id, { stage: seen.stage });
+      run.stage = seen.stage;
+      this.d.changed();
+    }
+    return true;
+  }
+
+  /**
+   * A run waiting on its background work, looked at again: still running (until the ceiling, then a card
+   * saying what it waits on), the agent at work again, or the work over and the turn left idle as any other.
+   */
+  private async checkBackground(run: Run, now: number): Promise<void> {
+    const seen = this.background.get(run.id)!;
+    const screen = await this.d.sessions.capture(run.session, 40);
+    const agent = this.agentOf(run.agent);
+    const what = agent.background?.(screen) ?? null;
+    if (agent.busy(screen)) {
+      // At work again (a turn the finished work started, with no prompt heard): its own clocks apply.
+      this.endBackground(run);
+      this.d.db.updateRun(run.id, { last_event_at: now });
+    } else if (what && now - seen.since >= BACKGROUND_CEILING_MS) {
+      this.endBackground(run);
+      this.setStatus(run, "idle");
+      await this.openCard(run, "idle", `${ON_BACKGROUND} for ${span(now - seen.since)}: ${what}`, { detail: screenExcerpt(screen) });
+    } else if (what) {
+      this.waitOnBackground(run, what);
+    } else {
+      this.endBackground(run);
+      this.d.db.updateRun(run.id, { last_event_at: now });
+      if (!agent.busy(screen)) {
+        this.setStatus(run, "idle");
+        this.idleSince.set(run.id, now);
+      }
     }
   }
 
@@ -1043,7 +1107,7 @@ export class RunManager {
 
   /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
-    for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
     if (this.cleanupDelay() === 0) void this.tidy(run);
   }
 
@@ -1155,7 +1219,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
-    for (const m of [this.lastTool, this.idleSince, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
     await this.tidy(run);
   }
 
@@ -1430,13 +1494,21 @@ export class RunManager {
         }
         continue;
       }
-      if (run.status === "checking" && run.pr) {
+      if (run.status === "working" && !open.length && this.background.has(run.id)) {
+        await this.checkBackground(run, now);
+      } else if (run.status === "checking" && run.pr) {
         await this.verify(run, run.pr);
       } else if (run.status === "idle" && !open.length && this.apiErrors.get(run.id)?.carriedOn === false) {
         await this.carryOn(run);
       } else if (waking) {
         continue;
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
+        // The screen may have shown the background work only after the turn's end was heard.
+        const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+        if (what) {
+          this.waitOnBackground(run, what);
+          continue;
+        }
         const text = run.last_message ?? "";
         await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: text.slice(-1500) || null });
       } else if (!open.length && ((run.status === "starting" && now - run.started_at >= START_QUIET_MS) || (run.status === "working" && now - run.last_event_at >= WORK_QUIET_MS))) {
@@ -1449,6 +1521,11 @@ export class RunManager {
           const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));
           if (error) {
             await this.stoppedOnApiError(run, error, screenExcerpt(screen));
+            continue;
+          }
+          const what = this.agentOf(run.agent).background?.(screen);
+          if (what) {
+            this.waitOnBackground(run, what);
           } else {
             this.setStatus(run, "idle");
             await this.openCard(run, "idle", WAITING_FOR_INPUT, { detail: screenExcerpt(screen) });
