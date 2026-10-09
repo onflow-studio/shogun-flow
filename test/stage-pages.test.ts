@@ -6,8 +6,9 @@ import type { Run } from "../src/core/types.ts";
 import type { MergeItem, MergedPr } from "../src/web/api.ts";
 import { LiveRow } from "../src/web/Development.tsx";
 import { MergedRow } from "../src/web/Done.tsx";
-import { EndedRow } from "../src/web/History.tsx";
-import { OUTCOMES, outcomeChip } from "../src/web/history.ts";
+import { ENDINGS as OUTCOMES } from "../src/core/outcome.ts";
+import { EndedRow, IssueRow } from "../src/web/History.tsx";
+import { historyIssues, outcomeChip } from "../src/web/history.ts";
 import { pageStage } from "../src/web/hues.ts";
 import { CardView } from "../src/web/Inbox.tsx";
 import { PrRow } from "../src/web/Merge.tsx";
@@ -151,6 +152,16 @@ describe("history", () => {
     expect(rows[1]).toContain('data-role="reviewer"');
     expect(rows[0]).toContain('data-outcome="handed over"');
     expect(rows[1]).toContain('data-outcome="changes asked"');
+  });
+
+  it("shows a merged issue as one line saying merged", () => {
+    const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW - 60_000 }), touches: 0 };
+    const review = { ...run({ id: "r2", role: "reviewer", status: "done", pr: 12, outcome: "ok", ended_at: NOW, merged_at: NOW }), touches: 0 };
+    const [item] = historyIssues([review, build], [], { role: null, state: null });
+    const html = renderToStaticMarkup(h(IssueRow, { item: item!, focused: true, now: NOW, onFocus: noop }));
+    expect(html).toContain('data-state="merged"');
+    expect(html).toContain("pr 12");
+    expect(item!.runs).toHaveLength(2);
   });
 });
 

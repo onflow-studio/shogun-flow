@@ -35,19 +35,31 @@ export const INBOX_SHORTCUTS: Shortcut[] = [
   { keys: "enter", does: "open run" },
 ];
 
+export const HISTORY_SHORTCUTS: Shortcut[] = [
+  { keys: "j k", does: "move" },
+  { keys: "enter", does: "open run" },
+];
+
+/** The keys that work on some pages only, each saying where. */
+const PAGE_SHORTCUTS: Shortcut[] = [
+  { keys: "j k", does: "move: inbox (cards), history (issues)" },
+  { keys: "a b c", does: "answer: inbox" },
+  { keys: "enter", does: "open run: inbox, history" },
+];
+
 export const HELP_SHORTCUTS: Shortcut[] = [
   { keys: "?", does: "help" },
   { keys: "esc", does: "close help" },
 ];
 
-/** What the status bar shows: the inbox's keys while it has cards, then every page's. `g r` is left to the help, the same page as `g d`. */
+/** What the status bar shows: the inbox's keys while it has cards, History's on History, then every page's. `g r` is left to the help, the same page as `g d`. */
 export function statusShortcuts(view: View, needs: number, many: boolean): Shortcut[] {
-  return [...(view === "inbox" && needs ? INBOX_SHORTCUTS : []), ...goShortcuts(many).filter((s) => s.keys !== "g r")];
+  return [...(view === "inbox" && needs ? INBOX_SHORTCUTS : []), ...(view === "history" ? HISTORY_SHORTCUTS : []), ...goShortcuts(many).filter((s) => s.keys !== "g r")];
 }
 
 /** Every shortcut the help lists. */
 export function helpShortcuts(many: boolean): Shortcut[] {
-  return [...HELP_SHORTCUTS, ...INBOX_SHORTCUTS, ...goShortcuts(many)];
+  return [...HELP_SHORTCUTS, ...PAGE_SHORTCUTS, ...goShortcuts(many)];
 }
 
 export function labels(ready: string, hold: string): Array<{ label: string; does: string }> {

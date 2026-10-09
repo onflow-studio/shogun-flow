@@ -9,7 +9,7 @@ import type { RunManager } from "../src/core/runs.ts";
 import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineView } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
-import { historyRoles, historyRuns, runPage } from "../src/web/history.ts";
+import { historyIssues, historyRoles, runPage } from "../src/web/history.ts";
 import { queueRows } from "../src/web/queue.ts";
 import { missingProject, parseRoute, unknownNotice } from "../src/web/route.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -257,18 +257,36 @@ describe("Development and History", () => {
     for (const status of ["done", "failed", "stopped"] as const) expect(runPage(run("1", { status, ended_at: NOW }))).toBe("history");
   });
 
-  it("lists ended runs newest first, by role and by outcome, and never a live one", () => {
-    const old = ended("40", { status: "done", role: "builder", ended_at: NOW - 2 * HOUR });
-    const failed = ended("41", { status: "failed", role: "reviewer", ended_at: NOW - HOUR });
-    const stopped = ended("42", { status: "stopped", role: "builder", ended_at: NOW });
-    const live = { ...run("43"), touches: 0 };
-    const all = [old, failed, live, stopped];
-    expect(historyRuns(all, { role: null, outcome: null }).map((r) => r.issue)).toEqual(["42", "41", "40"]);
-    expect(historyRuns(all, { role: "builder", outcome: null }).map((r) => r.issue)).toEqual(["42", "40"]);
-    expect(historyRuns(all, { role: null, outcome: "failed" }).map((r) => r.issue)).toEqual(["41"]);
-    expect(historyRuns(all, { role: "reviewer", outcome: "handed over" })).toEqual([]);
-    expect(historyRuns(all, { role: null, outcome: "handed over" }).map((r) => r.issue)).toEqual(["40"]);
-    expect(historyRoles([old, failed, stopped])).toEqual(["builder", "reviewer"]);
+  it("groups runs by issue, each where it ended up, newest first, its runs under it oldest first", () => {
+    const build = ended("40", { id: "b40", status: "done", role: "builder", outcome: "ready", pr: 9, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const review = ended("40", { id: "v40", status: "done", role: "reviewer", outcome: "ok", pr: 9, started_at: NOW - 2 * HOUR, ended_at: NOW - HOUR, merged_at: NOW - HOUR / 2 });
+    const failed = ended("41", { id: "f41", status: "failed", role: "builder", ended_at: NOW - HOUR });
+    const blocked = ended("42", { id: "s42", status: "stopped", role: "builder", last_message: "BLOCKED: no key", ended_at: NOW - 4 * HOUR });
+    const handed = ended("43", { id: "b43", status: "done", role: "builder", outcome: "ready", pr: 11, ended_at: NOW - 5 * HOUR });
+    const fixing = ended("44", { id: "b44", status: "done", role: "builder", outcome: "ready", pr: 12, started_at: NOW - 7 * HOUR, ended_at: NOW - 6 * HOUR });
+    const fixer = run("44", { id: "c44", role: "ci-fixer", pr: 12, started_at: NOW - 10 * 60_000 });
+    const onlyLive = run("45", { id: "b45" });
+    const all = [review, failed, blocked, handed, fixing, build];
+    const live = [fixer, onlyLive];
+
+    const issues = historyIssues(all, live, { role: null, state: null });
+    expect(issues.map((i) => [i.issue, i.state])).toEqual([
+      ["44", "at work"],
+      ["40", "merged"],
+      ["41", "failed"],
+      ["42", "blocked"],
+      ["43", "with you"],
+    ]);
+    const merged = issues.find((i) => i.issue === "40")!;
+    expect(merged.runs.map((r) => r.role)).toEqual(["builder", "reviewer"]);
+    expect([merged.pr, merged.at]).toEqual([9, NOW - HOUR / 2]);
+    expect(issues.find((i) => i.issue === "44")!.runs.map((r) => r.id)).toEqual(["b44", "c44"]);
+
+    expect(historyIssues(all, live, { role: null, state: "merged" }).map((i) => i.issue)).toEqual(["40"]);
+    const reviews = historyIssues(all, live, { role: "reviewer", state: null });
+    expect(reviews.map((i) => [i.issue, i.runs.map((r) => r.id)])).toEqual([["40", ["v40"]]]);
+    expect(historyIssues(all, live, { role: "ci-fixer", state: "at work" }).map((i) => i.issue)).toEqual(["44"]);
+    expect(historyRoles(all)).toEqual(["reviewer", "builder"]);
   });
 });
 
