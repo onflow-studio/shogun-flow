@@ -107,8 +107,8 @@ export function useExplain(kind: ChipKind, facts: string[] = []): { props: Trigg
     onPointerDown: (e) => void (pointer.current = e.pointerType),
     onClick: (e) => {
       if (pointer.current !== "touch") return;
-      // Inside a link or a button, the first tap explains and the second does what the row does.
-      const inside = !!(e.currentTarget as HTMLElement).parentElement?.closest("a[href], button");
+      // On a link or a button, or inside one, the first tap explains and the second does what it does.
+      const inside = !!(e.currentTarget as HTMLElement).closest("a[href], button");
       if (open && inside) return;
       e.preventDefault();
       e.stopPropagation();

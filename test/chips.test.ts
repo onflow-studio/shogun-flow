@@ -12,6 +12,7 @@ import { VERB_HUES } from "../src/web/Inbox.tsx";
 import { FLAG, STATE } from "../src/web/Issues.tsx";
 import { CHECKS, LINE } from "../src/web/Merge.tsx";
 import { STAGES } from "../src/web/route.ts";
+import { StagePane } from "../src/web/Home.tsx";
 import { DOT, Pill } from "../src/web/ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -142,5 +143,23 @@ describe("a chip's popover", () => {
     expect(tip()).not.toBeNull();
     await pointer(document.body, "pointerdown", "touch");
     expect(tip()).toBeNull();
+  });
+
+  it("on a label that is a link, the first tap explains and the second follows it", async () => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(h(StagePane, { s: { key: "building", count: 2, state: "moving", detail: "2 runs" }, href: "#/stage/building" })));
+    const pane = el.querySelector<HTMLAnchorElement>("a[data-explain]")!;
+    // A click the handler lets through is not cancelled, so the browser follows the link.
+    const tap = async () => {
+      await pointer(pane, "pointerdown", "touch");
+      let followed = false;
+      await act(() => void (followed = pane.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))));
+      return followed;
+    };
+    expect(await tap()).toBe(false);
+    expect(tip()).not.toBeNull();
+    expect(await tap()).toBe(true);
   });
 });
