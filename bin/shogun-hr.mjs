@@ -3,6 +3,7 @@
 // change: the settings through the same checks as the board's, the role files in `.shogun/roles/`.
 // It never prints a secret's value or the environment file's: the daemon never answers with one.
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const USAGE = `usage:
   shogun-hr settings                the settings, the roles, the secrets and the environment file's variables by name
@@ -25,14 +26,24 @@ function parseValue(text) {
   }
 }
 
+/** The session's secret, kept in a file in its directory, never in the environment (as a session from before had it). */
+function secret() {
+  try {
+    if (process.env.SHOGUN_RUN_DIR) return readFileSync(join(process.env.SHOGUN_RUN_DIR, "secret"), "utf8").trim();
+  } catch {
+    /* a session from before the file */
+  }
+  return process.env.SHOGUN_HOOK_SECRET ?? "";
+}
+
 async function call(method, path, body) {
   const id = process.env.SHOGUN_RUN_ID;
   if (!id || !process.env.SHOGUN_PORT_FILE) fail("this runs inside HR's session only");
   const { port } = JSON.parse(readFileSync(process.env.SHOGUN_PORT_FILE, "utf8"));
   const res = await fetch(`http://127.0.0.1:${port}/api/hr/${encodeURIComponent(id)}${path}`, {
     method,
-    // The session's own secret: the daemon takes it on this session's calls only.
-    headers: { "content-type": "application/json", "x-shogun-token": process.env.SHOGUN_HOOK_SECRET ?? "" },
+    // The session's own secret, from its file: the daemon takes it on this session's calls only.
+    headers: { "content-type": "application/json", "x-shogun-token": secret() },
     ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(60_000),
   });

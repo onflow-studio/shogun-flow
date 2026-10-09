@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const pexec = promisify(execFile);
@@ -40,4 +42,23 @@ export function envFileLines(req: { envFile?: { command: string } }): string[] {
  */
 export function workdirLines(workdir: string): string[] {
   return ["set -e", `cd ${shq(workdir)} || { echo "shogun-flow: its worktree is missing: "${shq(workdir)} >&2; exit 1; }`];
+}
+
+/** The file in a run's directory that holds its secret for the hooks (mode 600); never in the session's environment. */
+export const SECRET_FILE = "secret";
+
+/**
+ * Writes what a launch needs into the run's directory: the agent's files, the launch script, and
+ * the run's secret for its hooks (mode 600), which the session's tools and shell may not read.
+ */
+export function writeLaunch(runDir: string, launch: { files: Record<string, string>; script: string }, secret?: string): void {
+  for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
+  if (secret) {
+    const file = join(runDir, SECRET_FILE);
+    writeFileSync(file, `${secret}\n`, { mode: 0o600 });
+    chmodSync(file, 0o600);
+  }
+  const script = join(runDir, "launch.sh");
+  writeFileSync(script, launch.script);
+  chmodSync(script, 0o755);
 }

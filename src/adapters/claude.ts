@@ -1,9 +1,11 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { envFileLines, shq, workdirLines } from "./exec.ts";
+import { PKG_ROOT } from "../paths.ts";
+import { envFileLines, SECRET_FILE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -48,13 +50,124 @@ export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
  * SHOGUN_HOME puts it; the project's environment file; and the run's own files (`own`), which say what
  * the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
  */
-export function closedPaths(req: LaunchRequest, own: string[]): { read: string[]; write: string[] } {
+export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | null = null): { read: string[]; write: string[] } {
   const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
-  const unreadable = [...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
+  const unreadable = [
+    ...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []),
+    ...(req.envFile ? [req.envFile.path] : []),
+    ...(req.unreadable ?? []),
+    // The run's secret, which only its hooks read.
+    `${req.runDir}/${SECRET_FILE}`,
+  ];
   const daemonHome = home ? [`${home}/**`] : [];
   return {
     read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
-    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...own.map((f) => `${req.runDir}/${f}`)],
+    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...[...own, SECRET_FILE].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir)],
+  };
+}
+
+/**
+ * What makes git run a program: the repository's config and hooks, and the worktree's pointer to its
+ * git folder. The daemon runs git in the worktree, and gh and git's remote commands run outside the
+ * sandbox, so none of it is the session's to change.
+ */
+function gitSetup(workdir: string, gitDir: string | null): string[] {
+  return [`${workdir}/.git`, ...(gitDir ? [`${gitDir}/config`, `${gitDir}/hooks/**`] : [])];
+}
+
+/** What of shogun-flow's own package a session may not change: the scripts its hooks run, and the daemon's code. */
+const PACKAGE_PARTS = ["bin/**", "dist/**", "src/**", "prompts/**", "roles/**", "node_modules/**", "package.json"];
+
+/** The package's parts, but those inside the worktree: a run on shogun-flow's own repository, from a daemon started there, changes its own copy. */
+function packageParts(workdir: string): string[] {
+  return PACKAGE_PARTS.map((f) => join(PKG_ROOT, f)).filter((p) => !p.startsWith(`${workdir}/`));
+}
+
+/**
+ * The hosts a sandboxed shell reaches without being told: GitHub, and the package registries a build
+ * installs from. A project adds its own with `agent.hosts`. Everything else is refused, the daemon's
+ * own port on this machine among them.
+ */
+export const HOSTS = [
+  "github.com",
+  "*.github.com",
+  "*.githubusercontent.com",
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  "repo.yarnpkg.com",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "crates.io",
+  "*.crates.io",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "rubygems.org",
+];
+
+/** This machine, refused to a sandboxed shell whatever `agent.hosts` says: the daemon listens there. */
+export const LOOPBACK = ["localhost", "*.localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+
+/** The package managers' caches, which a build writes outside the worktree. */
+export const CACHES = ["~/.npm", "~/.cache", "~/Library/Caches", "~/Library/pnpm", "~/.local/share/pnpm", "~/.pnpm-store", "~/.yarn", "~/.bun/install/cache", "~/.cargo/registry", "~/.cargo/git", "~/go/pkg/mod", "~/.gradle", "~/.m2"];
+
+/**
+ * Commands that run outside the sandbox, still behind the guard: gh and git's remote commands read
+ * gh's login, closed to everything else, through their own process, and a commit signs with a key
+ * the sandbox may not read. Git runs only the hooks in the repository's own git folder for them
+ * (`hooksPinned`), which the session cannot change.
+ */
+export const UNSANDBOXED = ["gh *", "git push *", "git fetch *", "git pull *", "git ls-remote *", "git commit *"];
+
+/** The variables that pin git's hooks to the git folder's own, whatever `core.hooksPath` the repository sets. */
+export function hooksPinned(gitDir: string | null): Record<string, string> {
+  return gitDir ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: `${gitDir}/hooks` } : {};
+}
+
+/** The repository's git folder a worktree commits into, outside the worktree; null when it cannot be told. */
+export function gitCommonDir(workdir: string): string | null {
+  return gitPath(workdir, "--git-common-dir");
+}
+
+/** The worktree's own folder inside the repository's git folder (its index, its HEAD); null when it cannot be told. */
+export function worktreeGitDir(workdir: string): string | null {
+  return gitPath(workdir, "--git-dir");
+}
+
+function gitPath(workdir: string, flag: string): string | null {
+  try {
+    const dir = execFileSync("git", ["rev-parse", flag], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return dir ? (isAbsolute(dir) ? dir : resolve(workdir, dir)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Claude Code's sandbox for the session's shell commands, the boundary the guard is not: writes only
+ * in the worktree, its git folder, the run's directory (but its own files), the temp directories and
+ * the package caches; no reads of the closed paths; no network but GitHub, the registries and
+ * `hosts`, never this machine. Claude Code exits at start when the sandbox cannot run, rather than
+ * running the shell unconfined, and the agent cannot ask to leave it.
+ */
+export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null) {
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    autoAllowBashIfSandboxed: true,
+    allowUnsandboxedCommands: false,
+    // HR's one command reaches the daemon; its guard lets nothing else through.
+    excludedCommands: [...UNSANDBOXED, ...(req.env.SHOGUN_HR === "1" ? ["shogun-hr", "shogun-hr *"] : [])],
+    filesystem: {
+      allowWrite: [...(gitDir ? [gitDir] : []), req.runDir, "/tmp", "/private/tmp", ...CACHES],
+      denyWrite: closed.write,
+      denyRead: closed.read,
+    },
+    network: {
+      allowedDomains: [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h)),
+      deniedDomains: LOOPBACK,
+      strictAllowlist: true,
+      allowLocalBinding: false,
+    },
   };
 }
 
@@ -128,18 +241,21 @@ export class ClaudeAgent implements Agent {
   readonly kind = "claude";
   readonly bin = "claude";
   readonly setup = { install: "install Claude Code: https://claude.com/claude-code", status: ["auth", "status"], login: "run: claude, then /login" };
+  readonly sandboxNeeds = { linux: { bins: ["bwrap", "socat"], install: "install bubblewrap and socat (Debian: apt install bubblewrap socat, Fedora: dnf install bubblewrap socat)" } };
   readonly ask = "ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.";
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
     // An absolute path is written `//path` in Claude Code's rules.
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
-    const closed = closedPaths(req, ["settings.json", "launch.sh"]);
+    const gitDir = gitCommonDir(req.workdir);
+    const closed = closedPaths(req, ["settings.json", "launch.sh", "bin/**"], gitDir);
     const read = closed.read.map(rule);
     const write = closed.write.map(rule);
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
+      sandbox: sandboxSettings(req, closed, gitDir),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
@@ -159,7 +275,7 @@ export class ClaudeAgent implements Agent {
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
       ...envFileLines(req),
-      `export ${Object.entries(req.env)
+      `export ${Object.entries({ ...req.env, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${SESSION_MARKERS.join(" ")}`,

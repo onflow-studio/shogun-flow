@@ -9,7 +9,7 @@ import { WorktreeWorkspace } from "../src/adapters/worktree.ts";
 import type { Agent } from "../src/core/types.ts";
 
 const BRANCH = "shogun/7-add-a-health-endpoint";
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
 
 describe("a worktree", () => {
   let repo: string;

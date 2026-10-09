@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { closedPaths } from "./claude.ts";
+import { CACHES, closedPaths, gitCommonDir, HOSTS, LOOPBACK, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -26,6 +26,35 @@ const RESUMED = "Your session ended unexpectedly and was started again. Check gi
 
 /** The tools through which Codex changes files, refused in a session that only reads. */
 const FILE_TOOLS = "apply_patch|Edit|Write";
+
+/** The permission profile a session's shell commands run under. */
+const PROFILE = "shogun";
+
+/** gh's login: Codex has no way to run gh outside its sandbox, so gh reads it from inside (the guard still refuses naming it). */
+const GH_LOGIN = "~/.config/gh";
+
+/** A path as a filesystem rule of Codex's names it: a folder without Claude Code's trailing `/**`. */
+const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
+
+/**
+ * The permission profile for a session's shell commands, the boundary the guard is not, as one `-c`
+ * value: everything readable, writes only in the worktree, its git folder, the run's directory, the
+ * temp directories and the package caches; the closed paths denied (gh's login aside), the ones
+ * closed to changing read only, the worktree's `.codex/` among them; network through Codex's proxy
+ * to GitHub, the registries and `hosts` only, which refuses this machine. It does not extend Codex's
+ * `:workspace`, which keeps a worktree's git folder read only, so a commit would fail.
+ */
+export function permissionsConfig(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null): string {
+  const rules = new Map<string, "read" | "write" | "deny">([[":root", "read"]]);
+  // The worktree's own folder in the git folder is named apart: Codex keeps it read only otherwise.
+  if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...(gitDir ? [gitDir] : []), ...(ownGitDir && ownGitDir !== gitDir ? [ownGitDir] : []), req.runDir, ...CACHES]) rules.set(p, "write");
+  for (const p of [...closed.write.map(pathOf), `${req.workdir}/.codex`]) rules.set(p, "read");
+  for (const p of closed.read.map(pathOf)) if (pathOf(p) !== GH_LOGIN) rules.set(p, "deny");
+  const hosts = [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h));
+  const filesystem = [...rules].map(([p, access]) => `${toml(p)}=${toml(access)}`).join(",");
+  const domains = [...hosts.map((h) => `${toml(h)}="allow"`), ...LOOPBACK.map((h) => `${toml(h)}="deny"`)].join(",");
+  return `permissions.${PROFILE}={filesystem={${filesystem}},network={enabled=true,domains={${domains}}}}`;
+}
 
 /** What a Codex session sets for the processes it runs; a session started from inside one must not inherit them. */
 export const SESSION_MARKERS = ["CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
@@ -138,7 +167,8 @@ export class CodexAgent implements Agent {
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
-    const closed = closedPaths(req, ["hooks.toml", "launch.sh"]);
+    const gitDir = gitCommonDir(req.workdir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "launch.sh", "bin/**"], gitDir);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -157,15 +187,15 @@ export class CodexAgent implements Agent {
       Stop: [forward("Stop")],
       SessionEnd: [forward("SessionEnd")],
     };
-    // Prompts off: no sandbox and no approvals, the guard in front of every shell command, as with
-    // Claude Code. Prompts on: Codex's own sandbox in the worktree (plus the repository's git
-    // folder, so commits work), and anything beyond it asks, each ask a permission card.
-    const mode =
-      req.permissions === "auto"
-        ? ["--sandbox danger-full-access", "--ask-for-approval never"]
-        : [`--sandbox ${req.readOnly ? "read-only" : "workspace-write"}`, "--ask-for-approval on-request", ...(req.readOnly ? [] : [`--add-dir "$(git rev-parse --path-format=absolute --git-common-dir)"`])];
+    // Every shell command runs in Codex's sandbox under the profile, with the guard in front of it.
+    // Prompts off: nothing asks, what the sandbox refuses fails. Prompts on: a command that needs
+    // more asks, each ask a permission card. `--sandbox` is never passed: it would win over the profile.
     const flags = [
-      ...mode,
+      `--ask-for-approval ${req.permissions === "auto" ? "never" : "on-request"}`,
+      `-c ${shq(`default_permissions=${toml(PROFILE)}`)}`,
+      // The profile's network rules hold only through Codex's proxy.
+      `-c ${shq("features.network_proxy=true")}`,
+      `-c "$(cat ${shq(`${req.runDir}/permissions.toml`)})"`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--cd ${shq(req.workdir)}`,
       // A worktree Codex has not seen would otherwise open on a question about trusting it.
@@ -186,7 +216,7 @@ export class CodexAgent implements Agent {
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n` }, script };
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, worktreeGitDir(req.workdir))}\n` }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {

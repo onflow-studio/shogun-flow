@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeLaunch } from "../adapters/exec.ts";
 import type { Db } from "./db.ts";
 import { firstLine } from "./outcome.ts";
 import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Place, type Role } from "./roles.ts";
@@ -53,6 +54,8 @@ export interface HrDeps {
   /** The shell command that runs `shogun-hr`, the one command HR's session may run. */
   hrCommand: string;
   env(id: string): Record<string, string>;
+  /** The session's own secret for its hooks and `shogun-hr`, written to a file in its directory. */
+  secret?(id: string): string;
   /** Files no tool of HR's may read: the project's environment file. */
   unreadable(): string[];
   changed(): void;
@@ -288,10 +291,8 @@ export class HrChat {
       readOnly: true,
       unreadable: this.d.unreadable(),
     });
-    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
+    writeLaunch(runDir, launch, this.d.secret?.(id));
     const script = join(runDir, "launch.sh");
-    writeFileSync(script, launch.script);
-    chmodSync(script, 0o755);
     const state: HrState = { id, session: `sf-${id}`, agent: agent.kind, status: "starting", started_at: Date.now() };
     this.save(state);
     try {

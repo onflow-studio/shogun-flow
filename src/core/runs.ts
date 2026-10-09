@@ -4,8 +4,9 @@
 // waits for the owner goes to a ci-fixer. Which role runs at each step is the one whose trigger
 // names that place; a role on a schedule runs on the project as a whole.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeLaunch } from "../adapters/exec.ts";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
@@ -35,7 +36,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod } };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[] };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -48,6 +49,8 @@ export interface RunDeps {
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
   envFile?(): { path: string; command: string } | null;
   env(runId: string): Record<string, string>;
+  /** The run's own secret for its hooks, written to `SECRET_FILE` in its directory, never into its environment. */
+  secret?(runId: string): string;
   /** Called after anything the board shows has changed. */
   changed(): void;
   /** How long a finished run's session stays readable before it is cleaned up. */
@@ -442,13 +445,11 @@ export class RunManager {
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile } : {}),
       readOnly,
+      ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
       ...(resume ? { resume } : {}),
     });
-    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
-    const script = join(runDir, "launch.sh");
-    writeFileSync(script, launch.script);
-    chmodSync(script, 0o755);
-    return script;
+    writeLaunch(runDir, launch, this.d.secret?.(run.id));
+    return join(runDir, "launch.sh");
   }
 
   /**

@@ -148,8 +148,9 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
 export const CLOSED_FILES =
   "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
 
-/** The same for codex with prompts off: it runs without its sandbox, so only the guard stands in front of it. */
-export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
+/** The boundary below the guard: every session's shell runs in its agent's own sandbox. */
+export const SANDBOX =
+  "every shell command runs in the agent's own sandbox: writes only in the worktree, no reads of those paths, no network but github, the package registries and agent.hosts, never this machine. gh, git's remote commands and git commit run outside it, behind the guard.";
 
 export const GUARD: string[] = [
   "merging a pull request, with gh pr merge or through gh api",

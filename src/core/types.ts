@@ -171,6 +171,8 @@ export interface LaunchRequest {
   readOnly?: boolean;
   /** Files no tool of the session may read, beyond the secret store and the environment file. */
   unreadable?: string[];
+  /** Hosts the session's shell may reach beyond GitHub and the package registries (`agent.hosts`). */
+  hosts?: string[];
   /**
    * Set when the run's session died and a new one takes over. An agent that can pick its own
    * conversation up again does so from `sessionId`; otherwise it starts from `promptFile`, which
@@ -187,6 +189,11 @@ export interface Agent {
   readonly bin: string;
   /** How to install the CLI, the arguments that exit 0 only when it is logged in, and how to log in. */
   readonly setup: { install: string; status: string[]; login: string };
+  /**
+   * What the agent's sandbox needs on a platform, beyond the CLI: the programs it runs and how to
+   * install them. Without them the agent will not start a session.
+   */
+  readonly sandboxNeeds?: Partial<Record<NodeJS.Platform, { bins: string[]; install: string }>>;
   /** How a role's prompt tells this agent to ask the owner a question (its `{{ask}}`): one clause, lowercase. */
   readonly ask: string;
   /** Questions end the turn as text with lettered options (`textQuestion`), and an answer is typed back, not picked on screen. */

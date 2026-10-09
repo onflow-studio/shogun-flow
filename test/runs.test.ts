@@ -1,11 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
+import { canListen } from "./listen.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -170,6 +173,7 @@ beforeEach(() => {
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     env: (id) => ({ SHOGUN_RUN_ID: id }),
+    secret: (id) => `secret-of-${id}`,
     changed: () => {},
     cleanupDelayMs: 0,
     followEveryMs: 0,
@@ -2210,6 +2214,27 @@ describe("a restart of the daemon", () => {
   it("gives a session the run's directory, where the forwarder keeps what it could not send", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     expect(launchScript(run.id)).toContain(`SHOGUN_RUN_DIR='${runDir(run.id)}'`);
+  });
+
+  it.skipIf(!canListen)("keeps the run's secret in a file of its own, never in the session's environment, and the forwarder sends it from there", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const file = join(runDir(run.id), "secret");
+    expect(readFileSync(file, "utf8").trim()).toBe(`secret-of-${run.id}`);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(launchScript(run.id)).not.toMatch(/secret-of-|SHOGUN_HOOK_SECRET/);
+    let sent: string | undefined;
+    const server = createServer((q, r) => {
+      sent = q.headers["x-shogun-token"] as string;
+      r.end("{}");
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const portFile = join(deps.dataDir, "port.json");
+    writeFileSync(portFile, JSON.stringify({ port: (server.address() as AddressInfo).port }));
+    const env: NodeJS.ProcessEnv = { ...process.env, SHOGUN_RUN_ID: run.id, SHOGUN_PORT_FILE: portFile, SHOGUN_RUN_DIR: runDir(run.id) };
+    delete env.SHOGUN_HOOK_SECRET;
+    await new Promise<void>((done, fail) => execFile(process.execPath, [HOOK, "Stop"], { env }, (e) => (e ? fail(e) : done())).stdin!.end("{}"));
+    await new Promise<void>((done) => server.close(() => done()));
+    expect(sent).toBe(`secret-of-${run.id}`);
   });
 
   it("applies a turn's end sent while it was stopped, and the run ends on its outcome instead of an idle card", async () => {

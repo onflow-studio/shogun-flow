@@ -74,7 +74,7 @@ The board can add another repository the same way (`POST /api/projects/add`): th
 Three layers, each optional:
 
 1. Defaults that work with no file.
-2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, the labels that keep an issue from starting (`tracker.skipLabels`), how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, the environment file sessions start with (`agent.envFile`, mode 600, outside the repository), the roles turned off (`roles.off`), phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
+2. `shogun.config.json` in the repository, committed, so a team shares one setup: the tracker (`github` or `linear` with its team and states), the trigger label, the labels that keep an issue from starting (`tracker.skipLabels`), how many agents at once, which roles run, the agent (`claude` or `codex`; a role may name its own) and its model, the permission mode, the environment file sessions start with (`agent.envFile`, mode 600, outside the repository), the hosts a session's shell may reach beyond GitHub and the registries (`agent.hosts`), the roles turned off (`roles.off`), phone notifications (`notify.ntfy`; the topic comes from `SHOGUN_NTFY_TOPIC`).
 3. `.shogun/roles/*.md` to override or add roles. The built-in ones ship in the package.
 
 Secrets (`LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, `OPENAI_API_KEY`) come from the environment or the store the board writes, `~/.shogun/secrets.json`, never from the config file; what uses one reads it at each use, so a change applies without a restart. The API never returns a value, and no event, error, log line or card holds one. A setting changed on the board is written back to the config file, so the two never disagree.
@@ -85,6 +85,7 @@ Setup asks which mode agents run in and explains the trade, on every machine: th
 
 - Prompts off: agents act on their own inside their worktree, behind a guard that refuses dangerous commands. This is the mode the product is built for.
 - Prompts on: every permission request becomes an inbox card.
+- Either way, a session's shell commands run in the agent's own OS sandbox, the boundary the guard is not (`sandboxSettings` in `claude.ts`, `permissionsConfig` in `codex.ts`): writes in the worktree, its git folder (not its config or hooks), the run's directory (not its own files) and the caches; the closed paths unreadable; network to GitHub, the registries and `agent.hosts`, never this machine. Claude Code fails at start rather than run unsandboxed (`failIfUnavailable`); gh, git's remote commands and `git commit` run outside it, behind the guard, with git's hooks pinned to the git folder's own. The run's secret is a file in its directory (mode 600, `SECRET_FILE`), never in the environment.
 
 ## Rules
 

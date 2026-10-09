@@ -6,6 +6,20 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+/**
+ * The run's secret, from its file in the run's directory (mode 600, closed to the session's own
+ * tools and shell), so `env` in a session shows nothing worth having. A session started before
+ * the file existed still has it in its environment.
+ */
+function runSecret() {
+  try {
+    if (process.env.SHOGUN_RUN_DIR) return readFileSync(join(process.env.SHOGUN_RUN_DIR, "secret"), "utf8").trim();
+  } catch {
+    /* a session from before the file */
+  }
+  return process.env.SHOGUN_HOOK_SECRET ?? "";
+}
+
 const run = process.env.SHOGUN_RUN_ID;
 const event = process.argv[2];
 if (run && event) {
@@ -20,7 +34,7 @@ if (run && event) {
     const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${run}/${event}`, {
       method: "POST",
       // The run's own secret: the daemon takes it on this run's hooks only.
-      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": process.env.SHOGUN_HOOK_SECRET ?? "" },
+      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": runSecret() },
       body,
       signal: AbortSignal.timeout(2000),
     });

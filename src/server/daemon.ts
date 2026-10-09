@@ -149,8 +149,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     const phone = new Phone(() => config.notify.ntfy, secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
-    // A session gets the port alone and its run's own secret, never the daemon's token.
-    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_HOOK_SECRET: runSecret(token, id), SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
+    // A session gets the port alone, never the daemon's token; its run's own secret goes in a file only its hooks read.
+    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
+    const secret = (id: string) => runSecret(token, id);
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
       repo,
@@ -177,7 +178,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         sessions,
         notifiers: [phone],
         roles,
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) } }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts }),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
@@ -187,6 +188,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
+        secret,
         changed,
         keepRunsDays: () => config.dispatch.keepRunsDays,
       }),
@@ -203,6 +205,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         guardCommand,
         hrCommand: `${node} ${shq(HR_BIN)}`,
         env,
+        secret,
         unreadable: () => (config.agent.envFile ? [envFilePath(config.agent.envFile, repo)] : []),
         changed,
       }),

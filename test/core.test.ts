@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { REFUSED, refusal } from "../bin/shogun-guard.mjs";
 import { GUARD } from "../src/web/help.ts";
 import { agentsInUse } from "../src/adapters/agents.ts";
-import { ClaudeAgent, toolSummary } from "../src/adapters/claude.ts";
+import { ClaudeAgent, hooksPinned, toolSummary } from "../src/adapters/claude.ts";
+import { writeLaunch } from "../src/adapters/exec.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
@@ -12,7 +13,7 @@ import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher
 import { branchFor, classifyMessage, classifyReview, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -362,10 +363,53 @@ describe("adapters and config", () => {
     }
     expect(deny).toContain("Read(~/.claude/.credentials.json)");
     expect(deny).toContain("Read(~/.claude/*.json)");
-    // The worktree and the run's folder stay open, and a builder keeps its file tools.
-    expect(deny.some((d) => d.includes("/tmp/w") || d === "Read(//tmp/r1/**)")).toBe(false);
+    // The worktree (but its pointer to the git folder) and the run's folder stay open, and a builder keeps its file tools.
+    expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)", "Write(//tmp/w/.git)"]);
+    expect(deny).not.toContain("Read(//tmp/r1/**)");
+    expect(deny).toContain("Read(//tmp/r1/secret)");
     expect(deny).not.toContain("Edit");
     expect(new Set(deny).size).toBe(deny.length);
+  });
+
+  it("runs a Claude Code session's shell commands in its sandbox, never unconfined", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard", hosts: ["api.example.com", "127.0.0.1"] });
+    const sandbox = JSON.parse(launch.files["settings.json"]!).sandbox;
+    // Claude Code exits rather than run the shell unconfined, and the agent cannot ask to leave it.
+    expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
+    // Writing a shell profile, the run's own settings and launch script, the daemon's home: refused.
+    for (const p of ["~/.zprofile", "~/.zshrc", "~/.bashrc", "/tmp/r1/settings.json", "/tmp/r1/launch.sh", "/tmp/r1/secret", "/srv/shogun/**", "~/.shogun/**", "~/.claude/**", "/tmp/w/.git"]) expect(sandbox.filesystem.denyWrite, p).toContain(p);
+    expect(sandbox.filesystem.denyWrite.some((p: string) => p.endsWith("/bin/**"))).toBe(true);
+    // Reading the daemon's token, the secret store, credentials and the run's secret: refused.
+    for (const p of ["/srv/shogun/token", "/srv/shogun/secrets.json", "/srv/shogun/**", "~/.shogun/**", "~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.codex/**", "~/.claude/*.json", "~/.zprofile", "/tmp/r1/secret"]) expect(sandbox.filesystem.denyRead, p).toContain(p);
+    // The worktree is the working directory, open by default; the run's folder, temp and caches are added.
+    expect(sandbox.filesystem.allowWrite).toEqual(expect.arrayContaining(["/tmp/r1", "/tmp", "~/.npm"]));
+    // No network but GitHub, the registries and the project's hosts, and never this machine: the daemon listens there.
+    expect(sandbox.network).toMatchObject({ strictAllowlist: true, allowLocalBinding: false });
+    expect(sandbox.network.allowedDomains).toEqual(expect.arrayContaining(["github.com", "*.github.com", "registry.npmjs.org", "api.example.com"]));
+    expect(sandbox.network.allowedDomains).not.toContain("127.0.0.1");
+    expect(sandbox.network.deniedDomains).toEqual(expect.arrayContaining(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]));
+    // gh and git's remote commands and commits run outside, behind the guard; nothing else does.
+    expect(sandbox.excludedCommands).toEqual(["gh *", "git push *", "git fetch *", "git pull *", "git ls-remote *", "git commit *"]);
+    // HR's one command reaches the daemon.
+    const hr = new ClaudeAgent().launch({ runId: "hr-1", name: "HR", runDir: "/tmp/hr-1", workdir: "/tmp/w", promptFile: "/tmp/hr-1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_HR: "1" }, hookCommand: (e) => e, guardCommand: "guard", readOnly: true });
+    const hrSandbox = JSON.parse(hr.files["settings.json"]!).sandbox;
+    expect(hrSandbox.excludedCommands).toContain("shogun-hr *");
+    expect(hrSandbox.filesystem.denyWrite).toContain("/tmp/hr-1/bin/**");
+  });
+
+  it("keeps the run's secret out of a session's environment, in a file only its hooks read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sf-secret-"));
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: dir, workdir: "/tmp/w", promptFile: join(dir, "prompt.txt"), permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1" }, hookCommand: (e) => e, guardCommand: "guard" });
+    writeLaunch(dir, launch, "s3cret");
+    expect(readFileSync(join(dir, "secret"), "utf8").trim()).toBe("s3cret");
+    expect(statSync(join(dir, "secret")).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(dir, "launch.sh"), "utf8")).not.toContain("s3cret");
+    expect(readFileSync(join(dir, "settings.json"), "utf8")).not.toContain("s3cret");
+  });
+
+  it("pins git's hooks to the git folder's own, which the session cannot change", () => {
+    expect(hooksPinned("/r/.git")).toEqual({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/r/.git/hooks" });
+    expect(hooksPinned(null)).toEqual({});
   });
 
   it("starts an agent without the markers of a Claude Code session it was launched from", () => {
@@ -462,9 +506,11 @@ describe("the Codex agent", () => {
   const agent = new CodexAgent();
   const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1" }, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
 
-  it("starts with prompts off: no sandbox, no approvals, the guard in front of every shell command", () => {
+  it("starts with prompts off: in its sandbox under the run's profile, no approvals, the guard in front of every shell command", () => {
     const { script, files } = agent.launch(req({ model: "gpt-5-codex" }));
-    expect(script).toContain("--sandbox danger-full-access --ask-for-approval never --model 'gpt-5-codex' --cd '/tmp/w'");
+    expect(script).toContain(`--ask-for-approval never -c 'default_permissions="shogun"' -c 'features.network_proxy=true' -c "$(cat '/tmp/r1/permissions.toml')" --model 'gpt-5-codex' --cd '/tmp/w'`);
+    // `--sandbox` would win over the profile.
+    expect(script).not.toMatch(/--sandbox|danger-full-access|dangerously/);
     expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" "$(cat '/tmp/r1/prompt.txt')"`);
     expect(script).toContain(`projects."/tmp/w".trust_level="trusted"`);
     expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
@@ -478,9 +524,10 @@ describe("the Codex agent", () => {
     expect(hooks.trimEnd().split("\n")).toHaveLength(1);
   });
 
-  it("starts with prompts on in Codex's sandbox, asking for anything beyond it", () => {
+  it("starts with prompts on in the same sandbox, asking for anything beyond it", () => {
     const { script, files } = agent.launch(req({ permissions: "ask" }));
-    expect(script).toContain("--sandbox workspace-write --ask-for-approval on-request --add-dir \"$(git rev-parse --path-format=absolute --git-common-dir)\"");
+    expect(script).toContain(`--ask-for-approval on-request -c 'default_permissions="shogun"'`);
+    expect(script).not.toContain("--sandbox");
     expect(files["hooks.toml"]).toContain(`PreToolUse=[{hooks=[{type="command",command="hook PreToolUse",timeout=5}]}`);
   });
 
@@ -488,14 +535,32 @@ describe("the Codex agent", () => {
     const { files } = agent.launch(req({ readOnly: true }));
     expect(files["hooks.toml"]).toContain(`matcher="^(apply_patch|Edit|Write)$"`);
     expect(files["hooks.toml"]).toContain("exit 2");
-    expect(agent.launch(req({ readOnly: true, permissions: "ask" })).script).toContain("--sandbox read-only");
+    const profile = agent.launch(req({ readOnly: true })).files["permissions.toml"]!;
+    expect(profile).toContain(`":root"="read"`);
+    expect(profile).not.toContain(`"write"`);
+  });
+
+  it("gives its shell commands a profile: the closed paths denied, the run's own files read only, no network but GitHub, the registries and the project's hosts", () => {
+    const profile = agent.launch(req({ env: { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hosts: ["api.example.com", "localhost"] })).files["permissions.toml"]!;
+    // One line: a `-c` value is one TOML assignment.
+    expect(profile.trimEnd().split("\n")).toHaveLength(1);
+    expect(profile.startsWith(`permissions.shogun={filesystem={":root"="read",":tmpdir"="write",":slash_tmp"="write","/tmp/w"="write"`)).toBe(true);
+    for (const p of ["~/.ssh", "~/.aws", "~/.shogun", "~/.zprofile", "~/.zshrc", "/srv/shogun", "/srv/shogun/token", "/tmp/r1/secret", "~/.claude/*.json"]) expect(profile, p).toContain(`"${p}"="deny"`);
+    for (const p of ["/tmp/r1/hooks.toml", "/tmp/r1/permissions.toml", "/tmp/r1/launch.sh", "~/.claude", "/tmp/w/.git", "/tmp/w/.codex"]) expect(profile, p).toContain(`"${p}"="read"`);
+    expect(profile).toContain(`"/tmp/r1"="write"`);
+    // gh reads its login from inside: Codex runs no command outside its sandbox.
+    expect(profile).not.toContain(`"~/.config/gh"="deny"`);
+    expect(profile).toContain(`network={enabled=true,domains={"github.com"="allow"`);
+    expect(profile).toContain(`"api.example.com"="allow"`);
+    for (const h of ["localhost", "127.0.0.1", "[::1]"]) expect(profile).toContain(`"${h}"="deny"`);
+    expect(profile).not.toContain(`"localhost"="allow"`);
   });
 
   it("resumes a conversation by its session id", () => {
     const { script } = agent.launch(req({ resume: { sessionId: "019a-abc" } }));
-    expect(script).toMatch(/exec codex resume --sandbox .* '019a-abc' 'Your session ended unexpectedly/);
+    expect(script).toMatch(/exec codex resume --ask-for-approval .* '019a-abc' 'Your session ended unexpectedly/);
     expect(script).not.toContain("prompt.txt");
-    expect(agent.launch(req({ resume: { sessionId: null } })).script).toContain(`exec codex --sandbox`);
+    expect(agent.launch(req({ resume: { sessionId: null } })).script).toContain(`exec codex --ask-for-approval`);
   });
 
   it("escapes what it writes into TOML", () => {
