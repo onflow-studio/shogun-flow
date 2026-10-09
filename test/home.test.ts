@@ -7,7 +7,7 @@ import { attentionView, combinePipelines, headline, projectPipeline, type Attent
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
+import { type Card, type CodeHost, type Issue, ON_BACKGROUND, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -183,6 +183,11 @@ describe("stopped", () => {
     const carded = view({ live: [quiet], cards: [card(quiet, "idle", "the agent stopped without saying it is done")] });
     expect(carded.stopped).toEqual([]);
     expect(carded.needs).toHaveLength(1);
+  });
+
+  it("leaves out a run waiting on its own background work, however long it has been quiet", () => {
+    const waiting = run("9", { status: "working", stage: `${ON_BACKGROUND} · 1 shell`, last_event_at: NOW - 50 * MIN });
+    expect(view({ live: [waiting] }).stopped).toEqual([]);
   });
 });
 

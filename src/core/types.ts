@@ -227,6 +227,9 @@ export type RunStatus =
   | "failed"
   | "stopped";
 
+/** The line a run shows while it waits on its own background work (a shell, a monitor, a subagent). */
+export const ON_BACKGROUND = "waiting on its background job";
+
 export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
 
 export interface Run {

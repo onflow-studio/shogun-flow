@@ -2,7 +2,7 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
-import type { Card, Run } from "./core/types.ts";
+import { type Card, ON_BACKGROUND, type Run } from "./core/types.ts";
 import { holdOf, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
@@ -168,9 +168,10 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "pr", issue: x.issue, title: x.title, reason: `pull request #${x.pr} has been red for ${duration(i.now - since)}`, quiet: false, run: x.run, pr: x.pr, page: "/merge", since });
   }
 
-  // Runs with no sign of work and no card open: the card would be in needs you.
+  // Runs with no sign of work and no card open: the card would be in needs you. A run waiting on its own
+  // background work isn't stopped: its own ceiling raises a card when it waits too long.
   const carded = new Set(i.cards.map((c) => c.run_id));
-  for (const r of i.live.filter((r) => !carded.has(r.id) && r.status !== "checking" && i.now - r.last_event_at >= RUN_QUIET_MS)) {
+  for (const r of i.live.filter((r) => !carded.has(r.id) && r.status !== "checking" && !r.stage?.startsWith(ON_BACKGROUND) && i.now - r.last_event_at >= RUN_QUIET_MS)) {
     stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the ${r.role} has shown no sign of work for ${duration(i.now - r.last_event_at)}, without an outcome`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: r.last_event_at });
   }
 

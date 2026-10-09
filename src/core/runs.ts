@@ -10,7 +10,7 @@ import { span, WAKE_GRACE_MS } from "./clock.ts";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
-import { LIVE, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -75,7 +75,6 @@ const INPUT_QUIET_MS = 180_000;
 const WAITING_FOR_INPUT = "the session is waiting for input";
 /** A run waiting on its own background work (a shell, a monitor, a subagent) gets a card only after this long. */
 const BACKGROUND_CEILING_MS = 2 * 3_600_000;
-const ON_BACKGROUND = "waiting on its background job";
 /** How many delivered signal ids are remembered, so one read again from the spool is not applied twice. */
 const HEARD_MAX = 2000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
