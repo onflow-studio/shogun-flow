@@ -4,6 +4,7 @@ import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
+import { docs } from "./help.ts";
 import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
 
 type TeamData = TeamView & { feed: FeedRun[] };
@@ -235,7 +236,7 @@ function Feed({ feed, roles, now }: { feed: FeedRun[]; roles: RoleCard[]; now: n
         </div>
       )}
       {!feed.length ? (
-        <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" />
+        <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" docs={docs("roles")} />
       ) : (
         <ol aria-live="polite" aria-relevant="additions">
           {shown.map((entry) => (
@@ -294,7 +295,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
               {feedShown ? "hide the feed" : "show the feed"}
             </button>
           </div>
-          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" />}</div>
+          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" docs={docs("roles")} />}</div>
         </div>
         {feedShown && (
           <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">

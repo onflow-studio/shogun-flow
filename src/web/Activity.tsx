@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, who } from "../activity.ts";
 import { ago, get, issueRef, link, scoped, useNow } from "./api.ts";
+import { docs } from "./help.ts";
 import { Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
 
 /** Where the page lives: a project's, or every project's (`project` null). `kind` is the filter in the address. */
@@ -98,7 +99,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
       ) : !rows ? (
         <div className="p-6 text-dim">loading</div>
       ) : !rows.length ? (
-        <Empty title={search || kind ? "nothing matches" : "nothing happened yet"} hint={search || kind ? "try another kind or search" : "what shogun-flow, its agents and you do shows here"} />
+        <Empty title={search || kind ? "nothing matches" : "nothing happened yet"} hint={search || kind ? "try another kind or search" : "what shogun-flow, its agents and you do shows here"} docs={docs("the-board")} />
       ) : (
         <div role="list" aria-label="activity">
           {rows.map((e) => (

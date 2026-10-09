@@ -5,7 +5,8 @@ import { IssuesPanel } from "./Issues.tsx";
 import { type PlanningRow, planningView } from "./queue.ts";
 import { Panel } from "./Settings.tsx";
 import { stageHue } from "./hues.ts";
-import { Button, LitOrb, Orb } from "./ui.tsx";
+import { docs } from "./help.ts";
+import { Button, DocsLink, LitOrb, Orb } from "./ui.tsx";
 
 type As = "ready" | "plan" | "off";
 
@@ -54,7 +55,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
     <div className="flex flex-col gap-4 p-4 max-md:gap-0 max-md:p-0">
       <Panel title="Waiting" about="ready to build and not started yet, each with what holds it">
         {!view ? reading : !view.waiting.length ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below</div>
+          <div className="px-6 py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink href={docs("what-it-does")} /></div>
         ) : (
           <ul>
             {view.waiting.map((r) => (
@@ -82,7 +83,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
             the planner is off: turn it on in <a href={link("/settings/roles")}>settings, roles</a>
           </div>
         ) : !view.planning.length ? (
-          <div className="px-6 py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below</div>
+          <div className="px-6 py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below · <DocsLink href={docs("what-it-does")} /></div>
         ) : (
           <ul>
             {view.planning.map((r) => (

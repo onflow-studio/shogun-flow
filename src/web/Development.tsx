@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from "./api.ts";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
+import { docs } from "./help.ts";
 import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel } from "./ui.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
@@ -70,7 +71,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} docs={docs("what-it-does")} />}
         </Section>
 
         <Section
@@ -107,7 +108,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
               </div>
             ))
           ) : (
-            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} />
+            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} docs={docs("what-it-does")} />
           )}
         </Section>
       </div>

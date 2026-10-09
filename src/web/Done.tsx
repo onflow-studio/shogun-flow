@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { stageHue } from "./hues.ts";
+import { docs } from "./help.ts";
 import { Empty, Section } from "./ui.tsx";
 
 /** How long a merge stays fresh: a row that merged within it glows merged green as it appears. */
@@ -126,7 +127,7 @@ export function Done({ project, tick }: { project: string; tick: number }) {
         {prs.length ? (
           prs.map((item) => <MergedRow key={`${item.pr}`} item={item} now={now} />)
         ) : (
-          <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." />
+          <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." docs={docs("the-board")} />
         )}
       </Section>
     </div>
