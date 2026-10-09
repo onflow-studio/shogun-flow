@@ -108,6 +108,7 @@ const LINE: Record<LineItem["state"], Tone> = {
   next: { label: "next", hue: stageHue("ready") },
   waiting: { label: "in line", hue: "var(--color-muted)" },
   conflict: { label: "conflict", hue: "var(--color-warning)", moving: true },
+  red: { label: "fixing", hue: "var(--color-danger)", moving: true },
   reread: { label: "reading", hue: "var(--color-info)", moving: true },
 };
 

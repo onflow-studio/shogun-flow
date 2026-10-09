@@ -423,6 +423,11 @@ export class Db {
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
+  /** The settings whose key starts with `prefix`. */
+  settingsLike(prefix: string): Array<{ key: string; value: string }> {
+    return this.db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key").all(prefix.length, prefix) as Array<{ key: string; value: string }>;
+  }
+
   deleteSetting(key: string): void {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }

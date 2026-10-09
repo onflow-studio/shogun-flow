@@ -83,6 +83,8 @@ export interface CodeHost {
    * Throws with the reason when it refuses (a conflict, nothing to update).
    */
   updateBranch(pr: number, head: string): Promise<void>;
+  /** Whether the base branch has commits that `head`, the pull request's head, does not: what passed its checks was not tested against the base as it is now. */
+  behind(pr: number, head: string): Promise<boolean>;
   /** The files of the pull request's own diff that the commits from `from` to `to` change. */
   touched(pr: number, from: string, to: string): Promise<string[]>;
   /**
