@@ -61,11 +61,13 @@ export interface NextView {
   items: Array<{ issue: string; title: string; plan: boolean }>;
 }
 
-/** `GET /api/p/:project/home`: the headline, the two boxes, recent and next, and the stage strip. */
+/** `GET /api/p/:project/home`: the headline, the two boxes, what the owner holds, recent and next, and the stage strip. */
 export interface AttentionView {
   headline: string;
   needs: NeedItem[];
   stopped: StoppedItem[];
+  /** Issues held by the owner's own choice (the project still in setup, a skip label): not stopped, only said quietly. */
+  held: StoppedItem[];
   recent: RecentItem[];
   next: NextView;
 }
@@ -104,6 +106,11 @@ export const RUN_QUIET_MS = 30 * MINUTE;
 /** Waiting only for a place under a cap: nothing for the owner to do. */
 const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
 
+const OFF = "off until the project is live";
+
+/** Held by the owner's own choice: the project not live yet, or a label that keeps the issue from starting. */
+export const heldByOwner = (reason: string) => reason === OFF || reason.startsWith("labelled ");
+
 export function duration(ms: number): string {
   if (ms < HOUR) return `${Math.max(1, Math.round(ms / MINUTE))} min`;
   const h = Math.floor(ms / HOUR);
@@ -140,6 +147,7 @@ export function attentionView(i: AttentionInput): AttentionView {
   }
 
   const stopped: StoppedItem[] = [];
+  const held: StoppedItem[] = [];
   const idleFor = i.lastChange == null ? null : i.now - i.lastChange;
   const idle = idleFor != null && idleFor >= PLACE_IDLE_MS;
   // Ready issues that cannot start and that nothing will move, and why. Waiting for an issue on its
@@ -148,18 +156,20 @@ export function attentionView(i: AttentionInput): AttentionView {
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
     if (x.waitsOn && !x.stuck) continue;
     const hold = holdOf(x, x.held!);
+    if (heldByOwner(hold.reason)) {
+      held.push({ kind: "issue", issue: x.issue, title: x.title, reason: hold.reason, quiet: true, run: null, pr: null, page: "/planning", since: null });
+      continue;
+    }
     const quiet = forAPlace(hold.reason);
     if (quiet && !idle) continue;
     const reason = quiet ? `only waits for a place: ${hold.reason}` : hold.reason;
     stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null, ...(hold.stuck ? { fix: { ids: hold.stuck, plan } } : {}) });
   }
 
-  // A place idle while issues wait.
-  const waiting = stage("waiting").filter((x) => !x.run).length;
-  if (waiting && (i.mode === "dry" || i.free > 0) && idle) {
-    const places = i.mode === "dry" ? "every place" : count(i.free, "place", "places");
-    const why = i.mode === "dry" ? "the project is paused: nothing starts until it is live" : "none of the waiting issues can start";
-    stopped.push({ kind: "place", issue: null, title: `${places} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but ${why}`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
+  // A place idle while issues wait that the owner does not hold. A project not live yet is the owner's choice: its issues are held, not stopped.
+  const waiting = stage("waiting").filter((x) => !x.run && !(x.held && heldByOwner(x.held))).length;
+  if (waiting && i.mode === "live" && i.free > 0 && idle) {
+    stopped.push({ kind: "place", issue: null, title: `${count(i.free, "place", "places")} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but none of the waiting issues can start`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
   }
 
   // Pull requests red for hours that nobody is on.
@@ -175,7 +185,7 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the ${r.role} has shown no sign of work for ${duration(i.now - r.last_event_at)}, without an outcome`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: r.last_event_at });
   }
 
-  return { headline: headline(needs.length, stopped.length), needs, stopped, recent: recentOf(i.pipeline), next: nextOf(i) };
+  return { headline: headline(needs.length, stopped.length), needs, stopped, held, recent: recentOf(i.pipeline), next: nextOf(i) };
 }
 
 /** The latest merged or handed-over pull requests, newest first. */
@@ -186,8 +196,6 @@ function recentOf(pipeline: PipelineView): RecentItem[] {
       .map((x): RecentItem => ({ kind, issue: x.issue, title: x.title, pr: x.pr, run: x.run, at: x.at!, page: kind === "merged" || !x.run ? "/done" : `/development/${x.run}` }));
   return [...items("merged", "merged"), ...items("ready", "handed")].sort((a, b) => b.at - a.at).slice(0, RECENT);
 }
-
-const OFF = "off until the project is live";
 
 /** What the next dispatch pass would start: the issues not started that nothing holds but, in a dry run, the project being off. */
 function nextOf(i: AttentionInput): NextView {
@@ -215,6 +223,8 @@ export type StageSummary = Omit<PipelineStage, "items">;
 export interface ProjectPipeline {
   needs: number;
   stopped: number;
+  /** How many issues the owner holds there (setup, a skip label). */
+  held: number;
   /** The oldest thing that needs the owner, to name on the row; null when nothing does. */
   first: NeedItem | null;
   /** What has stopped there, each with its reason, for the overview to list. */
@@ -230,6 +240,7 @@ export interface CombinedPipeline {
   headline: string;
   needs: number;
   stopped: number;
+  held: number;
   stages: StageSummary[];
   /** The latest merged or handed-over pull requests in every project, newest first, each with its project. */
   recent: RecentItem[];
@@ -239,13 +250,14 @@ const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing",
 
 export function projectPipeline(home: AttentionView & { stages: PipelineStage[] }): ProjectPipeline {
   const first = [...home.needs].sort((a, b) => a.at - b.at)[0] ?? null;
-  return { needs: home.needs.length, stopped: home.stopped.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s), next: home.next, recent: home.recent };
+  return { needs: home.needs.length, stopped: home.stopped.length, held: home.held.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s), next: home.next, recent: home.recent };
 }
 
 /** `project` names a row, for recent across projects. */
 export function combinePipelines(rows: Array<ProjectPipeline & { project?: string }>): CombinedPipeline {
   const needs = rows.reduce((n, r) => n + r.needs, 0);
   const stopped = rows.reduce((n, r) => n + r.stopped, 0);
+  const held = rows.reduce((n, r) => n + r.held, 0);
   const stages: StageSummary[] = [];
   for (const key of STAGE_ORDER) {
     const each = rows.map((r) => r.stages.find((s) => s.key === key)).filter((s) => s != null);
@@ -264,5 +276,5 @@ export function combinePipelines(rows: Array<ProjectPipeline & { project?: strin
     .flatMap((r) => r.recent.map((x) => ({ ...x, ...(r.project ? { project: r.project } : {}) })))
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT);
-  return { headline: headline(needs, stopped), needs, stopped, stages, recent };
+  return { headline: headline(needs, stopped), needs, stopped, held, stages, recent };
 }

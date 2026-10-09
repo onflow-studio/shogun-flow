@@ -320,6 +320,9 @@ describe("Development and History", () => {
 
 describe("the board's addresses", () => {
   it("lands every old link on its new page", () => {
+    expect(parseRoute("#/p/acme/widgets")).toEqual({ project: "acme/widgets", view: "home", id: null, moved: null, unknown: null });
+    expect(parseRoute("#/p/acme/widgets/")).toEqual({ project: "acme/widgets", view: "home", id: null, moved: null, unknown: null });
+    expect(parseRoute("#/")).toMatchObject({ project: null, view: null });
     expect(parseRoute("#/p/acme/widgets/issues")).toEqual({ project: "acme/widgets", view: "planning", id: null, moved: "#/p/acme/widgets/planning", unknown: null });
     expect(parseRoute("#/p/acme/widgets/runs")).toEqual({ project: "acme/widgets", view: "development", id: null, moved: "#/p/acme/widgets/development", unknown: null });
     expect(parseRoute("#/p/acme/widgets/runs/r42")).toEqual({ project: "acme/widgets", view: "development", id: "r42", moved: "#/p/acme/widgets/development/r42", unknown: null });
