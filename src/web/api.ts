@@ -24,8 +24,8 @@ export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageS
 
 /** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
 export interface DoneView {
-  /** Merged in the last 24 hours and the last 7 days. */
-  merged: { day: number; week: number };
+  /** Merged in the last 24 hours and the last 7 days, and how many of them auto-merge merged on its own. */
+  merged: { day: number; week: number; autoDay: number; autoWeek: number };
   touches: TouchStats[];
   tokens: TokenStats[];
   pullRequests: MergedPr[];

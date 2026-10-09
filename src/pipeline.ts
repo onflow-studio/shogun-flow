@@ -38,8 +38,8 @@ export interface PipelineStage {
 export interface PipelineView {
   /** In this order: waiting, planning (only while the planner is on), building, reviewing, ready, merged. */
   stages: PipelineStage[];
-  /** Merged pull requests in the last 24 hours and the last 7 days. */
-  merged: { day: number; week: number };
+  /** Merged pull requests in the last 24 hours and the last 7 days, and how many of the week's auto-merge merged on its own. */
+  merged: { day: number; week: number; auto: number };
 }
 
 export interface PipelineInput {
@@ -54,6 +54,8 @@ export interface PipelineInput {
   handed: Run[];
   /** Runs whose pull request merged in the last 7 days. */
   merged: Run[];
+  /** The pull requests auto-merge merged on its own. */
+  autoMerged?: number[];
   now: number;
 }
 
@@ -123,6 +125,8 @@ export function pipelineView(i: PipelineInput): PipelineView {
     .sort((a, b) => b.merged_at! - a.merged_at!)
     .map((r) => ({ ...runItem(r, r.merged_at!), held: null }));
   const day = merged.filter((m) => m.at! >= i.now - DAY).length;
+  const own = new Set(i.autoMerged ?? []);
+  const auto = merged.filter((m) => m.pr != null && own.has(m.pr)).length;
 
   const stage = (key: StageKey, items: PipelineItem[], moving: (n: number) => string): PipelineStage => {
     const held = items.filter((x) => x.held);
@@ -134,16 +138,15 @@ export function pipelineView(i: PipelineInput): PipelineView {
     const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held` : ""}`;
     return { key, count: items.length, detail, state, items };
   };
-  const auto = i.config.merge.auto;
   const stages = [
     stage("waiting", waiting, (n) => `${count(n, "issue")} ${i.mode === "live" ? "starting" : "would start"}`),
     ...(planOn ? [stage("planning", planning, (n) => `${count(n, "plan")} being written`)] : []),
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
-    stage("ready", ready, (n) => `${n} ${auto ? "kept for you" : "for you to merge"}`),
-    stage("merged", merged, () => `${day} today · ${merged.length} this week`),
+    stage("ready", ready, (n) => `${n} ${i.config.merge.auto ? "kept for you" : "for you to merge"}`),
+    stage("merged", merged, () => `${day} today · ${merged.length} this week${auto ? ` · ${auto} on their own` : ""}`),
   ];
-  return { stages, merged: { day, week: merged.length } };
+  return { stages, merged: { day, week: merged.length, auto } };
 }
 
 const EMPTY: Record<StageKey, string> = {

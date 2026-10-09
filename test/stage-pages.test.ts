@@ -101,13 +101,18 @@ describe("merge", () => {
 });
 
 describe("done", () => {
-  const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, auto: false });
 
   it("marks a merged row green, and a merge in the last minute glows", () => {
     const fresh = renderToStaticMarkup(h(MergedRow, { item: pr(10_000), now: NOW }));
     expect(fresh).toContain("background:var(--color-stage-merged)");
     expect(fresh).toContain("afterglow-merged");
     expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW }))).not.toContain("afterglow-merged");
+  });
+
+  it("says which merges auto-merge made on its own", () => {
+    expect(renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), auto: true }, now: NOW }))).toContain(">auto-merge<");
+    expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW }))).not.toContain(">auto-merge<");
   });
 });
 

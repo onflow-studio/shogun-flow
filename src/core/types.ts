@@ -276,6 +276,8 @@ export interface MergedPr extends Usage {
   /** The run that handed it over. */
   run_id: string;
   touches: number;
+  /** Merged by the daemon on its own (auto-merge), not by the owner. */
+  auto: boolean;
 }
 
 /** Tokens per merged pull request over the last `days`: the sums over the runs that led to them. */
