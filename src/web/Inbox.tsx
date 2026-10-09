@@ -1,6 +1,6 @@
 import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
-import { type BoardCard, get, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
+import { type BoardCard, get, type HomeView, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
 import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -37,6 +37,14 @@ export interface LastMerged {
   pr: number | null;
   at: number;
   project: string;
+}
+
+/** What has stopped for the empty inbox with more than one project: every project's, then the overview; one project's, then its Home. */
+export function inboxStopped(overview: Pick<Overview, "pipeline" | "projects"> | null, project: string | null): StoppedCount | null {
+  if (!overview) return null;
+  if (!project) return { count: overview.pipeline.stopped, href: "#/" };
+  const row = overview.projects.find((r) => r.project === project);
+  return row ? { count: row.pipeline.stopped, href: link("/home", project) } : null;
 }
 
 /** The merge page's view of the pull requests the inbox asks to merge, per project. */
@@ -357,12 +365,106 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
   );
 }
 
+/** What has stopped where the empty inbox looks, and the page that lists it: the overview, or a project's Home. */
+export interface StoppedCount {
+  count: number;
+  href: string;
+}
+
+/** With one project there is no overview: the empty inbox reads Home's stopped count itself. */
+function useHomeStopped(given: StoppedCount | null | undefined): StoppedCount | null {
+  const [read, setRead] = useState<StoppedCount | null>(null);
+  useEffect(() => {
+    if (given !== undefined) return;
+    let alive = true;
+    get<HomeView>(scoped("/home"))
+      .then((v) => alive && setRead({ count: v.stopped.length, href: link("/home") }))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [given]);
+  return given === undefined ? read : given;
+}
+
+/**
+ * A card a new owner opens from the empty inbox to see what one looks like: marked as an example, counted nowhere,
+ * and its buttons only say what they would do. Fictional data only.
+ */
+export function SampleCard({ onClose }: { onClose(): void }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const would = (what: string) => setSaid(`on a real card, this ${what}. This one is an example: nothing was sent.`);
+  return (
+    <article className="mx-auto max-w-[720px] px-6 py-5 text-left max-md:px-4" data-sample-card>
+      <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
+        <Pill hue="var(--color-info)">example</Pill>
+        <VerbChip verb="ANSWER" />
+        <span>acme/widgets</span>
+        <span className="text-dim" aria-hidden="true">·</span>
+        <span>builder</span>
+        <span className="text-dim" aria-hidden="true">·</span>
+        <span>2 min</span>
+      </div>
+      <h1 className="wrap-words verbatim mt-2 text-20 font-medium text-text">Add a dark mode toggle</h1>
+      <div className="mt-1 text-12 text-muted">issue #12 · the issue's own title, never the agent's sentence</div>
+
+      <section className="mt-5">
+        <div className="label-caps">needs you</div>
+        <p className="wrap-words mt-1 text-15 text-text">The builder asks which settings page the toggle belongs on; its run waits for your answer.</p>
+      </section>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Pill hue="var(--color-signal)">run paused 2 min</Pill>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        <Button variant="primary" className="btn-recommended" onClick={() => would("answers the builder with the choice and its run goes on")}>
+          <span>appearance</span>
+          <span className="text-11 text-info">recommended</span>
+        </Button>
+        <Button onClick={() => would("answers the builder with the choice and its run goes on")}>general</Button>
+        <Button variant="ghost" onClick={onClose}>
+          close the example
+        </Button>
+      </div>
+      {said && <p className="wrap-words mt-2 text-12 text-info" role="status">{said}</p>}
+
+      <section className="mt-6">
+        <div className="label-caps">what the builder says</div>
+        <p className="wrap-words mt-2 text-13 text-muted">The issue asks for a toggle but not where. The appearance page holds the other display settings, so I would put it there.</p>
+      </section>
+
+      <section className="mt-6 border-t border-border pt-4">
+        <div className="label-caps">how to read a card</div>
+        <ul className="wrap-words mt-2 list-disc space-y-1 pl-5 text-12 text-muted">
+          <li>the verb says what you are asked to do: ANSWER, ALLOW, DECIDE, APPLY, MERGE, RETRY or UNBLOCK</li>
+          <li>needs you is the one sentence to act on; the facts under it say what holds the run</li>
+          <li>the buttons are the agent's own choices, its recommendation marked; a letter key picks one</li>
+          <li>the inbox is the only place you answer: what blocks an agent comes first</li>
+        </ul>
+      </section>
+    </article>
+  );
+}
+
 /** The empty inbox: a moment, not a footnote. The orb thinks while agents work and breathes when all is quiet. */
-export function InboxEmpty({ runs, merged, dry }: { runs: Run[]; merged: LastMerged | null; dry: boolean }) {
+export function InboxEmpty({ runs, merged, dry, stopped: given }: { runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null }) {
+  const stopped = useHomeStopped(given);
+  const [sample, setSample] = useState(false);
+  if (sample) return <SampleCard onClose={() => setSample(false)} />;
   return (
     <div className="flex flex-col items-center px-4 py-16 text-center" data-inbox-empty>
       <Orb state={runs.length ? "working" : "breathing"} size={160} label={runs.length ? "agents at work" : "quiet"} />
-      <h1 className="verbatim mt-6 text-20 font-medium text-text">Nothing needs you.</h1>
+      <h1 className="verbatim mt-6 text-20 font-medium text-text">
+        Nothing needs you.
+        {stopped && stopped.count > 0 && (
+          <span className="text-15 font-normal text-muted" data-inbox-stopped>
+            {" · "}
+            <a href={stopped.href} className="text-warning">
+              {`${stopped.count} ${stopped.count === 1 ? "thing has" : "things have"} stopped → ${stopped.href === "#/" ? "overview" : "home"}`}
+            </a>
+          </span>
+        )}
+      </h1>
       <p className="wrap-words mt-3 max-w-[520px] text-13 text-muted">
         {runs.length ? (
           <>
@@ -391,7 +493,10 @@ export function InboxEmpty({ runs, merged, dry }: { runs: Run[]; merged: LastMer
           {merged.pr !== null && ` · pull request #${merged.pr}`} · <Ago ts={merged.at} /> ago
         </p>
       )}
-      <div className="mt-4">
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-4">
+        <button type="button" className="text-13 text-accent hover:underline" onClick={() => setSample(true)} data-sample-open>
+          see what a card looks like
+        </button>
         <DocsLink section="the-board" />
       </div>
     </div>
@@ -464,7 +569,7 @@ function ListEdge({ width, onWidth }: { width: number; onWidth(w: number): void 
  * What needs you, as a list and the open item, like a mail client. With more than one project: every
  * project's, each naming its project, or one project's when `filter` names it; tabs on top with counts.
  */
-export function Inbox({ cards: every, projects, filter, runs, merged, dry, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; roleIndex(role: string): number; onError(e: string): void }) {
+export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopped, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null; roleIndex(role: string): number; onError(e: string): void }) {
   const many = projects.length > 1;
   const cards = filter ? every.filter((c) => c.project === filter) : every;
   const groups = useMemo(() => inboxView(cards), [cards]);
@@ -563,7 +668,7 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, roleI
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <InboxEmpty runs={runs} merged={merged} dry={dry} />
+          <InboxEmpty runs={runs} merged={merged} dry={dry} stopped={stopped} />
         </div>
       )}
     </div>

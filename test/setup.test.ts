@@ -66,6 +66,14 @@ describe("the setup page", () => {
     expect(v.blockers).toEqual([{ section: "checks", detail: "tmux: install it (macOS: brew install tmux)" }]);
   });
 
+  it("shows an unprotected base branch as a warning that blocks nothing", () => {
+    const warn: Check = { name: "branch protection", ok: true, warn: true, detail: "main isn't protected: an agent that got past the guard could push to it", fix: "on main, block force pushes: https://github.com/acme/widgets/settings/branches" };
+    const v = setupView(input({ checks: [...CHECKS, warn], configIn: { agent: { permissions: "auto" } } }));
+    expect(section(v, "checks")).toMatchObject({ state: "done", detail: "git, gh, tmux and claude are ready", warnings: [`${warn.detail}. ${warn.fix}`] });
+    expect(v.blockers).toEqual([]);
+    expect(section(setupView(input()), "checks").warnings).toBeUndefined();
+  });
+
   it("says what Linear is missing, and fails on a store it cannot read or a tracker it cannot read", () => {
     const linear = { tracker: { kind: "linear", team: "WID" } };
     expect(section(setupView(input({ configIn: linear })), "tracker")).toMatchObject({ state: "todo", detail: "set linear's key: issues come from linear" });

@@ -123,6 +123,8 @@ export interface Check {
   ok: boolean;
   detail: string;
   fix?: string;
+  /** Ok, nothing waits on it, but the owner should know. */
+  warn?: boolean;
 }
 
 export type { Config };
@@ -266,6 +268,8 @@ export interface SetupSection {
   detail: string;
   /** What to know before going on: the agent's differences from Claude Code. */
   notes?: string[];
+  /** What the owner should know that blocks nothing: the base branch is not protected. */
+  warnings?: string[];
 }
 
 /**

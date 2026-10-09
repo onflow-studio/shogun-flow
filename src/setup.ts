@@ -20,6 +20,8 @@ export interface SetupSection {
   detail: string;
   /** What to know before going on: the agent's differences from Claude Code. Left out, none. */
   notes?: string[];
+  /** What the owner should know that blocks nothing: the base branch is not protected. Left out, none. */
+  warnings?: string[];
 }
 
 /** `GET /api/p/:project/setup`, as the board's `SetupView`. */
@@ -112,7 +114,7 @@ function tools(checks: Check[]): string[] {
   const out: string[] = [];
   for (const c of checks) {
     if (c.name === "git repository") out.push("git");
-    else if (c.name === "node" || c.name === "github repository" || c.name.endsWith(" login") || c.name.startsWith("linear")) continue;
+    else if (c.name === "node" || c.name === "github repository" || c.name.endsWith(" login") || c.name.startsWith("linear") || c.name === "branch protection") continue;
     else out.push(c.name);
   }
   return out;
@@ -132,6 +134,8 @@ export function setupView(i: SetupInput): SetupView {
     const names = tools(i.checks);
     section("checks", "done", names.length ? `${and(names)} ${names.length > 1 ? "are" : "is"} ready` : "everything shogun-flow needs is here");
   }
+  const warnings = i.checks.filter((c) => c.ok && c.warn).map((c) => (c.fix ? `${c.detail}. ${c.fix}` : c.detail));
+  if (warnings.length) sections.at(-1)!.warnings = warnings;
 
   const ready = tracker.kind === "linear" && tracker.readyState ? `moved to ${tracker.readyState}` : `labelled ${tracker.readyLabel}`;
   if (plan?.error) section("tracker", "failing", `could not read the issues: ${plan.error}`);

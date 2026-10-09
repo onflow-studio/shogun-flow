@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
-import { InboxEmpty, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
+import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 
 const NOW = Date.UTC(2026, 9, 9, 12);
 const noop = () => {};
@@ -137,6 +137,17 @@ describe("the empty inbox", () => {
     expect(html).toContain("2 agents at work: ");
     expect(html).toContain("#212");
     expect(html).toContain("Fix the docs");
+  });
+
+  it("agrees with the overview: what has stopped, with the way there", () => {
+    const html = renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 2, href: "#/" } }));
+    expect(html).toContain("Nothing needs you.");
+    expect(html).toContain("2 things have stopped → overview");
+    expect(renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 0, href: "#/" } }))).not.toContain("stopped");
+    const overview = { pipeline: { stopped: 3 }, projects: [{ project: "acme/widgets", pipeline: { stopped: 1 } }] } as unknown as Parameters<typeof inboxStopped>[0];
+    expect(inboxStopped(overview, null)).toEqual({ count: 3, href: "#/" });
+    expect(inboxStopped(overview, "acme/widgets")?.count).toBe(1);
+    expect(inboxStopped(null, null)).toBeNull();
   });
 
   it("finds the last merge across projects or in one", () => {

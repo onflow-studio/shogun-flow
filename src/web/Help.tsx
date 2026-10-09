@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { CARDS, CLOSED_FILES, SANDBOX, docs, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
+import { BOUNDARY, CARDS, CLOSED_FILES, SANDBOX, docs, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
 
 /**
  * The conventions on one screen: how it works, the pages, shortcuts, labels, cards, outcomes, roles, the guard,
@@ -72,6 +72,7 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
             <p className="mt-1 text-muted">a second layer, for what a push or a gh call means. with prompts on, every command becomes a card instead.</p>
             <p className="mt-1 text-muted">{CLOSED_FILES}</p>
             <p className="mt-1 text-muted">{SANDBOX}</p>
+            <p className="mt-1 text-muted">{BOUNDARY}</p>
           </Section>
           <Section title="stopping">
             {STOPPING.map((s) => (

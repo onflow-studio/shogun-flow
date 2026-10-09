@@ -1,12 +1,12 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { CLOSED_FILES } from "./help.ts";
+import { BOUNDARY, CLOSED_FILES } from "./help.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
-import { Button, HUES, Orb } from "./ui.tsx";
+import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 const MODES = [
-  { value: "auto", title: "prompts off", text: "agents act on their own. their shell commands run in the agent's sandbox (writes only in the worktree, no credentials, no network but github and the registries), and a guard refuses known dangerous commands (merging, force-pushing, sudo)." },
+  { value: "auto", title: "prompts off", text: `agents act on their own. their shell commands run in the agent's sandbox (writes only in the worktree, no credentials, no network but github and the registries), and a guard refuses known dangerous commands (merging, force-pushing, sudo). ${BOUNDARY}` },
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
@@ -143,11 +143,15 @@ function CheckRows({ checks }: { checks: Check[] }) {
     <>
       {checks.map((c) => (
         <div key={c.name} className="flex flex-wrap gap-x-4 gap-y-1 border-b border-border px-6 py-3 last:border-b-0 max-md:px-4">
-          <span className={`w-10 flex-none ${c.ok ? "text-accent" : "text-danger"}`}>{c.ok ? "ok" : "fail"}</span>
+          <span className={`w-10 flex-none ${c.warn ? "text-warning" : c.ok ? "text-accent" : "text-danger"}`}>{c.warn ? "warn" : c.ok ? "ok" : "fail"}</span>
           <span className="w-44 flex-none font-medium">{c.name}</span>
           <span className="verbatim min-w-0 flex-1 text-muted max-md:basis-full">
             {c.detail}
-            {!c.ok && c.fix && <span className="block text-text">{c.fix}</span>}
+            {(!c.ok || c.warn) && c.fix && (
+              <span className="block text-text">
+                <Links text={c.fix} />
+              </span>
+            )}
           </span>
         </div>
       ))}

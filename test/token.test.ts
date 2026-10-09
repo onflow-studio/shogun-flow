@@ -43,6 +43,9 @@ function api() {
   return { app, call };
 }
 
+/** What a browser sends when it opens the board's page. */
+const NAVIGATE = { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
+
 /** A route's path with its parameters filled in. */
 const filled = (path: string) => path.replace(/:project/g, encodeURIComponent("acme/widgets")).replace(/:runId|:id/g, "r1").replace(/:[a-zA-Z]+/g, "1");
 
@@ -68,16 +71,26 @@ describe("the daemon's token", () => {
   it("is handed to the board in a cookie, never in the page's text, and only the page is open without it", async () => {
     const { call } = api();
     for (const path of ["/", "/index.html", "/some/route"]) {
-      const page = await call("GET", path);
+      const page = await call("GET", path, NAVIGATE);
       expect(page.status).toBe(200);
       expect(await page.text()).not.toContain(TOKEN);
       expect(page.headers.get("set-cookie")).toBe(`shogun_token_4700=${TOKEN}; Path=/api; HttpOnly; SameSite=Strict`);
     }
   });
 
+  it("is set only on a browser's navigation: a plain fetch of the page, as curl makes, gets the page and no cookie", async () => {
+    const { call } = api();
+    const asked: Record<string, string>[] = [{}, { "sec-fetch-dest": "document" }, { "sec-fetch-mode": "navigate" }, { "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" }];
+    for (const headers of asked) {
+      const page = await call("GET", "/", headers);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("set-cookie"), JSON.stringify(headers)).toBeNull();
+    }
+  });
+
   it("lets the board in with its cookie, and refuses a fetch of the page then the API without a cookie jar", async () => {
     const { call } = api();
-    const cookie = (await call("GET", "/")).headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = (await call("GET", "/", NAVIGATE)).headers.get("set-cookie")!.split(";")[0]!;
     expect((await call("GET", "/api/projects", { cookie })).status).toBe(200);
     expect((await call("POST", "/api/projects/reload", { cookie })).status).toBe(200);
     const events = await call("GET", "/api/events", { cookie });

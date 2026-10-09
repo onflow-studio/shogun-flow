@@ -152,6 +152,9 @@ export const CLOSED_FILES =
 export const SANDBOX =
   "every shell command runs in the agent's own sandbox: writes only in the worktree, no reads of those paths, no network but github, the package registries and agent.hosts, never this machine. gh, git's remote commands and git commit run outside it, behind the guard.";
 
+/** Where the machine's protection ends, said where prompts off is chosen and in the help. */
+export const BOUNDARY = "the sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch.";
+
 export const GUARD: string[] = [
   "merging a pull request, with gh pr merge or through gh api",
   "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
