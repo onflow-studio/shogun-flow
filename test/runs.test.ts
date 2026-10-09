@@ -187,6 +187,14 @@ describe("a run", () => {
     await expect(runs.start(ISSUE, "owner")).rejects.toThrow("already has a run");
   });
 
+  it("writes the prompts it is given, but not Claude Code's own task notifications", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "UserPromptSubmit", { prompt: "go on" });
+    await runs.onHook(run.id, "UserPromptSubmit", { prompt: "<task-notification>\n<task-id>b1</task-id>\n</task-notification>" });
+    expect(db.runEvents(run.id).filter((e) => e.type === "prompt").map((e) => e.summary)).toEqual(["go on"]);
+    expect(status(run.id)).toBe("working");
+  });
+
   it("brings a question to the inbox and types the answer", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which path?", options: [{ label: "/health (Recommended)" }, { label: "/healthz" }] }] } });

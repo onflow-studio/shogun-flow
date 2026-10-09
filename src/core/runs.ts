@@ -603,7 +603,8 @@ export class RunManager {
         break;
 
       case "prompt":
-        this.event(run, "agent", "prompt", firstLine(s.text));
+        // Claude Code's own messages (a <task-notification> and kin) are not the owner's prompts.
+        if (!s.text.trimStart().startsWith("<")) this.event(run, "agent", "prompt", firstLine(s.text));
         this.idleSince.delete(run.id);
         this.endBackground(run);
         this.closeCards(run, ["idle", "screen"], "dismissed", "the session is working again");

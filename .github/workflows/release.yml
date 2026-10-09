@@ -1,0 +1,118 @@
+name: release
+
+# A version tag (v0.1.0, pushed by the owner) packs the package and attaches the tarball to a
+# GitHub release, so `npm install -g <its URL>` installs shogun-flow without pnpm or a clone.
+# workflow_dispatch, and a pull request that changes this file, run every step but the release:
+# a dry run that publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/clean-install.sh]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - id: version
+        run: echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: The tag names the package's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          [ "$GITHUB_REF_NAME" = "v${{ steps.version.outputs.version }}" ] || { echo "the tag is $GITHUB_REF_NAME, package.json says ${{ steps.version.outputs.version }}"; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm pack:check
+      # The versioned file, and the same under a fixed name for releases/latest/download/shogun-flow.tgz.
+      - run: |
+          mkdir packed && npm pack --pack-destination packed
+          cp "packed/shogun-flow-${{ steps.version.outputs.version }}.tgz" packed/shogun-flow.tgz
+      # The release notes: the version's section of CHANGELOG.md.
+      - run: |
+          awk -v v="${{ steps.version.outputs.version }}" '/^## / { on = index($0, "## " v) == 1; next } on' CHANGELOG.md > packed/notes.md
+          [ -s packed/notes.md ] || echo "shogun-flow ${{ steps.version.outputs.version }}" > packed/notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: packed/
+          if-no-files-found: error
+
+  # README's line on a clean runner, from the file the release carries.
+  clean-install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: packed
+      - run: scripts/clean-install.sh packed/shogun-flow.tgz
+
+  release:
+    needs: [pack, clean-install]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: packed
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag
+          --title "shogun-flow $VERSION" --notes-file packed/notes.md
+          "packed/shogun-flow-$VERSION.tgz" packed/shogun-flow.tgz
+
+  # The line as README gives it, against the release just made; a private repository's
+  # downloads need a login, so only a public one is checked this way.
+  from-release:
+    needs: release
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: scripts/clean-install.sh "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/shogun-flow.tgz"

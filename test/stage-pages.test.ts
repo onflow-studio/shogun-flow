@@ -101,6 +101,15 @@ describe("merge", () => {
     expect(row()).not.toContain("revert of");
   });
 
+  it("says next to a held or unreviewed pull request that the click merges it anyway", () => {
+    expect(row()).not.toContain("data-overrides");
+    expect(row({ held: true })).toContain("your click merges it though it&#x27;s held");
+    expect(row({ held: true, review: { verdict: "none", reason: null } })).toContain("though it&#x27;s held and it&#x27;s not reviewed");
+    expect(row({ review: { verdict: "changes", reason: null } })).toContain("though the reviewer asks for changes");
+    expect(row({ review: { verdict: "none", reason: null }, reverts: 41 })).not.toContain("data-overrides");
+    expect(row({ held: true, refused: "checks red", checks: "red" })).not.toContain("data-overrides");
+  });
+
   it("lights the merge button only when it can merge", () => {
     expect(row()).toContain("btn-flow");
     expect(row({ refused: "checks red", checks: "red" })).not.toContain("btn-flow");
@@ -167,6 +176,7 @@ describe("history", () => {
     expect(rows[1]).toContain('data-role="reviewer"');
     expect(rows[0]).toContain('data-outcome="handed over"');
     expect(rows[1]).toContain('data-outcome="changes asked"');
+    expect(rows[1]).toContain('aria-label="run r2, reviewer, changes asked"');
   });
 
   it("shows a merged issue as one line saying merged", () => {
