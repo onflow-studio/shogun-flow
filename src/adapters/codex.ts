@@ -132,7 +132,7 @@ export class CodexAgent implements Agent {
     "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
-    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; "Continue without trusting" keeps them off",
+    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; 'Continue without trusting' keeps them off",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
