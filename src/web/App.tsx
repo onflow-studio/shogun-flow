@@ -306,7 +306,7 @@ export function App() {
             {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "planning" && <Planning state={state} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}

@@ -267,6 +267,8 @@ describe("the board's addresses", () => {
   it("reads every page of the new menu, and nothing for an unknown one", () => {
     for (const view of ["home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null, unknown: null });
     expect(parseRoute("#/history/r7")).toEqual({ project: null, view: "history", id: "r7", moved: null, unknown: null });
+    expect(parseRoute("#/p/acme/widgets/history?role=ci-fixer")).toEqual({ project: "acme/widgets", view: "history", id: null, moved: null, unknown: null, role: "ci-fixer" });
+    expect(parseRoute("#/team?role=builder")).not.toHaveProperty("role");
     expect(parseRoute("#/nowhere")).toEqual({ project: null, view: null, id: null, moved: "#/", unknown: "nowhere" });
     expect(parseRoute("")).toEqual({ project: null, view: null, id: null, moved: null, unknown: null });
   });

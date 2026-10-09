@@ -1,5 +1,6 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
 import { Empty, Orb, ProjectName, Section } from "./ui.tsx";
@@ -30,7 +31,11 @@ export function Headline({ text, needs, stopped }: { text: string; needs: number
     if (kind === "stopped") return <span key={i} className="text-warning" data-count="stopped">{part}</span>;
     return part;
   });
-  return <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text">{parts}</h1>;
+  return (
+    <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text" title="needs you: open cards and pull requests handed over to you · stopped: what quietly stopped moving, with why">
+      {parts}
+    </h1>
+  );
 }
 
 const name = (x: { issue: string | null; title: string }) => (
@@ -120,7 +125,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
     "--hue": hue,
     boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
   } as CSSProperties;
-  const props = { className, style, title: s.detail, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  const props = { className, style, title: `${STAGES[s.key].name}: ${STAGE_MEANS[s.key]}. ${s.detail}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
   return href ? (
     <a href={href} {...props} className={`${className} hover:bg-raised`}>
       {body}
@@ -155,10 +160,10 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
       {!quiet && (
         <>
-          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal">{view.needs.length}</span> : undefined}>
+          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
             {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">no card open and no pull request waiting for you</div>}
           </Section>
-          <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning">{view.stopped.length}</span> : undefined}>
+          <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>
             {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">everything that was started is moving</div>}
           </Section>
         </>
