@@ -5,6 +5,8 @@ import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
+import { checksKind, conflictsKind, reviewFacts, reviewKind } from "./chips.ts";
+import { Explain } from "./Explain.tsx";
 import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import type { Route } from "./route.ts";
@@ -23,11 +25,11 @@ export const VERB_HUES: Record<Verb, string> = {
   RETRY: "var(--color-danger)",
 };
 
-export function VerbChip({ verb }: { verb: Verb }) {
+export function VerbChip({ verb, focusable }: { verb: Verb; focusable?: boolean }) {
   return (
-    <span className="verb" style={{ "--hue": VERB_HUES[verb] } as CSSProperties} data-verb={verb}>
+    <Explain kind={`verb:${verb}`} focusable={focusable} className="verb" style={{ "--hue": VERB_HUES[verb] } as CSSProperties} data-verb={verb}>
       {verb}
-    </span>
+    </Explain>
   );
 }
 
@@ -141,7 +143,7 @@ export function ItemRow({ item, selected, fresh, named, onSelect }: { item: Inbo
   return (
     <button ref={ref} type="button" onClick={onSelect} className={`inbox-row focusable ${selected ? "focused" : ""} ${fresh ? "arrive" : ""}`} aria-current={selected ? "true" : undefined} data-card={card.id}>
       <span className="flex items-start gap-2">
-        <VerbChip verb={item.verb} />
+        <VerbChip verb={item.verb} focusable={false} />
         <span className="wrap-words verbatim min-w-0 flex-1 text-13 font-medium text-text">
           {card.run && <span className="text-muted">{issueRef(card.run.issue)} </span>}
           {item.title}
@@ -194,33 +196,37 @@ function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFa
   if (pr) {
     const checks = pr.checks ? CHECKS[pr.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
     facts.push(
-      <Pill key="checks" hue={checks.hue} moving={checks.moving}>
+      <Pill key="checks" hue={checks.hue} moving={checks.moving} kind={checksKind(pr.checks)}>
         {checks.label}
       </Pill>,
     );
     if (pr.review.verdict !== "none") {
       facts.push(
-        <Pill key="review" hue={roleHue(reviewerIndex)} title={pr.review.reason ?? undefined}>
+        <Pill key="review" hue={roleHue(reviewerIndex)} kind={reviewKind(pr.review)} facts={reviewFacts(pr.review)}>
           {reviewLabel(pr.review)}
         </Pill>,
       );
-    } else facts.push(<Pill key="review" hue="var(--color-muted)">not reviewed</Pill>);
-    if (pr.files !== null) facts.push(<Pill key="files" hue="var(--color-muted)">{`${pr.files} ${pr.files === 1 ? "file" : "files"} changed`}</Pill>);
-    facts.push(pr.mergeable === false ? <Pill key="conflicts" hue="var(--color-warning)">conflicts</Pill> : pr.mergeable ? <Pill key="conflicts" hue="var(--color-accent)">no conflicts</Pill> : <Pill key="conflicts" hue="var(--color-muted)">conflicts unknown</Pill>);
-    if (pr.held) facts.push(<Pill key="label" hue="var(--color-warning)">{`label ${merge.holdLabel}`}</Pill>);
+    } else facts.push(<Pill key="review" hue="var(--color-muted)" kind="review:none">not reviewed</Pill>);
+    if (pr.files !== null) facts.push(<Pill key="files" hue="var(--color-muted)" kind="files">{`${pr.files} ${pr.files === 1 ? "file" : "files"} changed`}</Pill>);
+    const conflicts = pr.mergeable === false ? { label: "conflicts", hue: "var(--color-warning)" } : pr.mergeable ? { label: "no conflicts", hue: "var(--color-accent)" } : { label: "conflicts unknown", hue: "var(--color-muted)" };
+    facts.push(<Pill key="conflicts" hue={conflicts.hue} kind={conflictsKind(pr.mergeable)}>{conflicts.label}</Pill>);
+    if (pr.held) facts.push(<Pill key="label" hue="var(--color-warning)" kind="hold-label">{`label ${merge.holdLabel}`}</Pill>);
     if (pr.doing)
       facts.push(
-        <Pill key="doing" hue="var(--color-info)" moving>
+        <Pill key="doing" hue="var(--color-info)" moving kind="doing">
           <span className="verbatim">{pr.doing}</span>
         </Pill>,
       );
   }
-  if (item.hold) facts.push(<Pill key="hold" hue="var(--color-warning)" title={item.hold}>
+  if (item.hold)
+    facts.push(
+      <Pill key="hold" hue="var(--color-warning)" kind="held" facts={[`auto-merge held it: ${item.hold}`]}>
         <span className="verbatim">{`held: ${item.hold.replace(/^it /, "")}`}</span>
-      </Pill>);
+      </Pill>,
+    );
   if (item.paused)
     facts.push(
-      <Pill key="waited" hue="var(--color-signal)">
+      <Pill key="waited" hue="var(--color-signal)" kind="paused">
         run paused <Ago ts={item.card.ts} />
       </Pill>,
     );
@@ -409,7 +415,7 @@ export function SampleCard({ onClose }: { onClose(): void }) {
   return (
     <article className="px-6 py-5 text-left max-md:px-4" data-sample-card>
       <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
-        <Pill hue="var(--color-info)">example</Pill>
+        <Pill hue="var(--color-info)" kind="example">example</Pill>
         <VerbChip verb="ANSWER" />
         <span>acme/widgets</span>
         <span className="text-dim" aria-hidden="true">·</span>
@@ -425,7 +431,7 @@ export function SampleCard({ onClose }: { onClose(): void }) {
         <p className="wrap-words measure mt-1 text-15 text-text">The builder asks which settings page the toggle belongs on; its run waits for your answer.</p>
       </section>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Pill hue="var(--color-signal)">run paused 2 min</Pill>
+        <Pill hue="var(--color-signal)" kind="paused">run paused 2 min</Pill>
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-2">

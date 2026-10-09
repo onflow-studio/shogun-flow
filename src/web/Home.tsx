@@ -1,7 +1,7 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { get, issueRef, link, post, scoped, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
 import { activityLink } from "./Activity.tsx";
-import { STAGE_MEANS } from "./define.ts";
+import { Explain, useExplain } from "./Explain.tsx";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { FirstIssue } from "./Issues.tsx";
 import { STAGES } from "./route.ts";
@@ -140,10 +140,10 @@ export function HeldLine({ count, items, href }: { count: number; items?: Stoppe
   const why = [...reasons].map(([reason, n]) => `${n} ${reason}`).join(", ");
   const Tag = href ? "a" : "div";
   return (
-    <Tag {...(href ? { href } : {})} className="row cursor-default gap-3 py-1.5 text-12 text-muted no-underline" data-held={count} title={items?.map((x) => `${issueRef(x.issue!)} ${x.title}: ${x.reason}`).join("\n")}>
+    <Tag {...(href ? { href } : {})} className="row cursor-default gap-3 py-1.5 text-12 text-muted no-underline" data-held={count}>
       <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
       <span className="min-w-0 flex-1 truncate">
-        {`held by you · ${count} ${count === 1 ? "issue" : "issues"}`}
+        <Explain kind="held-by-you" facts={items?.map((x) => `${issueRef(x.issue!)} ${x.title}: ${x.reason}`)} focusable={!href}>{`held by you · ${count} ${count === 1 ? "issue" : "issues"}`}</Explain>
         {why && `: ${why}`}
         {" · nothing to do until you let go"}
       </span>
@@ -196,6 +196,12 @@ export function Strip({ stages, href }: { stages: StageSummary[]; href?: (key: S
   );
 }
 
+/** The facts behind a stage's count: its window, and its line. */
+export function stageFacts(s: StageSummary | undefined): string[] {
+  if (!s) return [];
+  return [s.window, ...s.detail.replaceAll("`", "").split("\n")].filter((x): x is string => !!x && !!x.trim());
+}
+
 /**
  * One stage: a hue edge on top (moving while the stage moves), the count in its hue, and, on a stage agents work in,
  * their orb beside it while it moves. Merged glows green for a moment when its count goes up.
@@ -231,13 +237,18 @@ export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
     "--hue": hue,
     boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
   } as CSSProperties;
-  const props = { className, style, title: `${STAGES[s.key].name}${s.window ? `, ${s.window}` : ""}: ${STAGE_MEANS[s.key]}. ${s.detail.replaceAll("`", "").replaceAll("\n", ", ")}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  const explain = useExplain(`stage:${s.key}`, stageFacts(s));
+  const props = { ...explain.props, className, style, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
   return href ? (
     <a href={href} {...props} className={`${className} hover:bg-raised`}>
       {body}
+      {explain.nodes}
     </a>
   ) : (
-    <div {...props}>{body}</div>
+    <div {...props} tabIndex={0}>
+      {body}
+      {explain.nodes}
+    </div>
   );
 }
 

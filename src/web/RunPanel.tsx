@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { get, issueRef, link, post, type RunDetail, scoped, tokens } from "./api.ts";
-import { outcomeChip, runPage } from "./history.ts";
+import { Explain } from "./Explain.tsx";
+import { outcomeChip, outcomeWhy, runPage } from "./history.ts";
 import { usePoll } from "./poll.ts";
 import { Markdown } from "./Markdown.tsx";
 import { RevertButton } from "./Revert.tsx";
@@ -100,11 +101,11 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
         <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
           <RunMark run={run} />
           {live ? (
-            <span>{statusLabel(run)}</span>
+            <Explain kind={`status:${run.status}`}>{statusLabel(run)}</Explain>
           ) : (
-            <span data-outcome={ended.label} style={{ color: ended.color }}>
+            <Explain kind={`ending:${ended.label}`} facts={[outcomeWhy(run)].filter(Boolean)} data-outcome={ended.label} style={{ color: ended.color }}>
               {ended.label}
-            </span>
+            </Explain>
           )}
           <span className="text-dim" aria-hidden="true">·</span>
           <RoleSquare index={roleIndex(run.role)} />

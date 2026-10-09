@@ -1129,6 +1129,34 @@ main {
 .pill.flow-border {
   border-color: transparent;
 }
+/* A label that explains itself (Explain.tsx): a help cursor, and a ring on keyboard focus. */
+.explains {
+  cursor: help;
+}
+.explains:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+/* What a label means, in a popover: surface-top on a hairline, 12/13 text, at most 320px wide. */
+.explain {
+  position: fixed;
+  z-index: 70;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-top);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  cursor: auto;
+}
 /* The merge button when it can merge: the moving light. */
 .btn-flow {
   border-color: transparent;

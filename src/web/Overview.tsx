@@ -1,7 +1,8 @@
 import { issueRef, link, projectIndex, type Overview as Data, type ProjectRow, type StageSummary } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
-import { countColor, Headline, HeldLine, MergedWindow, NextRow, RecentRow, StagePane, StoppedRow } from "./Home.tsx";
+import { useExplain } from "./Explain.tsx";
+import { countColor, Headline, HeldLine, MergedWindow, NextRow, RecentRow, StagePane, stageFacts, StoppedRow } from "./Home.tsx";
 import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { STAGES } from "./route.ts";
@@ -99,9 +100,9 @@ export function StageGrid({ stages, projects, inInbox }: { stages: StageSummary[
 /** A project's count in one stage: in the stage's hue with its role's orb while it moves, `--warning` when held, a dim dot at zero. */
 function GridCell({ s, stage, href }: { s: StageSummary | undefined; stage: StageSummary["key"]; href: string }) {
   const orb = s?.state === "moving" ? STAGE_ORB[stage] : undefined;
-  const line = s?.detail.replaceAll("`", "").replaceAll("\n", ", ");
+  const explain = useExplain(`stage:${stage}`, stageFacts(s));
   return (
-    <a href={href} className="flex items-center gap-2 bg-surface px-page py-1.5 text-12 no-underline hover:bg-raised" title={line ? `${STAGES[stage].name}: ${line}` : STAGES[stage].name} data-cell={stage} data-state={s?.state ?? "empty"}>
+    <a href={href} {...explain.props} className="flex items-center gap-2 bg-surface px-page py-1.5 text-12 no-underline hover:bg-raised" data-cell={stage} data-state={s?.state ?? "empty"}>
       {s?.count ? (
         <span className="font-medium" style={{ color: countColor(s) }}>{s.count}</span>
       ) : (
@@ -111,6 +112,7 @@ function GridCell({ s, stage, href }: { s: StageSummary | undefined; stage: Stag
         </>
       )}
       {orb && <Orb state={orb} label={`${STAGES[stage].name}: at work`} />}
+      {explain.nodes}
     </a>
   );
 }
