@@ -133,6 +133,18 @@ describe("what is chosen per machine", () => {
     expect(v.blockers).toEqual([{ section: "agent", detail: "the shared config says prompts off: choose how agents may act on this machine" }]);
   });
 
+  it("says under prompts off what runs outside the sandbox", () => {
+    expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent").lines).toEqual(["gh and git's remote commands run outside the sandbox, as you; the guard decides what they may do."]);
+    expect(section(setupView(input({ configIn: { agent: { permissions: "ask" } } })), "agent").lines).toBeUndefined();
+  });
+
+  it("says when the base branch is unprotected, and whether auto-merge was acknowledged here", () => {
+    const bare: Check = { name: "branch protection", ok: true, warn: true, detail: "main isn't protected" };
+    expect(setupView(input()).unprotected).toBeNull();
+    expect(setupView(input({ checks: [...CHECKS, bare] })).unprotected).toEqual({ acknowledged: false });
+    expect(setupView(input({ checks: [...CHECKS, bare], unprotectedAcknowledged: true })).unprotected).toEqual({ acknowledged: true });
+  });
+
   it("asks whether to turn auto-merge on here when the shared config has it on", () => {
     expect(setupView(input({ configIn: { agent: { permissions: "auto" }, merge: { auto: true } }, autoMerge: false })).sharedAutoMerge).toBe(true);
     expect(setupView(input({ configIn: { agent: { permissions: "auto" }, merge: { auto: true } }, autoMerge: true })).sharedAutoMerge).toBe(false);
@@ -344,6 +356,43 @@ describe("the setup page through the API", () => {
     expect((on.body as SetupView).sharedAutoMerge).toBe(false);
     expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(true);
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: auto-merge on");
+  });
+
+  it("turns auto-merge on with no branch protection only once the owner says yes", async () => {
+    vi.mocked(runChecks).mockResolvedValue([...CHECKS, { name: "branch protection", ok: true, warn: true, detail: "main isn't protected" }]);
+    const { db, get, post, p } = setup({ agent: { permissions: "auto" }, merge: { auto: true } });
+    const asked = await post(`${p}/setup/auto-merge`, { on: true });
+    expect(asked).toEqual({ status: 400, body: { error: "auto-merge with no branch protection: the guard is all that keeps an agent off main. Turn it on anyway?", ask: "unprotected" } });
+    expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(false);
+    const on = await post(`${p}/setup/auto-merge`, { on: true, unprotected: true });
+    expect(on.status).toBe(200);
+    expect((on.body as SetupView).unprotected).toEqual({ acknowledged: true });
+    expect(db.setting("acme/widgets:merge.unprotected")).toBe("yes");
+    expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(true);
+    expect((await get(`${p}/config`)).body.unprotectedAcknowledged).toBe(true);
+    // Once said, settings asks no more.
+    expect((await post(`${p}/config`, { patch: { merge: { auto: false } } })).status).toBe(200);
+    expect((await post(`${p}/config`, { patch: { merge: { auto: true } } })).status).toBe(200);
+  });
+
+  it("asks in settings too, before anything is written", async () => {
+    vi.mocked(runChecks).mockResolvedValue([...CHECKS, { name: "branch protection", ok: true, warn: true, detail: "branch protection isn't available for a private repository on this GitHub plan" }]);
+    const { db, get, post, p } = setup({ agent: { permissions: "auto" } });
+    const asked = await post(`${p}/config`, { patch: { merge: { auto: true }, agent: { permissions: "ask" } } });
+    expect(asked.status).toBe(400);
+    expect(asked.body.ask).toBe("unprotected");
+    expect(db.setting("acme/widgets:permissions")).toBe("auto");
+    expect((await get(`${p}/config`)).body.config.merge.auto).toBe(false);
+    expect((await post(`${p}/config`, { patch: { merge: { auto: true } }, unprotected: true })).status).toBe(200);
+    expect((await get(`${p}/config`)).body.config.merge.auto).toBe(true);
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: auto-merge with no branch protection, the owner said yes");
+  });
+
+  it("asks nothing extra when the base branch is protected", async () => {
+    vi.mocked(runChecks).mockResolvedValue([...CHECKS, { name: "branch protection", ok: true, detail: "main requires a pull request and refuses force pushes" }]);
+    const { db, post, p } = setup({ agent: { permissions: "auto" } });
+    expect((await post(`${p}/config`, { patch: { merge: { auto: true } } })).status).toBe(200);
+    expect(db.setting("acme/widgets:merge.unprotected")).toBeNull();
   });
 
   it("refuses to go live on a project another daemon works", async () => {

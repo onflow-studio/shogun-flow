@@ -33,7 +33,7 @@ import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githu
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
-import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView } from "../setup.ts";
+import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
@@ -198,7 +198,19 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
     const machine = d.home().phone;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config) });
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
+  };
+
+  /**
+   * Turning auto-merge on with no branch protection needs the owner's say-so on this machine:
+   * `acknowledged` is it, kept as `<project>:merge.unprotected`. Null when it may go on; the refusal otherwise.
+   */
+  const unprotectedRefusal = async (p: Served, acknowledged: boolean, by: "owner" | "hr"): Promise<string | null> => {
+    if (unprotectedAcknowledged(db, p.project) || !unprotected(await cachedChecks(p))) return null;
+    if (!acknowledged || by !== "owner") return by === "owner" ? UNPROTECTED_ASK : "auto-merge with no branch protection needs the owner's say-so: turn it on in settings";
+    db.setSetting(`${p.project}:merge.unprotected`, "yes");
+    db.addEvent(p.project, null, "owner", "settings", "on this machine: auto-merge with no branch protection, the owner said yes");
+    return null;
   };
 
   /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
@@ -545,8 +557,10 @@ export function makeApi(d: ApiDeps): Hono {
   /** The setup page's answer to "auto-merge is on in the shared config: turn it on here too?". */
   app.post("/api/p/:project/setup/auto-merge", async (c) => {
     const p = served(c);
-    const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
+    const { on, unprotected: acknowledged } = z.object({ on: z.boolean(), unprotected: z.boolean().optional() }).parse(await c.req.json());
     if (on && !p.config.merge.auto) throw new Error("auto-merge is off in shogun.config.json: turn it on in settings");
+    const refused = on ? await unprotectedRefusal(p, !!acknowledged, "owner") : null;
+    if (refused) return c.json({ error: refused, ask: "unprotected" }, 400);
     setAutoMerge(p, on);
     // Turning it on makes the hold label, as Settings does.
     if (on) await p.codeHost.setup().catch(() => {});
@@ -652,7 +666,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/config", (c) => {
     const p = served(c);
     // How agents may act and auto-merge as this machine has them; `shared`, as the committed file has them.
-    return c.json({ config: here(p), shared: { permissions: p.config.agent.permissions ?? null, autoMerge: p.config.merge.auto }, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
+    return c.json({ config: here(p), shared: { permissions: p.config.agent.permissions ?? null, autoMerge: p.config.merge.auto }, unprotectedAcknowledged: unprotectedAcknowledged(db, p.project), defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
   /** The settings and the role files that differ from what is committed: commit them to share them. Null outside a git repository. */
@@ -666,8 +680,8 @@ export function makeApi(d: ApiDeps): Hono {
    * change of the tracker's kind or team, or of the agent, serves the project again; its sessions go on.
    */
   app.post("/api/p/:project/config", async (c) => {
-    const { patch } = z.object({ patch: z.record(z.string(), z.unknown()) }).parse(await c.req.json());
-    const r = await applyConfig(served(c), patch, "owner");
+    const { patch, unprotected: acknowledged } = z.object({ patch: z.record(z.string(), z.unknown()), unprotected: z.boolean().optional() }).parse(await c.req.json());
+    const r = await applyConfig(served(c), patch, "owner", !!acknowledged);
     return c.json(r.body, r.status);
   });
 
@@ -675,7 +689,7 @@ export function makeApi(d: ApiDeps): Hono {
    * Applies a patch to a project's config: the one validated path the board's Settings and HR
    * both take, so the config file and the board never disagree. `by` says who changed it.
    */
-  const applyConfig = async (p: Served, patch: Record<string, unknown>, by: "owner" | "hr") => {
+  const applyConfig = async (p: Served, patch: Record<string, unknown>, by: "owner" | "hr", acknowledged = false) => {
     checksCache.delete(p.project);
     auditCache.delete(p.project);
     const parsed = ConfigSchema.safeParse(merge(JSON.parse(JSON.stringify(p.config)), patch));
@@ -693,14 +707,17 @@ export function makeApi(d: ApiDeps): Hono {
       const why = `there is no branch ${base} in this repository or on origin`;
       return { status: 400 as const, body: { error: `workspace.baseBranch: ${why}`, fields: { "workspace.baseBranch": why } } };
     }
+    // Checked before anything is written: with no branch protection, auto-merge waits on the owner's say-so.
+    const mergeWanted = (patch.merge as { auto?: unknown } | undefined)?.auto;
+    const autoMergeOn = mergeWanted === true && parsed.data.merge.auto && !autoMergeHere(db, p.project, p.config);
+    const refused = autoMergeOn ? await unprotectedRefusal(p, acknowledged, by) : null;
+    if (refused) return { status: 400 as const, body: { error: refused, ask: "unprotected" as const } };
     // How agents may act and auto-merge are chosen per machine too: a patch naming them is this machine's choice.
     const wanted = (patch.agent as { permissions?: unknown } | undefined)?.permissions;
     if (wanted !== undefined && parsed.data.agent.permissions && parsed.data.agent.permissions !== permissionsHere(db, p.project, p.config)) {
       db.setSetting(`${p.project}:permissions`, parsed.data.agent.permissions);
       db.addEvent(p.project, null, by === "hr" ? "hr" : "owner", "settings", `on this machine: ${parsed.data.agent.permissions === "auto" ? "prompts off" : "prompts on"}`);
     }
-    const mergeWanted = (patch.merge as { auto?: unknown } | undefined)?.auto;
-    const autoMergeOn = mergeWanted === true && parsed.data.merge.auto && !autoMergeHere(db, p.project, p.config);
     if (typeof mergeWanted === "boolean" && parsed.data.merge.auto === mergeWanted && mergeWanted !== autoMergeHere(db, p.project, p.config)) setAutoMerge(p, mergeWanted, by);
     if (autoMergeOn && !changed.length) await p.codeHost.setup().catch(() => {});
     if (!changed.length) return { status: 200 as const, body: { config: here(p), changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };

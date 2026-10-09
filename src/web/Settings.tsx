@@ -512,6 +512,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
   const [roles, setRoles] = useState<Role[]>([]);
   const [drift, setDrift] = useState<Uncommitted | null>(null);
+  /** The daemon's question before auto-merge goes on with no branch protection. */
+  const [unprotectedAsk, setUnprotectedAsk] = useState<string | null>(null);
 
   const load = () => {
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
@@ -589,7 +591,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const envChange = envChangeOf(env);
   const dirty = (section: SectionName) => !!patchOf(section) || (section === "dispatch" && capChanged) || (section === "tracker" && readyBy === "state" && !d("tracker.readyState")) || (section === "agent" && !!envChange);
 
-  const save = async (section: SectionName): Promise<boolean> => {
+  const save = async (section: SectionName, unprotected = false): Promise<boolean> => {
     if (section === "tracker" && readyBy === "state" && !String(d("tracker.readyState") ?? "").trim()) {
       setErrors((e) => ({ ...e, "tracker.readyState": "name the state that means ready" }));
       return false;
@@ -612,7 +614,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         home = (await post<{ home: { maxAgents: number } }>("/api/machine", { maxAgents: n })).home;
       }
       const patch = patchOf(section);
-      const r = patch ? await post<{ config: Config; reserved: boolean; warning: string | null; envFile: EnvFileView | null }>(scoped("/config"), { patch }) : null;
+      const r = patch ? await post<{ config: Config; reserved: boolean; warning: string | null; envFile: EnvFileView | null }>(scoped("/config"), { patch, unprotected }) : null;
       const config = r?.config ?? saved;
       let envFile = r ? r.envFile : view.envFile;
       // The variables go after the config, so a new file path is where they land.
@@ -621,7 +623,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         setEnv(envRows(envFile));
       }
       const configNow = section === "agent" && envChange && envFile && !config.agent.envFile ? { ...config, agent: { ...config.agent, envFile: envFile.path } } : config;
-      setView({ ...view, config: configNow, home, envFile });
+      if (section === "roles") setUnprotectedAsk(null);
+      setView({ ...view, config: configNow, home, envFile, unprotectedAcknowledged: view.unprotectedAcknowledged || unprotected });
       setCap(String(home.maxAgents));
       setDraft((cur) => {
         const next = structuredClone(cur!) as unknown as Tree;
@@ -639,7 +642,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       onSaved?.();
       return true;
     } catch (e) {
-      if (e instanceof ApiError && Object.keys(e.fields).length) {
+      if (e instanceof ApiError && e.ask === "unprotected") {
+        setUnprotectedAsk(e.message);
+        setNotes((n) => ({ ...n, [section]: { text: "not saved: auto-merge waits for your answer", tone: "warning" } }));
+      } else if (e instanceof ApiError && Object.keys(e.fields).length) {
         setErrors({ ...cleared, ...e.fields });
         setNotes((n) => ({ ...n, [section]: { text: "not saved: check the fields marked", tone: "danger" } }));
       } else setNotes((n) => ({ ...n, [section]: { text: `not saved: ${(e as Error).message}`, tone: "danger" } }));
@@ -814,8 +820,37 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
             </>
           }
         >
-          <OnOff label="merge on its own" on={!!d("merge.auto")} onChange={(v) => set("merge.auto", v)} />
+          <OnOff
+            label="merge on its own"
+            on={!!d("merge.auto")}
+            onChange={(v) => {
+              setUnprotectedAsk(null);
+              set("merge.auto", v);
+            }}
+          />
         </Line>
+        {unprotectedAsk && d("merge.auto") ? (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-6 py-3 max-md:px-4">
+            <span className="text-13 text-warning">{unprotectedAsk}</span>
+            <span className="flex flex-wrap gap-2">
+              <Button
+                variant="ghost"
+                disabled={saving !== null}
+                onClick={() => {
+                  setUnprotectedAsk(null);
+                  set("merge.auto", false);
+                }}
+              >
+                keep it off
+              </Button>
+              <Button variant="secondary" disabled={saving !== null} onClick={() => void save("roles", true)}>
+                {saving === "roles" ? "turning it on" : "turn it on anyway"}
+              </Button>
+            </span>
+          </div>
+        ) : saved.merge.auto && view.unprotectedAcknowledged && checks?.some((c) => c.name === "branch protection" && c.ok && c.warn) ? (
+          <div className="border-b border-border px-6 py-3 text-12 text-muted max-md:px-4">on with no branch protection: you said yes on this machine</div>
+        ) : null}
         <Line label="merge method" hint={<>how a pull request is merged <Def value={defaults.merge.method} /></>}>
           <Choice label="merge method" value={d("merge.method") as string} options={METHODS.map((m) => [m, m] as const)} onChange={(m) => set("merge.method", m)} />
         </Line>

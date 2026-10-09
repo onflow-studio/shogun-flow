@@ -82,7 +82,7 @@ Secrets (`LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, `OPENAI_API_KEY`) come from the 
 
 ## Permissions
 
-Setup asks which mode agents run in and explains the trade, on every machine: the committed config's answer is only a suggestion until it is chosen there (`<project>:permissions`, local state like the mode; `permissionsHere` in `src/setup.ts`). Auto-merge likewise acts only once turned on or confirmed on the machine (`<project>:merge.auto`, `autoMergeHere`). A project that went live before this was asked per machine keeps what its config says. Going live is refused while an open issue carries the working label that no run of this machine took (`otherDaemon`, `Tracker.working`).
+Setup asks which mode agents run in and explains the trade, on every machine: the committed config's answer is only a suggestion until it is chosen there (`<project>:permissions`, local state like the mode; `permissionsHere` in `src/setup.ts`). Auto-merge likewise acts only once turned on or confirmed on the machine (`<project>:merge.auto`, `autoMergeHere`); with no branch protection on the base (the check warns, `unprotected`), turning it on asks once more, on the setup page and in Settings, and the yes is kept per machine too (`<project>:merge.unprotected`, `unprotectedAcknowledged`). A project that went live before this was asked per machine keeps what its config says. Going live is refused while an open issue carries the working label that no run of this machine took (`otherDaemon`, `Tracker.working`).
 
 - Prompts off: agents act on their own inside their worktree, behind a guard that refuses dangerous commands. This is the mode the product is built for.
 - Prompts on: every permission request becomes an inbox card.

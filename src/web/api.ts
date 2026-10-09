@@ -152,6 +152,8 @@ export interface ConfigView {
   config: Config;
   /** How agents may act and auto-merge as the committed file has them: a suggestion until chosen on this machine. */
   shared: { permissions: "auto" | "ask" | null; autoMerge: boolean };
+  /** The owner said yes on this machine to auto-merge with no branch protection. */
+  unprotectedAcknowledged: boolean;
   defaults: Config;
   home: { maxAgents: number };
   homeDefaults: { maxAgents: number };
@@ -285,6 +287,8 @@ export interface SetupSection {
   notes?: string[];
   /** What the owner should know that blocks nothing: the base branch is not protected. */
   warnings?: string[];
+  /** Plain lines to know about the choice made: what prompts off leaves outside the sandbox. */
+  lines?: string[];
 }
 
 /**
@@ -302,6 +306,8 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** Auto-merge is on in the shared config and not on this machine: `POST /api/p/:project/setup/auto-merge` `{ on }` turns it on here. */
   sharedAutoMerge: boolean;
+  /** The base branch has no protection: auto-merge needs the owner's say-so on this machine first. Null when protected. */
+  unprotected: { acknowledged: boolean } | null;
   /** The phone is the machine's: `machine`, set up (a topic is set); `on`, for every project; `project`, this project's cards reach it. */
   phone: { machine: boolean; on: boolean; project: boolean };
   /** What starting now would do, from the latest dry run: issue ids to build and to plan, how many more wait, and why the issues could not be read. */
@@ -322,6 +328,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly fields: Record<string, string> = {},
+    /** What the daemon asks before it does it: `unprotected`, auto-merge with no branch protection. */
+    readonly ask?: string,
   ) {
     super(message);
   }
@@ -379,8 +387,8 @@ export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): P
 
 export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const out = (await r.json().catch(() => ({}))) as T & { error?: string; fields?: Record<string, string> };
-  if (!r.ok) throw new ApiError(out.error ?? r.statusText, out.fields);
+  const out = (await r.json().catch(() => ({}))) as T & { error?: string; fields?: Record<string, string>; ask?: string };
+  if (!r.ok) throw new ApiError(out.error ?? r.statusText, out.fields, out.ask);
   return out;
 }
 
