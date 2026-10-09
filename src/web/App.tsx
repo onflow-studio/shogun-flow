@@ -242,6 +242,11 @@ export function App() {
                 </Button>
               </>
             )}
+            {state.settings.autoMerge && (
+              <a href={link("/settings/roles")} className="flex-none rounded-[2px] border border-warning/40 px-1.5 text-11 text-warning no-underline hover:bg-raised" title="auto-merge is on: a pull request the reviewer passed, green and without conflicts, is merged with no one in the loop. Settings, Roles turns it off" data-auto-merge>
+                auto-merge
+              </a>
+            )}
             <button
               type="button"
               role="switch"

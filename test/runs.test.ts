@@ -693,7 +693,7 @@ describe("auto-merge", () => {
     expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
   });
 
-  it("merges when every condition holds, with the method chosen, and opens no card", async () => {
+  it("merges when every condition holds, with the method chosen, and asks nothing of the owner", async () => {
     merge.method = "rebase";
     const run = await reviewed();
     expect(tracker.log).toEqual(["claim 7", "merge 41 rebase 1f3a9c0", "merged 7 41"]);
@@ -702,13 +702,22 @@ describe("auto-merge", () => {
     const event = db.runEvents(run.id).find((e) => e.type === "pr.merged")!;
     expect(event).toMatchObject({ actor: "shogun" });
     expect(event.summary).toContain("pull request #41 merged (rebase)");
-    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
+    // The first merge on its own says so, once, on a card that only tells.
+    expect(db.openCards(undefined, "acme/widgets")).toMatchObject([{ kind: "report", question: expect.stringContaining("auto-merge merged pull request #41 on its own") }]);
+    expect(db.mergedPrs()).toMatchObject([{ pr: 41, auto: true }]);
     // It counts as a merged pull request at once and the tracker is not asked about it again.
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
     expect(db.autoMerged(7)).toBe(1);
     const asked = tracker.asked;
     await runs.monitor();
     expect(tracker.asked).toBe(asked);
+  });
+
+  it("tells the owner only once after auto-merge was turned on", async () => {
+    db.setSetting("acme/widgets:autoMerge.told", "yes");
+    await reviewed();
+    expect(merges()).toHaveLength(1);
+    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
   });
 
   it("is held by the label", async () => {
@@ -1156,7 +1165,7 @@ describe("touches", () => {
     tracker.state = "merged";
     tracker.mergedAt = Date.now() - 86_400_000;
     await runs.monitor();
-    expect(db.mergedPrs()).toMatchObject([{ issue: ISSUE.id, pr: 41, run_id: first.id, touches: 1, merged_at: tracker.mergedAt }]);
+    expect(db.mergedPrs()).toMatchObject([{ issue: ISSUE.id, pr: 41, run_id: first.id, touches: 1, merged_at: tracker.mergedAt, auto: false }]);
     expect(db.mergedPrs().reduce((n, m) => n + m.touches, 0)).toBe(db.touchStats(7).touches);
   });
 

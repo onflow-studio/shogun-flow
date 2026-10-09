@@ -76,6 +76,9 @@ export function MergedRow({ item, now }: { item: MergedPr; now: number }) {
       <span className={`w-28 flex-none text-right text-12 max-md:hidden ${used ? "text-muted" : "text-dim"}`} title={`${TOKENS}: cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
         {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
       </span>
+      <span className="w-20 flex-none text-right text-11 text-dim max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
+        {item.auto ? "auto-merge" : ""}
+      </span>
       <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden" title="merged">
         {ago(item.merged_at, now)} ago
       </span>
