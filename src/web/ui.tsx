@@ -173,7 +173,7 @@ export function DocsLink({ href }: { href: string }) {
   );
 }
 
-export function Empty({ title, hint, orb, docs }: { title: string; hint?: string; orb?: OrbState; docs?: string }) {
+export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactNode; orb?: OrbState; docs?: string }) {
   return (
     <div className="flex flex-col items-center px-3 py-8 text-center">
       {orb && (

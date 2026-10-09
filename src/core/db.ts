@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type ActivityKind, type ActivityRow, KIND_TYPES } from "../activity.ts";
+import { type ActivityKind, type ActivityRow, HIDDEN_KIND, KIND_TYPES } from "../activity.ts";
 import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
@@ -273,7 +273,7 @@ export class Db {
 
   /**
    * The Activity page: the events of these projects, newest first, each with its run's issue, title and role.
-   * `kind` keeps one kind (see `activity.ts`); `q` keeps the rows whose summary, type, actor, role, issue or title
+   * `kind` keeps one kind (see `activity.ts`), and without one every kind but the daemon's; `q` keeps the rows whose summary, type, actor, role, issue or title
    * holds it; `before` (an event id) reads on past the rows already shown. One more row than `limit` says there are more.
    */
   activity(projects: string[], o: { kind?: ActivityKind | null; q?: string | null; before?: number | null; limit?: number } = {}): { events: ActivityRow[]; more: boolean } {
@@ -282,14 +282,13 @@ export class Db {
     const where = [`e.project IN (${projects.map(() => "?").join(",")})`];
     const args: Array<string | number> = [...projects];
     if (o.before != null) where.push("e.id < ?"), args.push(o.before);
-    if (o.kind) {
-      const of = ({ types, prefixes }: { types: string[]; prefixes: string[] }) => {
-        args.push(...types, ...prefixes.map((x) => `${x}%`));
-        return `(e.type IN (${types.map(() => "?").join(",")})${prefixes.map(() => " OR e.type LIKE ?").join("")})`;
-      };
-      if (o.kind === "runs") where.push(`NOT (${Object.values(KIND_TYPES).map(of).join(" OR ")})`);
-      else where.push(of(KIND_TYPES[o.kind]));
-    }
+    const of = ({ types, prefixes }: { types: string[]; prefixes: string[] }) => {
+      args.push(...types, ...prefixes.map((x) => `${x}%`));
+      return `(e.type IN (${types.map(() => "?").join(",")})${prefixes.map(() => " OR e.type LIKE ?").join("")})`;
+    };
+    if (!o.kind) where.push(`NOT ${of(KIND_TYPES[HIDDEN_KIND])}`);
+    else if (o.kind === "runs") where.push(`NOT (${Object.values(KIND_TYPES).map(of).join(" OR ")})`);
+    else where.push(of(KIND_TYPES[o.kind]));
     const q = o.q?.trim().toLowerCase();
     if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;

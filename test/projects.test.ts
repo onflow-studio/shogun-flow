@@ -253,6 +253,19 @@ describe("the API", () => {
     expect((await read("/api/activity?kind=nonsense")).events).toHaveLength(3);
   });
 
+  it("shows the Activity page's paths relative to each repository, and the daemon's rows only under daemon", async () => {
+    const { db, get, p } = setup();
+    db.addEvent("acme/widgets", "aaaa0001", "shogun", "cleanup", "removed /src/acme/widgets/.shogun/worktrees/issue-7");
+    db.addEvent("acme/widgets", "aaaa0001", "shogun", "status", "working → done");
+    type Page = { events: Array<{ type: string; summary: string }> };
+    const read = async (path: string) => (await (await get(path)).json()) as Page;
+    const all = await read(`${p("acme/widgets")}/activity`);
+    expect(all.events.map((e) => e.type)).not.toContain("cleanup");
+    expect(all.events.find((e) => e.type === "status")?.summary).toBe("builder: working → done");
+    expect((await read(`${p("acme/widgets")}/activity?kind=daemon`)).events.map((e) => e.summary)).toEqual(["removed .shogun/worktrees/issue-7"]);
+    expect((await read("/api/activity?kind=daemon")).events.map((e) => e.summary)).toEqual(["removed .shogun/worktrees/issue-7"]);
+  });
+
   it("acts on a card or a run only through its own project", async () => {
     const { db, answered, post, p } = setup();
     const [widgets, gadgets] = [db.openCards(undefined, "acme/widgets")[0]!, db.openCards(undefined, "acme/gadgets")[0]!];

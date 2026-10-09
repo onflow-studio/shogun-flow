@@ -99,7 +99,19 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
       ) : !rows ? (
         <div className="p-6 text-muted">loading</div>
       ) : !rows.length ? (
-        <Empty title={search || kind ? "nothing matches" : "nothing happened yet"} hint={search || kind ? "try another kind or search" : "what shogun-flow, its agents and you do shows here"} docs={docs("the-board")} />
+        search || kind ? (
+          <Empty title="nothing matches" hint="try another kind or search" docs={docs("the-board")} />
+        ) : (
+          <Empty
+            title="nothing happened yet"
+            hint={
+              <>
+                what shogun-flow, its agents and you do shows here · the daemon's own rows (serving, spools, cleanup) are under <a href={activityLink(project, "daemon")}>daemon</a>
+              </>
+            }
+            docs={docs("the-board")}
+          />
+        )
       ) : (
         <div role="list" aria-label="activity">
           {rows.map((e) => (
@@ -118,11 +130,11 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
   );
 }
 
-/** A run's event row, as on its page, with who did it and, when it has one, its run's issue (a link to the run). */
+/** A run's event row, as on its page, with who did it and its run's issue; a row with a run opens the run. */
 function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: number; across: boolean; roleIndex?(role: string): number }) {
   const agent = e.actor === "agent" && e.role;
-  return (
-    <div role="listitem" className="flex items-center gap-3 border-b border-border px-3 py-1 text-12 max-md:flex-wrap" data-type={e.type}>
+  const cells = (
+    <>
       <span className="w-12 flex-none text-right text-11 text-muted" title={new Date(e.ts).toLocaleString()}>
         {ago(e.ts, now)}
       </span>
@@ -136,11 +148,23 @@ function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: numb
         {e.summary}
       </span>
       {e.run_id && (
-        <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className="flex w-56 min-w-0 flex-none items-center gap-2 no-underline max-md:w-auto" title={e.title ?? e.run_id}>
+        <span className="flex w-56 min-w-0 flex-none items-center gap-2 max-md:w-auto" title={e.title ?? e.run_id}>
           {e.issue && <span className="flex-none text-muted">{issueRef(e.issue)}</span>}
-          <span className="verbatim min-w-0 truncate text-muted">{e.title ?? e.run_id}</span>
-        </a>
+          <span className="verbatim min-w-0 truncate text-accent">{e.title ?? e.run_id}</span>
+        </span>
       )}
+    </>
+  );
+  const row = "flex items-center gap-3 border-b border-border px-3 py-1 text-12 max-md:flex-wrap";
+  return e.run_id ? (
+    <div role="listitem" data-type={e.type}>
+      <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className={`${row} text-text no-underline hover:bg-surface`} aria-label={`${e.type}: ${e.summary} · open the run${e.issue ? ` of ${issueRef(e.issue)}` : ""}`}>
+        {cells}
+      </a>
+    </div>
+  ) : (
+    <div role="listitem" className={row} data-type={e.type}>
+      {cells}
     </div>
   );
 }
