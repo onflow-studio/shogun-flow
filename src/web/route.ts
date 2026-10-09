@@ -2,7 +2,7 @@
 // `?role=<name>` after History's to filter it by a role, and `?project=<owner>/<name>` after the Inbox's
 // to show one project's.
 
-export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add"] as const;
+export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
 /** Settings' tabs, in their order: `#/settings/<tab>`. */

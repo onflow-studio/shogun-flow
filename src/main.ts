@@ -5,13 +5,13 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
-import { ntfySetup } from "./adapters/ntfy.ts";
+import { ntfySetup, phoneConfig } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
-import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
+import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
@@ -225,6 +225,15 @@ function openBrowser(url: string): void {
     .unref();
 }
 
+/** The machine's phone settings; the defaults when the home's config cannot be read. */
+function machinePhone(): HomeConfig["phone"] {
+  try {
+    return loadHome().phone;
+  } catch {
+    return HomeConfigSchema.parse({}).phone;
+  }
+}
+
 export async function main(args: string[]): Promise<void> {
   const command = args[0] && !args[0].startsWith("-") ? args[0] : "";
   const open = !args.includes("--no-open");
@@ -236,7 +245,8 @@ export async function main(args: string[]): Promise<void> {
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
-        checks.push(ntfySetup(loadConfig(repo).config.notify.ntfy, secretStore()).check);
+        const enabled = loadConfig(repo).config.notify.ntfy.enabled;
+        checks.push(ntfySetup(phoneConfig(machinePhone(), enabled), secretStore()).check);
       } catch (e) {
         checks.push({ name: "config", ok: false, detail: (e as Error).message, fix: "fix shogun.config.json, or delete it and run shogun-flow init" });
       }

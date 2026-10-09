@@ -79,7 +79,7 @@ describe("reordering on the board", () => {
     return { project, repo, baseBranch: "main", config, tracker: { kind: "github", open: async () => [] } as unknown as Tracker, codeHost: {} as CodeHost, runs: { mergeQueue: async () => [], mergeLineView: () => [] } as unknown as RunManager, roles: () => [], rolesDir: "", phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Served["phone"], plan: null };
   };
   const served = [serve("acme/widgets"), serve("acme/gadgets"), serve("acme/tools")];
-  saveHome({ maxAgents: 3, port: 4700, projects: served.map((p) => p.repo), hues: { [served[0]!.repo]: 5, [served[1]!.repo]: 2, [served[2]!.repo]: 7 } }, home);
+  saveHome({ maxAgents: 3, port: 4700, projects: served.map((p) => p.repo), hues: { [served[0]!.repo]: 5, [served[1]!.repo]: 2, [served[2]!.repo]: 7 }, phone: { on: true, server: "https://ntfy.sh" } }, home);
   for (const p of served) db.setSetting(`${p.project}:started`, "yes");
   // As the daemon does: the served projects in the order of the list.
   const projects = () => {

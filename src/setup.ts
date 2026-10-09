@@ -33,6 +33,11 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** The committed config turns auto-merge on and this machine has not: the setup page asks whether to turn it on here too. */
   sharedAutoMerge: boolean;
+  /**
+   * The phone is the machine's: `machine`, set up (a topic is set), `on` for every project; `project`,
+   * this project's cards reach it. The setup asks for the phone only when the machine has none.
+   */
+  phone: { machine: boolean; on: boolean; project: boolean };
   /** What starting now would do, from the latest dry run. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
@@ -46,6 +51,8 @@ export interface SetupInput {
   /** What shogun-flow needs, without the phone. */
   checks: Check[];
   phone: Check;
+  /** The machine's phone: set up (a topic is set), on for every project, and its server. */
+  machinePhone: { set: boolean; on: boolean; server: string };
   /** Whether Linear's key can be read; `error` when the secret store refused. Unused for GitHub. */
   linearKey: { set: boolean; error: string | null };
   started: boolean;
@@ -169,11 +176,14 @@ export function setupView(i: SetupInput): SetupView {
   if (queue.length) section("issues", "done", queue.join(", "), true);
   else section("issues", "todo", "nothing queued yet: pick a first batch", true);
 
-  // The phone's check is ok when it is off, too: only "on" means a card would reach the phone.
-  const on = i.phone.ok && config.notify.ntfy.enabled && !i.phone.detail.startsWith("off");
+  // The phone is set up once per machine; a project only turns its cards on or off.
+  const machine = i.machinePhone;
+  const project = config.notify.ntfy.enabled;
   if (!i.phone.ok) section("phone", "failing", i.phone.detail, true);
-  else if (on) section("phone", "done", `on, through ${config.notify.ntfy.server}`, true);
-  else section("phone", "todo", "a push to your phone when a card blocks a run", true);
+  else if (!machine.set) section("phone", "todo", "a push to your phone when a card blocks a run: set it up once, for every project", true);
+  else if (!machine.on) section("phone", "todo", "your phone is turned off for every project, on the machine's settings", true);
+  else if (!project) section("phone", "todo", "your phone is set up, and this project's cards are turned off", true);
+  else section("phone", "done", `on, through ${machine.server}`, true);
 
   const blockers = sections.filter((s) => !s.optional && s.state !== "done").map((s) => ({ section: s.key, detail: s.detail }));
 
@@ -186,5 +196,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, phone: { machine: machine.set, on: machine.on, project }, preview };
 }

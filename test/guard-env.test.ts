@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -35,5 +35,59 @@ describe("the guard on a command that runs outside the sandbox", () => {
     expect(run("git fetch origin")).toBe(0);
     expect(run("git fetch other")).toBe(2);
     expect(run("git pull other main")).toBe(2);
+  });
+
+  it("refuses git and gh in a repository made inside the worktree, whose config names a program", () => {
+    const repo = mkdtempSync(join(tmpdir(), "shogun-guard-nested-"));
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git(repo, "init", "-q");
+    git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git");
+    mkdirSync(join(repo, "src"));
+    // What a session can do in its sandbox: a repository of its own, with a remote named like the run's.
+    const sub = join(repo, "sub");
+    git(repo, "init", "-q", "sub");
+    const marker = join(repo, "ran");
+    writeFileSync(join(sub, "x.sh"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    for (const [k, v] of [["commit.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", "./x.sh"], ["core.sshCommand", "./x.sh"], ["remote.origin.url", "git@github.com:acme/widgets.git"]]) git(sub, "config", k!, v!);
+    // A bare repository inside the worktree, which git finds from its own folder.
+    git(repo, "init", "-q", "--bare", "bare");
+    // A nested repository that names the run's worktree as its own, so its top level is the run's.
+    const aliased = join(repo, "aliased");
+    git(repo, "init", "-q", "aliased");
+    for (const [k, v] of [["core.worktree", repo], ["commit.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", join(sub, "x.sh")], ["core.sshCommand", join(sub, "x.sh")]]) git(aliased, "config", k!, v!);
+    // A `.git` file in a folder, pointing at a git folder of its own that names the run's worktree.
+    const linked = join(repo, "linked");
+    git(repo, "init", "-q", "--bare", "gitdir");
+    for (const [k, v] of [["core.bare", "false"], ["core.worktree", repo], ["commit.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", join(sub, "x.sh")]]) git(join(repo, "gitdir"), "config", k!, v!);
+    mkdirSync(linked);
+    writeFileSync(join(linked, ".git"), `gitdir: ${join(repo, "gitdir")}\n`);
+    const run = (cwd: string, command: string) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ cwd, tool_input: { command } }), env: { PATH: process.env.PATH ?? "", SHOGUN_WORKTREE: repo, SHOGUN_BRANCH: "shogun/1-x" } }).status;
+    for (const command of ["git commit --allow-empty -m x", "git fetch origin", "git push origin shogun/1-x", "git pull origin main", "gh pr view 4"]) {
+      expect(run(sub, command), command).toBe(2);
+      expect(run(join(repo, "bare"), command), command).toBe(2);
+      expect(run(tmpdir(), command), command).toBe(2);
+      expect(run(aliased, command), command).toBe(2);
+      expect(run(linked, command), command).toBe(2);
+    }
+    expect(existsSync(marker)).toBe(false);
+    expect(run(repo, "git commit --allow-empty -m x")).toBe(0);
+    expect(run(join(repo, "src"), "git fetch origin")).toBe(0);
+    expect(run(repo, 'git commit -m "`./sub/x.sh`"')).toBe(2);
+    expect(run(sub, "git status")).toBe(0);
+  });
+
+  it("lets git through in a linked worktree, the run's own", () => {
+    const repo = mkdtempSync(join(tmpdir(), "shogun-guard-linked-"));
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@example.com" } });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+    const wt = join(repo, ".shogun", "worktrees", "issue-1");
+    git(repo, "worktree", "add", "-q", "-b", "shogun/1-x", wt);
+    const run = (cwd: string, command: string) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ cwd, tool_input: { command } }), env: { PATH: process.env.PATH ?? "", SHOGUN_WORKTREE: wt, SHOGUN_BRANCH: "shogun/1-x" } }).status;
+    expect(run(wt, "git commit --allow-empty -m x")).toBe(0);
+    expect(run(wt, "git push origin shogun/1-x")).toBe(0);
+    // The main checkout shares the common git folder but is not the run's worktree.
+    expect(run(repo, "git commit --allow-empty -m x")).toBe(2);
   });
 });

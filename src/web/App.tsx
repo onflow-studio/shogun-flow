@@ -13,6 +13,7 @@ import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { Home } from "./Home.tsx";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox, inboxStopped, lastMerged } from "./Inbox.tsx";
+import { Machine } from "./Machine.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
@@ -41,6 +42,8 @@ const ICONS: Record<View, string> = {
   // A list with its first item checked.
   setup: "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17",
   add: "M10 4v12M4 10h12",
+  // A screen on its stand.
+  machine: "M3 4h14v9H3zM7 16h6M10 13v3",
 };
 const Icon = ({ view }: { view: View }) => (
   <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -87,7 +90,7 @@ export function App() {
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
   const id = route.id;
-  const across = many && !route.project && (view === "overview" || view === "inbox" || view === "activity");
+  const across = many && !route.project && (view === "overview" || view === "inbox" || view === "activity" || view === "machine");
   // An address naming a project the board does not serve shows that, never another project's pages.
   const missing = missingProject(route, projects);
   const lost = unknownNotice(route);
@@ -190,7 +193,7 @@ export function App() {
   // A project being set up lives at its setup's address; a started one has no setup to show.
   useEffect(() => {
     if (!state || across || (route.project && state.project !== route.project)) return;
-    if (!state.started && view !== "settings" && view !== "setup" && view !== "overview" && view !== "add") location.replace(link("/setup"));
+    if (!state.started && view !== "settings" && view !== "setup" && view !== "overview" && view !== "add" && view !== "machine") location.replace(link("/setup"));
     else if (state.started && view === "setup") location.replace(link("/home"));
   }, [state?.started, state?.project, view, across, route.project]);
 
@@ -246,14 +249,14 @@ export function App() {
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
   const settingUp = !state.started && !across && !adding && !missing;
-  const setup = settingUp && view !== "settings" && view !== "overview";
+  const setup = settingUp && view !== "settings" && view !== "overview" && view !== "machine";
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
   };
   const wouldStart = state.plan?.start.length ?? 0;
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
-  const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
+  const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null, state.project) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : (view === "inbox" || view === "activity") && across ? `#/${view}` : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
   ];
@@ -364,6 +367,7 @@ export function App() {
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+            {view === "machine" && <Machine onError={onError} />}
               </>
             )}
           </PageBoundary>
@@ -544,7 +548,7 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository" };
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 
