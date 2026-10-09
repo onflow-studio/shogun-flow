@@ -195,4 +195,21 @@ describe("history's keys", () => {
     expect(focused()).toBe("2");
     expect(keydowns()).toBe(before);
   });
+
+  it("draws a long history a screenful at a time, and j reaches past what is drawn", async () => {
+    vi.useFakeTimers();
+    const many = Array.from({ length: 60 }, (_, i) => ended(`r${i}`, String(i + 1), 100_000 - i));
+    vi.stubGlobal("fetch", vi.fn(async () => json({ runs: many, live: [] })));
+    await mount(h(History, { project: "acme/widgets", openId: null, tick: 0, role: null, roleIndex: () => 0, onError: () => {} }));
+    await act(async () => void (await vi.advanceTimersToNextTimerAsync()));
+    const drawn = () => document.querySelectorAll("[data-issue-group]").length;
+    expect(drawn()).toBeGreaterThan(0);
+    expect(drawn()).toBeLessThan(60);
+    for (let i = 0; i < 55; i++) await press("j");
+    expect(focused()).toBe("56");
+    await tick(0);
+    await tick(0);
+    await tick(0);
+    expect(drawn()).toBe(60);
+  });
 });

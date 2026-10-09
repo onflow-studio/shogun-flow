@@ -7,6 +7,8 @@ import { usePoll } from "./poll.ts";
 import { docs } from "./help.ts";
 import { Ago, Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
 
+const DRAW = 25;
+
 const tokensTitle = (r: Pick<Run, "tokens_in" | "tokens_out" | "tokens_cache_read" | "tokens_cache_write">) =>
   `tokens in and out (${TOKENS}): ${tokens(r.tokens_in)} in · ${tokens(r.tokens_out)} out · cache ${tokens(r.tokens_cache_read)} read · ${tokens(r.tokens_cache_write)} written`;
 
@@ -140,6 +142,16 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
   }, [data, filter.role]);
   const at = Math.min(focus, Math.max(0, issues.length - 1));
 
+  // Drawn a screenful at a time, each in its own task, so a long history never holds the main thread in one go.
+  const [drawn, setDrawn] = useState(DRAW);
+  useEffect(() => setDrawn(DRAW), [project, filter]);
+  useEffect(() => {
+    if (drawn >= issues.length) return;
+    const t = setTimeout(() => setDrawn((n) => n + DRAW), 0);
+    return () => clearTimeout(t);
+  }, [drawn, issues.length]);
+  const shown = useMemo(() => issues.slice(0, Math.max(drawn, at + 1)), [issues, drawn, at]);
+
   // A run opened from a link focuses its issue, once: a later read of the board leaves j and k where they took it.
   const focusedFor = useRef<string | null>(null);
   useEffect(() => {
@@ -202,7 +214,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           ) : issues.length ? (
             <>
               <EndedHeader compact={!!openId} />
-              {issues.map((it, i) => (
+              {shown.map((it, i) => (
                 <div key={it.issue} className="border-b border-border" data-issue-group={it.issue}>
                   <IssueRow item={it} index={i} focused={i === at} onFocus={setFocus} />
                   {it.runs.map((r) => (
