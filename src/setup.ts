@@ -22,6 +22,8 @@ export interface SetupSection {
   notes?: string[];
   /** What the owner should know that blocks nothing: the base branch is not protected. Left out, none. */
   warnings?: string[];
+  /** Plain lines to know about the choice made: what prompts off leaves outside the sandbox. Left out, none. */
+  lines?: string[];
 }
 
 /** `GET /api/p/:project/setup`, as the board's `SetupView`. */
@@ -33,6 +35,11 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** The committed config turns auto-merge on and this machine has not: the setup page asks whether to turn it on here too. */
   sharedAutoMerge: boolean;
+  /**
+   * The base branch has no protection (or the plan offers none): auto-merge needs the owner's
+   * say-so on this machine first (`acknowledged`). Null when it is protected, or could not be read.
+   */
+  unprotected: { acknowledged: boolean } | null;
   /**
    * The phone is the machine's: `machine`, set up (a topic is set), `on` for every project; `project`,
    * this project's cards reach it. The setup asks for the phone only when the machine has none.
@@ -60,6 +67,8 @@ export interface SetupInput {
   permissions: Permissions | null;
   /** Whether auto-merge is on on this machine (`autoMergeHere`). */
   autoMerge: boolean;
+  /** Whether auto-merge with no branch protection was acknowledged on this machine (`unprotectedAcknowledged`). Left out, no. */
+  unprotectedAcknowledged?: boolean;
 }
 
 /**
@@ -96,6 +105,17 @@ export function autoMergeHere(db: Db, project: string, config: Config): boolean 
   const set = db.setting(`${project}:merge.auto`);
   return set ? set === "on" : db.everLive(project);
 }
+
+/** What auto-merge with no branch protection asks before it is turned on, on the setup page and in settings. */
+export const UNPROTECTED_ASK = "auto-merge with no branch protection: the guard is all that keeps an agent off main. Turn it on anyway?";
+/** What prompts off leaves outside the sandbox, said under it on the setup page. */
+export const OUTSIDE_SANDBOX = "gh and git's remote commands run outside the sandbox, as you; the guard decides what they may do.";
+
+/** The base branch has no protection, or the plan offers none: the branch protection check warns. */
+export const unprotected = (checks: Check[]): boolean => checks.some((c) => c.name === "branch protection" && c.ok && c.warn);
+
+/** Whether the owner said yes on this machine to auto-merge with no branch protection (`<project>:merge.unprotected`). */
+export const unprotectedAcknowledged = (db: Db, project: string): boolean => db.setting(`${project}:merge.unprotected`) === "yes";
 
 /** The config as this machine acts on it: how agents may act and auto-merge, as chosen here. */
 export function configHere(db: Db, project: string, config: Config): Config {
@@ -164,6 +184,7 @@ export function setupView(i: SetupInput): SetupView {
   else section("agent", "todo", "choose how agents may act");
   const differences = agentDifferences(config.agent.kind);
   if (differences.length) sections.at(-1)!.notes = differences;
+  if (i.permissions === "auto") sections.at(-1)!.lines = [OUTSIDE_SANDBOX];
 
   // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
   // An issue kept out by a skip label, or one that already has a run, is not queued.
@@ -196,5 +217,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, phone: { machine: machine.set, on: machine.on, project }, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, phone: { machine: machine.set, on: machine.on, project }, preview };
 }
