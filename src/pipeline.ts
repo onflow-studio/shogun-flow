@@ -3,6 +3,7 @@
 // Nothing is kept for it and the tracker carries no stage. Pure: the API gathers the inputs.
 import type { Config } from "./config.ts";
 import { waitsFor, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
+import { issueRef } from "./core/outcome.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 
 export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
@@ -20,6 +21,8 @@ export interface PipelineItem {
   held: string | null;
   /** When it is held by other issues: the ones it waits for, and whether they are its sub-issues. */
   waitsOn?: { ids: string[]; sub: boolean };
+  /** Stuck: the issues it waits for that are on no stage, so nothing will move it until the owner queues them. */
+  stuck?: string[];
   /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
   at: number | null;
 }
@@ -66,6 +69,12 @@ const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocke
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const firstLine = (s: string) => s.split("\n")[0]!.slice(0, 120);
 
+/** What a stuck issue reads, wherever it is shown: Home, Planning and the overview. */
+export function stuckReason(ids: string[], sub: boolean): string {
+  const refs = ids.map(issueRef).join(", ");
+  return `stuck: ${sub ? `waits for its sub-issues (${refs})` : `waits for ${refs}`}, which ${ids.length === 1 ? "isn't" : "aren't"} queued`;
+}
+
 /** The last run of each pull request: the one that speaks for it. */
 function byPr(runs: Run[]): Run[] {
   const last = new Map<number, Run>();
@@ -90,12 +99,13 @@ export function pipelineView(i: PipelineInput): PipelineView {
   };
 
   // Not started: what the plan would start (in a dry run, held until it goes live) and what waits,
-  // without what already has a run (it is in a later stage).
+  // without what already has a run (it is in a later stage, and in one list only).
   const toPlan = new Set(i.plan?.planning ?? []);
+  const started = new Set(i.live.map((r) => r.issue));
   const queued: Array<{ issue: Issue; held: string | null }> = [
     ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "off until the project is live" : null })),
     ...(i.plan?.waiting ?? []).filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, held: w.reason })),
-  ];
+  ].filter((q) => !started.has(q.issue.id));
   const waiting = queued.filter((q) => !toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held));
 
   const planning: PipelineItem[] = [];
@@ -124,6 +134,15 @@ export function pipelineView(i: PipelineInput): PipelineView {
     .map((r) => ({ ...runItem(r, r.merged_at!), held: null }));
   const day = merged.filter((m) => m.at! >= i.now - DAY).length;
 
+  // An issue that waits for issues on no stage is stuck: nothing moves it until the owner queues them.
+  const onTheWay = new Set([...waiting, ...planning, ...building, ...reviewing, ...ready].map((x) => x.issue));
+  for (const x of [...waiting, ...planning].filter((x) => !x.run && x.waitsOn)) {
+    const still = x.waitsOn!.ids.filter((id) => !onTheWay.has(id));
+    if (!still.length) continue;
+    x.stuck = still;
+    x.held = stuckReason(still, x.waitsOn!.sub);
+  }
+
   const stage = (key: StageKey, items: PipelineItem[], moving: (n: number) => string): PipelineStage => {
     const held = items.filter((x) => x.held);
     const state = !items.length ? "empty" : held.length === items.length ? "held" : "moving";
@@ -131,7 +150,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
     const reasons = new Map<string, number>();
     for (const x of held) reasons.set(x.held!, (reasons.get(x.held!) ?? 0) + 1);
     const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held` : ""}`;
+    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held${reasons.size === 1 ? `: ${top}` : ""}` : ""}`;
     return { key, count: items.length, detail, state, items };
   };
   const auto = i.config.merge.auto;

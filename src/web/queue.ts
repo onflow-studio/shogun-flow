@@ -4,6 +4,7 @@
 import type { IssueAudit } from "./api.ts";
 import type { PipelineView } from "../pipeline.ts";
 import type { DispatchPlan } from "../core/dispatcher.ts";
+import type { Issue } from "../core/types.ts";
 
 /** The latest dispatch plan, and the project's cap, for an issue the pipeline does not list yet. */
 export interface PlanningPlan {
@@ -40,6 +41,8 @@ export interface PlanningRow {
   why: string;
   /** Whether something holds it beyond its turn: not the next to go, nor only waiting for a place. */
   held: boolean;
+  /** Stuck: the issues it waits for that nobody queued, which the row offers to queue. */
+  stuck?: string[];
 }
 
 export interface Planning {
@@ -59,7 +62,7 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
       .map((i) => {
         const known = stage(key)?.items.find((x) => x.issue === i.id && x.run == null);
         const why = known ? (known.held ?? (key === "waiting" ? "next to start" : "next to plan")) : dispatcherReason(i.id, i.waits, dispatch);
-        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why, held: !MOVING.includes(why) && !forAPlace(why) };
+        return { issue: i.id, title: i.title, url: i.url, kind: "queued" as const, run: null, why, held: !MOVING.includes(why) && !forAPlace(why), ...(known?.stuck ? { stuck: known.stuck } : {}) };
       });
   const at = (stage("planning")?.items ?? [])
     .filter((x) => x.run != null)
@@ -70,4 +73,17 @@ export function planningView(audit: IssueAudit, pipeline: PipelineView | null, l
     planning: [...queued("plan", "planning").filter((r) => !started.has(r.issue)), ...at],
     planOn: !pipeline || !!stage("planning"),
   };
+}
+
+/**
+ * Development's queue: what the latest plan starts and what waits, each with the dispatcher's reason (the one Home and
+ * Planning show), without an issue already in Working: an issue is in one list only.
+ */
+export function queueRows(plan: Pick<DispatchPlan, "start" | "waiting" | "planning"> | null, runs: Array<{ issue: string }>, dry: boolean): Array<{ issue: Issue; reason: string }> {
+  if (!plan) return [];
+  const working = new Set(runs.map((r) => r.issue));
+  return [
+    ...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })),
+    ...plan.waiting.filter((w) => w.reason !== "already has a run"),
+  ].filter((q) => !working.has(q.issue.id));
 }

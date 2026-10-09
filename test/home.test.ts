@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Phone } from "../src/adapters/ntfy.ts";
-import { attentionView, combinePipelines, headline, type AttentionInput, type AttentionView, type ProjectPipeline, type StageSummary } from "../src/attention.ts";
+import { attentionView, combinePipelines, headline, projectPipeline, type AttentionInput, type AttentionView, type ProjectPipeline, type StageSummary } from "../src/attention.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
@@ -12,6 +12,8 @@ import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pip
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { parseRoute, STAGES } from "../src/web/route.ts";
+import type { IssueAudit } from "../src/web/api.ts";
+import { planningView } from "../src/web/queue.ts";
 
 const NOW = Date.UTC(2026, 9, 8, 12);
 const MIN = 60_000;
@@ -129,11 +131,27 @@ describe("stopped", () => {
     };
     const v = view({ plan, live: [run("68")] });
     expect(v.stopped.map((x) => [x.issue, x.reason, x.quiet])).toEqual([
-      ["332", "waits for #331, which isn't queued", false],
-      ["333", "waits for #331, which isn't queued", false],
-      ["340", "waits for its sub-issues (#341, #342), which aren't queued", false],
+      ["332", "stuck: waits for #331, which isn't queued", false],
+      ["333", "stuck: waits for #331, which isn't queued", false],
+      ["340", "stuck: waits for its sub-issues (#341, #342), which aren't queued", false],
     ]);
     expect(v.headline).toBe("Nothing needs you, 3 things have stopped.");
+  });
+
+  it("reads a stuck issue the same on Home, Planning and the overview, and offers its fix there", () => {
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("204", { blockedBy: ["331"] }), reason: "waits for #331" }] };
+    const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan, live: [], cards: [], handed: [], merged: [], now: NOW };
+    const pipeline = pipelineView(pin);
+    const home = attentionView({ mode: "live", pipeline, cards: [], live: [], free: 0, lastChange: NOW, redSince: new Map(), canPlan: true, now: NOW });
+    const said = "stuck: waits for #331, which isn't queued";
+    expect(home.stopped).toEqual([expect.objectContaining({ issue: "204", reason: said, fix: { ids: ["331"], plan: true } })]);
+    expect(projectPipeline({ ...home, stages: pipeline.stages }).stoppedItems[0]).toMatchObject({ reason: said, fix: { ids: ["331"], plan: true } });
+    const audit: IssueAudit = { counts: { open: 1, ready: 1, plan: 0, working: 0, review: 0, skipped: 0, waiting: 1 }, findings: [], issues: [{ id: "204", title: "issue 204", url: "", labels: [], state: "ready", waits: "waits for #331", flags: [] }], skipLabels: [], canPlan: true };
+    expect(planningView(audit, pipeline, []).waiting).toEqual([expect.objectContaining({ issue: "204", why: said, held: true, stuck: ["331"] })]);
+    // Linear cannot plan, and with the planner off there is nothing to plan with: only queueing to build is offered.
+    expect(attentionView({ mode: "live", pipeline, cards: [], live: [], free: 0, lastChange: NOW, redSince: new Map(), canPlan: false, now: NOW }).stopped[0]!.fix).toEqual({ ids: ["331"], plan: false });
+    const off = pipelineView({ ...pin, config: ConfigSchema.parse({ roles: { plan: false } }) });
+    expect(attentionView({ mode: "live", pipeline: off, cards: [], live: [], free: 0, lastChange: NOW, redSince: new Map(), canPlan: true, now: NOW }).stopped[0]!.fix).toEqual({ ids: ["331"], plan: false });
   });
 
   it("finds a place idle for 30 minutes while issues wait", () => {
