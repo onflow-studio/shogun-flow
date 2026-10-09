@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ActivityKind, eventKind, isKind, who } from "../src/activity.ts";
+import { type ActivityKind, eventKind, isKind, summaryOf, who } from "../src/activity.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
 import { parseRoute } from "../src/web/route.ts";
@@ -67,6 +67,20 @@ describe("the activity of a project", () => {
     expect(kind("settings")).toEqual(["owner mode", "hr role.add", "owner settings"]);
     expect(kind("labels")).toEqual(["owner issues.mark", "shogun tracker #7"]);
     expect(kind("runs")).toEqual(["reviewer note #8", "builder tool #7", "dispatcher run.start #7"]);
+    expect(kind("daemon")).toEqual([]);
+  });
+
+  it("leaves the daemon's plumbing out of everything, and keeps it under daemon", () => {
+    const db = new Db(":memory:");
+    db.insertRun(run("cccc0001", "acme/widgets", 4));
+    db.addEvent("acme/widgets", null, "shogun", "project.serve", "serving acme/widgets from /home/alex/code/widgets");
+    db.addEvent("acme/widgets", "cccc0001", "shogun", "spool.read", "2 signals sent while the daemon was away");
+    db.addEvent("acme/widgets", "cccc0001", "shogun", "cleanup", "removed /home/alex/code/widgets/.shogun/worktrees/issue-4");
+    expect(db.activity(["acme/widgets"]).events).toEqual([]);
+    expect(lines(db.activity(["acme/widgets"], { kind: "daemon" }).events)).toEqual(["shogun cleanup #4", "shogun spool.read #4", "shogun project.serve"]);
+    expect(db.activity(["acme/widgets"], { kind: "runs" }).events).toEqual([]);
+    db.addEvent("acme/widgets", "cccc0001", "shogun", "status", "working → done");
+    expect(lines(db.activity(["acme/widgets"]).events)).toEqual(["shogun status #4"]);
   });
 
   it("finds by summary, issue, role or actor, with the search's own % and _ taken literally", () => {
@@ -97,6 +111,25 @@ describe("the activity of a project", () => {
   });
 });
 
+describe("a row's summary", () => {
+  const repo = "/home/alex/code/widgets";
+  const home = "/home/alex";
+  const shown = (summary: string, type = "cleanup", role: string | null = "builder") => summaryOf({ type, summary, role }, repo, home);
+
+  it("reads paths relative to the repository, the repository as ., other paths from ~", () => {
+    expect(shown("removed /home/alex/code/widgets/.shogun/worktrees/issue-125")).toBe("removed .shogun/worktrees/issue-125");
+    expect(shown("serving acme/widgets from /home/alex/code/widgets", "project.serve")).toBe("serving acme/widgets from .");
+    expect(shown("Read: /home/alex/code/widgets-old/a.ts")).toBe("Read: ~/code/widgets-old/a.ts");
+    expect(shown("env file /home/alex/.shogun/env/widgets")).toBe("env file ~/.shogun/env/widgets");
+    expect(summaryOf({ type: "note", summary: "no path here", role: null }, null, null)).toBe("no path here");
+  });
+
+  it("names the run's role on a status change", () => {
+    expect(shown("working → done", "status")).toBe("builder: working → done");
+    expect(shown("working → done", "status", null)).toBe("working → done");
+  });
+});
+
 describe("kinds", () => {
   it("sorts every event type into one kind, runs being the rest", () => {
     expect(["pr.merged", "merge.refused", "pr"].map(eventKind)).toEqual(["prs", "prs", "prs"]);
@@ -104,6 +137,7 @@ describe("kinds", () => {
     expect(["settings", "mode", "hr.start", "role.change", "secret"].map(eventKind)).toEqual(["settings", "settings", "settings", "settings", "settings"]);
     expect(["tracker", "tracker.warn", "issues.unmark"].map(eventKind)).toEqual(["labels", "labels", "labels"]);
     expect(["run.start", "role.next", "status", "tool"].map(eventKind)).toEqual(["runs", "runs", "runs", "runs"]);
+    expect(["project.serve", "spool.read", "cleanup", "import"].map(eventKind)).toEqual(["daemon", "daemon", "daemon", "daemon"]);
   });
 
   it("accepts only a known kind from the address", () => {

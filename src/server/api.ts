@@ -8,7 +8,7 @@ import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { isKind } from "../activity.ts";
+import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type IssueAudit } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
@@ -87,6 +87,8 @@ export interface ApiDeps {
   userHome?: string;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
+  /** When the daemon started; the time the API was made when left out. */
+  startedAt?: number;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -94,6 +96,9 @@ export function makeApi(d: ApiDeps): Hono {
   const app = new Hono();
   const webDir = d.webDir ?? WEB_DIR;
   const build = buildId(join(webDir, "index.html"));
+  const startedAt = d.startedAt ?? Date.now();
+  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, and when it started. */
+  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
@@ -204,12 +209,15 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
 
   /** The Activity page: `?kind=` one kind, `?q=` a search, `?before=` an event id to read on from. */
-  const activity = (c: Context, projects: string[]) => {
+  const activity = (c: Context, projects: Served[]) => {
     const kind = c.req.query("kind");
     const before = Number(c.req.query("before"));
-    return db.activity(projects, { kind: isKind(kind) ? kind : null, q: c.req.query("q")?.slice(0, 200) ?? null, before: Number.isInteger(before) && before > 0 ? before : null });
+    const page = db.activity(projects.map((p) => p.project), { kind: isKind(kind) ? kind : null, q: c.req.query("q")?.slice(0, 200) ?? null, before: Number.isInteger(before) && before > 0 ? before : null });
+    const repos = new Map(projects.map((p) => [p.project, p.repo]));
+    const home = d.userHome ?? homedir();
+    return { ...page, events: page.events.map((e) => ({ ...e, summary: summaryOf(e, repos.get(e.project) ?? null, home) })) };
   };
-  app.get("/api/activity", (c) => c.json(activity(c, d.projects().map((p) => p.project))));
+  app.get("/api/activity", (c) => c.json(activity(c, d.projects())));
 
   /** The board's first page with more than one project: each project in a row, the machine, today's tokens, every card. */
   app.get("/api/overview", (c) => {
@@ -222,6 +230,7 @@ export function makeApi(d: ApiDeps): Hono {
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
     return c.json({
+      startedAt,
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       machine: projects[0] ? d.machine(projects[0]) : null,
@@ -303,6 +312,7 @@ export function makeApi(d: ApiDeps): Hono {
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
       started: isStarted(db, p.project),
+      heartbeat: heartbeat(p),
     });
   });
 
@@ -510,10 +520,12 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
+  /** `look now`: a dispatch pass at once, every project's tracker read again. */
   app.post("/api/p/:project/dispatch", async (c) => {
     const p = served(c);
+    db.addEvent(p.project, null, "owner", "dispatch.look", "looked at the tracker now");
     await d.dispatch();
-    return c.json({ plan: p.plan });
+    return c.json({ plan: p.plan, heartbeat: heartbeat(p) });
   });
 
   app.get("/api/p/:project/config", (c) => {
@@ -855,7 +867,7 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ message: `removed .shogun/roles/${name}.md${existsSync(join(BUILT_IN_ROLES, `${name}.md`)) ? `: the built-in ${name} runs again` : ""}. the change is left uncommitted` });
   });
 
-  app.get("/api/p/:project/activity", (c) => c.json(activity(c, [served(c).project])));
+  app.get("/api/p/:project/activity", (c) => c.json(activity(c, [served(c)])));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
     return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets)), p.phone.check()] });

@@ -2,7 +2,7 @@
 
 import type { EventRow } from "./core/types.ts";
 
-export const ACTIVITY_KINDS = ["runs", "prs", "cards", "settings", "labels"] as const;
+export const ACTIVITY_KINDS = ["runs", "prs", "cards", "settings", "labels", "daemon"] as const;
 /** The kinds, and `merges`: the merges alone, within pull requests and merges, where "merged today" links to. */
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number] | "merges";
 
@@ -13,8 +13,12 @@ export const KIND_NAMES: Record<ActivityKind, string> = {
   cards: "cards and answers",
   settings: "settings and HR",
   labels: "labels",
+  daemon: "daemon",
   merges: "merges",
 };
+
+/** The kind "everything" leaves out: the daemon's own plumbing, shown only under its chip. */
+export const HIDDEN_KIND = "daemon" satisfies ActivityKind;
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
@@ -22,6 +26,7 @@ export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
+  daemon: { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] },
   merges: { types: ["pr.merged"], prefixes: [] },
 };
 
@@ -44,4 +49,21 @@ export interface ActivityRow extends EventRow {
 /** Who did it: an agent is named by its run's role; the owner, shogun-flow's parts and HR by themselves. */
 export function who(e: { actor: string; role: string | null }): string {
   return e.actor === "agent" && e.role ? e.role : e.actor;
+}
+
+/**
+ * A row's summary as the page shows it: a status change names its run's role (`builder: working → done`), a path
+ * inside the repository reads relative to it (`.shogun/worktrees/issue-125`), the repository itself as `.`, and
+ * any other path in the home directory from `~`.
+ */
+export function summaryOf(e: { type: string; summary: string; role: string | null }, repo: string | null, home: string | null): string {
+  let s = e.summary;
+  const strip = (dir: string | null, as: string) => {
+    const d = dir?.replace(/\/+$/, "");
+    if (!d) return;
+    s = s.split(`${d}/`).join(as ? `${as}/` : "").replace(new RegExp(`${d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "g"), as || ".");
+  };
+  strip(repo, "");
+  strip(home, "~");
+  return e.type === "status" && e.role ? `${e.role}: ${s}` : s;
 }
