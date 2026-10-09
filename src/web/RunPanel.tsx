@@ -26,6 +26,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   const [missing, setMissing] = useState(false);
   const [text, setText] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
+  const [eventsShown, setEventsShown] = useState<boolean | null>(null);
   const screen = useRef<HTMLPreElement>(null);
   const pinned = useRef(true);
   const [width, setWidth] = useState(0);
@@ -80,6 +81,8 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   const act = (p: Promise<unknown>) => p.catch((e: Error) => onError(e.message));
   const ended = outcomeChip(run);
   const used = run.tokens_in + run.tokens_out + run.tokens_cache_read + run.tokens_cache_write;
+  // A finished run's summary takes the panel and its events fold under a header; with no summary, they show.
+  const eventsOpen = eventsShown ?? !run.last_message;
   const shown = detail.screen.replace(/\n+$/, "") || "the session has not drawn anything yet";
 
   return (
@@ -198,23 +201,40 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               </Button>
             ))}
           </div>
+          <Events events={detail.events} now={now} className="max-h-40 min-h-0 overflow-auto border-t border-border" />
         </>
       ) : (
-        run.last_message && <Markdown text={run.last_message} className="screen m-3 max-h-64 p-2 text-12 text-muted" />
-      )}
-
-      <div className={`${live ? "max-h-40" : "flex-1"} min-h-0 overflow-auto border-t border-border`}>
-        {detail.events.map((e) => (
-          <div key={e.id} className="flex gap-3 px-3 py-1 text-12">
-            <span className="w-10 flex-none text-right text-11 text-muted">{ago(e.ts, now)}</span>
-            <span className="w-20 flex-none truncate text-muted">{e.actor}</span>
-            <span className="w-24 flex-none truncate text-muted">{e.type}</span>
-            <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
-              {e.summary}
-            </span>
+        <>
+          {run.last_message && (
+            <div className="min-h-0 flex-1 overflow-auto">
+              <Markdown text={run.last_message} className="screen m-3 p-2 text-12 text-muted" />
+            </div>
+          )}
+          <div className={`${run.last_message ? "" : "flex-1"} flex min-h-0 flex-col border-t border-border`}>
+            <button type="button" className="flex-none cursor-pointer px-3 py-2 text-left text-12 text-muted hover:text-text" aria-expanded={eventsOpen} aria-controls={`events-${run.id}`} onClick={() => setEventsShown(!eventsOpen)}>
+              {eventsOpen ? "▾" : "▸"} {detail.events.length} {detail.events.length === 1 ? "event" : "events"}
+            </button>
+            {eventsOpen && <Events id={`events-${run.id}`} events={detail.events} now={now} className={`${run.last_message ? "max-h-[40vh]" : "flex-1"} min-h-0 overflow-auto`} />}
           </div>
-        ))}
-      </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Events({ id, events, now, className }: { id?: string; events: RunDetail["events"]; now: number; className: string }) {
+  return (
+    <div id={id} className={className}>
+      {events.map((e) => (
+        <div key={e.id} className="flex gap-3 px-3 py-1 text-12">
+          <span className="w-10 flex-none text-right text-11 text-muted">{ago(e.ts, now)}</span>
+          <span className="w-20 flex-none truncate text-muted">{e.actor}</span>
+          <span className="w-24 flex-none truncate text-muted">{e.type}</span>
+          <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
+            {e.summary}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
