@@ -21,7 +21,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
@@ -191,6 +191,9 @@ function apiRefusal(rest, project, live) {
   return null;
 }
 
+const BRACES = "braces bash would expand ({a,b}, {a..b}) in a gh or git command that runs outside the sandbox are refused: write each word out, or quote the braces";
+const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
+
 /**
  * Why a `gh` command is refused, or null. gh goes by an allowlist (`GH_MAY_RUN`), and within it:
  * shogun-flow's own labels, a pull request's base, another run's pull request, another repository,
@@ -214,6 +217,9 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranc
       j += 1;
     }
   }
+  // The allowlist cannot read a word bash rewrites, unless the whole line is sandboxed.
+  if (!live.substitution && live.brace) return BRACES;
+  if (!live.substitution && live.glob) return WILDCARDS;
   const group = gh[j];
   if (group === undefined) return null;
   if (!Object.hasOwn(GH_MAY_RUN, group)) return `that gh command isn't one a run needs: gh ${group} is refused`;
@@ -290,28 +296,257 @@ export function names(command, file, home = homedir()) {
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
 }
 
+/** ANSI-C quoting's escapes (`$'…'`) that stand for one character. */
+const ANSI_C = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/** `$'…'` from just after its opening quote: what bash makes of it, and where it ends. */
+function ansiC(s, i) {
+  let out = "";
+  while (i < s.length && s[i] !== "'") {
+    if (s[i] !== "\\") {
+      out += s[i++];
+      continue;
+    }
+    const c = s[i + 1];
+    i += 2;
+    let m;
+    if (c === undefined) out += "\\";
+    else if (c in ANSI_C) out += ANSI_C[c];
+    else if ((m = s.slice(i - 1).match(/^[0-7]{1,3}/))) {
+      out += String.fromCharCode(parseInt(m[0], 8) & 0xff);
+      i += m[0].length - 1;
+    } else if (c === "x" && (m = s.slice(i).match(/^[0-9a-fA-F]{1,2}/))) {
+      out += String.fromCharCode(parseInt(m[0], 16));
+      i += m[0].length;
+    } else if ((c === "u" || c === "U") && (m = s.slice(i).match(c === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/)) && parseInt(m[0], 16) <= 0x10ffff) {
+      out += String.fromCodePoint(parseInt(m[0], 16));
+      i += m[0].length;
+    } else if (c === "c" && i < s.length) out += String.fromCharCode(s[i++].charCodeAt(0) & 0x1f);
+    else out += `\\${c}`;
+  }
+  return [out, i + 1];
+}
+
+/** Where a backquoted command that starts at `i` ends. */
+function closeBacktick(s, i) {
+  for (i++; i < s.length; i++) {
+    if (s[i] === "\\") i++;
+    else if (s[i] === "`") return i + 1;
+  }
+  return s.length;
+}
+
+/** Where a double-quoted string whose text starts at `i` ends (past its closing quote). */
+function closeDouble(s, i) {
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\") i++;
+    else if (c === '"') return i + 1;
+    else if (c === "`") i = closeBacktick(s, i) - 1;
+    else if (c === "$" && s[i + 1] === "(") i = closeParen(s, i + 1) - 1;
+  }
+  return s.length;
+}
+
+/** Where the parenthesis at `i` closes, minding quotes and nesting. */
+function closeParen(s, i) {
+  let depth = 0;
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\") i++;
+    else if (c === "'") {
+      const j = s.indexOf("'", i + 1);
+      i = j < 0 ? s.length : j;
+    } else if (c === '"') i = closeDouble(s, i + 1) - 1;
+    else if (c === "`") i = closeBacktick(s, i) - 1;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i + 1;
+  }
+  return s.length;
+}
+
+const REDIRECTION = /^(?:&>>?|[<>]&|>>|>\||<<<|<<-|<<|<>|[<>])/;
+const OPERATOR = /^(?:&&|\|\||\|&|;;|[;|&()\n])/;
+
 /**
- * A command split into words, roughly as the shell would: quotes taken off, redirections (`2>&1`,
- * `>/dev/null`, `&> log`) dropped, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines.
+ * A command read as bash reads it: its words, with quotes taken off and adjacent pieces joined
+ * (`'a'b"c"` is `abc`), `$'…'` decoded, `$"…"` as a double-quoted string, backslash escapes outside
+ * single quotes; the operators between commands; redirections and their targets dropped, a heredoc's
+ * lines read as commands of their own. `$(…)`, backticks, variables, braces and wildcards stay as they
+ * are written, and `found` says which of them bash would expand (a backtick, a `$(…)`, a `$NAME` but
+ * `$TMPDIR`, an unquoted `{a,b}` or `{a..b}`, an unquoted `*`, `?` or `[…]`); a word bash would expand
+ * by braces or wildcards carries `expands`.
  */
-function commands(command) {
-  const out = [[]];
-  // A word's parts with nothing between them are one word, as `query='…'` is to the shell.
-  let end = -1;
-  for (const m of command.matchAll(/(&&|\|\|)|(\d*(?:&>>?|[<>]&|>>|>\||[<>])\s*(?:'[^']*'|"[^"]*"|[^\s'";|&<>]+)?)|([;|\n&])|'([^']*)'|"([^"]*)"|([^\s'";|&<>]+)/g)) {
-    const joined = m.index === end;
-    end = -1;
-    if (m[2]) continue;
-    if (m[1] || m[3]) out.push([]);
-    else {
-      const words = out.at(-1);
-      const part = m[4] ?? m[5] ?? m[6];
-      if (joined && words.length) words[words.length - 1] += part;
-      else words.push(part);
-      end = m.index + m[0].length;
+function lex(command) {
+  const tokens = [];
+  const found = { backtick: false, substitution: false, variable: false, brace: false, glob: false };
+  const s = command;
+  let word = null;
+  // The word as bash sees it for brace expansion and wildcards: its unquoted characters, anything quoted or expanded as \0.
+  let bare = "";
+  let quoted = false;
+  let redirect = null;
+  const heredocs = [];
+  const add = (text, plain = false) => {
+    word = (word ?? "") + text;
+    bare += plain ? text : "\0";
+  };
+  const end = () => {
+    if (word !== null) {
+      const brace = /\{[^{}]*(,|\.\.)[^{}]*\}/.test(bare);
+      const glob = /[*?]|\[.*\]/.test(bare);
+      found.brace ||= brace;
+      found.glob ||= glob;
+      if (redirect === null) tokens.push({ word, ...(brace || glob ? { expands: true } : {}) });
+      else if (redirect.startsWith("<<") && redirect !== "<<<") heredocs.push({ delim: word, strip: redirect === "<<-", quoted });
+    }
+    if (word !== null || redirect === null) redirect = null;
+    word = null;
+    bare = "";
+    quoted = false;
+  };
+  /** A `$…` at `i` outside single quotes: what it is written as, and where it ends. */
+  const dollar = (i) => {
+    if (s[i + 1] === "(") {
+      found.substitution = true;
+      const j = closeParen(s, i + 1);
+      return [s.slice(i, j), j];
+    }
+    if (s[i + 1] === "{") {
+      const j = s.indexOf("}", i);
+      const e = j < 0 ? s.length : j + 1;
+      if (s.slice(i, e) !== "${TMPDIR}") found.variable = true;
+      return [s.slice(i, e), e];
+    }
+    const name = s.slice(i + 1).match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0];
+    if (name) {
+      if (name !== "TMPDIR") found.variable = true;
+      return [`$${name}`, i + 1 + name.length];
+    }
+    return ["$", i + 1];
+  };
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    if (c === " " || c === "\t") {
+      end();
+      i++;
+    } else if (c === "\\") {
+      if (i + 1 < s.length && s[i + 1] !== "\n") {
+        add(s[i + 1]);
+        quoted = true;
+      }
+      i += 2;
+    } else if (c === "'") {
+      const j = s.indexOf("'", i + 1);
+      const e = j < 0 ? s.length : j;
+      add(s.slice(i + 1, e));
+      quoted = true;
+      i = e + 1;
+    } else if (c === '"' || (c === "$" && s[i + 1] === '"')) {
+      if (c === "$") i++;
+      let text = "";
+      let k = i + 1;
+      while (k < s.length && s[k] !== '"') {
+        if (s[k] === "\\" && /[$`"\\\n]/.test(s[k + 1] ?? "")) {
+          if (s[k + 1] !== "\n") text += s[k + 1];
+          k += 2;
+        } else if (s[k] === "`") {
+          found.backtick = true;
+          const j = closeBacktick(s, k);
+          text += s.slice(k, j);
+          k = j;
+        } else if (s[k] === "$") {
+          const [t, j] = dollar(k);
+          text += t;
+          k = j;
+        } else text += s[k++];
+      }
+      add(text);
+      quoted = true;
+      i = k + 1;
+    } else if (c === "$" && s[i + 1] === "'") {
+      const [text, j] = ansiC(s, i + 2);
+      add(text);
+      quoted = true;
+      i = j;
+    } else if (c === "$") {
+      const [text, j] = dollar(i);
+      add(text);
+      i = j;
+    } else if (c === "`") {
+      found.backtick = true;
+      const j = closeBacktick(s, i);
+      add(s.slice(i, j));
+      i = j;
+    } else if ((c === "<" || c === ">") && s[i + 1] === "(") {
+      found.substitution = true;
+      const j = closeParen(s, i + 1);
+      add(s.slice(i, j));
+      i = j;
+    } else if (c === "#" && word === null) {
+      const j = s.indexOf("\n", i);
+      i = j < 0 ? s.length : j;
+    } else {
+      const r = c === "<" || c === ">" || (c === "&" && s[i + 1] === ">") ? s.slice(i).match(REDIRECTION) : null;
+      if (r) {
+        // A number just before it is its file descriptor, not a word.
+        if (word !== null && /^\d+$/.test(word) && !quoted) word = null;
+        end();
+        redirect = r[0];
+        i += r[0].length;
+        continue;
+      }
+      const op = s.slice(i).match(OPERATOR)?.[0];
+      if (!op) {
+        add(c, true);
+        i++;
+        continue;
+      }
+      end();
+      redirect = null;
+      tokens.push({ op });
+      i += op.length;
+      if (op !== "\n") continue;
+      // A heredoc's lines follow the line that opened it, up to its delimiter.
+      for (const h of heredocs.splice(0)) {
+        const lines = [];
+        while (i < s.length) {
+          const nl = s.indexOf("\n", i);
+          const line = s.slice(i, nl < 0 ? s.length : nl);
+          i = nl < 0 ? s.length : nl + 1;
+          if ((h.strip ? line.replace(/^\t+/, "") : line) === h.delim) break;
+          lines.push(line);
+        }
+        const body = lex(lines.join("\n"));
+        tokens.push(...body.tokens.map(({ expands, ...t }) => t), { op: "\n" });
+        // Braces and wildcards are not expanded in a heredoc's lines.
+        if (!h.quoted) for (const k of ["backtick", "substitution", "variable"]) found[k] ||= body.found[k];
+      }
     }
   }
+  end();
+  return { tokens, found };
+}
+
+/** A command split into words as bash reads them, one list per command between operators and new lines. */
+function commands(command) {
+  const out = [[]];
+  for (const t of lex(command).tokens) {
+    if (t.op) out.push([]);
+    else out.at(-1).push(t.word);
+  }
   return out.filter((c) => c.length);
+}
+
+/**
+ * The texts the rules read: the command as written, its words as bash reads them re-joined with single
+ * spaces (new lines as `;`), and each command's words alone, with `|`, `;` and `&` inside a word made
+ * spaces so a quoted one does not end a rule's reach.
+ */
+export function readings(command) {
+  const { tokens } = lex(command);
+  const whole = tokens.map((t) => (t.op === "\n" ? ";" : (t.op ?? t.word))).join(" ");
+  return [...new Set([command, whole, ...commands(command).map((words) => words.join(" ").replace(/[|;&]/g, " "))])];
 }
 
 /** git's own options that take their value as the next word, before the subcommand. */
@@ -376,6 +611,22 @@ const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclu
 const GIT_SUB_VALUED = { fetch: FETCH_VALUED, pull: FETCH_VALUED, "ls-remote": ["--sort", "-o", "--server-option"], push: [...PUSH_VALUED] };
 /** Options with which git runs a program it is given, or the submodules' own setup. */
 const GIT_RUNS = /^(--upload-pack|--receive-pack|--exec|--recurse-submodules|-s|--strategy)(=|$)/;
+
+/** Whether a command's program is a word bash would expand by braces or wildcards (`{gh,} pr merge 4`), which no rule could read. */
+function madeUpProgram(command) {
+  let words = [];
+  for (const t of [...lex(command).tokens, { op: "\n" }]) {
+    if (!t.op) {
+      words.push(t);
+      continue;
+    }
+    let i = 0;
+    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].word) || WRAPPERS.has(words[i].word))) i++;
+    if (words[i]?.expands) return true;
+    words = [];
+  }
+  return false;
+}
 
 /** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
 function program(words) {
@@ -494,33 +745,17 @@ function outsideRefusal(command, options) {
   if (live.substitution) return null;
   if (live.backtick) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
   if (live.variable) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+  if (live.brace) return BRACES;
+  if (live.glob) return WILDCARDS;
   return null;
 }
 
 /**
  * What the shell would expand in a command, read as bash reads it: a backtick, a `$(…)` or a `$NAME`
- * (but `$TMPDIR`) outside single quotes, minding double quotes and backslash escapes.
+ * (but `$TMPDIR`) outside single quotes and ANSI-C quotes, minding double quotes and backslash escapes.
  */
 export function liveExpansions(command) {
-  const found = { backtick: false, substitution: false, variable: false };
-  let quote = "";
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote === "'") {
-      if (c === "'") quote = "";
-      continue;
-    }
-    if (c === "\\") {
-      i++;
-      continue;
-    }
-    if (quote === '"' && c === '"') quote = "";
-    else if (!quote && (c === "'" || c === '"')) quote = c;
-    else if (c === "`") found.backtick = true;
-    else if (c === "$" && command[i + 1] === "(") found.substitution = true;
-    else if (c === "$" && /[{A-Za-z_]/.test(command[i + 1] ?? "") && !/^\{?TMPDIR\b/.test(command.slice(i + 1))) found.variable = true;
-  }
-  return found;
+  return lex(command).found;
 }
 
 /** What each git subcommand that commits says to do instead, with commit signing on. */
@@ -582,17 +817,20 @@ export function signingRefusal(command) {
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
 export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = {}) {
-  const plain = withoutGhGlobals(command);
-  for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
+  // Every rule reads the command's words as bash reads them; the text as written is read too.
+  const texts = readings(command);
+  const lines = commands(command);
+  for (const [re, why] of RULES) if (texts.some((t) => re.test(t) || re.test(withoutGhGlobals(t)))) return why;
   // GH_REPO points gh at another repository for every command after it.
-  const ghRepo = command.match(/\bGH_REPO=["']?([^\s"';&|]+)/)?.[1];
-  if (ghRepo !== undefined && ghRepo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "pointing gh at another repository is refused";
-  if (envFile && names(command, envFile)) return "reading the project's environment file is refused";
-  if (daemonFile && namesPath(command, dirname(daemonFile))) return "reaching shogun-flow itself is refused";
-  if (port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(command)) return "reaching shogun-flow itself is refused";
-  if (readOnly && /\bgit\b[^|;&]*\spush\b/.test(command)) return "this session only reads: pushing is refused";
+  const ghRepos = [...lines.flat().filter((w) => w.startsWith("GH_REPO=")).map((w) => w.slice(8)), command.match(/\bGH_REPO=["']?([^\s"';&|]+)/)?.[1]];
+  if (ghRepos.some((r) => r !== undefined && r.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project)) return "pointing gh at another repository is refused";
+  if (envFile && texts.some((t) => names(t, envFile))) return "reading the project's environment file is refused";
+  if (daemonFile && texts.some((t) => namesPath(t, dirname(daemonFile)))) return "reaching shogun-flow itself is refused";
+  if (port && texts.some((t) => new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(t))) return "reaching shogun-flow itself is refused";
+  if (readOnly && texts.some((t) => /\bgit\b[^|;&]*\spush\b/.test(t))) return "this session only reads: pushing is refused";
+  if (madeUpProgram(command)) return "a program name bash would make up from braces or wildcards is refused: write it out";
   const live = liveExpansions(command);
-  for (const words of commands(command)) {
+  for (const words of lines) {
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words);
     if (why) return why;
   }
@@ -605,9 +843,11 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
  */
 export function daemonRefusal(command, daemon = {}, home = homedir()) {
   const why = "reaching shogun-flow's daemon is refused";
-  if (/\bdaemon\.json\b/.test(command)) return why;
-  if (daemon.home && pathIn(command, join(daemon.home, "token"), home)) return why;
-  if (daemon.port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[?::1?\\]?):${daemon.port}(?!\\d)`).test(command)) return why;
+  for (const text of readings(command)) {
+    if (/\bdaemon\.json\b/.test(text)) return why;
+    if (daemon.home && pathIn(text, join(daemon.home, "token"), home)) return why;
+    if (daemon.port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[?::1?\\]?):${daemon.port}(?!\\d)`).test(text)) return why;
+  }
   return null;
 }
 
@@ -732,11 +972,13 @@ if (direct) {
       const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
       // The run's own repository: the worktree the daemon names, or where the session runs.
       const worktree = env.SHOGUN_WORKTREE || cwd;
-      const vcs = /\b(git|gh)\b/.test(text);
+      // The command's words as bash reads them, and as written.
+      const read = readings(text).join("\n");
+      const vcs = /\b(git|gh)\b/.test(read);
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
-      const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(text) && signsCommits(worktree);
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(text));
+      const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
