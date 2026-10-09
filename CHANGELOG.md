@@ -21,6 +21,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - Working with others: how agents may act and auto-merge are confirmed on each machine, whatever the committed config says, and a daemon refuses to go live on a repository another one works.
 - Opt-in auto-merge through a merge line, one pull request at a time; or merge from the Merge page. Only the daemon merges, never an agent. A merged pull request can be reverted from the board.
 - Trackers: GitHub Issues, and Linear. Agents: Claude Code and Codex.
+- Agents' shell commands run in the agent's own OS sandbox: writes only in the worktree, no reads of credentials or Shogun Flow's home, no network but GitHub, the package registries and the hosts a project adds (`agent.hosts`), never the daemon's port. Claude Code stops at start where its sandbox cannot run. The command guard stays as a second layer, and a session's environment holds no secret.
 
 ### The board
 

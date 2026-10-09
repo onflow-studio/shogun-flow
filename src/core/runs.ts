@@ -36,7 +36,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod } };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[] };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -447,6 +447,7 @@ export class RunManager {
       readOnly,
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
+      ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
       ...(resume ? { resume } : {}),
     });
     return writeLaunch(runDir, launch, this.d.hookSecret?.(run.id));

@@ -42,6 +42,8 @@ export const ConfigSchema = z.object({
       permissions: z.enum(["auto", "ask"]).optional(),
       /** A dotenv file, outside the repository, whose variables every session of this project starts with; `~` is the home directory. */
       envFile: z.string().trim().min(1).nullable().default(null),
+      /** Hosts a session's shell commands may reach beyond GitHub and the package registries (`api.example.com`, `*.example.com`); never this machine. */
+      hosts: z.array(z.string().trim().min(1).max(253)).max(100).default([]),
     })
     .prefault({}),
   workspace: z
