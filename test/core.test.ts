@@ -233,7 +233,25 @@ describe("adapters and config", () => {
 
   it("keeps a Claude Code session from opening the secret store and the daemon's token with its own tools", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
-    expect(JSON.parse(launch.files["settings.json"]!).permissions.deny).toEqual(["Read(//home/sam/.shogun/secrets.json)", "Read(//home/sam/.shogun/daemon.json)", "Read(//home/sam/.shogun/token)"]);
+    const denied: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
+    for (const f of ["secrets.json", "daemon.json", "token"]) expect(denied).toContain(`Read(//home/sam/.shogun/${f})`);
+  });
+
+  it("closes credentials, shell profiles and the run's own settings to a Claude Code session's file tools", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
+    const deny: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
+    const closed = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**", "//srv/shogun/**"];
+    for (const path of closed) for (const tool of ["Read", "Edit", "Write"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);
+    for (const tool of ["Edit", "Write"]) {
+      expect(deny).toContain(`${tool}(~/.claude/**)`);
+      for (const own of ["settings.json", "launch.sh"]) expect(deny).toContain(`${tool}(//tmp/r1/${own})`);
+    }
+    expect(deny).toContain("Read(~/.claude/.credentials.json)");
+    expect(deny).toContain("Read(~/.claude/*.json)");
+    // The worktree and the run's folder stay open, and a builder keeps its file tools.
+    expect(deny.some((d) => d.includes("/tmp/w") || d === "Read(//tmp/r1/**)")).toBe(false);
+    expect(deny).not.toContain("Edit");
+    expect(new Set(deny).size).toBe(deny.length);
   });
 
   it("starts an agent without the markers of a Claude Code session it was launched from", () => {

@@ -382,9 +382,9 @@ export class Db {
 
   // ---- cards ----
 
-  /** Opens a card; an open one of the same kind on the same run is replaced, so a run never stacks duplicates. */
-  openCard(c: { project: string; run_id: string; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null }): Card {
-    this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status = 'open'").run(Date.now(), c.run_id, c.kind);
+  /** Opens a card; an open one of the same kind on the same run is replaced, so a run never stacks duplicates, unless `replace` is false. */
+  openCard(c: { project: string; run_id: string; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean }): Card {
+    if (c.replace !== false) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status = 'open'").run(Date.now(), c.run_id, c.kind);
     const r = this.db
       .prepare("INSERT INTO cards (project, run_id, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')")
       .run(c.project, c.run_id, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null);
@@ -416,6 +416,10 @@ export class Db {
 
   setSetting(key: string, value: string): void {
     this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  deleteSetting(key: string): void {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 
   // ---- HR's chat ----

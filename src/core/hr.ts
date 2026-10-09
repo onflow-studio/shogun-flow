@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { firstLine } from "./outcome.ts";
-import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Role } from "./roles.ts";
+import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Place, type Role } from "./roles.ts";
 import type { Agent, AgentSignal, HrMessage, Sessions } from "./types.ts";
 
 /** Where HR's session is: `none` before the first message, `ended` once its session is gone. */
@@ -96,6 +96,49 @@ export function settingPatch(key: string, value: unknown): Record<string, unknow
   return parts.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value) as Record<string, unknown>;
 }
 
+/** The settings only the owner decides: HR proposes them, and the owner applies them from the inbox. */
+export const OWNERS_SETTINGS = ["merge.auto", "merge.method", "agent.permissions", "roles.review", "tracker.holdLabel", "tracker.skipLabels"];
+/** The places whose roles only the owner changes: the one that writes the code, the ones that pass it, the one that fixes it. */
+export const OWNERS_PLACES: Place[] = ["build", "after-build", "red"];
+
+/**
+ * Which of HR's setting changes are the owner's: the owner's settings it changes, and a role at
+ * one of the owner's places it turns off. `changed`: each touched key with its value before and
+ * after (as JSON); `offBefore`, `offAfter`: the roles turned off before and after.
+ */
+export function ownersSettings(changed: Map<string, [string, string]>, offBefore: string[], offAfter: string[], roles: Role[]): string[] {
+  const out = [...changed].filter(([k, [a, b]]) => OWNERS_SETTINGS.includes(k) && a !== b).map(([k]) => k);
+  for (const name of offAfter.filter((n) => !offBefore.includes(n))) {
+    const role = roles.find((r) => r.name === name);
+    const place = role && placeOf(role);
+    if (place && OWNERS_PLACES.includes(place)) out.push(`turning off ${name}`);
+  }
+  return out;
+}
+
+/** Whether a change to role `name` is the owner's: the role runs, or would run, at one of the owner's places. `next`: the role it becomes, null when it goes. */
+export function ownersRole(name: string, next: Role | null, roles: Role[]): boolean {
+  const now = roles.find((r) => r.name === name);
+  return [now, next].some((r) => {
+    const place = r && placeOf(r);
+    return !!place && OWNERS_PLACES.includes(place);
+  });
+}
+
+/** The lines that differ between two texts, the same ones around them left out: `- ` before, `+ ` after. */
+export function lineDiff(before: string, after: string): string {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const gone = a.slice(head, a.length - tail).map((l) => `- ${l}`);
+  const come = b.slice(head, b.length - tail).map((l) => `+ ${l}`);
+  if (!gone.length && !come.length) return "(no change)";
+  return [...(head ? [`@@ line ${head + 1}`] : []), ...gone, ...come].join("\n");
+}
+
 export class HrChat {
   constructor(private d: HrDeps) {}
 
@@ -114,6 +157,11 @@ export class HrChat {
     const quiet = status === "idle" || status === "waiting";
     this.save({ ...s, status, quiet_since: quiet ? (s.quiet_since ?? Date.now()) : undefined });
     this.d.changed();
+  }
+
+  /** The id of this project's latest HR session, live or not. */
+  id(): string | null {
+    return this.state()?.id ?? null;
   }
 
   /** Whether `id` is this project's HR session, live or not. */

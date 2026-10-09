@@ -46,9 +46,14 @@ const PERMISSIONS_HELP = `
 how may agents act? there is no default: this is yours to choose.
 
   a  prompts off
-     agents act on their own inside their worktree. a guard refuses known
-     dangerous commands (merging, force-pushing, sudo, reading credentials),
-     but it is not a sandbox: an agent can run anything else your user can.
+     agents act on their own. a guard refuses known dangerous commands
+     (merging, force-pushing, sudo, reading credentials), but it is not a
+     sandbox: a command can reach anything else your user can. claude code's
+     file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh,
+     ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or
+     ~/.config/systemd, nor read claude code's credentials and settings, nor
+     change ~/.claude or the run's own settings. codex runs without its
+     sandbox: its file edits reach anything your user can.
      this is the mode shogun-flow is built for.
 
   b  prompts on

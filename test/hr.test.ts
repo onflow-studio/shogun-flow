@@ -8,13 +8,14 @@ import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
-import { checkRole, HR_IDLE_END_MS, HrChat, settingPatch, type HrView } from "../src/core/hr.ts";
+import { checkRole, HR_IDLE_END_MS, HrChat, lineDiff, settingPatch, type HrView } from "../src/core/hr.ts";
 import { loadRoles, parseRole, rolesAt } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
 import { homePaths, loadHome, saveHome } from "../src/home.ts";
 import { BUILT_IN_ROLES, HR_PROMPT, repoPaths } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
+import { autoMergeHere, permissionsHere } from "../src/setup.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 
 const P = "acme/widgets";
@@ -213,26 +214,41 @@ describe("the HR chat", () => {
     expect(view.messages.at(-1)).toMatchObject({ who: "hr", text: "Added a planner that runs every hour." });
   });
 
-  it("writes a valid after-build role that the team shows and that runs on the next green pull request", async () => {
+  it("proposes a valid after-build role, which the team shows once the owner applies it", async () => {
     const { post, get, p, hrId, db, project, paths } = setup();
     await post(`${p}/hr`, { text: "add a security reviewer after the builder" });
     const bad = await post(`/api/hr/${hrId()}/roles/security-reviewer`, { content: SECURITY.replace("after-build", "after-lunch") });
     expect(bad.status).toBe(400);
-    expect(existsSync(join(paths.roles, "security-reviewer.md"))).toBe(false);
+    expect(db.openCards(undefined, P)).toEqual([]);
     const r = await post(`/api/hr/${hrId()}/roles/security-reviewer`, { content: SECURITY });
     expect(r.status).toBe(200);
-    expect(((await r.json()) as { message: string }).message).toMatch(/added \.shogun\/roles\/security-reviewer\.md.*uncommitted/);
+    expect(((await r.json()) as { message: string }).message).toMatch(/^that's the owner's: the security-reviewer role runs after-build/);
+    expect(existsSync(join(paths.roles, "security-reviewer.md"))).toBe(false);
+    expect(db.events(10, P).map((e) => [e.actor, e.summary])).toContainEqual(["hr", "HR proposes to add role security-reviewer (after-build) · .shogun/roles/security-reviewer.md: the owner decides, in the inbox"]);
+    const [card] = db.openCards(undefined, P);
+    await post(`${p}/cards/${card!.id}/answer`, { option: 0 });
     expect(readFileSync(join(paths.roles, "security-reviewer.md"), "utf8")).toBe(SECURITY);
     expect(rolesAt(project.roles(), "after-build").map((x) => x.name)).toEqual(["reviewer", "security-reviewer"]);
     const team = (await (await get(`${p}/team`)).json()) as { groups: Array<{ roles: Array<{ name: string }> }> };
     expect(team.groups.flatMap((g) => g.roles.map((x) => x.name))).toContain("security-reviewer");
-    expect(db.events(10, P).map((e) => [e.actor, e.summary])).toContainEqual(["hr", "HR added role security-reviewer (after-build) · .shogun/roles/security-reviewer.md, left uncommitted"]);
+    expect((await post(`/api/hr/${hrId()}/roles/builder/remove`)).status).toBe(400);
+  });
+
+  it("writes and removes a role at a place that is not the owner's at once", async () => {
+    const { post, get, p, hrId, db, project, paths } = setup();
+    await post(`${p}/hr`, { text: "write release notes after each merge" });
+    const NOTES = SECURITY.replaceAll("security-reviewer", "release-notes").replace("after-build", "after-merge");
+    const r = await post(`/api/hr/${hrId()}/roles/release-notes`, { content: NOTES });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { message: string }).message).toMatch(/added \.shogun\/roles\/release-notes\.md.*uncommitted/);
+    expect(readFileSync(join(paths.roles, "release-notes.md"), "utf8")).toBe(NOTES);
+    expect(db.events(10, P).map((e) => [e.actor, e.summary])).toContainEqual(["hr", "HR added role release-notes (after-merge) · .shogun/roles/release-notes.md, left uncommitted"]);
     const view = (await (await get(`${p}/hr`)).json()) as HrView;
     expect(view.messages.at(-1)).toMatchObject({ who: "change" });
     // Taken off again, it is gone from the team.
-    expect((await post(`/api/hr/${hrId()}/roles/security-reviewer/remove`)).status).toBe(200);
-    expect(project.roles().some((x) => x.name === "security-reviewer")).toBe(false);
-    expect((await post(`/api/hr/${hrId()}/roles/builder/remove`)).status).toBe(400);
+    expect((await post(`/api/hr/${hrId()}/roles/release-notes/remove`)).status).toBe(200);
+    expect(project.roles().some((x) => x.name === "release-notes")).toBe(false);
+    expect(db.openCards(undefined, P)).toEqual([]);
   });
 
   it("changes a setting through the board's checks: the config file and the settings agree", async () => {
@@ -299,12 +315,100 @@ describe("the HR chat", () => {
     expect(hrId()).not.toBe(first);
   });
 
+  it("only proposes turning auto-merge on: a card asks the owner, and nothing changes until they apply it", async () => {
+    const { post, get, p, hrId, repo, db } = setup();
+    await post(`${p}/hr`, { text: "merge what the reviewer passes on its own" });
+    const config = () => JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")) as { merge: { auto: boolean } };
+    const r = await post(`/api/hr/${hrId()}/settings`, { key: "merge.auto", value: true });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { message: string }).message).toMatch(/^that's the owner's: merge\.auto\. a card in the inbox asks them/);
+    expect(config().merge.auto).toBe(false);
+    expect(autoMergeHere(db, P, ConfigSchema.parse(config()))).toBe(false);
+    const [card] = db.openCards(undefined, P);
+    expect(card).toMatchObject({ kind: "proposal", run_id: hrId(), question: "HR proposes: merge.auto=true", detail: "merge.auto: false → true" });
+    expect(db.events(10, P).map((e) => [e.actor, e.type])).toContainEqual(["hr", "hr.proposal"]);
+    // The inbox shows it with every other card; the owner's click applies it.
+    expect(((await (await get("/api/inbox")).json()) as { cards: Array<{ id: number }> }).cards.map((c) => c.id)).toEqual([card!.id]);
+    expect((await post(`${p}/cards/${card!.id}/answer`, { option: 0 })).status).toBe(200);
+    expect(config().merge.auto).toBe(true);
+    expect(autoMergeHere(db, P, ConfigSchema.parse(config()))).toBe(true);
+    expect(db.openCards(undefined, P)).toEqual([]);
+    expect(db.events(10, P).map((e) => [e.actor, e.type, e.summary])).toContainEqual(["owner", "hr.proposal.applied", "the owner applied HR's proposal: change merge.auto=true"]);
+    const view = (await (await get(`${p}/hr`)).json()) as HrView;
+    expect(view.messages.at(-1)).toMatchObject({ who: "change", text: "the owner applied HR's proposal: change merge.auto=true" });
+  });
+
+  it("only proposes the owner's other settings, and the owner may leave one", async () => {
+    const { post, p, hrId, repo, db } = setup();
+    await post(`${p}/hr`, { text: "tighten things up" });
+    const config = () => JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    const before = config();
+    await post(`/api/hr/${hrId()}/settings`, { key: "agent.permissions", value: "ask" });
+    await post(`/api/hr/${hrId()}/settings`, { key: "roles.review", value: false });
+    await post(`/api/hr/${hrId()}/settings`, { key: "roles.off", value: ["ci-fixer"] });
+    await post(`/api/hr/${hrId()}/settings`, { key: "tracker.skipLabels", value: ["wip"] });
+    await post(`/api/hr/${hrId()}/settings`, { key: "merge", value: { method: "rebase" } });
+    expect(config()).toEqual(before);
+    expect(permissionsHere(db, P, ConfigSchema.parse(before))).not.toBe("ask");
+    const cards = db.openCards(undefined, P);
+    expect(cards.map((c) => c.question)).toEqual(["HR proposes: agent.permissions=\"ask\"", "HR proposes: roles.review=false", "HR proposes: roles.off=[\"ci-fixer\"]", "HR proposes: tracker.skipLabels=[\"wip\"]", "HR proposes: merge.method=\"rebase\""]);
+    // The same setting again replaces its card.
+    await post(`/api/hr/${hrId()}/settings`, { key: "roles.review", value: false });
+    expect(db.openCards(undefined, P)).toHaveLength(5);
+    // Left, it changes nothing.
+    const review = db.openCards(undefined, P).find((c) => c.question.includes("roles.review"))!;
+    expect((await post(`${p}/cards/${review.id}/answer`, { option: 1 })).status).toBe(200);
+    expect((await post(`${p}/cards/${cards[0]!.id}/dismiss`)).status).toBe(200);
+    expect(config()).toEqual(before);
+    expect(db.events(20, P).filter((e) => e.type === "hr.proposal.declined").map((e) => e.actor)).toEqual(["owner", "owner"]);
+    // Turning off a role at a place that is not the owner's applies at once.
+    await post(`/api/hr/${hrId()}/settings`, { key: "roles.off", value: ["planner"] });
+    expect(config().roles!.off).toEqual(["planner"]);
+  });
+
+  it("only proposes a change to the reviewer's file, and writes it when the owner applies it", async () => {
+    const { post, p, hrId, db, paths } = setup();
+    await post(`${p}/hr`, { text: "make the reviewer stricter" });
+    const reviewer = readFileSync(join(BUILT_IN_ROLES, "reviewer.md"), "utf8");
+    const stricter = `${reviewer}\nBe strict about tests.\n`;
+    const r = await post(`/api/hr/${hrId()}/roles/reviewer`, { content: stricter });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { message: string }).message).toMatch(/^that's the owner's: the reviewer role runs after-build/);
+    expect(existsSync(join(paths.roles, "reviewer.md"))).toBe(false);
+    const [card] = db.openCards(undefined, P);
+    expect(card!.kind).toBe("proposal");
+    expect(card!.detail).toContain("+ Be strict about tests.");
+    await post(`${p}/cards/${card!.id}/answer`, { option: 0 });
+    expect(readFileSync(join(paths.roles, "reviewer.md"), "utf8")).toBe(stricter);
+    expect(db.events(10, P).map((e) => [e.actor, e.type, e.summary])).toContainEqual(["owner", "hr.proposal.applied", "the owner applied HR's proposal: change role reviewer (after-build) · .shogun/roles/reviewer.md, left uncommitted"]);
+    // Removing the owner's file again is a proposal too: the built-in reviewer would run again.
+    await post(`/api/hr/${hrId()}/roles/reviewer/remove`);
+    expect(existsSync(join(paths.roles, "reviewer.md"))).toBe(true);
+    expect(db.openCards(undefined, P)[0]!.question).toBe("HR proposes removing .shogun/roles/reviewer.md");
+  });
+
+  it("still changes the planner's model at once", async () => {
+    const { post, p, hrId, db, paths, project } = setup();
+    await post(`${p}/hr`, { text: "use a cheaper model for the planner" });
+    const planner = readFileSync(join(BUILT_IN_ROLES, "planner.md"), "utf8").replace("on: plan\n", "on: plan\nmodel: haiku\n");
+    const r = await post(`/api/hr/${hrId()}/roles/planner`, { content: planner });
+    expect(r.status).toBe(200);
+    expect(readFileSync(join(paths.roles, "planner.md"), "utf8")).toBe(planner);
+    expect(project.roles().find((x) => x.name === "planner")!.model).toBe("haiku");
+    expect(db.openCards(undefined, P)).toEqual([]);
+  });
+
   it("never ends a session at work", async () => {
     const { post, p, sessions, project } = setup();
     await post(`${p}/hr`, { text: "add a security reviewer" });
     expect(await project.hr!.endIfIdle(Date.now() + 10 * HR_IDLE_END_MS)).toBe(false);
     expect(sessions.alive.size).toBe(1);
   });
+});
+
+it("shows the lines that differ between two files", () => {
+  expect(lineDiff("a\nb\nc\n", "a\nB\nc\n")).toBe("@@ line 2\n- b\n+ B");
+  expect(lineDiff("same", "same")).toBe("(no change)");
 });
 
 it("parses the built-in roles' file of the same kind HR writes", () => {

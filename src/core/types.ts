@@ -31,6 +31,8 @@ export interface PrState {
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */
   held: boolean;
+  /** The paths its diff changes; null when the code host could not list them all. */
+  files: string[] | null;
 }
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -321,7 +323,8 @@ export interface TokenStats extends Usage {
   merged: number;
 }
 
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed";
+/** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
 
 export interface Choice {
   label: string;

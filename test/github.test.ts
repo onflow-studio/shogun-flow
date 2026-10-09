@@ -51,6 +51,8 @@ const PR = {
   headRefOid: "1f3a9c0",
   mergeable: "MERGEABLE",
   labels: [{ name: "enhancement" }],
+  files: [{ path: "src/health.ts" }],
+  changedFiles: 1,
 };
 
 describe("GitHub as the code host", () => {
@@ -58,8 +60,8 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", mergeable: true, held: false });
-    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels"]]);
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] });
+    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"]]);
   });
 
   it("maps whether it merges cleanly, the hold label and its state", async () => {
@@ -69,6 +71,8 @@ describe("GitHub as the code host", () => {
     expect(await pr({ labels: null, statusCheckRollup: null })).toMatchObject({ held: false, checks: "none" });
     expect(await pr({ state: "MERGED", mergedAt: "2026-01-05T10:00:00Z" })).toMatchObject({ state: "merged", mergedAt: Date.parse("2026-01-05T10:00:00Z") });
     expect(await pr({ state: "CLOSED" })).toMatchObject({ state: "closed" });
+    // gh lists only the first 100 files: a longer diff's files are not known.
+    expect(await pr({ changedFiles: 101 })).toMatchObject({ files: null });
   });
 
   it("answers null for a pull request gh does not find", async () => {

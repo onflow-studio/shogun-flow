@@ -26,6 +26,7 @@ You are in a git worktree of the repository, at the tip of the pull request's br
    - Are there bugs: wrong logic, unhandled cases, something that breaks what worked?
    - Are there tests for what changed, when the repository has tests? Run them if that is quick.
    - Does it follow the repository's conventions?
+   - Does it change the agents' own setup: `.shogun/`, `shogun.config.json`, `.github/workflows/`, `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.codex/`? Call each such file out in your review, first, with what the change does to the agents, even when the issue asks for it. Such a pull request is never merged on its own: the owner reads it.
 4. Post what you found on the pull request with `gh pr review {{pr}} --comment --body-file <file>` (write the file outside the worktree, for example with a heredoc into `$TMPDIR`). Never use `--approve` or `--request-changes`: the pull request is from the same account. Say first whether something must change, then list each finding with its file and line and what to do about it. Keep what must change apart from what is only a suggestion.
 
 ## Rules
