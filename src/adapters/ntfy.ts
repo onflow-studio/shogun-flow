@@ -7,10 +7,33 @@ import type { Card, CardKind, Notifier, Run } from "../core/types.ts";
 import type { Secrets } from "../secrets.ts";
 
 export const NTFY_TOPIC_ENV = "SHOGUN_NTFY_TOPIC";
+export const NTFY_SERVER = "https://ntfy.sh";
 
+/**
+ * The phone is the machine's (its topic, server, and whether it is on), for every project; a
+ * project only says whether its own cards reach it.
+ */
 export interface NtfyConfig {
+  /** Whether this project's cards reach the phone. */
   enabled: boolean;
-  server: string;
+  /** The machine's server; the public one when left out. */
+  server?: string;
+  /** Whether the machine's phone is on; on when left out. */
+  machineOn?: boolean;
+}
+
+/** The phone as the machine has it (its settings in the home's config.json), and this project's switch. */
+export function phoneConfig(machine: { on: boolean; server: string }, enabled = true): NtfyConfig {
+  return { enabled, server: machine.server, machineOn: machine.on };
+}
+
+/** Whether the machine's phone is set up: a topic is set, on the board or in the environment. */
+export function phoneSetUp(secrets: Secrets): boolean {
+  try {
+    return !!secrets.get(NTFY_TOPIC_ENV)?.trim();
+  } catch {
+    return false;
+  }
 }
 
 /** The cards a run waits on. A report of a finished pull request waits on nobody. */
@@ -81,15 +104,17 @@ export class NtfyNotifier implements Notifier {
 /** The notifier this setup asks for, or null when it is off, and what `doctor` says about it. */
 export function ntfySetup(config: NtfyConfig, secrets: Secrets, send?: typeof fetch): { notifier: NtfyNotifier | null; check: Check } {
   const name = "phone (ntfy)";
-  if (!config.enabled) return { notifier: null, check: { name, ok: true, detail: "off: phone notifications are turned off in the settings" } };
+  const server = config.server ?? NTFY_SERVER;
+  if (config.machineOn === false) return { notifier: null, check: { name, ok: true, detail: "off: the phone is turned off for every project, on the machine's settings" } };
+  if (!config.enabled) return { notifier: null, check: { name, ok: true, detail: "off: this project's cards are turned off in its settings" } };
   let topic: string | undefined;
   try {
     topic = secrets.get(NTFY_TOPIC_ENV)?.trim();
   } catch (e) {
     return { notifier: null, check: { name, ok: false, detail: (e as Error).message } };
   }
-  if (!topic) return { notifier: null, check: { name, ok: true, detail: `off: to turn it on, set ${NTFY_TOPIC_ENV} on the board's settings (or export it) to a topic name nobody could guess, and subscribe to it in the ntfy app` } };
-  return { notifier: new NtfyNotifier(config.server, topic, send), check: { name, ok: true, detail: `on, through ${config.server}` } };
+  if (!topic) return { notifier: null, check: { name, ok: true, detail: `off: to turn it on, set the phone up on the board's machine settings, or export ${NTFY_TOPIC_ENV} as a topic name nobody could guess and subscribe to it in the ntfy app` } };
+  return { notifier: new NtfyNotifier(server, topic, send), check: { name, ok: true, detail: `on, through ${server}` } };
 }
 
 /**

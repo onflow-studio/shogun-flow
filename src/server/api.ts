@@ -14,7 +14,7 @@ import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type IssueAudit, newIssue } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
-import type { Phone } from "../adapters/ntfy.ts";
+import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check, type Run } from "../checks.ts";
 import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "../config.ts";
@@ -95,6 +95,8 @@ export interface ApiDeps {
   userHome?: string;
   /** Whether the daemon is kept running (`shogun-flow install`); tests pass a fake. */
   service?(): Promise<ServiceStatus>;
+  /** Sends the machine's test to the phone; tests pass a fake. */
+  ntfyFetch?: typeof fetch;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
   /** When the daemon started; the time the API was made when left out. */
@@ -188,7 +190,8 @@ export function makeApi(d: ApiDeps): Hono {
       }
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config) });
+    const machine = d.home().phone;
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config) });
   };
 
   /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
@@ -771,13 +774,6 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ checks });
   });
 
-  app.post("/api/p/:project/phone/test", async (c) => {
-    const p = served(c);
-    await p.phone.test();
-    db.addEvent(p.project, null, "owner", "phone.test", "sent a test to the phone");
-    return c.json({ ok: true });
-  });
-
   // ---- adding a repository ----
 
   const gh: GhRun = d.gh ?? ((args, cwd, timeoutMs) => exec("gh", args, cwd, timeoutMs));
@@ -877,14 +873,48 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- the machine ----
 
+  /** The phone as the machine has it, for every project: set up (a topic is set), on, its server and its check. Never the topic. */
+  const machinePhone = () => {
+    const { on, server } = d.home().phone;
+    const phone = new Phone(() => phoneConfig({ on, server }), d.secrets, d.ntfyFetch);
+    return { phone, view: { set: phoneSetUp(d.secrets), on, server, check: phone.check() } };
+  };
+
+  /** The machine's own settings: the cap, the port, the phone. */
+  app.get("/api/machine", (c) => {
+    const home = d.home();
+    return c.json({ home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view });
+  });
+
   app.post("/api/machine", async (c) => {
-    const body = z.object({ maxAgents: z.number().int().min(1).max(50) }).partial().parse(await c.req.json());
-    const next = HomeConfigSchema.parse({ ...d.home(), ...body });
+    const body = z
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial() })
+      .partial()
+      .parse(await c.req.json());
+    const home = d.home();
+    const phone = { ...home.phone, ...body.phone };
+    // An empty server is the default one.
+    if (body.phone?.server === "") phone.server = HomeConfigSchema.parse({}).phone.server;
+    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone });
+    // The cap is checked above: only the server can be wrong here.
+    if (!parsed.success) throw new FieldError("phone.server", "a url, http or https");
+    const next = parsed.data;
     d.saveHome(next);
-    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `maxAgents=${next.maxAgents} for every project`);
+    const said: string[] = [];
+    if (next.maxAgents !== home.maxAgents || body.maxAgents !== undefined) said.push(`maxAgents=${next.maxAgents}`);
+    if (next.phone.on !== home.phone.on) said.push(`the phone ${next.phone.on ? "on" : "off"}`);
+    if (next.phone.server !== home.phone.server) said.push(`the phone's server ${next.phone.server}`);
+    if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);
     void d.dispatch();
     d.changed();
-    return c.json({ home: { maxAgents: next.maxAgents } });
+    return c.json({ home: { maxAgents: next.maxAgents, port: next.port }, phone: machinePhone().view });
+  });
+
+  /** A test to the phone with the machine's settings, whichever project is open; says why when the phone is off. */
+  app.post("/api/machine/phone/test", async (c) => {
+    await machinePhone().phone.test();
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "phone.test", "sent a test to the phone");
+    return c.json({ ok: true });
   });
 
   app.get("/api/service", async (c) => {

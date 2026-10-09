@@ -100,13 +100,13 @@ describe("a secret set while the daemon runs", () => {
     }) as typeof fetch;
     const config = ConfigSchema.parse({}).notify.ntfy;
     const phone = new Phone(() => config, store, send);
-    await expect(phone.test()).rejects.toThrow("set SHOGUN_NTFY_TOPIC");
+    await expect(phone.test()).rejects.toThrow("export SHOGUN_NTFY_TOPIC");
     store.set("SHOGUN_NTFY_TOPIC", TOPIC);
     expect(phone.check().detail).toBe("on, through https://ntfy.sh");
     await phone.test();
     expect(JSON.parse(posts[0]!)).toMatchObject({ topic: TOPIC, message: "a test from the board: phone notifications work" });
     config.enabled = false;
-    await expect(phone.test()).rejects.toThrow("off: phone notifications are turned off");
+    await expect(phone.test()).rejects.toThrow("off: this project's cards are turned off");
   });
 });
 
@@ -117,9 +117,14 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {} }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
+    const sent: Array<{ url: string; body: { topic: string; message: string } }> = [];
+    const ntfyFetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response("");
+    }) as unknown as typeof fetch;
     const tracker = { kind: "github", setup: async () => void calls.push("tracker.setup") } as unknown as Tracker;
     const codeHost = { setup: async () => void calls.push("codeHost.setup") } as unknown as CodeHost;
     const project: Served = {
@@ -156,12 +161,13 @@ describe("settings through the API", () => {
       reload: async () => {},
       changed: () => {},
       listeners: new Set(),
+      ntfyFetch,
     });
     const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const get = (path: string, headers: Record<string, string> = host) => app.request(path, { headers });
     const post = (path: string, body: unknown = {}, headers: Record<string, string> = host) => app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
-    return { home, repo, db, store, calls, project, get, post, p };
+    return { home, repo, db, store, calls, sent, project, get, post, p };
   }
 
   it("lets how agents may act change, never be unset", async () => {
@@ -192,7 +198,8 @@ describe("settings through the API", () => {
     await keep(await get(`${p}/config`));
     await keep(await get(`${p}/activity`));
     await keep(await get(`${p}/checks`));
-    await keep(await post(`${p}/phone/test`));
+    await keep(await get("/api/machine"));
+    await keep(await post("/api/machine/phone/test"));
     await keep(await get("/api/inbox"));
     // Errors: a value with a space, an unknown secret, a store others can read.
     expect((await keep(await post("/api/secrets/LINEAR_API_KEY", { value: `${KEY} more` }))).status).toBe(400);
@@ -238,11 +245,11 @@ describe("settings through the API", () => {
   it("writes a project's sections to its shogun.config.json, the machine's to the home", async () => {
     const { home, repo, calls, get, post, p, project } = setup();
     const file = join(repo, "shogun.config.json");
-    const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { server: "https://ntfy.example.com" } } } });
+    const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } } });
     expect(r.status).toBe(200);
     expect(((await r.json()) as { reserved: boolean }).reserved).toBe(false);
     const written = JSON.parse(readFileSync(file, "utf8")) as ReturnType<typeof ConfigSchema.parse>;
-    expect(written).toMatchObject({ tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { server: "https://ntfy.example.com" } } });
+    expect(written).toMatchObject({ tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } });
     // The live config is the same object: the tracker and the runs see the change at once.
     expect(project.config.tracker.readyLabel).toBe("go");
     expect(calls).toEqual(["tracker.setup", "codeHost.setup"]);
@@ -257,6 +264,36 @@ describe("settings through the API", () => {
     expect(view.defaults.tracker.readyLabel).toBe("ready");
   });
 
+  it("sets the phone up once for the machine: on or off for every project, its server, and a test", async () => {
+    const { home, store, sent, db, get, post } = setup();
+    type MachineView = { home: { maxAgents: number; port: number }; phone: { set: boolean; on: boolean; server: string; check: { detail: string } } };
+    const view = async () => (await (await get("/api/machine")).json()) as MachineView;
+    expect(await view()).toMatchObject({ home: { maxAgents: 3, port: 4700 }, phone: { set: false, on: true, server: "https://ntfy.sh" } });
+    const unset = await post("/api/machine/phone/test");
+    expect(unset.status).toBe(400);
+    expect(sent).toEqual([]);
+
+    store.set("SHOGUN_NTFY_TOPIC", TOPIC);
+    expect((await view()).phone).toMatchObject({ set: true, on: true, check: { detail: "on, through https://ntfy.sh" } });
+    expect((await post("/api/machine", { phone: { server: "https://ntfy.example.com" } })).status).toBe(200);
+    expect((await post("/api/machine/phone/test")).status).toBe(200);
+    expect(sent).toMatchObject([{ url: "https://ntfy.example.com", body: { topic: TOPIC } }]);
+    expect(JSON.stringify(await view())).not.toContain(TOPIC);
+
+    const off = (await (await post("/api/machine", { phone: { on: false } })).json()) as MachineView;
+    expect(off.phone).toMatchObject({ set: true, on: false, check: { detail: "off: the phone is turned off for every project, on the machine's settings" } });
+    expect(loadHome(home).phone).toEqual({ on: false, server: "https://ntfy.example.com" });
+    expect((await post("/api/machine/phone/test")).status).toBe(400);
+    expect(sent).toHaveLength(1);
+    expect(db.activity(["acme/widgets"], { kind: "settings" }).events.map((e) => e.summary)).toEqual(expect.arrayContaining(["the phone off for every project", "the phone's server https://ntfy.example.com for every project"]));
+
+    const bad = await post("/api/machine", { phone: { server: "not a url" } });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { fields: Record<string, string> }).fields["phone.server"]).toBe("a url, http or https");
+    expect((await post("/api/machine", { phone: { server: "", on: true } })).status).toBe(200);
+    expect(loadHome(home).phone).toEqual({ on: true, server: "https://ntfy.sh" });
+  });
+
   it("puts a field back to its default with null, and answers a schema error by field", async () => {
     const { repo, post, p } = setup();
     const file = join(repo, "shogun.config.json");
@@ -266,10 +303,10 @@ describe("settings through the API", () => {
     expect(JSON.parse(readFileSync(file, "utf8")).tracker).not.toHaveProperty("workingState");
 
     const before = readFileSync(file, "utf8");
-    const bad = await post(`${p}/config`, { patch: { tracker: { kind: "linear" }, dispatch: { maxAgents: 0 }, notify: { ntfy: { server: "not a url" } } } });
+    const bad = await post(`${p}/config`, { patch: { tracker: { kind: "linear" }, dispatch: { maxAgents: 0 }, notify: { ntfy: { enabled: "yes" } } } });
     expect(bad.status).toBe(400);
     const { fields } = (await bad.json()) as { fields: Record<string, string> };
-    expect(Object.keys(fields).sort()).toEqual(["dispatch.maxAgents", "notify.ntfy.server", "tracker.team"]);
+    expect(Object.keys(fields).sort()).toEqual(["dispatch.maxAgents", "notify.ntfy.enabled", "tracker.team"]);
     expect(fields["tracker.team"]).toBe("a Linear tracker needs tracker.team, the team's key");
     expect(readFileSync(file, "utf8")).toBe(before);
   });

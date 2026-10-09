@@ -35,6 +35,14 @@ export const HomeConfigSchema = z.object({
   projects: z.array(z.string().min(1)).default([]),
   /** Each repository's hue, by path: picked once when it is first served (`hues.ts`), never by its place in the list. */
   hues: z.record(z.string(), z.number().int().min(0)).default({}),
+  /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
+  phone: z
+    .object({
+      on: z.boolean().default(true),
+      /** The ntfy server the phone subscribes on: the public one or your own. */
+      server: z.url({ protocol: /^https?$/ }).default("https://ntfy.sh"),
+    })
+    .prefault({}),
 });
 
 export type HomeConfig = z.infer<typeof HomeConfigSchema>;

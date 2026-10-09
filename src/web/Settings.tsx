@@ -1,8 +1,7 @@
-import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { BOUNDARY, CLOSED_FILES } from "./help.ts";
 import { SETTINGS_TABS } from "./route.ts";
-import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 const MODES = [
@@ -20,7 +19,7 @@ const SECTIONS = {
   tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment", "tracker.skipLabels"],
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "merge.auto", "merge.method"],
-  phone: ["notify.ntfy.enabled", "notify.ntfy.server"],
+  phone: ["notify.ntfy.enabled"],
   dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "workspace.baseBranch"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
 } as const;
@@ -70,7 +69,7 @@ const ABOUT: Record<Tab, string> = {
   tracker: "where issues come from, and what a run says on them",
   agent: "what does the work, on which model, and how far it may go on its own",
   roles: "which roles run and when, and whether shogun-flow merges a pull request",
-  phone: "a push to your phone when a card blocks a run",
+  phone: "whether this project's urgent cards reach your phone",
   dispatch: "how many agents work at once, and when the machine is too busy for one more",
   labels: "the labels shogun-flow reads and writes where issues live",
   checks: "what this machine needs before agents can start",
@@ -97,7 +96,7 @@ export function Panel({ id, title, about, mark, right, children }: { id?: string
   );
 }
 
-function Line({ label, hint, error, children }: { label: string; hint?: React.ReactNode; error?: string; children: React.ReactNode }) {
+export function Line({ label, hint, error, children }: { label: string; hint?: React.ReactNode; error?: string; children: React.ReactNode }) {
   return (
     <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] max-md:px-4">
       <div className="min-w-0">
@@ -125,7 +124,7 @@ function Choice<T extends string | boolean>({ value, options, onChange, label, c
   );
 }
 
-function Def({ value, of }: { value: unknown; of?: string }) {
+export function Def({ value, of }: { value: unknown; of?: string }) {
   return (
     <span className="ml-1 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 text-muted">
       default <span className="verbatim text-muted">{value === null || value === undefined ? "none" : String(value)}</span>
@@ -134,7 +133,7 @@ function Def({ value, of }: { value: unknown; of?: string }) {
   );
 }
 
-function OnOff({ on, onChange, label }: { on: boolean; onChange(next: boolean): void; label: string }) {
+export function OnOff({ on, onChange, label }: { on: boolean; onChange(next: boolean): void; label: string }) {
   return <Choice label={label} className="seg-switch" value={on} options={[[true, "on"], [false, "off"]]} onChange={onChange} />;
 }
 
@@ -160,7 +159,7 @@ function CheckRows({ checks }: { checks: Check[] }) {
 }
 
 /** Whether the daemon is kept running (`shogun-flow install`): not a check, since a board in a terminal works as well. */
-function ServiceRow({ value }: { value: ServiceView | null }) {
+export function ServiceRow({ value }: { value: ServiceView | null }) {
   if (!value) return null;
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-6 py-3 max-md:px-4" role="status">
@@ -288,97 +287,17 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
   );
 }
 
-/** A QR code as plain SVG squares, dark on light with the four-module quiet border, so any phone camera reads it. */
-function Qr({ text, size = 168 }: { text: string; size?: number }) {
-  const qr = qrcode(0, "M");
-  qr.addData(text);
-  qr.make();
-  const n = qr.getModuleCount();
-  const cells: string[] = [];
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) cells.push(`M${c + 4} ${r + 4}h1v1h-1z`);
+/** The phone as the machine has it, in one line, and where it is set up: it is one for every project. */
+export function PhoneLine({ machine }: { machine: MachineView | null }) {
+  const phone = machine?.phone;
+  const text = !phone ? "reading the machine's phone" : !phone.set ? "not set up yet: set it up once, for every project" : !phone.on ? "turned off for every project" : `on for every project, through ${phone.server.replace(/^https?:\/\//, "")}`;
   return (
-    <svg viewBox={`0 0 ${n + 8} ${n + 8}`} width={size} height={size} role="img" aria-label={`QR code for ${text}`} className="flex-none rounded-[2px]" shapeRendering="crispEdges">
-      <rect width={n + 8} height={n + 8} fill="#e6fbff" />
-      <path d={cells.join("")} fill="#030507" />
-    </svg>
-  );
-}
-
-/** A topic nobody could guess: `shogun-` and 16 hex characters from the browser's random source. */
-const newTopic = () => `shogun-${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-
-/**
- * How to get pushes on the phone, in four steps, with a topic made here: it is set at once, and
- * shown (with a QR code to scan) only right after, since the board never reads a secret back.
- */
-function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; topic: SecretView | undefined; onSecrets(s: SecretView[]): void; onError(e: string): void }) {
-  const [fresh, setFresh] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [sure, setSure] = useState(false);
-  // The code is for the topic made here: once the stored topic is another one, it would mislead.
-  const stale = !!fresh && (topic?.source !== "board" || (!!topic.last4 && !fresh.endsWith(topic.last4)));
-  useEffect(() => {
-    if (stale) setFresh(null);
-  }, [stale]);
-  const fromEnv = topic?.source === "env";
-  const replaces = topic?.source === "board" && !fresh;
-  const base = (server || "https://ntfy.sh").replace(/\/+$/, "");
-  const generate = () => {
-    if (replaces && !sure) return setSure(true);
-    const value = newTopic();
-    post<{ secrets: SecretView[] }>("/api/secrets/SHOGUN_NTFY_TOPIC", { value })
-      .then((r) => {
-        onSecrets(r.secrets);
-        setFresh(value);
-        setSure(false);
-        setCopied(false);
-      })
-      .catch((e: Error) => onError(e.message));
-  };
-  const copy = () => {
-    if (!fresh) return;
-    void navigator.clipboard?.writeText(fresh).then(() => setCopied(true), () => setCopied(false));
-  };
-  return (
-    <div className="grid gap-6 border-b border-border px-6 py-5 md:grid-cols-[minmax(0,1fr)_auto] max-md:px-4">
-      <div className="min-w-0">
-        <div className="text-15 font-medium">on your phone</div>
-        <ol className="mt-3 grid list-decimal gap-2 pl-5 text-13 text-muted marker:text-dim">
-          <li>
-            install <span className="text-text">ntfy</span>, free on the App Store and Google Play.
-          </li>
-          <li>generate a topic here: a name nobody could guess, since anyone who knows it can read your pushes. or paste your own below.</li>
-          <li>
-            scan the code with your phone, or in the app tap <span className="text-text">+</span> and subscribe to the topic on <span className="verbatim text-text">{base.replace(/^https?:\/\//, "")}</span>.
-          </li>
-          <li>
-            <span className="text-text">send a test</span>, below: it should reach your phone in a few seconds.
-          </li>
-        </ol>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Button variant={topic?.source ? "secondary" : "primary"} disabled={fromEnv} onClick={generate}>
-            {sure ? "confirm: replace the topic" : topic?.source === "board" ? "generate a new topic" : "generate a topic"}
-          </Button>
-          {sure && (
-            <Button variant="ghost" onClick={() => setSure(false)}>
-              cancel
-            </Button>
-          )}
-          {fromEnv && <span className="text-12 text-muted">the topic comes from the environment, which wins: change it there.</span>}
-          {sure && <span className="text-12 text-warning">the phone stops getting pushes until it subscribes to the new one.</span>}
-        </div>
-      </div>
-      {fresh ? (
-        <div className="flex flex-col items-center gap-2">
-          <Qr text={`${base}/${fresh}`} />
-          <button type="button" onClick={copy} className="verbatim text-12 text-muted hover:text-text" title="copy the topic">
-            {fresh} {copied ? "· copied" : "· copy"}
-          </button>
-        </div>
-      ) : (
-        <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[2px] border border-dashed border-border px-4 text-center text-12 text-muted max-md:hidden">{topic?.source ? "a code to scan shows here when you generate a topic" : "generate a topic and a code to scan shows here"}</div>
-      )}
-    </div>
+    <Line label="your phone" hint="set up once on this machine, for every project: the topic, the code to scan, a test">
+      <span className={`text-13 ${phone && (!phone.set || !phone.on) ? "text-warning" : "text-muted"}`}>{text}</span>
+      <a href="#/machine" className="text-13">
+        the machine's phone settings →
+      </a>
+    </Line>
   );
 }
 
@@ -513,7 +432,7 @@ function Text({ path, label, hint, def, defOf, placeholder, wide, value, error, 
 }
 
 /** A secret: where it comes from, a write-only field to set or replace it, and clear. */
-function Secret({ secret, onChange, onError }: { secret: SecretView | undefined; onChange(s: SecretView[]): void; onError(e: string): void }) {
+export function Secret({ secret, onChange, onError }: { secret: SecretView | undefined; onChange(s: SecretView[]): void; onError(e: string): void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   if (!secret) return null;
@@ -586,7 +505,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [notes, setNotes] = useState<Partial<Record<SectionName, Note>>>({});
   const [saving, setSaving] = useState<SectionName | null>(null);
   const [trackerChecks, setTrackerChecks] = useState<Check[] | null | "checking">(null);
-  const [phoneNote, setPhoneNote] = useState<Note | null>(null);
+  const [machine, setMachine] = useState<MachineView | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
   const [env, setEnv] = useState<EnvRow[]>([]);
@@ -611,6 +530,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     get<{ roles: Role[] }>(scoped("/roles"))
       .then((r) => setRoles(r.roles))
       .catch(() => {});
+    get<MachineView>("/api/machine")
+      .then(setMachine)
+      .catch(() => setMachine(null));
   };
   const loadChecks = () => {
     setChecks(null);
@@ -903,36 +825,18 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
     phone: () => (
       <Panel {...head("phone")}>
-        <Line label="notifications" hint={<>cards that block a run, through ntfy <Def value="on" /></>}>
-          <OnOff label="notifications" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
+        <Line label="this project's cards" hint={<>send this project's urgent cards to your phone: a question, a permission, a run that stopped <Def value="on" /></>}>
+          <OnOff label="this project's cards" on={!!d("notify.ntfy.enabled")} onChange={(v) => set("notify.ntfy.enabled", v)} />
         </Line>
-        <PhoneSetup server={String(d("notify.ntfy.server") ?? "")} topic={secrets.find((x) => x.name === "SHOGUN_NTFY_TOPIC")} onSecrets={(s) => (setSecrets(s), onSaved?.())} onError={onError} />
-        <Text path="notify.ntfy.server" value={d("notify.ntfy.server")} error={errors["notify.ntfy.server"]} onChange={set} label="server" hint="the public one or your own" def={defaults.notify.ntfy.server} wide />
-        {secret("SHOGUN_NTFY_TOPIC")}
-        <Footer section="phone">
-          <Button
-            disabled={saving !== null}
-            title={dirty("phone") ? "saves the section first" : undefined}
-            onClick={async () => {
-              setPhoneNote(null);
-              // The test goes out with the saved settings: unsaved changes are saved first.
-              if (dirty("phone") && !(await save("phone"))) return;
-              post(scoped("/phone/test"))
-                .then(() => setPhoneNote({ text: "sent: it should be on your phone now", tone: "ok" }))
-                .catch((e: Error) => setPhoneNote({ text: e.message, tone: "warning" }));
-            }}
-          >
-            {dirty("phone") ? "save and send a test" : "send a test"}
-          </Button>
-          {phoneNote && <span className={`text-12 ${phoneNote.tone === "ok" ? "text-muted" : "text-warning"}`}>{phoneNote.text}</span>}
-        </Footer>
+        <PhoneLine machine={machine} />
+        <Footer section="phone" />
       </Panel>
     ),
 
     dispatch: () => (
       <Panel {...head("dispatch")}>
         <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
-        <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
+        <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50, also on <a href="#/machine">the machine's settings</a> <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>
         <Text path="dispatch.intervalSec" value={d("dispatch.intervalSec")} error={errors["dispatch.intervalSec"]} onChange={set} label="looks every" hint="seconds between looks for ready issues, 15 to 600" def={defaults.dispatch.intervalSec} />
