@@ -13,6 +13,7 @@ import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import { holdOf } from "../src/inbox.ts";
 
 /** A second issue, whose pull request is #42. */
 const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
@@ -1035,11 +1036,53 @@ describe("auto-merge", () => {
     expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, review: { verdict: "ok" }, checks: "green", mergeable: true, held: false, auto: `auto-merge leaves it to you: ${why}`, refused: null }]);
   });
 
+  it("merges a pull request that only keeps CLAUDE.md's layout table in step, when the reviewer said SETUP DOCS ONLY", async () => {
+    tracker.files = ["src/health.ts", "CLAUDE.md"];
+    const run = await reviewed("REVIEW OK\nSETUP DOCS ONLY");
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(run.merged_at).toBeTypeOf("number");
+    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
+  });
+
+  it("keeps a pull request that adds a rule to CLAUDE.md for the owner, with what changes", async () => {
+    tracker.files = ["src/health.ts", "CLAUDE.md"];
+    const run = await reviewed("REVIEW OK\nSETUP CHANGES: agents must run the linter before every push");
+    const why = "instructions in CLAUDE.md change: agents must run the linter before every push";
+    expect(merges()).toEqual([]);
+    expect(run.merged_at).toBeNull();
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    const card = db.openCards()[0]!;
+    expect(card.question).toContain(why);
+    expect(holdOf(card.question)).toBe(why);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, auto: `auto-merge leaves it to you: ${why}` }]);
+  });
+
+  it("keeps a pull request that touches CLAUDE.md for the owner when the reviewer did not say what the change does", async () => {
+    tracker.files = ["CLAUDE.md"];
+    await reviewed();
+    expect(merges()).toEqual([]);
+    expect(db.openCards()[0]!.question).toContain("it changes the agents' own setup: CLAUDE.md");
+  });
+
+  it("keeps a pull request that touches .shogun/roles/ for the owner, whatever the reviewer says", async () => {
+    tracker.files = ["CLAUDE.md", ".shogun/roles/reviewer.md"];
+    await reviewed("REVIEW OK\nSETUP DOCS ONLY");
+    expect(merges()).toEqual([]);
+    expect(db.openCards()[0]!.question).toContain("it changes the agents' own setup: CLAUDE.md, .shogun/roles/reviewer.md");
+  });
+
   it("knows the agents' own setup by its paths", () => {
     expect(agentSetupFiles([".shogun/roles/reviewer.md", "shogun.config.json", ".github/workflows/ci.yml", "CLAUDE.md", "AGENTS.md", "docs/CLAUDE.md", ".claude/settings.json", ".codex/config.toml"])).toHaveLength(8);
     expect(agentSetupFiles(["src/shogun.config.json.ts", ".github/CODEOWNERS", "README.md", "src/claude.ts", "docs/MYCLAUDE.md"])).toEqual([]);
     const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: null };
     expect(keptForOwner(pr, "1f3a9c0")).toBe("the files it changes are not known");
+    const docs = { ...pr, files: ["src/a.ts", "docs/AGENTS.md"] };
+    expect(keptForOwner(docs, "1f3a9c0")).toBe("it changes the agents' own setup: docs/AGENTS.md");
+    expect(keptForOwner(docs, "1f3a9c0", { kind: "docs" })).toBeNull();
+    expect(keptForOwner(docs, "1f3a9c0", { kind: "changes", reason: "agents push to a new remote" })).toBe("instructions in docs/AGENTS.md change: agents push to a new remote");
+    for (const f of ["shogun.config.json", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/config.toml", ".shogun/roles/x.md"]) {
+      expect(keptForOwner({ ...docs, files: [...docs.files, f] }, "1f3a9c0", { kind: "docs" })).toBe(`it changes the agents' own setup: docs/AGENTS.md, ${f}`);
+    }
   });
 
   it("is held by the label", async () => {

@@ -140,6 +140,8 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
   { line: "BLOCKED: <reason>", means: "a builder or ci-fixer cannot go on; a card says why" },
   { line: "REVIEW OK", means: "a reviewer passed the pull request" },
   { line: "REVIEW CHANGES: <reason>", means: "a reviewer sends it back to a builder, once" },
+  { line: "SETUP DOCS ONLY", means: "after the verdict: a change to CLAUDE.md or AGENTS.md only describes the code" },
+  { line: "SETUP CHANGES: <what>", means: "after the verdict: it changes what agents are told; auto-merge leaves it to you" },
   { line: "PLAN READY", means: "a planner wrote the plan; a card asks to build it" },
   { line: "PLAN BLOCKED: <reason>", means: "a planner needs you; a card says why" },
 ];

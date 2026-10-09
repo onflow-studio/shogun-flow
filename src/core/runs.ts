@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
@@ -137,27 +137,37 @@ export const REVERT_ROLE = "revert";
 /** What auto-merge does with a revert, on the Merge page. */
 const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your click";
 
+/** The instruction files: a reviewer says whether a change to one only describes the code (`SETUP DOCS ONLY`). */
+function instructionFile(f: string): boolean {
+  return /(^|\/)(CLAUDE|AGENTS)\.md$/.test(f);
+}
+
 /**
  * The paths that make up the agents' own setup: their roles and settings, their instructions, and
- * the workflows that run the checks. A pull request that changes one is never merged on its own.
+ * the workflows that run the checks. A pull request that changes one is never merged on its own,
+ * but for instruction files a reviewer said only describe the code.
  */
 export function agentSetupFiles(files: string[]): string[] {
-  return files.filter((f) => /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json" || /(^|\/)(CLAUDE|AGENTS)\.md$/.test(f));
+  return files.filter((f) => /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json" || instructionFile(f));
 }
 
 /**
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
- * `reviewed` is the commit the reviewer read. One the code host cannot yet say merges cleanly is
- * tried: the code host refuses the merge if it does not.
+ * `reviewed` is the commit the reviewer read; `setup`, what the reviewers said of the instruction
+ * files it touches. One the code host cannot yet say merges cleanly is tried: the code host refuses
+ * the merge if it does not.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return "it changed after the review";
   if (pr.held) return "it carries the hold label";
   if (!pr.files) return "the files it changes are not known";
-  const setup = agentSetupFiles(pr.files);
-  if (setup.length) return `it changes the agents' own setup: ${setup.slice(0, 5).join(", ")}${setup.length > 5 ? ", …" : ""}`;
+  const files = agentSetupFiles(pr.files);
+  const docs = files.filter(instructionFile);
+  const names = (list: string[]) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}`;
+  if (docs.length && files.length === docs.length && setup?.kind === "changes") return `instructions in ${names(docs)} change: ${setup.reason}`;
+  if (files.length && !(files.length === docs.length && setup?.kind === "docs")) return `it changes the agents' own setup: ${names(files)}`;
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;
@@ -920,6 +930,12 @@ export class RunManager {
     return said.some((v) => v?.kind === "ok") ? { verdict: "ok", reason: null } : { verdict: "none", reason: null };
   }
 
+  /** What the after-build roles said of the instruction files a pull request touches: changes when one says they change, docs when one says they only describe the code. */
+  private setupSaid(pr: number): SetupDocs | null {
+    const said = this.round(pr).map((r) => classifySetup(r.last_message ?? ""));
+    return said.find((v) => v?.kind === "changes") ?? said.find((v) => v?.kind === "docs") ?? null;
+  }
+
   /**
    * An after-build role's verdict; null when it only reported. The pull request waits for every
    * after-build run on it, then the last one decides. Changes go back to a builder once per pull
@@ -1120,7 +1136,7 @@ export class RunManager {
     if (state.checks === "pending" && state.head === run.head) return this.queue(run, "its checks are running");
     // Red on the update: what broke is the meeting of the two, which is the ci-fixer's, not the owner's.
     if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) return this.resolve(run, state, "red");
-    const kept = keptForOwner(state, run.head);
+    const kept = keptForOwner(state, run.head, this.setupSaid(pr));
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -1442,7 +1458,7 @@ export class RunManager {
         const run = group.at(-1)!;
         const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
         const review = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
-        const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
+        const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head, this.setupSaid(run.pr!)) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const why = pr && mergeRefused(pr);
         // What is not up to date or green yet is queued by the click, not refused.

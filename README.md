@@ -352,7 +352,8 @@ Off by default, and setup does not ask. It is honoured only on a machine where i
 - its checks are green (a pull request with no checks is left to you);
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself;
-- it does not change the agents' own setup: `.shogun/`, `shogun.config.json`, `.github/workflows/`, a `CLAUDE.md` or `AGENTS.md`, `.claude/` or `.codex/`. An agent could otherwise pass its own reviewer or loosen its own checks; the Merge page names the files, and the reviewer calls them out.
+- it does not change the agents' own setup: `.shogun/`, `shogun.config.json`, `.github/workflows/`, `.claude/` or `.codex/`, whatever the reviewer says. An agent could otherwise pass its own reviewer or loosen its own checks; the Merge page names the files, and the reviewer calls them out;
+- a change to a `CLAUDE.md` or `AGENTS.md` only describes the code: the reviewer reads those files and adds `SETUP DOCS ONLY` after its verdict when the change keeps a description in step (a layout table, a page's description), or `SETUP CHANGES: <what>` when it changes what agents are told to do (a rule, a step, a permission). Without `SETUP DOCS ONLY` the pull request is left to you, and its card says what changes.
 
 The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
 
