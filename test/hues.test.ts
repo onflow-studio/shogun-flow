@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { StageSummary } from "../src/web/api.ts";
+import type { ProjectRow, StageSummary } from "../src/web/api.ts";
 import { Headline, StoppedRow, Strip } from "../src/web/Home.tsx";
 import { loadBar, STAGE_HUES, stageHue } from "../src/web/hues.ts";
 import { Live } from "../src/web/ui.tsx";
@@ -129,5 +129,36 @@ describe("the machine bars", () => {
     expect(loadBar(0.75).color).toContain("warning) 50%");
     expect(loadBar(3)).toEqual({ width: "100%", color: "color-mix(in srgb, var(--color-warning) 100%, var(--color-accent))" });
     expect(loadBar(Number.NaN).width).toBe("0%");
+  });
+});
+
+describe("the frame", () => {
+  it("gives a project with runs at work a small orb in the rail, and one at rest none", async () => {
+    const { ProjectGroup } = await import("../src/web/App.tsx");
+    const row = { project: "acme/widgets", mode: "live", started: true, runs: 2 } as unknown as ProjectRow;
+    const props = { project: "acme/widgets", name: "widgets", needs: 0, open: false, onToggle() {}, page: null };
+    const working = renderToStaticMarkup(h(ProjectGroup, { ...props, row }));
+    expect(working).toContain("rail-orb");
+    expect(working).toContain("2<span class=\"sr-only\"> working</span>");
+    expect(renderToStaticMarkup(h(ProjectGroup, { ...props, row: { ...row, runs: 0 } }))).not.toContain("rail-orb");
+  });
+
+  it("moves the light on the rail's current page, the live switch and the reload line", () => {
+    expect(css).toMatch(/\.flow-edge::before,\s*\.rail-row\[aria-current="page"\]::before\s*\{\s*inset: 0 auto 0 0;/);
+    expect(css).not.toMatch(/\.rail-row\[aria-current="page"\]::before\s*\{[^}]*var\(--light\)/);
+    const app = readFileSync(new URL("../src/web/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain('className={live ? "flow-bar" : undefined}');
+    expect(app).toContain('<span className="flow-text">a new version of the board is ready · reload</span>');
+  });
+
+  it("underlines the selected settings tab in its hue and lights a switch that is on", () => {
+    expect(css).toMatch(/\.subnav-row\[aria-current="page"\]::after\s*\{[^}]*background: var\(--hue, var\(--light-x\)\)/);
+    expect(css).toMatch(/\.seg-switch > button\[aria-pressed="true"\]:first-child\s*\{[^}]*color: var\(--color-accent\)/);
+  });
+
+  it("keeps setup's moving light on the tokens", () => {
+    const light = css.match(/\.flow-bar[^{]*\{\s*background-image:([^;]+);/)?.[1];
+    expect(light).toContain("var(--color-stage-planning)");
+    expect(light).not.toMatch(/#[0-9a-f]{3,6}/i);
   });
 });

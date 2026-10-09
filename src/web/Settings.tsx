@@ -1,7 +1,7 @@
 import qrcode from "qrcode-generator";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type State } from "./api.ts";
-import { Button, Orb } from "./ui.tsx";
+import { Button, HUES, Orb } from "./ui.tsx";
 
 const MODES = [
   { value: "auto", title: "prompts off", text: "agents act on their own inside their worktree. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: an agent can run anything else your user can." },
@@ -51,6 +51,9 @@ type Note = { text: string; tone: "ok" | "warning" | "danger" };
 
 /** Each section's name: a place, so in sentence case, as the rail's are. */
 export const SECTION_NAMES: Record<Tab, string> = { tracker: "Tracker", agent: "Agent", roles: "Roles", phone: "Phone", dispatch: "Dispatch", labels: "Labels", checks: "What it needs" };
+
+/** The hue of a section that is also a setup step, the same as its step's; the others are underlined in the light. */
+export const TAB_HUES: Partial<Record<Tab, string>> = { checks: HUES[0], tracker: HUES[1], agent: HUES[2], phone: HUES[4] };
 
 /** The section a settings address opens: the one it names, else the first. */
 export function settingsTab(asked: string | null): Tab {
@@ -105,9 +108,9 @@ function Line({ label, hint, error, children }: { label: string; hint?: React.Re
 }
 
 /** One of a few values, as joined buttons. */
-function Choice<T extends string | boolean>({ value, options, onChange, label }: { value: T; options: ReadonlyArray<readonly [T, string]>; onChange(next: T): void; label: string }) {
+function Choice<T extends string | boolean>({ value, options, onChange, label, className = "" }: { value: T; options: ReadonlyArray<readonly [T, string]>; onChange(next: T): void; label: string; className?: string }) {
   return (
-    <div className="seg" role="group" aria-label={label}>
+    <div className={`seg ${className}`} role="group" aria-label={label}>
       {options.map(([v, text]) => (
         <button key={String(v)} type="button" aria-pressed={value === v} onClick={() => onChange(v)}>
           {text}
@@ -126,7 +129,7 @@ function Def({ value }: { value: unknown }) {
 }
 
 function OnOff({ on, onChange, label }: { on: boolean; onChange(next: boolean): void; label: string }) {
-  return <Choice label={label} value={on} options={[[true, "on"], [false, "off"]]} onChange={onChange} />;
+  return <Choice label={label} className="seg-switch" value={on} options={[[true, "on"], [false, "off"]]} onChange={onChange} />;
 }
 
 function CheckRows({ checks }: { checks: Check[] }) {
@@ -910,7 +913,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
             const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
             const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
             return (
-              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-current={tab === t ? "page" : undefined}>
+              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-current={tab === t ? "page" : undefined} style={TAB_HUES[t] ? ({ "--hue": TAB_HUES[t] } as CSSProperties) : undefined}>
                 <span className="flex-1">{SECTION_NAMES[t]}</span>
                 {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
                 {failing > 0 && <span className="text-12 text-danger">{failing}</span>}
