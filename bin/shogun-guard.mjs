@@ -21,7 +21,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
@@ -257,27 +257,37 @@ const OPERATOR = /^(?:&&|\|\||\|&|;;|[;|&()\n])/;
  * A command read as bash reads it: its words, with quotes taken off and adjacent pieces joined
  * (`'a'b"c"` is `abc`), `$'…'` decoded, `$"…"` as a double-quoted string, backslash escapes outside
  * single quotes; the operators between commands; redirections and their targets dropped, a heredoc's
- * lines read as commands of their own. `$(…)`, backticks and variables stay as they are written, and
- * `found` says which of them bash would expand (a backtick, a `$(…)`, a `$NAME` but `$TMPDIR`).
+ * lines read as commands of their own. `$(…)`, backticks, variables, braces and wildcards stay as they
+ * are written, and `found` says which of them bash would expand (a backtick, a `$(…)`, a `$NAME` but
+ * `$TMPDIR`, an unquoted `{a,b}` or `{a..b}`, an unquoted `*`, `?` or `[…]`); a word bash would expand
+ * by braces or wildcards carries `expands`.
  */
 function lex(command) {
   const tokens = [];
-  const found = { backtick: false, substitution: false, variable: false };
+  const found = { backtick: false, substitution: false, variable: false, brace: false, glob: false };
   const s = command;
   let word = null;
+  // The word as bash sees it for brace expansion and wildcards: its unquoted characters, anything quoted or expanded as \0.
+  let bare = "";
   let quoted = false;
   let redirect = null;
   const heredocs = [];
-  const add = (text) => {
+  const add = (text, plain = false) => {
     word = (word ?? "") + text;
+    bare += plain ? text : "\0";
   };
   const end = () => {
     if (word !== null) {
-      if (redirect === null) tokens.push({ word });
+      const brace = /\{[^{}]*(,|\.\.)[^{}]*\}/.test(bare);
+      const glob = /[*?]|\[.*\]/.test(bare);
+      found.brace ||= brace;
+      found.glob ||= glob;
+      if (redirect === null) tokens.push({ word, ...(brace || glob ? { expands: true } : {}) });
       else if (redirect.startsWith("<<") && redirect !== "<<<") heredocs.push({ delim: word, strip: redirect === "<<-", quoted });
     }
     if (word !== null || redirect === null) redirect = null;
     word = null;
+    bare = "";
     quoted = false;
   };
   /** A `$…` at `i` outside single quotes: what it is written as, and where it ends. */
@@ -373,7 +383,7 @@ function lex(command) {
       }
       const op = s.slice(i).match(OPERATOR)?.[0];
       if (!op) {
-        add(c);
+        add(c, true);
         i++;
         continue;
       }
@@ -393,8 +403,9 @@ function lex(command) {
           lines.push(line);
         }
         const body = lex(lines.join("\n"));
-        tokens.push(...body.tokens, { op: "\n" });
-        if (!h.quoted) for (const k of Object.keys(found)) found[k] ||= body.found[k];
+        tokens.push(...body.tokens.map(({ expands, ...t }) => t), { op: "\n" });
+        // Braces and wildcards are not expanded in a heredoc's lines.
+        if (!h.quoted) for (const k of ["backtick", "substitution", "variable"]) found[k] ||= body.found[k];
       }
     }
   }
@@ -479,6 +490,22 @@ const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclu
 const GIT_SUB_VALUED = { fetch: FETCH_VALUED, pull: FETCH_VALUED, "ls-remote": ["--sort", "-o", "--server-option"], push: [...PUSH_VALUED] };
 /** Options with which git runs a program it is given, or the submodules' own setup. */
 const GIT_RUNS = /^(--upload-pack|--receive-pack|--exec|--recurse-submodules|-s|--strategy)(=|$)/;
+
+/** Whether a command's program is a word bash would expand by braces or wildcards (`{gh,} pr merge 4`), which no rule could read. */
+function madeUpProgram(command) {
+  let words = [];
+  for (const t of [...lex(command).tokens, { op: "\n" }]) {
+    if (!t.op) {
+      words.push(t);
+      continue;
+    }
+    let i = 0;
+    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].word) || WRAPPERS.has(words[i].word))) i++;
+    if (words[i]?.expands) return true;
+    words = [];
+  }
+  return false;
+}
 
 /** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
 function program(words) {
@@ -600,6 +627,8 @@ function outsideRefusal(command, options) {
   if (live.substitution) return null;
   if (live.backtick) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
   if (live.variable) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+  if (live.brace) return "braces bash would expand ({a,b}, {a..b}) in a gh or git command that runs outside the sandbox are refused: write each word out, or quote the braces";
+  if (live.glob) return "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
   return null;
 }
 
@@ -680,6 +709,7 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
   if (daemonFile && texts.some((t) => namesPath(t, dirname(daemonFile)))) return "reaching shogun-flow itself is refused";
   if (port && texts.some((t) => new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(t))) return "reaching shogun-flow itself is refused";
   if (readOnly && texts.some((t) => /\bgit\b[^|;&]*\spush\b/.test(t))) return "this session only reads: pushing is refused";
+  if (madeUpProgram(command)) return "a program name bash would make up from braces or wildcards is refused: write it out";
   for (const words of lines) {
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
     if (why) return why;

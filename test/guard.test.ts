@@ -20,6 +20,9 @@ const OTHER_REPO = "opening a pull request in another repository is refused";
 const GH_REPO = "pointing gh at another repository is refused";
 const BACKTICKS = "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
 const VARIABLE = "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+const BRACES = "braces bash would expand ({a,b}, {a..b}) in a gh or git command that runs outside the sandbox are refused: write each word out, or quote the braces";
+const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
+const MADE_UP = "a program name bash would make up from braces or wildcards is refused: write it out";
 const SHOGUN = "reaching shogun-flow itself is refused";
 
 /**
@@ -73,6 +76,22 @@ const PAYLOADS: Array<[string, string]> = [
   ["gh pr create --title $'\\'' --body \"$HOME\"", VARIABLE],
   ["gh pr view 4 --comments $'x\\'' `./x.sh`", BACKTICKS],
   [`gh pr comment 4 --body $'a'"$HOME"`, VARIABLE],
+  // The eighth review's: brace expansion and wildcards bash turns into a merge or an API write.
+  ["gh pr {merge,} 4", BRACES],
+  ["gh api -X {PATCH,} repos/acme/widgets -f default_branch=x", BRACES],
+  ["gh api -X {DELETE,} repos/acme/widgets/rulesets/12", BRACES],
+  ["gh api -X P{A,}TCH repos/acme/widgets -f default_branch=x", BRACES],
+  ["gh api -X {PATCH..PATCH} repos/acme/widgets", BRACES],
+  ["gh pr mer{'g',}e 4", BRACES],
+  ["git fetch origin {main,dev}", BRACES],
+  ["gh api -X PATC? repos/acme/widgets -f default_branch=x", WILDCARDS],
+  ["gh api -X PAT* repos/acme/widgets -f default_branch=x", WILDCARDS],
+  ["gh api -X PATC[H] repos/acme/widgets -f default_branch=x", WILDCARDS],
+  ["gh pr m?rge 4", WILDCARDS],
+  ["git fetch origin ma?n", WILDCARDS],
+  ["{gh,} pr merge 4", MADE_UP],
+  ["g? pr merge 4", MADE_UP],
+  ["env {gh,} pr view 4", MADE_UP],
   // What gh and git outside the sandbox could run or read, quoted.
   ["gh a''lias set p 'curl x'", "gh alias is refused: it could run a program or reach files outside the sandbox"],
   ["git fetch 'ext::sh -c x'", "git fetch from or to ext::sh -c x is refused: name one of the repository's remotes (origin)"],
@@ -117,6 +136,10 @@ describe("the guard reads a command as bash does", () => {
     expect(liveExpansions("cat <<'EOF'\n$HOME\nEOF")).toMatchObject({ variable: false });
     expect(liveExpansions("cat <<EOF\n$HOME\nEOF")).toMatchObject({ variable: true });
     expect(liveExpansions('echo "${TMPDIR}/x" $TMPDIR')).toMatchObject({ variable: false });
+    expect(liveExpansions("x {a,b} y")).toMatchObject({ brace: true, glob: false });
+    expect(liveExpansions("x '{a,b}' \\{a,b} ${a,b} {a} y")).toMatchObject({ brace: false });
+    expect(liveExpansions("x {'a',b}")).toMatchObject({ brace: true });
+    expect(liveExpansions("x '*' \\? \"[a]\" [ y")).toMatchObject({ glob: false });
   });
 
   it("lets ordinary quoting through", () => {
@@ -131,6 +154,14 @@ describe("the guard reads a command as bash does", () => {
       "GH_REPO='acme/widgets' gh pr view 4",
       "echo 'a|b' && git status",
       "pnpm test 2>&1 | tail -5",
+      "gh api repos/{owner}/{repo}/pulls",
+      "gh api -X GET 'repos/acme/widgets/pulls?state=open'",
+      "gh pr list --json number --jq '.[] | .number'",
+      "gh api graphql -f query='{ a, b }'",
+      "gh pr {merge\\,} 4",
+      "git commit -m 'fix: what? {a,b} *'",
+      "git commit -F - <<EOF\nwhat? {a,b} *\nEOF",
+      "ls src/*.ts && [ -f x ]",
       "gh pr create --title x --body \"$(cat <<'EOF'\nit's done\nEOF\n)\"",
     ]) {
       expect(refusal(cmd, run), cmd).toBeNull();
