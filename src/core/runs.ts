@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unl
 import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
-import type { Db } from "./db.ts";
+import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
@@ -62,8 +62,8 @@ export interface RunDeps {
 const SWEEP_EVERY_MS = 86_400_000;
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
 export const KEEP_EVENTS_DAYS = 180;
-/** The events the sweep never prunes: merges, reverts and settings changes. */
-const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged"], prefixes: [...KIND_TYPES.settings.prefixes, "pr.revert"] };
+/** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
+const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUCH_TYPES], prefixes: [...KIND_TYPES.settings.prefixes, "pr.revert"] };
 
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
 export const SCHEDULED = "schedule-";
@@ -1131,7 +1131,6 @@ export class RunManager {
    * `KEEP_EVENTS_DAYS`, but merges, reverts and settings changes. One event says what went.
    */
   sweep(now = Date.now()): void {
-    this.d.db.setSetting(`${this.d.project}:swept`, String(now));
     const days = this.d.keepRunsDays?.() ?? 30;
     let folders = 0;
     for (const run of this.d.db.endedBefore(this.d.project, now - days * 86_400_000)) {
@@ -1147,6 +1146,8 @@ export class RunManager {
     const events = this.d.db.pruneEvents(this.d.project, now - KEEP_EVENTS_DAYS * 86_400_000, KEPT_EVENTS);
     const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
     this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}`);
+    // Written once the work is done: a sweep that failed is tried again on the next pass.
+    this.d.db.setSetting(`${this.d.project}:swept`, String(now));
   }
 
   /** Kills a finished run's session and drops its workspace, unless a newer run on the issue works in it. */
@@ -1492,7 +1493,13 @@ export class RunManager {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
     if (!this.followedAt) this.closeSettledReports();
-    if (now - Number(this.d.db.setting(`${this.d.project}:swept`) ?? 0) >= SWEEP_EVERY_MS) this.sweep(now);
+    if (now - Number(this.d.db.setting(`${this.d.project}:swept`) ?? 0) >= SWEEP_EVERY_MS) {
+      try {
+        this.sweep(now);
+      } catch (e) {
+        this.d.db.addEvent(this.d.project, null, "shogun", "sweep.failed", `the sweep failed: ${(e as Error).message}`);
+      }
+    }
     for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     const first = !this.caughtUp;
     this.caughtUp = true;

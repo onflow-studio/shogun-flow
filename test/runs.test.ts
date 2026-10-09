@@ -1202,6 +1202,7 @@ describe("a finished run", () => {
     db.addEvent("acme/widgets", old.id, "owner", "pr.merged", "pull request #41 merged");
     db.addEvent("acme/widgets", old.id, "owner", "pr.revert", "pull request #41 reverted in #43");
     db.addEvent("acme/widgets", null, "owner", "settings", "dispatch.maxAgents=2");
+    db.addEvent("acme/widgets", old.id, "owner", "answer", "ask: use the existing store");
     db.addEvent("other/repo", null, "shogun", "project.serve", "serving other/repo");
     // Seen from 200 days on: the first run ended 40 days ago, the second 2 days ago, every event is older than 180 days.
     const now = Date.now() + 200 * DAY;
@@ -1213,7 +1214,7 @@ describe("a finished run", () => {
     expect(existsSync(join(deps.dataDir, "runs", recent.id, "prompt.txt"))).toBe(true);
     expect(db.getRun(old.id)).toMatchObject({ status: "done", pr: 41 });
     const left = db.events(100, "acme/widgets");
-    expect(left.map((e) => e.type).sort()).toEqual(["pr.merged", "pr.revert", "settings", "sweep"]);
+    expect(left.map((e) => e.type).sort()).toEqual(["answer", "pr.merged", "pr.revert", "settings", "sweep"]);
     expect(left.find((e) => e.type === "sweep")!.summary).toMatch(/^kept 30 days: removed 1 run folder, pruned \d+ events older than 180 days$/);
     expect(db.events(100, "other/repo")).toHaveLength(1);
   });

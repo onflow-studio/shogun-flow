@@ -39,8 +39,10 @@ CREATE INDEX IF NOT EXISTS hr_messages_project ON hr_messages (project, id);
 
 type Row = Record<string, unknown>;
 
+/** The event types a touch can be: the sweep keeps them, since touches are counted from them alone. */
+export const TOUCH_TYPES = ["answer", "card.dismissed", "reply", "keys", "run.stop"];
 /** A touch: the owner stepped in on a run. Acknowledging the hand-over report is not one. */
-const TOUCH = "e.actor = 'owner' AND e.type IN ('answer', 'card.dismissed', 'reply', 'keys', 'run.stop') AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')";
+const TOUCH = `e.actor = 'owner' AND e.type IN (${TOUCH_TYPES.map((t) => `'${t}'`).join(", ")}) AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')`;
 /** The daemon's own merge (auto-merge): the owner's carries the actor `owner`, one seen on the code host `code-host`. */
 const MERGED_ON_ITS_OWN = "e.type = 'pr.merged' AND e.actor = 'shogun'";
 
