@@ -49,6 +49,7 @@ const TYPE_NAMES: Record<string, string> = {
   "merge.update": "updating branch",
   "merge.updated": "branch updated",
   "merge.reread": "read again",
+  "merge.reread.place": "waits for a place",
   "merge.conflict": "conflict",
   "fix.conflict": "resolving conflict",
   "merge.red": "red after update",

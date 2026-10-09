@@ -76,6 +76,8 @@ const pr = (over: Partial<MergeItem>): MergeItem => ({
   reverts: null,
   auto: "",
   refused: null,
+  doing: null,
+  queued: false,
   files: 2,
   at: NOW,
   ...over,
