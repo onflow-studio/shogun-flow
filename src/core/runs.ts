@@ -133,6 +133,12 @@ const KEEP_FIX = "keep.fix:";
 const KEEP_READ = "keep.read:";
 /** Why the code host cannot merge a pull request that conflicts with its base. */
 const CONFLICTS = "it conflicts with its base branch";
+/** How long a reviewed pull request waits for checks that have not started, in a repository whose pull requests get them. */
+export const NO_CHECKS_MS = 15 * 60_000;
+/** Why a reviewed pull request without checks is handed over, when the repository runs none. */
+const NO_CHECKS_HERE = "this repository runs no checks";
+/** Why one is handed over when the repository runs checks but none started on it. */
+const NO_CHECKS_LATE = `no checks started in ${NO_CHECKS_MS / 60_000} minutes`;
 
 /** The role a revert pull request is kept under: the owner's, never an agent's, and never merged on its own. */
 export const REVERT_ROLE = "revert";
@@ -162,9 +168,10 @@ export function agentSetupFiles(files: string[]): string[] {
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
  * `reviewed` is the commit the reviewer read, `changed` what changed since (`changedSince`);
  * `setup`, what the reviewers said of the instruction files it touches. One the code host cannot
- * yet say merges cleanly is tried: the code host refuses the merge if it does not.
+ * yet say merges cleanly is tried: the code host refuses the merge if it does not. `none`: why one
+ * without checks is kept.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks"): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
@@ -177,7 +184,7 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
   if (files.length > docs.length) return `it changes the agents' own setup: ${names(files)}${changes ? `; ${changes}` : ""}`;
   if (changes) return changes;
   if (docs.length && setup?.kind !== "docs") return `it changes the agents' own setup: ${names(docs)}`;
-  if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
+  if (pr.checks !== "green") return pr.checks === "none" ? none : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;
 }
@@ -252,7 +259,7 @@ export interface LineItem {
 }
 
 /** What a merge.wait says, by why it waits; its summary ends with it. */
-const WAITS = { checks: "its checks are running", updating: "its branch is being updated with" } as const;
+const WAITS = { checks: "its checks are running", started: "waiting for checks to start", updating: "its branch is being updated with" } as const;
 
 /** What a run on a schedule works on: the project, named after its role. */
 export function scheduledIssue(role: Role): Issue {
@@ -1063,7 +1070,7 @@ export class RunManager {
     const line = this.mergeLine().map((r, i) => {
       if (this.landing === r.pr) return item(r, i + 1, "merging");
       const last = this.d.db.latestEvent(r.id, ["merge.wait", "merge.update", "merge.updated"]);
-      const state: LineState = last?.type === "merge.update" || (last?.type === "merge.wait" && last.summary.includes(WAITS.updating)) ? "updating" : last?.type === "merge.wait" && last.summary.endsWith(WAITS.checks) ? "checks" : "waiting";
+      const state: LineState = last?.type === "merge.update" || (last?.type === "merge.wait" && last.summary.includes(WAITS.updating)) ? "updating" : last?.type === "merge.wait" && (last.summary.endsWith(WAITS.checks) || last.summary.endsWith(WAITS.started)) ? "checks" : "waiting";
       if (this.updatedInLine(r)) updated.add(r.pr!);
       return item(r, i + 1, state);
     });
@@ -1169,10 +1176,19 @@ export class RunManager {
       this.event(run, "shogun", "merge.updated", `pull request #${pr} was updated with ${base}; no file it changes moved, so the review still holds`);
     }
     if (state.mergeable === false) return this.resolve(run, state);
-    if (state.checks === "pending" && state.head === run.head) return this.queue(run, "its checks are running");
+    if (state.checks === "pending" && state.head === run.head) return this.queue(run, WAITS.checks);
     // Red on the update: what broke is the meeting of the two, which is the ci-fixer's, not the owner's.
     if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) return this.resolve(run, state, "red");
-    const kept = keptForOwner(state, run.head, this.setupSaid(pr), this.changedSince(run, state));
+    const setup = this.setupSaid(pr);
+    const changed = this.changedSince(run, state);
+    let none: string | undefined;
+    // No checks yet is not no checks: where pull requests get them, a runner may take a while to start them.
+    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed)) {
+      if (!(await this.checksExpected())) none = NO_CHECKS_HERE;
+      else if (this.waitedForChecks(run) < NO_CHECKS_MS) return this.queue(run, WAITS.started);
+      else none = NO_CHECKS_LATE;
+    }
+    const kept = keptForOwner(state, run.head, setup, changed, none);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -1207,6 +1223,18 @@ export class RunManager {
     }
     this.event(run, "shogun", "merge.update", `pull request #${pr} was not merged (${reason}): its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
     this.queue(run, `its branch is being updated with ${base}`);
+  }
+
+  /** Whether the repository's pull requests get checks; one that cannot be told is waited for, as if they did. */
+  private async checksExpected(): Promise<boolean> {
+    if (!this.d.codeHost.checksExpected) return false;
+    return this.d.codeHost.checksExpected().catch(() => true);
+  }
+
+  /** How long a run in the merge line has waited for its checks to start, without a break. */
+  private waitedForChecks(run: Run): number {
+    const last = this.d.db.latestEvent(run.id, ["merge.wait"]);
+    return run.status === "checking" && last?.summary.endsWith(WAITS.started) ? Date.now() - last.ts : 0;
   }
 
   /** The pull request was updated with its base while in line: by this run, or by the one whose update this run reads again. */
