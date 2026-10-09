@@ -433,7 +433,7 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), SHOGUN_RUN_DIR: runDir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : {}), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), SHOGUN_RUN_DIR: runDir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),

@@ -154,7 +154,19 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
-- **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
+- **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands:
+
+  - merging a pull request, with gh pr merge or through gh api
+  - pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)
+  - gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)
+  - sudo and doas
+  - rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)
+  - reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file
+  - reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
+  - running a download: piped into a shell, or saved and then run
+  - git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x
+
+  The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
 The board listens on `127.0.0.1` only.

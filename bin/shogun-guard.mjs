@@ -1,43 +1,131 @@
 #!/usr/bin/env node
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/**
+ * What the guard refuses, in plain words: the help screen and the README list these rows, word for
+ * word (a test keeps the three the same). Each rule below names its row.
+ */
+export const REFUSED = {
+  merge: "merging a pull request, with gh pr merge or through gh api",
+  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
+  gh: "gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)",
+  root: "sudo and doas",
+  rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
+  credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
+  shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
+  download: "running a download: piped into a shell, or saved and then run",
+  git: "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
+};
+
 const RULES = [
-  [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision"],
-  [/\bgh\s+(repo\s+(delete|edit|rename|archive)|secret|variable|release\s+(create|delete)|auth\s+token|ssh-key|gpg-key)\b/, "that gh command changes the repository or reads credentials"],
-  [/\bgit\s+push\b[^|;&]*\s(--force|-f)(\s|$)/, "force-pushing is refused; use --force-with-lease on your own branch"],
-  [/\bsudo\b/, "sudo is refused"],
-  [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*["']?(\/|~|\$HOME|\.\.)(["'\s/]|$)/, "that rm reaches outside the worktree"],
-  [/(~|\$HOME|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused"],
-  [/\.shogun\/secrets\.json|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused"],
-  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/, "piping a download into a shell is refused"],
-  [/\bgit\s+(worktree\s+remove|branch\s+-D|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run"],
+  [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision", "merge"],
+  [/\bgh\s+api\b[^|;&]*(\/merges?\b|\bmergePullRequest\b|\benablePullRequestAutoMerge\b)/, "merging a pull request is the owner's decision", "merge"],
+  [/\bgh\s+(repo\s+(delete|edit|rename|archive)|secret|variable|release\s+(create|delete)|auth\s+token|ssh-key|gpg-key)\b/, "that gh command changes the repository or reads credentials", "gh"],
+  [/\bgh\s+api\b[^|;&]*(-X\s*|--method[\s=]+)['"]?(PUT|PATCH|DELETE)\b/i, "gh api calls that change or delete are refused", "gh"],
+  [/\bgh\s+api\b[^|;&]*\b(delete(Ref|Repository|Branch\w*|Issue)|updateRefs?)\b/, "gh api calls that change or delete are refused", "gh"],
+  [/\bgit\s+push\b[^|;&]*\s(--force|-f)(\s|$)/, "force-pushing is refused; use --force-with-lease on your own branch", "push"],
+  [/\b(sudo|doas)\b/, "sudo and doas are refused", "root"],
+  [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(["']?(\/|~|\$\{?HOME\b|\.\.)(["'\s/}]|$)|["']?(\$\(|`|\$\{?[A-Za-z_]))/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
+  [/\brm\s+(-[a-zA-Z-]+\s+)*--recursive\b[^|;&]*\s["']?(\/|~|\$|`|\.\.)/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
+  [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
+  [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
+  [/\.shogun\/secrets\.json|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
+  [/\$\{?SHOGUN_(HOME|DAEMON_FILE|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
+  [/\bshogun-flow\s+(stop|uninstall|remove)\b/, "stopping or removing shogun-flow is the owner's", "shogun"],
+  [/\b(launchctl|systemctl)\b[^|;&]*shogun/, "shogun-flow's service is the owner's", "shogun"],
+  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b/, "piping a download into a shell is refused", "download"],
+  [/\b(ba|z|da|k)?sh\s+<\(\s*(curl|wget)\b/, "piping a download into a shell is refused", "download"],
+  [/\b(curl|wget)\b[\s\S]*?(&&|\|\||;|\n)\s*((sudo\s+)?(ba|z|da|k)?sh\s+(?!-c\b)\S|source\s|\.\s+\S|\.\/\S)/, "running a download is refused", "download"],
+  [/\bgit\s+(worktree\s+remove|branch\s+-D|update-ref\b|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run", "git"],
 ];
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether a command names a file: its path, the same under `~` or `$HOME`, or its name on its own. */
-export function names(command, file, home = homedir()) {
+/** Whether a command names a file by its path, or the same under `~` or `$HOME`. */
+export function namesPath(command, file, home = homedir()) {
   const forms = [file];
   if (home && file.startsWith(`${home}/`)) for (const h of ["~", "$HOME", "${HOME}"]) forms.push(`${h}${file.slice(home.length)}`);
-  if (forms.some((f) => command.includes(f))) return true;
+  return forms.some((f) => command.includes(f));
+}
+
+/** Whether a command names a file: its path, the same under `~` or `$HOME`, or its name on its own. */
+export function names(command, file, home = homedir()) {
+  if (namesPath(command, file, home)) return true;
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
 }
 
+/** A command split into words, roughly as the shell would: quotes taken off, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines. */
+function commands(command) {
+  const out = [[]];
+  for (const m of command.matchAll(/(&&|\|\||[;|\n&])|'([^']*)'|"([^"]*)"|([^\s'";|&]+)/g)) {
+    if (m[1]) out.push([]);
+    else out.at(-1).push(m[2] ?? m[3] ?? m[4]);
+  }
+  return out.filter((c) => c.length);
+}
+
+/** git's own options that take their value as the next word, before the subcommand. */
+const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+/** git push's options that take their value as the next word. */
+const PUSH_VALUED = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
+
 /**
- * Why a command is refused, or null when it may run. A read-only session may not push at all.
- * `envFile`: the project's environment file, which no command may name.
+ * Why a `git push` is refused, or null. With the run's own branch known, a push names that branch,
+ * `HEAD` or nothing; it never names the base branch, deletes a branch or pushes several.
  */
-export function refusal(command, baseBranch = "", readOnly = false, envFile = "") {
+function pushRefusal(words, baseBranch, branch) {
+  let i = words.indexOf("git");
+  if (i < 0) return null;
+  let elsewhere = false;
+  for (i++; i < words.length && words[i].startsWith("-"); i++) {
+    if (["-C", "--git-dir", "--work-tree"].includes(words[i].split("=")[0])) elsewhere = true;
+    if (GIT_VALUED.has(words[i])) i++;
+  }
+  if (words[i] !== "push") return null;
+  if (elsewhere) return "pushing from another checkout is refused; push from your worktree";
+  const args = words.slice(i + 1);
+  const positional = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (/^(--all|--mirror|--delete|--prune|--branches)$/.test(a) || /^-[a-zA-Z]*d/.test(a)) return "that push deletes or reaches other branches; push your own branch only";
+    if (PUSH_VALUED.has(a)) k++;
+    else if (!a.startsWith("-")) positional.push(a);
+  }
+  for (const spec of positional.slice(1)) {
+    if (spec.startsWith("+")) return "force-pushing is refused; use --force-with-lease on your own branch";
+    const parts = spec.split(":");
+    if (parts.length > 1 && parts[0] === "") return "deleting a branch by pushing is refused";
+    const dst = parts.at(-1).replace(/^refs\/heads\//, "");
+    if (baseBranch && dst === baseBranch) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
+    if (dst === "HEAD" && parts.length === 1) continue;
+    if (branch && dst !== branch) return `pushing to ${dst} is refused; this run pushes ${branch} only`;
+  }
+  return null;
+}
+
+/**
+ * Why a command is refused, or null when it may run. `baseBranch`: the branch nothing pushes to.
+ * `readOnly`: a session that may not push at all. `envFile`: the project's environment file, which
+ * no command may name. `branch`: the run's own branch, the only one it may push to. `daemonFile`:
+ * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`.
+ */
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0 } = {}) {
   for (const [re, why] of RULES) if (re.test(command)) return why;
   if (envFile && names(command, envFile)) return "reading the project's environment file is refused";
-  if (readOnly && /\bgit\s+push\b/.test(command)) return "this session only reads: pushing is refused";
-  const base = esc(baseBranch);
-  if (base && new RegExp(`\\bgit\\s+push\\b[^|;&]*[\\s:]${base}(\\s|$)`).test(command)) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
+  if (daemonFile && namesPath(command, dirname(daemonFile))) return "reaching shogun-flow itself is refused";
+  if (port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(command)) return "reaching shogun-flow itself is refused";
+  if (readOnly && /\bgit\b[^|;&]*\spush\b/.test(command)) return "this session only reads: pushing is refused";
+  for (const words of commands(command)) {
+    const why = pushRefusal(words, baseBranch, branch);
+    if (why) return why;
+  }
   return null;
 }
 
@@ -56,6 +144,15 @@ export function hrRefusal(command) {
   return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
 }
 
+/** The daemon's port from its `daemon.json`, or 0 when it cannot be read. */
+function daemonPort(file) {
+  try {
+    return file ? Number(JSON.parse(readFileSync(file, "utf8")).port) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 const direct = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (direct) {
   let why = null;
@@ -66,7 +163,8 @@ if (direct) {
     // Claude Code hands the command over as a string; Codex may as an argv list.
     const command = payload?.tool_input?.command;
     const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
-    why = process.env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, process.env.SHOGUN_BASE_BRANCH, process.env.SHOGUN_READ_ONLY === "1", process.env.SHOGUN_ENV_FILE);
+    const env = process.env;
+    why = env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_DAEMON_FILE, port: daemonPort(env.SHOGUN_DAEMON_FILE) });
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
     if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
