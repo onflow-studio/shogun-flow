@@ -466,12 +466,19 @@ export function inRepository(cwd, worktree) {
     }
   };
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  try {
-    const top = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).trim();
-    return top !== "" && real(top) !== null && real(top) === real(worktree);
-  } catch {
-    return false;
-  }
+  // The top level alone is not enough: a nested repository's `core.worktree` (or a `.git` file to a
+  // git folder of its own) can name the run's worktree while git reads that other folder's config.
+  const where = (dir) => {
+    try {
+      const out = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean).map(real);
+      return out.length === 3 && out.every(Boolean) ? out : null;
+    } catch {
+      return null;
+    }
+  };
+  const here = where(cwd);
+  const own = where(worktree);
+  return here !== null && own !== null && real(worktree) === own[0] && here.every((p, i) => p === own[i]);
 }
 
 /** The daemon's port from its `daemon.json`, or 0 when it cannot be read. */
