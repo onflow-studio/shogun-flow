@@ -123,6 +123,8 @@ const OWNER_MERGE = "merge.owner:";
 const UPDATED = "updated";
 /** What the owner's merge of a pull request not up to date and green yet does. */
 const QUEUED = "it merges as soon as it's up to date and green";
+/** What the merge line says of a pull request whose readers read it again. */
+const REREAD = "read again before it merges";
 /** The setting (`<project>:keep.up:<pr>`) on a pull request waiting for the owner whose branch is being updated with its base: the head it was updated from. */
 const KEEP_UP = "keep.up:";
 /** The setting (`<project>:keep.fix:<pr>`): the head a ci-fixer was given to resolve a conflict on a pull request waiting for the owner, so it is not given the same again. */
@@ -147,13 +149,13 @@ export function agentSetupFiles(files: string[]): string[] {
 
 /**
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
- * `reviewed` is the commit the reviewer read. One the code host cannot yet say merges cleanly is
- * tried: the code host refuses the merge if it does not.
+ * `reviewed` is the commit the reviewer read, `changed` what changed since (`changedSince`). One the
+ * code host cannot yet say merges cleanly is tried: the code host refuses the merge if it does not.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, changed: string | null = null): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
-  if (pr.head !== reviewed) return "it changed after the review";
+  if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
   if (pr.held) return "it carries the hold label";
   if (!pr.files) return "the files it changes are not known";
   const setup = agentSetupFiles(pr.files);
@@ -188,8 +190,12 @@ export interface MergeItem {
   pr: number;
   /** Null when the code host did not answer. */
   prUrl: string | null;
-  /** The last reviewer's verdict; `none` when no reviewer read it. */
-  review: { verdict: "ok" | "changes" | "none"; reason: string | null };
+  /**
+   * The last reviewer's verdict; `none` when no reviewer read it. `reread`: an update touched its
+   * files, so it is read again (the verdict is the one before). `updated`: the base merged in since
+   * the review, which still holds. `changed`: what else changed after the review.
+   */
+  review: { verdict: "ok" | "changes" | "none"; reason: string | null; reread?: boolean; updated?: string | null; changed?: string | null };
   checks: Checks | null;
   mergeable: boolean | null;
   held: boolean;
@@ -906,18 +912,41 @@ export class RunManager {
    * roles reading what it pushed.
    */
   private round(pr: number): Run[] {
+    return this.roundOf(pr).readers;
+  }
+
+  /** The round and the run that started it: a writer, or a reader whose pull request was updated and read again. */
+  private roundOf(pr: number): { readers: Run[]; after: Run | null } {
     const runs = this.d.db.prRuns(this.d.project, pr);
     // A run that wrote to it starts a new round, and so does a reader whose pull request was updated and read again.
-    const from = runs.findLastIndex((r) => (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") || (this.placeOfRun(r) === "after-build" && this.d.db.latestEvent(r.id, ["merge.reread"]) != null));
-    return runs.slice(from + 1).filter((r) => this.placeOfRun(r) === "after-build");
+    const from = runs.findLastIndex((r) => (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") || this.rereadAfter(r));
+    return { readers: runs.slice(from + 1).filter((r) => this.placeOfRun(r) === "after-build"), after: runs[from] ?? null };
+  }
+
+  private rereadAfter(r: Run): boolean {
+    return this.placeOfRun(r) === "after-build" && this.d.db.latestEvent(r.id, ["merge.reread"]) != null;
   }
 
   /** What the after-build roles said of a pull request: changes when one asks for them, ok when one passed it, none otherwise. */
   private verdict(pr: number): MergeItem["review"] {
-    const said = this.round(pr).map((r) => classifyReview(r.last_message ?? ""));
+    const { readers, after } = this.roundOf(pr);
+    const said = readers.map((r) => classifyReview(r.last_message ?? ""));
     const changes = said.find((v) => v?.kind === "changes");
     if (changes?.kind === "changes") return { verdict: "changes", reason: changes.reason };
-    return said.some((v) => v?.kind === "ok") ? { verdict: "ok", reason: null } : { verdict: "none", reason: null };
+    if (said.some((v) => v?.kind === "ok")) return { verdict: "ok", reason: null };
+    // Only a passed review is read again on an update: it holds until the readers say otherwise.
+    if (after && this.rereadAfter(after) && readers.every((r) => LIVE.includes(r.status))) return { verdict: "ok", reason: null, reread: true };
+    return { verdict: "none", reason: null };
+  }
+
+  /**
+   * What changed on a pull request after the commit `run` reviewed: new commits, by the run that
+   * pushed them when one did; null when nothing did or the commit is not known.
+   */
+  private changedSince(run: Run, state: PrState): string | null {
+    if (!run.head || state.head === run.head) return null;
+    const by = this.d.db.prRuns(this.d.project, state.number).filter((r) => r.started_at > run.started_at && !this.onProject(r) && !["after-build", "after-merge"].includes(this.placeOfRun(r) ?? "")).at(-1);
+    return by ? `new commits by ${by.role}` : "new commits pushed";
   }
 
   /**
@@ -1058,7 +1087,7 @@ export class RunManager {
       waiting: (x) => `in line behind #${line[x.place! - 2]!.pr}`,
       conflict: () => `conflict: the ci-fixer is at work`,
       red: () => `red once updated to ${base}: the ci-fixer is at work`,
-      reread: () => "read again before it merges",
+      reread: () => REREAD,
     };
     for (const x of [...line, ...out]) x.text = words[x.state](x);
     return [...line, ...[...new Map(out.map((x) => [x.pr, x])).values()]];
@@ -1120,7 +1149,7 @@ export class RunManager {
     if (state.checks === "pending" && state.head === run.head) return this.queue(run, "its checks are running");
     // Red on the update: what broke is the meeting of the two, which is the ci-fixer's, not the owner's.
     if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) return this.resolve(run, state, "red");
-    const kept = keptForOwner(state, run.head);
+    const kept = keptForOwner(state, run.head, this.changedSince(run, state));
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -1441,14 +1470,19 @@ export class RunManager {
       [...groups.values()].map(async (group) => {
         const run = group.at(-1)!;
         const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
-        const review = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
-        const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
+        const verdict = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
+        const changed = pr && verdict.verdict === "ok" && !verdict.reread ? this.changedSince(run, pr) : null;
+        // The base merged in by an update that touched none of its files: the review holds on the new head.
+        const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
+        const review = { ...verdict, updated, changed };
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, changed) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const why = pr && mergeRefused(pr);
         // What is not up to date or green yet is queued by the click, not refused.
         const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : why === CONFLICTS || why === "its checks are pending" ? null : why;
         const isQueued = queued.has(run.pr!);
-        const now = doing.get(run.pr!) ?? null;
+        // The review's chip says it is read again; the line does not say it twice.
+        const now = review.reread && doing.get(run.pr!) === REREAD ? null : (doing.get(run.pr!) ?? null);
         return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
       }),
     );
@@ -1785,6 +1819,11 @@ export class RunManager {
           this.event(run, "shogun", "merge.reread", `pull request #${pr} waits for the owner and was updated with ${base}, and ${what}: it is read again`);
           this.d.db.setSetting(`${this.d.project}:${KEEP_READ}${pr}`, state.head);
           return this.reread(run, pr);
+        }
+        // The review holds on the updated head, as in the merge line.
+        if (run.head === from) {
+          this.d.db.updateRun(run.id, { head: state.head });
+          run.head = state.head;
         }
       }
       if (state.mergeable !== false) this.event(run, "shogun", "merge.updated", `pull request #${pr} was updated with ${base}${this.verdict(pr).verdict === "ok" ? "; no file it changes moved, so the review still holds" : ""}`);

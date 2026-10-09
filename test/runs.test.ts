@@ -1058,10 +1058,10 @@ describe("auto-merge", () => {
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
     expect(run.merged_at).toBeNull();
-    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review");
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review: new commits pushed");
     const cards = db.openCards();
     expect(cards).toHaveLength(1);
-    expect(cards[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it changed after the review");
+    expect(cards[0]!.question).toContain("is ready, reviewed, nothing must change; not merged on its own: it changed after the review: new commits pushed");
   });
 
   it("pins the commit the reviewer's checkout was at, not the one the tracker reports", async () => {
@@ -1070,7 +1070,7 @@ describe("auto-merge", () => {
     const run = await reviewed();
     expect(run.head).toBe("0c4d2e1");
     expect(merges()).toEqual([]);
-    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review");
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: it changed after the review: new commits pushed");
   });
 
   it("does not merge when the reviewer's commit is not known", async () => {
@@ -1123,6 +1123,7 @@ describe("auto-merge", () => {
     expect(keptForOwner({ ...pr, branch: "feature/health" }, "1f3a9c0")).toContain("is not a run's");
     expect(keptForOwner({ ...pr, held: true }, "1f3a9c0")).toBe("it carries the hold label");
     expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0")).toBe("it changed after the review");
+    expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0", "new commits by ci-fixer")).toBe("it changed after the review: new commits by ci-fixer");
     expect(keptForOwner(pr, null)).toBe("the commit that was reviewed is not known");
 
     // Without a role that fixes, a conflict is the owner's.
@@ -2095,6 +2096,21 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
   });
 
+  it("is still reviewed once updated with its base without touching its files, and says what changed after", async () => {
+    const reviewer = await kept();
+    tracker.behindBase.add(41);
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.getRun(reviewer.id)!.head).toBe("5a6b7c8");
+    const [item] = await runs.mergeQueue();
+    expect(item!.review).toEqual({ verdict: "ok", reason: null, updated: "main", changed: null });
+    expect(item!.doing).toBeNull();
+    expect(item!.auto).toBe("auto-merge leaves it to you: it changes the agents' own setup: .github/workflows/ci.yml");
+    // Commits pushed after the review: the card says so instead of the update.
+    tracker.heads.set(41, "7d8e9f0");
+    expect(await runs.mergeQueue()).toMatchObject([{ review: { verdict: "ok", updated: null, changed: "new commits pushed" }, auto: "auto-merge leaves it to you: it changed after the review: new commits pushed" }]);
+  });
+
   it("is read again when an update touches its files", async () => {
     const reviewer = await kept();
     tracker.behindBase.add(41);
@@ -2122,6 +2138,8 @@ describe("a pull request waiting for the owner", () => {
     expect(db.liveRuns()).toEqual([]);
     expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.reread.place")!.summary).toBe("pull request #41 is read again once a place is free");
     expect(runs.mergeLineView()).toMatchObject([{ pr: 41, state: "reread", text: "read again before it merges" }]);
+    // The card keeps the review, and says once that it is read again.
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, review: { verdict: "ok", reread: true, changed: null, updated: null }, doing: null }]);
     expect(await runs.mergeByOwner(41)).toBe("queued");
     await runs.monitor();
     expect(db.liveRuns()).toEqual([]);
