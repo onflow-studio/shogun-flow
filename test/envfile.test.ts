@@ -167,7 +167,7 @@ function board() {
   const db = new Db(":memory:");
   const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
   saveConfig(repo, config);
-  saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {} }, home);
+  saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
   const store = secretStore({}, home);
   const served: Served = {
     project: "acme/widgets",

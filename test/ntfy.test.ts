@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
-import { ntfyMessage, ntfySetup, NtfyNotifier } from "../src/adapters/ntfy.ts";
+import { ntfyMessage, ntfySetup, NtfyNotifier, phoneConfig, phoneSetUp } from "../src/adapters/ntfy.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
+import { HomeConfigSchema } from "../src/home.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
 import { SecretStore } from "../src/secrets.ts";
@@ -63,25 +64,38 @@ describe("the ntfy notifier", () => {
 
   it("stays off without the topic and says how to turn it on", () => {
     const config = ConfigSchema.parse({}).notify.ntfy;
-    expect(config).toEqual({ enabled: true, server: "https://ntfy.sh" });
+    expect(config).toEqual({ enabled: true });
     for (const env of [{}, { SHOGUN_NTFY_TOPIC: "  " }]) {
       const off = ntfySetup(config, new SecretStore("/nonexistent/secrets.json", env));
       expect(off.notifier).toBeNull();
-      expect(off.check).toMatchObject({ ok: true, detail: expect.stringContaining("set SHOGUN_NTFY_TOPIC") });
+      expect(off.check).toMatchObject({ ok: true, detail: expect.stringContaining("export SHOGUN_NTFY_TOPIC") });
     }
   });
 
-  it("is on with the topic, off when the config says so, and never prints the topic", async () => {
+  it("is on with the topic, off when the project or the machine says so, and never prints the topic", async () => {
     const http = fakeHttp();
-    const on = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { server: "https://ntfy.example.com" } } }).notify.ntfy, new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }), http.send);
+    const machine = HomeConfigSchema.parse({ phone: { server: "https://ntfy.example.com" } }).phone;
+    const on = ntfySetup(phoneConfig(machine, ConfigSchema.parse({}).notify.ntfy.enabled), new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }), http.send);
     expect(on.check).toEqual({ name: "phone (ntfy)", ok: true, detail: "on, through https://ntfy.example.com" });
     await on.notifier!.cardOpened(card("ask"), run);
     expect(http.posts[0]).toMatchObject({ url: "https://ntfy.example.com", body: { topic: TOPIC } });
 
     const off = ntfySetup(ConfigSchema.parse({ notify: { ntfy: { enabled: false } } }).notify.ntfy, new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }));
     expect(off.notifier).toBeNull();
+    expect(off.check.detail).toBe("off: this project's cards are turned off in its settings");
     expect(off.check.detail).not.toContain(TOPIC);
-    expect(ConfigSchema.safeParse({ notify: { ntfy: { server: "not a url" } } }).success).toBe(false);
+
+    const machineOff = ntfySetup(phoneConfig({ ...machine, on: false }), new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }));
+    expect(machineOff.notifier).toBeNull();
+    expect(machineOff.check.detail).toBe("off: the phone is turned off for every project, on the machine's settings");
+    expect(HomeConfigSchema.safeParse({ phone: { server: "not a url" } }).success).toBe(false);
+    expect(HomeConfigSchema.parse({}).phone).toEqual({ on: true, server: "https://ntfy.sh" });
+  });
+
+  it("is set up once a topic is set, on the board or in the environment", () => {
+    expect(phoneSetUp(new SecretStore("/nonexistent/secrets.json", {}))).toBe(false);
+    expect(phoneSetUp(new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: " " }))).toBe(false);
+    expect(phoneSetUp(new SecretStore("/nonexistent/secrets.json", { SHOGUN_NTFY_TOPIC: TOPIC }))).toBe(true);
   });
 });
 

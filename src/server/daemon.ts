@@ -7,7 +7,7 @@ import type { Hono } from "hono";
 import { makeAgents } from "../adapters/agents.ts";
 import { shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
-import { Phone } from "../adapters/ntfy.ts";
+import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
@@ -151,7 +151,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     }
     const baseBranch = config.workspace.baseBranch ?? info.baseBranch;
     const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
-    const phone = new Phone(() => config.notify.ntfy, secrets);
+    const phone = new Phone(() => phoneConfig(home().phone, config.notify.ntfy.enabled), secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
     // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
