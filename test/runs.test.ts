@@ -9,7 +9,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { agentSetupFiles, keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 
 /** A second issue, whose pull request is #42. */
@@ -27,6 +27,7 @@ class FakeTracker implements Tracker, CodeHost {
   mergeable: boolean | null = true;
   held = false;
   head = "1f3a9c0";
+  files: string[] | null = ["src/health.ts"];
   /** Set to make the tracker stop answering about pull requests. */
   silent = false;
   /** Set to make the tracker refuse a merge. */
@@ -47,7 +48,7 @@ class FakeTracker implements Tracker, CodeHost {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held } : null;
+    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files } : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
   mergedPrs = new Set<number>();
@@ -992,6 +993,25 @@ describe("auto-merge", () => {
     expect(tracker.asked).toBe(asked);
   });
 
+  it("keeps a pull request that changes the agents' own setup for the owner, though reviewed, green and clean", async () => {
+    tracker.files = ["src/health.ts", ".shogun/roles/reviewer.md"];
+    const run = await reviewed();
+    const why = "it changes the agents' own setup: .shogun/roles/reviewer.md";
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toContain("handOver 7 41");
+    expect(run.merged_at).toBeNull();
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    expect(db.openCards()[0]!.question).toContain(why);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, review: { verdict: "ok" }, checks: "green", mergeable: true, held: false, auto: `auto-merge leaves it to you: ${why}`, refused: null }]);
+  });
+
+  it("knows the agents' own setup by its paths", () => {
+    expect(agentSetupFiles([".shogun/roles/reviewer.md", "shogun.config.json", ".github/workflows/ci.yml", "CLAUDE.md", "AGENTS.md", "docs/CLAUDE.md", ".claude/settings.json", ".codex/config.toml"])).toHaveLength(8);
+    expect(agentSetupFiles(["src/shogun.config.json.ts", ".github/CODEOWNERS", "README.md", "src/claude.ts", "docs/MYCLAUDE.md"])).toEqual([]);
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: null };
+    expect(keptForOwner(pr, "1f3a9c0")).toBe("the files it changes are not known");
+  });
+
   it("tells the owner only once after auto-merge was turned on", async () => {
     db.setSetting("acme/widgets:autoMerge.told", "yes");
     await reviewed();
@@ -1070,7 +1090,7 @@ describe("auto-merge", () => {
   });
 
   it("leaves a pull request that is not green, conflicts or is not a run's to the owner", async () => {
-    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false };
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] };
     expect(keptForOwner(pr, "1f3a9c0")).toBeNull();
     expect(keptForOwner({ ...pr, mergeable: null }, "1f3a9c0")).toBeNull();
     expect(keptForOwner({ ...pr, checks: "red" }, "1f3a9c0")).toBe("its checks are red");

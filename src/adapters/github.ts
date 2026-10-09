@@ -237,9 +237,10 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"], this.repo);
     if (r.code !== 0) return null;
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number };
+    const files = (pr.files ?? []).map((f) => f.path);
     return {
       number: pr.number,
       url: pr.url,
@@ -250,6 +251,8 @@ export class GithubCodeHost extends Gh implements CodeHost {
       head: pr.headRefOid,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
       held: (pr.labels ?? []).some((l) => l.name === this.holdLabel()),
+      // gh lists the first 100 files; a longer diff is not known whole.
+      files: files.length >= pr.changedFiles ? files : null,
     };
   }
 
