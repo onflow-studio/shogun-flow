@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ago, elapsed, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
 import { outcomeChip, runPage } from "./history.ts";
+import { usePoll } from "./poll.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Button, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
@@ -20,6 +21,12 @@ export function screenFont(width: number, text: string): number {
   return Math.max(10, Math.min(12, Math.floor((width / (cols * 0.6)) * 2) / 2));
 }
 
+/** Whether an answer is a run's detail as this board reads it. */
+export function isRunDetail(d: unknown): d is RunDetail {
+  const x = d as Partial<RunDetail> | null;
+  return !!x && typeof x === "object" && typeof x.run?.id === "string" && Array.isArray(x.events) && typeof x.screen === "string";
+}
+
 /** One run: its terminal while it is live, its last message once it ended, and its events. `base`: the page it opened on. */
 export function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: string; base: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -33,24 +40,26 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   const now = useNow();
   const live = detail ? detail.run.ended_at === null : false;
 
-  useEffect(() => {
-    let alive = true;
-    let reading = false;
-    const load = () => {
-      reading = true;
-      return get<RunDetail>(scoped(`/runs/${id}`, project))
-        .then((d) => alive && (setDetail(d), setMissing(false)))
-        .catch(() => alive && setMissing(true))
-        .finally(() => (reading = false));
-    };
-    void load();
-    // Hooks say what happened; the screen itself moves between them, so it is read on a timer while the run is live, one read at a time.
-    const t = setInterval(() => live && !reading && void load(), 2000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [project, id, tick, live]);
+  // Hooks say what happened; the screen itself moves between them, so it is read every 2 s while the run is live, one read at a time.
+  // A failed read, or an answer in another shape (the daemon swapped builds), backs off instead of asking again at once.
+  const found = useRef(false);
+  const polling = useRef(false);
+  usePoll<RunDetail>(
+    `${project}/${id}`,
+    (signal) => get<RunDetail>(scoped(`/runs/${id}`, project), signal),
+    {
+      every: () => (polling.current ? 2000 : null),
+      ok: isRunDetail,
+      onValue: (d) => {
+        found.current = true;
+        polling.current = d.run.ended_at === null;
+        setDetail(d);
+        setMissing(false);
+      },
+      onError: () => !found.current && setMissing(true),
+    },
+    [tick],
+  );
 
   // A run opens on its own page: Development while it is live, History once it ended, whatever the link said.
   const page = detail ? runPage(detail.run) : null;

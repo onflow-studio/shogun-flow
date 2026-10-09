@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ago, get, type HrMessage, type HrView, post, scoped, useNow } from "./api.ts";
 import { Markdown } from "./Markdown.tsx";
+import { usePoll } from "./poll.ts";
 import { Button, Orb } from "./ui.tsx";
 
 const STATUS: Record<HrView["status"], string> = {
@@ -64,19 +65,17 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
   const list = useRef<HTMLOListElement>(null);
   const working = view?.status === "starting" || view?.status === "working";
 
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      get<HrView>(scoped("/hr", project))
-        .then((v) => alive && setView(v))
-        .catch((e: Error) => alive && setError(e.message));
-    void load();
-    const timer = working ? setInterval(load, 3000) : null;
-    return () => {
-      alive = false;
-      if (timer) clearInterval(timer);
-    };
-  }, [project, tick, working]);
+  // Every 3 s while HR works, one read at a time; a failed one backs off.
+  usePoll(
+    project,
+    (signal) => get<HrView>(scoped("/hr", project), signal),
+    {
+      every: () => (working ? 3000 : null),
+      onValue: setView,
+      onError: (e) => setError(e.message),
+    },
+    [tick, working],
+  );
 
   const count = view?.messages.length ?? 0;
   useEffect(() => {
