@@ -138,7 +138,9 @@ describe("a chip's popover", () => {
 
   it("opens on a tap, and a tap elsewhere closes it", async () => {
     const chip = await mount();
+    // As a browser that focuses on tap does: pointerdown, then focus, then click.
     await pointer(chip, "pointerdown", "touch");
+    await act(() => chip.focus());
     await act(() => void chip.click());
     expect(tip()).not.toBeNull();
     await pointer(document.body, "pointerdown", "touch");
@@ -154,6 +156,7 @@ describe("a chip's popover", () => {
     // A click the handler lets through is not cancelled, so the browser follows the link.
     const tap = async () => {
       await pointer(pane, "pointerdown", "touch");
+      await act(() => pane.focus());
       let followed = false;
       await act(() => void (followed = pane.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))));
       return followed;

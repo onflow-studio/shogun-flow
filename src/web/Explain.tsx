@@ -34,6 +34,7 @@ export interface TriggerProps {
   onPointerEnter(e: PointerEvent): void;
   onPointerLeave(e: PointerEvent): void;
   onPointerDown(e: PointerEvent): void;
+  onPointerCancel(): void;
   onClick(e: MouseEvent): void;
   onFocus(): void;
   onBlur(e: FocusEvent): void;
@@ -53,6 +54,7 @@ export function useExplain(kind: ChipKind, facts: string[] = []): { props: Trigg
   const pop = useRef<HTMLDivElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointer = useRef<string>("mouse");
+  const tapping = useRef(false);
   const id = useId();
   const desc = `${id}-desc`;
   const popId = `${id}-pop`;
@@ -104,8 +106,14 @@ export function useExplain(kind: ChipKind, facts: string[] = []): { props: Trigg
     "data-explain": kind,
     onPointerEnter: (e) => e.pointerType !== "touch" && later(() => setOpen(true), OPEN_DELAY),
     onPointerLeave: (e) => e.pointerType !== "touch" && later(hide, CLOSE_DELAY),
-    onPointerDown: (e) => void (pointer.current = e.pointerType),
+    onPointerDown: (e) => {
+      pointer.current = e.pointerType;
+      // A tap focuses before it clicks: the click decides, so the focus it brings is let pass.
+      tapping.current = e.pointerType === "touch";
+    },
+    onPointerCancel: () => void (tapping.current = false),
     onClick: (e) => {
+      tapping.current = false;
       if (pointer.current !== "touch") return;
       // On a link or a button, or inside one, the first tap explains and the second does what it does.
       const inside = !!(e.currentTarget as HTMLElement).closest("a[href], button");
@@ -115,7 +123,9 @@ export function useExplain(kind: ChipKind, facts: string[] = []): { props: Trigg
       if (open) hide();
       else show();
     },
-    onFocus: show,
+    onFocus: () => {
+      if (!tapping.current) show();
+    },
     onBlur: (e) => {
       if (pop.current?.contains(e.relatedTarget as Node | null)) return;
       later(hide, CLOSE_DELAY);
