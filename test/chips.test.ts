@@ -12,7 +12,7 @@ import { VERB_HUES } from "../src/web/Inbox.tsx";
 import { FLAG, STATE } from "../src/web/Issues.tsx";
 import { CHECKS, LINE } from "../src/web/Merge.tsx";
 import { STAGES } from "../src/web/route.ts";
-import { StagePane } from "../src/web/Home.tsx";
+import { NextRow, StagePane } from "../src/web/Home.tsx";
 import { DOT, Pill } from "../src/web/ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,7 +34,7 @@ function rendered(): ChipKind[] {
     checksKind(null),
     ...reviews.map(reviewKind),
     ...[true, false, null].map(conflictsKind),
-    ...(["files", "hold-label", "held", "doing", "paused", "revert", "example", "held-by-you"] as const),
+    ...(["files", "hold-label", "held", "doing", "paused", "revert", "example", "held-by-you", "auto-merge", "trigger-label"] as const),
     ...Object.keys(LINE).map((s) => `line:${s}` as ChipKind),
     ...ENDINGS.map((e) => `ending:${e}` as const),
     ...ISSUE_STATES.map((s) => `state:${s}` as const),
@@ -71,9 +71,23 @@ describe("the chips' dictionary", () => {
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".tsx"))) {
       const src = readFileSync(join(dir, file), "utf8");
       for (const m of src.matchAll(/<(Pill|Badge|VerbChip|Explain)\b[^>]*>/g)) expect(m[0], `${file}: ${m[0]}`).not.toMatch(/\btitle=/);
+      for (const m of src.matchAll(/<\w+\b[^>]*\{\.\.\.\w*\.props\}[^>]*>/g)) expect(m[0], `${file}: ${m[0]}`).not.toMatch(/\btitle=/);
+      for (const m of src.matchAll(/<\w+\b[^>]*\bdata-auto-merge\b[^>]*>/g)) expect(m[0], `${file}: ${m[0]}`).toMatch(/\{\.\.\.explain\.props\}/);
       if (file !== "ui.tsx") expect(src, file).not.toMatch(/className=\{?[`"]pill\b/);
       if (file !== "Inbox.tsx") expect(src, file).not.toMatch(/className="verb"/);
     }
+  });
+});
+
+describe("chips inside a line", () => {
+  it("explain the trigger label in Home's next line, and leave no native title on it", () => {
+    const el = document.createElement("div");
+    const root = createRoot(el);
+    act(() => root.render(h(NextRow, { next: { line: "nothing ready: label an issue `ready`", items: [] } })));
+    const chip = el.querySelector<HTMLElement>('[data-explain="trigger-label"]')!;
+    expect(chip.textContent).toMatch(/^ready/);
+    expect(el.querySelector("[title]")).toBeNull();
+    act(() => root.unmount());
   });
 });
 

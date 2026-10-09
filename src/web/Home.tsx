@@ -166,6 +166,9 @@ export function RecentRow({ item, now, project }: { item: RecentItem; now?: numb
   );
 }
 
+/** The label in "label an issue `ready`" is the trigger label: it explains itself. */
+const queueLabel = (_: string, before: string) => (before.endsWith("label an issue ") ? ("trigger-label" as const) : undefined);
+
 /** What the next pass would start, or why nothing would; it opens Planning. On the overview, `project` names it. */
 export function NextRow({ next, project }: { next: NextView; project?: string }) {
   const refs = next.items.map((x) => `${issueRef(x.issue)}${x.plan ? " (plan)" : ""}`).join(", ");
@@ -173,7 +176,7 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
     <a href={link("/planning", project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-next={next.items.length}>
       <span className="dot" aria-hidden="true" style={next.items.length ? { background: stageHue("waiting") } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
-      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`} title={next.line.replaceAll("`", "")}><Ticks text={next.line} /></span>
+      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`}><Ticks text={next.line} chip={queueLabel} /></span>
       {refs && <span className="verbatim min-w-0 flex-[2] truncate text-12 text-muted" title={next.items.map((x) => `${issueRef(x.issue)} ${x.title}`).join("\n")}>{next.items.length === 1 ? `${refs} ${next.items[0]!.title}` : refs}</span>}
     </a>
   );

@@ -185,10 +185,26 @@ export function DocsLink({ section }: { section: HelpSection }) {
 }
 
 /** A line with `inline code` in backticks: each one as code, the backticks gone. */
-export function Ticks({ text }: { text: string }) {
+export function Ticks({ text, chip }: { text: string; chip?: (part: string, before: string) => ChipKind | undefined }) {
   const parts = text.split(/`([^`]+)`/);
   if (parts.length === 1) return <>{text}</>;
-  return <>{parts.map((part, i) => (i % 2 ? <code key={i} className="tick">{part}</code> : part))}</>;
+  return (
+    <>
+      {parts.map((part, i) => {
+        if (!(i % 2)) return part;
+        const kind = chip?.(part, parts[i - 1]!);
+        return kind ? (
+          <Explain key={i} kind={kind} className="tick">
+            {part}
+          </Explain>
+        ) : (
+          <code key={i} className="tick">
+            {part}
+          </code>
+        );
+      })}
+    </>
+  );
 }
 
 /** A line with https links in it: each one a link that opens in a new tab. */

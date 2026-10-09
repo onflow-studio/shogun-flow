@@ -116,17 +116,19 @@ export interface ActivityItem {
   statuses: string[];
 }
 
-/** Consecutive events of one run under its issue's title; `key` stays while newer rows arrive (its oldest row's id). */
+/** A day's events of one issue (of one run, with no issue) under its title, every run of it folded in; `key` (project, issue, day) stays while newer rows arrive. */
 export interface IssueGroup {
   key: string;
   project: string;
+  /** Its newest run, which the title opens; `runs` are all of them, newest first. */
   run_id: string;
+  runs: string[];
   issue: string | null;
   title: string | null;
   items: ActivityItem[];
 }
 
-/** A block of consecutive events of one project (`project` null on a single project's page): issue groups, and rows of no run. */
+/** A day's events of one project (`project` null on a single project's page): issue groups, and rows of no run. */
 export interface ProjectBlock {
   key: string;
   project: string | null;
@@ -147,8 +149,8 @@ export interface ActivityDay {
 export const STATUS_FOLD_MS = 5_000;
 
 /**
- * The page's rows, newest first, grouped: by day, then by project (only across projects), then by run, each run
- * under its issue. A `status` change of a run folds into its run's event just before it (or else just after it)
+ * The page's rows, newest first, grouped: by day, then by project (only across projects; one block a day each), then
+ * by issue (one group a day each, every run of it folded in, where its newest row falls). A `status` change of a run folds into its run's event just before it (or else just after it)
  * when they are seconds apart; a status change with no such neighbour stays a row.
  */
 export function activityGroups(rows: ActivityRow[], across: boolean): ActivityDay[] {
@@ -165,27 +167,37 @@ export function activityGroups(rows: ActivityRow[], across: boolean): ActivityDa
   });
 
   const days: ActivityDay[] = [];
+  const blocks = new Map<string, ProjectBlock>();
+  const groups = new Map<string, IssueGroup>();
   for (const row of rows) {
     if (gone.has(row.id)) continue;
     const item: ActivityItem = { row, statuses: (folded.get(row.id) ?? []).reverse() };
+    const dk = dayKey(row.ts);
     let day = days.at(-1);
-    if (!day || day.day !== dayKey(row.ts)) days.push((day = { day: dayKey(row.ts), ts: row.ts, blocks: [] }));
+    if (!day || day.day !== dk) days.push((day = { day: dk, ts: row.ts, blocks: [] }));
     const project = across ? row.project : null;
-    let block = day.blocks.at(-1);
-    if (!block || block.project !== project) day.blocks.push((block = { key: `${row.project}|${row.id}`, project, newest: row.ts, oldest: row.ts, count: 0, parts: [] }));
+    const blockKey = `${row.project}|${dk}`;
+    let block = blocks.get(blockKey);
+    if (!block) {
+      blocks.set(blockKey, (block = { key: blockKey, project, newest: row.ts, oldest: row.ts, count: 0, parts: [] }));
+      day.blocks.push(block);
+    }
     block.oldest = row.ts;
-    block.key = `${row.project}|${row.id}`;
     block.count += 1 + item.statuses.length;
     if (!row.run_id) {
       block.parts.push({ item });
       continue;
     }
-    const last = block.parts.at(-1);
-    const group = last && "group" in last && last.group.run_id === row.run_id && last.group.project === row.project ? last.group : null;
+    const groupKey = `${row.project}|${row.issue != null ? `issue:${row.issue}` : `run:${row.run_id}`}|${dk}`;
+    const group = groups.get(groupKey);
     if (group) {
       group.items.push(item);
-      group.key = `${row.project}|${row.run_id}|${row.id}`;
-    } else block.parts.push({ group: { key: `${row.project}|${row.run_id}|${row.id}`, project: row.project, run_id: row.run_id, issue: row.issue, title: row.title, items: [item] } });
+      if (!group.runs.includes(row.run_id)) group.runs.push(row.run_id);
+    } else {
+      const created: IssueGroup = { key: groupKey, project: row.project, run_id: row.run_id, runs: [row.run_id], issue: row.issue, title: row.title, items: [item] };
+      groups.set(groupKey, created);
+      block.parts.push({ group: created });
+    }
   }
   return days;
 }
