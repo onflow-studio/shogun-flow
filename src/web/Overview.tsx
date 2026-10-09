@@ -1,16 +1,15 @@
-import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type StageSummary, type Usage } from "./api.ts";
+import { issueRef, link, projectIndex, type Overview as Data, type ProjectRow, type StageSummary } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
 import { useExplain } from "./Explain.tsx";
 import { countColor, Headline, HeldLine, MergedWindow, NextRow, RecentRow, StagePane, stageFacts, StoppedRow } from "./Home.tsx";
-import { TOKENS, TOUCH } from "./define.ts";
+import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { STAGES } from "./route.ts";
 import { Ago, Empty, HUES, Orb, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
-const used = (u: Usage) => u.input + u.output + u.cacheRead + u.cacheWrite > 0;
 const status = (row: ProjectRow) => (!row.started ? "setting up" : row.mode === "live" ? "live" : "off");
 /** The page a project's stage opens: merged its merges on Activity, the others the stage's own page. */
 const stageLink = (key: StageSummary["key"], project: string | null) => (key === "merged" ? activityLink(project, "merges") : project ? link(STAGES[key].page, project) : undefined);
@@ -22,19 +21,40 @@ function perPr(row: ProjectRow): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
-/** A machine pane; `ratio` (1 at the limit) draws its bar, cyan turning to warning as it nears the limit. */
-function Pane({ label, value, hint, means, warn, ratio }: { label: string; value: string; hint: string; means: string; warn?: boolean; ratio?: number }) {
+/** A part of the machine bar: its number on one line, the bar under it (cyan turning to warning as it nears the limit), the limit on hover. */
+function Gauge({ label, value, hint, means, warn, ratio }: { label: string; value: string; hint: string; means: string; warn?: boolean; ratio?: number }) {
   const bar = ratio === undefined ? null : loadBar(ratio);
   return (
-    <div className="min-w-0 flex-1 bg-surface px-page py-3 max-md:min-w-[40%]" title={means}>
-      <div className="text-12 text-muted">{label}</div>
-      <div className={`mt-1 font-medium ${warn ? "text-warning" : "text-text"}`}>{value}</div>
-      {bar && (
-        <div className="mt-2 h-0.5 bg-border" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={parseInt(bar.width)} data-bar={label}>
-          <div className="h-full" style={{ width: bar.width, background: bar.color }} />
-        </div>
+    <div className="min-w-0 flex-1 px-page py-1.5 max-md:px-2" title={`${means}; ${hint}`} data-gauge={label}>
+      <div className="flex min-w-0 items-baseline gap-2 text-12 max-md:text-11">
+        <span className="flex-none text-muted max-md:hidden">{label}</span>
+        <span className={`truncate font-medium ${warn ? "text-warning" : "text-text"}`}>{value}</span>
+        <span className="ml-auto flex-none truncate text-11 text-muted max-lg:hidden">{hint}</span>
+      </div>
+      <div className="mt-1 h-0.5 bg-border" role={bar ? "meter" : undefined} aria-label={bar ? label : undefined} aria-valuemin={bar ? 0 : undefined} aria-valuemax={bar ? 100 : undefined} aria-valuenow={bar ? parseInt(bar.width) : undefined} data-bar={bar ? label : undefined}>
+        {bar && <div className="h-full" style={{ width: bar.width, background: bar.color }} />}
+      </div>
+    </div>
+  );
+}
+
+/** The machine, pinned to the bottom of the overview's view across its width: agents out of the cap, load per core, free memory. */
+export function MachineBar({ data }: { data: Pick<Data, "live" | "maxAgents" | "machine"> }) {
+  const { machine } = data;
+  const capFull = data.live >= data.maxAgents;
+  return (
+    <div className="sticky bottom-0 z-20 mt-auto flex items-stretch divide-x divide-border border-t border-border bg-surface" aria-label="machine" role="region" data-machine>
+      <Gauge label="agents" means="runs at work now, over every project, out of the machine's cap" value={`${data.live} of ${data.maxAgents} working`} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} ratio={data.maxAgents ? data.live / data.maxAgents : 0} />
+      {machine && (
+        <>
+          <Gauge label="load" means="the 1-minute load average per core" value={`${Number(machine.loadPerCore.toFixed(2))} per core`} hint={`starts hold above ${machine.limits.maxLoadPerCore}`} warn={machine.loadPerCore > machine.limits.maxLoadPerCore} ratio={machine.loadPerCore / machine.limits.maxLoadPerCore} />
+          <Gauge label="memory" means="free memory, as a share of the total" value={`${percent(machine.freeMemory)} free`} hint={`starts hold below ${percent(machine.limits.minFreeMemory)}`} warn={machine.freeMemory < machine.limits.minFreeMemory} ratio={(1 - machine.freeMemory) / (1 - machine.limits.minFreeMemory)} />
+        </>
       )}
-      <div className="mt-1 truncate text-12 text-muted">{hint}</div>
+      <a href="#/machine" className="flex flex-none items-center px-page text-12 text-muted no-underline hover:text-text max-md:px-2" title="machine settings">
+        <span className="max-md:hidden">settings →</span>
+        <span className="md:hidden" aria-hidden="true">→</span>
+      </a>
     </div>
   );
 }
@@ -142,15 +162,14 @@ function Row({ row }: { row: ProjectRow }) {
 }
 
 export function Overview({ data }: { data: Data }) {
-  const { cards, machine, pipeline } = data;
-  const capFull = data.live >= data.maxAgents;
+  const { cards, pipeline } = data;
   // The held line opens the one project holding issues; held in several, each row says how many.
   const holding = data.projects.filter((row) => row.pipeline.held);
   const heldIn = holding.length === 1 ? holding[0]!.project : null;
   const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
 
   return (
-    <div>
+    <div className="flex min-h-full flex-col">
       <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
       <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
@@ -203,47 +222,7 @@ export function Overview({ data }: { data: Data }) {
         </a>
       </Section>
 
-      <Section
-        title="machine"
-        right={
-          <a href="#/machine" className="text-12 text-muted no-underline hover:text-text">
-            machine settings →
-          </a>
-        }
-      >
-        <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
-          <Pane label="agents" means="runs at work now, over every project, out of the machine's cap" value={`${data.live} of ${data.maxAgents} working`} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} />
-          {machine && (
-            <>
-              <Pane label="load" means="the 1-minute load average per core" value={`${Number(machine.loadPerCore.toFixed(2))} per core`} hint={`starts hold above ${machine.limits.maxLoadPerCore}`} warn={machine.loadPerCore > machine.limits.maxLoadPerCore} ratio={machine.loadPerCore / machine.limits.maxLoadPerCore} />
-              <Pane label="memory" means="free memory, as a share of the total" value={`${percent(machine.freeMemory)} free`} hint={`starts hold below ${percent(machine.limits.minFreeMemory)}`} warn={machine.freeMemory < machine.limits.minFreeMemory} ratio={(1 - machine.freeMemory) / (1 - machine.limits.minFreeMemory)} />
-            </>
-          )}
-        </div>
-      </Section>
-
-      {used(data.tokensToday) && (
-        <Section title="tokens today" right={<span className="text-11 text-muted max-md:hidden">{TOKENS}</span>}>
-          {data.projects
-            .filter((row) => used(row.tokensToday))
-            .map((row) => (
-              <div key={row.project} className="row cursor-default">
-                <ProjectName project={row.project} className="min-w-0 flex-1 text-muted" />
-                <span className="text-12 text-text" title={`tokens of the runs started today. ${TOKENS}`}>
-                  {tokens(row.tokensToday.input)} in · {tokens(row.tokensToday.output)} out
-                </span>
-                <span className="w-60 flex-none text-right text-12 text-muted max-md:hidden" title="input read from the cache, and written to it">cache {tokens(row.tokensToday.cacheRead)} read · {tokens(row.tokensToday.cacheWrite)} written</span>
-              </div>
-            ))}
-          <div className="row cursor-default">
-            <span className="flex-1 text-muted">all projects</span>
-            <span className="text-12 font-medium text-text" title={`tokens of the runs started today, every project. ${TOKENS}`}>
-              {tokens(data.tokensToday.input)} in · {tokens(data.tokensToday.output)} out
-            </span>
-            <span className="w-60 flex-none text-right text-12 text-muted max-md:hidden" title="input read from the cache, and written to it">cache {tokens(data.tokensToday.cacheRead)} read · {tokens(data.tokensToday.cacheWrite)} written</span>
-          </div>
-        </Section>
-      )}
+      <MachineBar data={data} />
     </div>
   );
 }
