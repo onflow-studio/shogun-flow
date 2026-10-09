@@ -1,5 +1,5 @@
 // The commands: `shogun-flow` (set up on first use, add the repository to the list, then serve the
-// board), `init`, `add`, `remove`, `list`, `start`, `stop`, `status`, `doctor`. One daemon serves every repository on the list.
+// board), `init`, `add`, `remove`, `list`, `start`, `stop`, `status`, `install`, `uninstall`, `doctor`. One daemon serves every repository on the list.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { loadRoles } from "./core/roles.ts";
 import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
 import { secretStore } from "./secrets.ts";
+import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -26,7 +27,9 @@ usage
   shogun-flow list           the repositories on the list
   shogun-flow start          start the board for every repository on the list
   shogun-flow stop           stop the daemon; agent sessions go on in tmux
-  shogun-flow status         whether the daemon runs, where, and what it serves
+  shogun-flow status         whether the daemon runs, where, what it serves, and whether it is kept running
+  shogun-flow install        keep the daemon running: start it at login and again after a crash
+  shogun-flow uninstall      stop keeping it running (and stop it; agent sessions go on in tmux)
   shogun-flow doctor         check what shogun-flow needs
 
 one daemon serves every repository on the list, from ~/.shogun (or $SHOGUN_HOME).
@@ -170,6 +173,16 @@ export async function stopDaemon(home?: string, waitMs = 10_000): Promise<{ port
   throw new Error(`the daemon (pid ${running.pid}) did not stop within ${Math.round(waitMs / 1000)}s: kill ${running.pid}`);
 }
 
+/** Waits for a daemon to come up, as the service starts one. */
+async function waitForDaemon(waitMs = 15_000): Promise<{ port: number; pid: number } | null> {
+  for (const end = Date.now() + waitMs; Date.now() < end; ) {
+    const up = runningDaemon();
+    if (up) return up;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return null;
+}
+
 /** Adds a repository to the list and tells a running daemon. */
 async function enlist(repo: string): Promise<void> {
   const old = oldDaemon(repo);
@@ -254,19 +267,45 @@ export async function main(args: string[]): Promise<void> {
   }
   if (command === "stop") {
     const stopped = await stopDaemon();
-    console.log(stopped ? `stopped shogun-flow (pid ${stopped.pid}, port ${stopped.port}). agent sessions go on in tmux; shogun-flow start watches them again.` : "shogun-flow is not running");
+    const kept = (await serviceStatus()).loaded ? " it starts again at login (shogun-flow uninstall stops that)." : "";
+    console.log(stopped ? `stopped shogun-flow (pid ${stopped.pid}, port ${stopped.port}). agent sessions go on in tmux; shogun-flow start watches them again.${kept}` : "shogun-flow is not running");
     return;
   }
   if (command === "status") {
     const running = runningDaemon();
     const projects = loadHome().projects;
     const list = projects.length ? projects.map((p) => `  ${p}`).join("\n") : "  no repository on the list";
+    const kept = serviceLine(await serviceStatus());
     if (!running) {
-      console.log(`shogun-flow is not running: shogun-flow start serves\n${list}`);
+      console.log(`shogun-flow is not running: shogun-flow start serves\n${list}\n${kept}`);
       process.exitCode = 1;
       return;
     }
-    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\nshogun-flow stop stops it; agent sessions go on in tmux.`);
+    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\n${kept}\nshogun-flow stop stops it; agent sessions go on in tmux.`);
+    return;
+  }
+  if (command === "install") {
+    let stoppedPid = 0;
+    const status = await installService(undefined, undefined, async () => {
+      // A daemon from a terminal would keep the port: it hands over to the one the service starts.
+      stoppedPid = (await stopDaemon())?.pid ?? 0;
+    });
+    const up = await waitForDaemon();
+    console.log(
+      [
+        `installed ${status.file}`,
+        stoppedPid ? `stopped the daemon that ran from a terminal (pid ${stoppedPid}); agent sessions went on in tmux.` : "",
+        up ? `shogun-flow is running: http://127.0.0.1:${up.port} (pid ${up.pid})` : `it did not answer yet: see ${status.log}`,
+        serviceLine(status),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    return;
+  }
+  if (command === "uninstall") {
+    const removed = await uninstallService();
+    console.log(removed ? "removed: shogun-flow no longer starts at login. the daemon stopped with it; agent sessions go on in tmux, and shogun-flow start watches them again." : "nothing to remove: shogun-flow install was not run");
     return;
   }
   if (command === "start") {

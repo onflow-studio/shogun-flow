@@ -34,6 +34,7 @@ import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
+import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -85,6 +86,8 @@ export interface ApiDeps {
   gh?: GhRun;
   /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
   userHome?: string;
+  /** Whether the daemon is kept running (`shogun-flow install`); tests pass a fake. */
+  service?(): Promise<ServiceStatus>;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
   /** When the daemon started; the time the API was made when left out. */
@@ -770,6 +773,11 @@ export function makeApi(d: ApiDeps): Hono {
     void d.dispatch();
     d.changed();
     return c.json({ home: { maxAgents: next.maxAgents } });
+  });
+
+  app.get("/api/service", async (c) => {
+    const s = await (d.service ?? (() => serviceStatus()))();
+    return c.json({ service: { kept: s.loaded, line: serviceLine(s) } });
   });
 
   // Write-only: where each secret comes from, never its value, in no answer, event or error.

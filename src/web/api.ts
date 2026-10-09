@@ -105,6 +105,12 @@ export interface RunDetail {
   attach: string;
 }
 
+/** Whether the daemon is kept running, and the command that changes it. */
+export interface ServiceView {
+  kept: boolean;
+  line: string;
+}
+
 export interface Check {
   name: string;
   ok: boolean;

@@ -68,11 +68,21 @@ shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
-shogun-flow status          # whether the daemon runs, on which port, and what it serves
+shogun-flow status          # whether the daemon runs, on which port, what it serves, and whether it is kept running
 shogun-flow stop            # stop the daemon; agent sessions go on in tmux
+shogun-flow install         # keep the daemon running: at login, and again after a crash
+shogun-flow uninstall       # stop keeping it running
 ```
 
 To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun-flow stop` from anywhere. Either way, agent sessions keep going in tmux: `shogun-flow start` watches them again, and a run is stopped from its panel on the board.
+
+### Keep it running
+
+Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, starts it again after a crash, and logs to `~/.shogun/daemon.log`. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
+
+`shogun-flow stop` still stops it, until the next login. `shogun-flow uninstall` stops it and removes the agent or unit. `shogun-flow status`, and the board under **Settings → What it needs**, say whether it is kept running and the command that changes it.
+
+The service starts with the `PATH` of the shell that ran `install`, so it finds `git`, `gh`, `tmux` and the agent's CLI there; run `install` again after moving one of them, or after upgrading Node or shogun-flow to a new path. Variables exported in that shell do not reach it otherwise: set secrets on the board. On Linux, a user unit starts at login; `loginctl enable-linger` starts it at boot.
 
 While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, finding the repository by its name, `owner/name` or URL across every owner gh can see, and cloning it if it is not on this machine yet (see Start).
 
