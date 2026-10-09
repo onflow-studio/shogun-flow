@@ -80,7 +80,7 @@ describe("planning page holds", () => {
 describe("planning page counts and rows", () => {
   const issues = [issue("1", "open"), issue("2", "open", "waits for #1"), { ...issue("3", "skipped"), labels: ["Blocked"] }, { ...issue("4", "open"), flags: ["no-done-when" as const] }, issue("5", "ready"), issue("6", "working")];
 
-  it("counts once, for the chips and the tabs alike, from the issues the panel lists", () => {
+  it("counts once, for the tabs, from the issues the panel lists", () => {
     const below = issueCounts(issues, true);
     expect(below.listed.map((i) => i.id)).toEqual(["1", "2", "3", "4"]);
     expect(below.filters).toEqual(["all", "open", "skipped", "waiting", "flagged"]);

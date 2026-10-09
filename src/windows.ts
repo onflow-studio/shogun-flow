@@ -1,4 +1,4 @@
-// Windows of time on the board (last 24 hours, last 7 days, last 30 days), kept honest for a young
+// Windows of time on the board (today: the last 24 hours, last 7 days, last 30 days), kept honest for a young
 // project: a window longer than the project's whole life would only repeat a shorter one. Pure.
 
 const HOUR = 3_600_000;
@@ -18,9 +18,9 @@ export function ageText(since: number, now: number): string {
 /** True when a window of `days` reaches back past the project's start: it holds the project's whole life. */
 export const coversAll = (days: number, since: number | null, now: number): boolean => since != null && days * DAY >= now - since;
 
-/** What a window is called: `last 24 hours`, `last 7 days`, or, when it holds the whole life, `since the project started, 3 days`. */
+/** What a window is called: `today` (the last 24 hours, as Home and the overview say it), `last 7 days`, or, when it holds the whole life, `since the project started, 3 days`. */
 export const windowLabel = (days: number, since: number | null, now: number): string =>
-  coversAll(days, since, now) ? `since the project started, ${ageText(since!, now)}` : days === 1 ? "last 24 hours" : `last ${days} days`;
+  coversAll(days, since, now) ? `since the project started, ${ageText(since!, now)}` : days === 1 ? "today" : `last ${days} days`;
 
 /**
  * The windows worth showing, shortest first: each of `days` until one holds the project's whole life, which

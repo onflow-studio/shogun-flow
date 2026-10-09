@@ -1,7 +1,7 @@
 // One git worktree per issue, under the repository's `.shogun/worktrees/`, on the run's branch
 // from the base branch's tip on origin.
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { Workspace } from "../core/types.ts";
 import { exec } from "./exec.ts";
 
@@ -54,16 +54,18 @@ export class WorktreeWorkspace implements Workspace {
     return r.code === 0 ? r.stdout.trim() || null : null;
   }
 
+  /** The note says where, relative to the repository, so no event holds a home path. */
   async release(issue: string, readOnly = false): Promise<string> {
     const dir = this.dirOf(issue, readOnly);
     if (!existsSync(dir)) return "no worktree";
+    const at = relative(this.repo, dir) || ".";
     if (readOnly) {
       const r = await this.git(["worktree", "remove", "--force", dir]);
-      return r.code === 0 ? `removed ${dir}` : `kept ${dir}: ${r.stderr.trim().slice(0, 200)}`;
+      return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;
     }
     const dirty = (await exec("git", ["status", "--porcelain"], dir)).stdout.trim();
-    if (dirty) return `kept ${dir}: uncommitted changes`;
+    if (dirty) return `kept ${at}: uncommitted changes`;
     const r = await this.git(["worktree", "remove", dir]);
-    return r.code === 0 ? `removed ${dir}` : `kept ${dir}: ${r.stderr.trim().slice(0, 200)}`;
+    return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;
   }
 }

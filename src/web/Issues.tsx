@@ -15,7 +15,7 @@ const SHOWN: Record<Filter, (i: AuditIssue) => boolean> = {
 };
 const HUE: Partial<Record<Filter, string>> = { queued: "text-accent", flagged: "text-warning" };
 
-/** The issues a panel lists, and how many each filter shows: computed once, read by the chips and the tabs alike. `unqueued` leaves out the queued and the ones at work. */
+/** The issues a panel lists, and how many each filter shows: computed once, the tabs read them. `unqueued` leaves out the queued and the ones at work. */
 export function issueCounts(issues: AuditIssue[], unqueued: boolean): { listed: AuditIssue[]; filters: Filter[]; counts: Record<Filter, number> } {
   const listed = unqueued ? issues.filter((i) => i.state === "open" || i.state === "skipped") : issues;
   const filters = unqueued ? FILTERS.filter((f) => f !== "queued") : FILTERS;
@@ -148,8 +148,6 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
 
   return (
     <Frame chrome={chrome} title={title} about={about}>
-      <Counts filters={filters} counts={counts} />
-
       {audit.findings.length > 0 && (
         <ul className="border-b border-border">
           {audit.findings.map((f, i) => (
@@ -166,7 +164,7 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
             <div className="seg max-md:w-full" role="group" aria-label="show">
               {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
-                  {f} <span className={"max-md:hidden text-muted"}>{counts[f]}</span>
+                  {f} <span className={counts[f] ? (HUE[f] ?? "text-muted") : "text-muted"} data-count={f}>{counts[f]}</span>
                 </button>
               ))}
             </div>
@@ -203,20 +201,6 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
       )}
       {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
     </Frame>
-  );
-}
-
-/** The backlog in numbers: a row of stat chips, the same numbers as the tabs under it. */
-function Counts({ filters, counts }: { filters: Filter[]; counts: Record<Filter, number> }) {
-  return (
-    <div className="flex flex-wrap gap-2 border-b border-border px-[var(--gutter,1.5rem)] py-4 max-md:px-4">
-      {filters.map((f) => (
-        <div key={f} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5" data-count={f}>
-          <span className={`text-15 font-medium ${counts[f] ? (HUE[f] ?? "text-text") : "text-muted"}`}>{counts[f]}</span>
-          <span className="text-12 text-muted">{f}</span>
-        </div>
-      ))}
-    </div>
   );
 }
 
