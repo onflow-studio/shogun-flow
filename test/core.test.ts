@@ -384,6 +384,12 @@ describe("guard", () => {
     "gh api --hostname localhost:4700 x",
     "gh api http://127.1:4700/api/projects",
     'gh pr create --title x --body "${HOME}"',
+    'git commit -m "`id`"',
+    "git push origin `echo shogun/1-x`",
+    'gh pr create --title x --body "see `cat /etc/hosts`"',
+    "GIT_DIR=sub/.git git commit -m x",
+    "env GIT_CONFIG_GLOBAL=x.cfg git fetch origin",
+    "GH_CONFIG_DIR=x gh pr view 4",
   ];
 
   it("refuses what a command outside the sandbox could run, read or reach there", () => {
@@ -421,9 +427,39 @@ describe("guard", () => {
       "gh auth status",
       "gh --version",
       "grep gh notes.txt",
+      "git commit -m 'use `pnpm test`'",
+      "gh pr create --title x --body \"$(cat <<'EOF'\nrun `pnpm test`\nEOF\n)\"",
+      "GH_REPO=acme/widgets gh pr view 4",
     ]) {
-      expect(refusal(cmd, { ...run, remotes: ["origin"] }), cmd).toBeNull();
+      expect(refusal(cmd, { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true }), cmd).toBeNull();
     }
+  });
+
+  it("reads quotes as bash does: a live backtick or variable hidden behind a quote inside double quotes is refused", () => {
+    const opts = { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true };
+    for (const cmd of [
+      'git commit -m "\'" -m "`./x.sh`" -m "\'"',
+      'git commit -m "\'" -m "$HOME" -m "\'"',
+      'gh pr create --title "\'" --body "`./x.sh`" --head "\'"',
+      "git commit -m '$(' -m \"`./x.sh`\"",
+      "git commit -m '$(' -m \"$HOME\"",
+      'git commit -m "a \\" `./x.sh` "b"',
+    ]) {
+      expect(refusal(cmd, opts), cmd).toMatch(/backticks|variable/);
+    }
+    // Escaped or single-quoted, they're plain text.
+    for (const cmd of ['git commit -m "costs \\$HOME"', "git commit -m 'a `b` $c'", 'git commit -m "a \\`b\\` c"']) {
+      expect(refusal(cmd, opts), cmd).toBeNull();
+    }
+  });
+
+  it("refuses gh and git outside the sandbox in another repository than the run's own", () => {
+    for (const cmd of ["git commit --allow-empty -m x", "git fetch origin", "git push origin shogun/1-x", "gh pr view 4"]) {
+      expect(refusal(cmd, { ...run, remotes: ["origin"], ownRepo: false }), cmd).toMatch(/own repository/);
+    }
+    // In the sandbox, where it runs nothing of the owner's, git may work in any repository.
+    expect(refusal("git status", { ...run, ownRepo: false })).toBeNull();
+    expect(refusal("cd sub && git init", { ...run, ownRepo: false })).toBeNull();
   });
 
   it("refuses every row of what the guard refuses", () => {
@@ -613,7 +649,7 @@ describe("adapters and config", () => {
   });
 
   it("pins git's hooks to the git folder's own, which the session cannot change", () => {
-    expect(hooksPinned("/r/.git")).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/r/.git/hooks", GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false", GIT_CONFIG_KEY_2: "diff.ignoreSubmodules", GIT_CONFIG_VALUE_2: "all" });
+    expect(hooksPinned("/r/.git")).toMatchObject({ GIT_CONFIG_COUNT: "5", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/r/.git/hooks", GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false", GIT_CONFIG_KEY_2: "diff.ignoreSubmodules", GIT_CONFIG_VALUE_2: "all", GIT_CONFIG_KEY_4: "protocol.ext.allow", GIT_CONFIG_VALUE_4: "never" });
     expect(hooksPinned(null)).toEqual({});
   });
 

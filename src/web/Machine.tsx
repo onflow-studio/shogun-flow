@@ -1,0 +1,276 @@
+import qrcode from "qrcode-generator";
+import { useEffect, useState, type ReactNode } from "react";
+import { ApiError, get, type MachineView, post, type SecretView, type ServiceView } from "./api.ts";
+import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
+import { Button } from "./ui.tsx";
+
+type Note = { text: string; tone: "ok" | "warning" | "danger" };
+const noteClass = (n: Note) => `text-12 ${n.tone === "ok" ? "text-muted" : n.tone === "warning" ? "text-warning" : "text-danger"}`;
+
+/** A QR code as plain SVG squares, dark on light with the four-module quiet border, so any phone camera reads it. */
+function Qr({ text, size = 168 }: { text: string; size?: number }) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  const cells: string[] = [];
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) cells.push(`M${c + 4} ${r + 4}h1v1h-1z`);
+  return (
+    <svg viewBox={`0 0 ${n + 8} ${n + 8}`} width={size} height={size} role="img" aria-label={`QR code for ${text}`} className="flex-none rounded-[2px]" shapeRendering="crispEdges">
+      <rect width={n + 8} height={n + 8} fill="#e6fbff" />
+      <path d={cells.join("")} fill="#030507" />
+    </svg>
+  );
+}
+
+/** A topic nobody could guess: `shogun-` and 16 hex characters from the browser's random source. */
+const newTopic = () => `shogun-${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
+/**
+ * How to get pushes on the phone, in four steps, with a topic made here: it is set at once, and
+ * shown (with a QR code to scan) only right after, since the board never reads a secret back.
+ */
+function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; topic: SecretView | undefined; onSecrets(s: SecretView[]): void; onError(e: string): void }) {
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [sure, setSure] = useState(false);
+  // The code is for the topic made here: once the stored topic is another one, it would mislead.
+  const stale = !!fresh && (topic?.source !== "board" || (!!topic.last4 && !fresh.endsWith(topic.last4)));
+  useEffect(() => {
+    if (stale) setFresh(null);
+  }, [stale]);
+  const fromEnv = topic?.source === "env";
+  const replaces = topic?.source === "board" && !fresh;
+  const base = (server || "https://ntfy.sh").replace(/\/+$/, "");
+  const generate = () => {
+    if (replaces && !sure) return setSure(true);
+    const value = newTopic();
+    post<{ secrets: SecretView[] }>("/api/secrets/SHOGUN_NTFY_TOPIC", { value })
+      .then((r) => {
+        onSecrets(r.secrets);
+        setFresh(value);
+        setSure(false);
+        setCopied(false);
+      })
+      .catch((e: Error) => onError(e.message));
+  };
+  const copy = () => {
+    if (!fresh) return;
+    void navigator.clipboard?.writeText(fresh).then(() => setCopied(true), () => setCopied(false));
+  };
+  return (
+    <div className="grid gap-6 border-b border-border px-6 py-5 md:grid-cols-[minmax(0,1fr)_auto] max-md:px-4">
+      <div className="min-w-0">
+        <div className="text-15 font-medium">on your phone</div>
+        <ol className="mt-3 grid list-decimal gap-2 pl-5 text-13 text-muted marker:text-dim">
+          <li>
+            install <span className="text-text">ntfy</span>, free on the App Store and Google Play.
+          </li>
+          <li>generate a topic here: a name nobody could guess, since anyone who knows it can read your pushes. or paste your own below.</li>
+          <li>
+            scan the code with your phone, or in the app tap <span className="text-text">+</span> and subscribe to the topic on <span className="verbatim text-text">{base.replace(/^https?:\/\//, "")}</span>. a second phone subscribes the same way.
+          </li>
+          <li>
+            <span className="text-text">send a test</span>, below: it should reach your phone in a few seconds.
+          </li>
+        </ol>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button variant={topic?.source ? "secondary" : "primary"} disabled={fromEnv} onClick={generate}>
+            {sure ? "confirm: replace the topic" : topic?.source === "board" ? "generate a new topic" : "generate a topic"}
+          </Button>
+          {sure && (
+            <Button variant="ghost" onClick={() => setSure(false)}>
+              cancel
+            </Button>
+          )}
+          {fromEnv && <span className="text-12 text-muted">the topic comes from the environment, which wins: change it there.</span>}
+          {sure && <span className="text-12 text-warning">every phone stops getting pushes until it subscribes to the new one.</span>}
+        </div>
+      </div>
+      {fresh ? (
+        <div className="flex flex-col items-center gap-2">
+          <Qr text={`${base}/${fresh}`} />
+          <button type="button" onClick={copy} className="verbatim text-12 text-muted hover:text-text" title="copy the topic">
+            {fresh} {copied ? "· copied" : "· copy"}
+          </button>
+        </div>
+      ) : (
+        <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[2px] border border-dashed border-border px-4 text-center text-12 text-muted max-md:hidden">{topic?.source ? "a code to scan shows here when you generate a topic" : "generate a topic and a code to scan shows here"}</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The phone, one for every project on this machine: on or off, the topic and the code to scan,
+ * the server, a test. A project only turns its own cards on or off. The machine's page shows it,
+ * and so does a project's setup while the machine has no phone yet.
+ */
+export function PhonePanel({ id, title = "Phone", about = "a push to your phone when a card blocks a run, for every project on this machine", footer, onChanged, onError }: { id?: string; title?: ReactNode; about?: ReactNode; footer?: ReactNode; onChanged?(): void; onError(e: string): void }) {
+  const [view, setView] = useState<MachineView | null>(null);
+  const [secrets, setSecrets] = useState<SecretView[]>([]);
+  const [server, setServer] = useState("");
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = () =>
+    Promise.all([get<MachineView>("/api/machine"), get<{ secrets: SecretView[] }>("/api/secrets")])
+      .then(([v, s]) => {
+        setView(v);
+        setServer(v.phone.server);
+        setSecrets(s.secrets);
+      })
+      .catch((e: Error) => onError(e.message));
+  useEffect(() => {
+    void load();
+  }, []);
+
+  if (!view) return <div className="px-3 py-2 text-muted">reading the phone</div>;
+  const phone = view.phone;
+  const serverDirty = server.trim() !== phone.server;
+
+  /** Saves the phone's settings for the machine; true when saved. */
+  const save = async (patch: { on?: boolean; server?: string }): Promise<boolean> => {
+    setBusy(true);
+    try {
+      const r = await post<MachineView>("/api/machine", { phone: patch });
+      setView(r);
+      setServer(r.phone.server);
+      setServerError(null);
+      onChanged?.();
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.fields["phone.server"]) setServerError(e.fields["phone.server"]);
+      else onError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    setNote(null);
+    // The test goes out with the saved settings: a new server is saved first.
+    if (serverDirty && !(await save({ server: server.trim() }))) return;
+    post("/api/machine/phone/test")
+      .then(() => setNote({ text: "sent: it should be on your phone now", tone: "ok" }))
+      .catch((e: Error) => setNote({ text: e.message, tone: "warning" }));
+  };
+
+  return (
+    <Panel id={id} title={title} about={about}>
+      <Line label="phone" hint={<>off, no project's cards reach it; each project also turns its own cards on or off <Def value="on" /></>}>
+        <OnOff label="phone" on={phone.on} onChange={(on) => void save({ on })} />
+        {!phone.on && <span className="w-full text-12 text-warning">off for every project: nothing is sent until you turn it on.</span>}
+      </Line>
+      <PhoneSetup
+        server={phone.server}
+        topic={secrets.find((x) => x.name === "SHOGUN_NTFY_TOPIC")}
+        onSecrets={(s) => {
+          setSecrets(s);
+          void load();
+          onChanged?.();
+        }}
+        onError={onError}
+      />
+      <Line label="server" hint={<>the public one or your own <Def value={view.defaults.server} /></>} error={serverError ?? undefined}>
+        <input className="field w-full max-w-md max-md:w-full" aria-label="server" value={server} onChange={(e) => setServer(e.target.value)} />
+        {serverDirty && (
+          <Button disabled={busy} onClick={() => void save({ server: server.trim() })}>
+            save
+          </Button>
+        )}
+      </Line>
+      <Secret
+        secret={secrets.find((s) => s.name === "SHOGUN_NTFY_TOPIC")}
+        onChange={(s) => {
+          setSecrets(s);
+          void load();
+          onChanged?.();
+        }}
+        onError={onError}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-bg px-6 py-3 max-md:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Button disabled={busy} onClick={() => void test()}>
+            {serverDirty ? "save and send a test" : "send a test"}
+          </Button>
+          {note && <span className={noteClass(note)}>{note.text}</span>}
+        </div>
+        {footer}
+      </div>
+    </Panel>
+  );
+}
+
+/** The machine's own settings, for every project: the phone, the cap, the port, whether the daemon is kept running. */
+export function Machine({ onError }: { onError(e: string): void }) {
+  const [view, setView] = useState<MachineView | null>(null);
+  const [service, setService] = useState<ServiceView | null>(null);
+  const [cap, setCap] = useState("");
+  const [capError, setCapError] = useState<string | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    get<MachineView>("/api/machine")
+      .then((v) => {
+        setView(v);
+        setCap(String(v.home.maxAgents));
+      })
+      .catch((e: Error) => onError(e.message));
+    get<{ service: ServiceView }>("/api/service")
+      .then((r) => setService(r.service))
+      .catch(() => setService(null));
+  }, []);
+
+  const capDirty = !!view && cap.trim() !== String(view.home.maxAgents);
+  const saveCap = () => {
+    const n = Number(cap);
+    if (!Number.isInteger(n) || n < 1 || n > 50) return setCapError("a whole number from 1 to 50");
+    setSaving(true);
+    post<MachineView>("/api/machine", { maxAgents: n })
+      .then((r) => {
+        setView(r);
+        setCap(String(r.home.maxAgents));
+        setCapError(null);
+        setNote({ text: "saved to the machine's config.json", tone: "ok" });
+      })
+      .catch((e: Error) => setNote({ text: `not saved: ${e.message}`, tone: "danger" }))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <div className="h-full overflow-auto">
+      <div className="mx-auto grid max-w-[880px] gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
+        <PhonePanel onError={onError} />
+        <Panel title="This machine" about="what every project on this machine shares">
+          {view ? (
+            <>
+              <Line label="machine-wide cap" hint={<>how many agents work at once, over every project, 1 to 50 <Def value={view.defaults.maxAgents} /></>} error={capError ?? undefined}>
+                <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
+              </Line>
+              <Line label="port" hint="where the board listens; the next free one is taken when it is in use. read when the daemon starts">
+                <span className="verbatim text-13 text-muted">{view.home.port}</span>
+              </Line>
+            </>
+          ) : (
+            <div className="px-6 py-4 text-muted max-md:px-4">reading the machine</div>
+          )}
+          <ServiceRow value={service} />
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-bg px-6 py-3 max-md:px-4">
+            {note && <span className={noteClass(note)}>{note.text}</span>}
+            {!note && capDirty && <span className="text-12 text-warning">not saved</span>}
+            <Button variant={capDirty ? "primary" : "secondary"} disabled={!capDirty || saving} onClick={saveCap}>
+              {saving ? "saving" : "save"}
+            </Button>
+          </div>
+        </Panel>
+        <p className="px-1 text-11 leading-relaxed text-muted max-md:px-4 max-md:pb-6">
+          these save to <span className="verbatim text-muted">~/.shogun/config.json</span>, and the topic to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only. each project's own settings are on its settings page.
+        </p>
+      </div>
+    </div>
+  );
+}

@@ -81,7 +81,7 @@ The first time it:
 2. asks how agents may act (see below): there is no default;
 3. creates the labels, and writes `shogun.config.json` and a `.shogun/` folder;
 4. adds the repository to your list of projects;
-5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, your issues (optional) and your phone (optional), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
+5. opens the board on the repository's **setup page**: what it needs, where issues come from, how agents act, your issues (optional) and your phone (optional, and only while this machine has none: it is set up once for every project), each saying what is done or exactly what to do, with what starting would do (the issues it would build or plan). Nothing starts until you press **Start**, which goes live once nothing blocks it.
 
 The issues step audits the backlog: every open issue, where it stands (queued to build or to plan, at work, handed over, skipped), what it waits for, and what would stall a builder on it (no "done when" or acceptance criteria in its description, too large for one pull request, a parent of other issues). It suggests labels that look like a hold (`blocked`, `on hold`, `wip`, `question`...) to add to `skipLabels`, and queues the first batch: to build (the ready label, or Linear's ready state) or to plan first.
 
@@ -157,7 +157,7 @@ Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and
 { "maxAgents": 3, "port": 4700, "projects": ["/path/to/widgets", "/path/to/gadgets"] }
 ```
 
-With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, off or live), the machine's load, memory and cap, and today's tokens. The inbox shows every repository's items, each with its name, and tabs on top filter it to one. The left menu lists every repository, each with what needs you, its agents at work and its pages below it, in groups that open and close and stay as you left them. Drag a group by its name (a long press on a phone or on the icon-only menu), or press Alt+↑ / Alt+↓ on it, to move it: the order is kept in `~/.shogun/config.json`, so the overview, the inbox, the switcher and every browser follow it, and each repository keeps its colour wherever it goes. A switcher in the header moves between them too; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
+With more than one repository, the board opens on an overview: what needs you anywhere, a row per repository (working, queued, touches per merged pull request, off or live), the machine's load, memory and cap (with a link to the machine's own settings: the cap, the port, the service and the phone), and today's tokens. The inbox shows every repository's items, each with its name, and tabs on top filter it to one. The left menu lists every repository, each with what needs you, its agents at work and its pages below it, in groups that open and close and stay as you left them. Drag a group by its name (a long press on a phone or on the icon-only menu), or press Alt+↑ / Alt+↓ on it, to move it: the order is kept in `~/.shogun/config.json`, so the overview, the inbox, the switcher and every browser follow it, and each repository keeps its colour wherever it goes. A switcher in the header moves between them too; each repository's pages live under `/#/p/<owner>/<name>/...`. With one repository the board is as before.
 
 Moving from a daemon per repository: stop the old one (a repository it still serves tells you so, with its pid), then run `shogun-flow start`. The first time the new daemon serves a repository, it brings in the runs, cards, events and settings of its `.shogun/shogun.db` (the file is left where it is), so its off or live mode carries over. Sessions started by the old daemon report to it until they end; the monitor follows them anyway.
 
@@ -176,7 +176,7 @@ You choose during setup on each machine, and can change it in the board's settin
   - reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file
   - reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
   - running a download: piped into a shell, or saved and then run with sh, bash, source or ./
-  - gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable
+  - gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command
   - git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global
 
   The guard is a second layer, for what a sandbox cannot tell apart (which branch a push goes to, which gh call merges). The boundary is the agent's own sandbox, below. This is the mode Shogun Flow is built for.
@@ -215,7 +215,7 @@ The pull requests, comments and labels come from whoever's `gh` is logged in on 
 
 One machine should run a repository. Two daemons on one repository would start runs on the same issues and answer each other's labels. With GitHub Issues, going live (Start on the setup page, or turning a project on) is refused while an open issue carries `shogun:working` that no run on this machine took: another daemon is working it. Stop the other daemon, or take the label off an issue where it was left over.
 
-What `shogun.config.json` shares, once committed: the tracker and its labels, the agent and its model, the roles turned on or off, the caps per repository, the phone's server, and the merge method. What stays on each machine, in `~/.shogun/`: the inbox and its answers, the secrets, HR's chat, the activity and the runs, the off or live mode, and two choices the config only suggests: how agents may act, and whether auto-merge is on. A teammate who clones a repository set up for prompts off and auto-merge gets neither until they choose them on their machine.
+What `shogun.config.json` shares, once committed: the tracker and its labels, the agent and its model, the roles turned on or off, the caps per repository, whether its cards reach the phone, and the merge method. What stays on each machine, in `~/.shogun/`: the inbox and its answers, the secrets, the phone, HR's chat, the activity and the runs, the off or live mode, and two choices the config only suggests: how agents may act, and whether auto-merge is on. A teammate who clones a repository set up for prompts off and auto-merge gets neither until they choose them on their machine.
 
 ## Configuration
 
@@ -232,7 +232,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "workspace": { "baseBranch": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30 },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
-  "notify": { "ntfy": { "enabled": true, "server": "https://ntfy.sh" } },
+  "notify": { "ntfy": { "enabled": true } },
   "merge": { "auto": false, "method": "squash" }
 }
 ```
@@ -334,13 +334,13 @@ The planner changes no code either: like the reviewer it reads a worktree of its
 
 ### Phone notifications
 
-Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. Install the ntfy app, subscribe to a topic with a name nobody could guess, and set that name as `SHOGUN_NTFY_TOPIC` in the board's phone section (**Send a test** checks it reaches you), or in the environment:
+Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. The phone is the machine's, one for every project: set it up once on the board's machine settings (`#/machine`, linked from the overview, from each project's phone settings, and offered by the first project's setup). Install the ntfy app, generate a topic there (a name nobody could guess) and scan its code, or set your own as `SHOGUN_NTFY_TOPIC`; **Send a test** checks it reaches you, and a second phone subscribes the same way. Or set the topic in the environment:
 
 ```
 SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
-The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. Set `notify.ntfy.server` to use your own ntfy server, or `notify.ntfy.enabled` to `false` to turn it off for the repository.
+The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
 
 ### Auto-merge
 
@@ -383,7 +383,8 @@ Press `?` on any page (or the `?` in the status bar) for how it works, the pages
 - **Development** and **History**: what is working, what is queued and why, and each issue where it ended up (merged, with you, blocked, failed, stopped, at work), a click away from its runs, searchable by number or title, older pages on request. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
 - **Activity**: everything shogun-flow did to the repository, newest first: runs, pull requests and merges, cards and answers, settings and HR, labels, each with who did it, paths relative to the repository; a row with a run opens it. The daemon's events you want (the machine slept, the login service installed or removed, a new version started, the daily sweep) show with the rest; its own housekeeping (serving, spools, cleanup) stays under its `daemon` chip. A line separates the days (today, yesterday, `Mon 12 Oct`). Filter by kind or search; a number (`#125`) finds its issue's and its pull request's events. With several projects, the rail's Activity spans them all.
 - **Team**: you on top and the roles below, grouped by where they run, each with when it runs, what is live, its runs, success rate, agent and model, and touches per run; open a role for its setup and prompt. Beside it, what the agents are doing: what each live or recent run said, its tool calls summed up ("edited 4 files, ran the tests"), its questions and its pull requests, newest first, filtered by role. At the right, always open, **HR**: tell it how the team should change ("add a security reviewer after the builder", "run the planner every hour", "use a cheaper model for the ci-fixer"). HR is a session of the project's agent on the repository; it asks in the chat when it needs to, writes role files in `.shogun/roles/` and settings through the same checks as Settings, and leaves the files uncommitted. What only you decide it proposes instead: auto-merge and the merge method, how agents may act, the reviewer switch, the hold and skip labels, and any change to a role that builds, reviews or fixes red (at `build`, `after-build` or `red`) become an inbox card with the change, and nothing changes until you apply it. It only reads otherwise, runs no command but its own `shogun-hr`, and sees secrets and the environment file's variables by name only. Every change it makes is an event. Its panel shows how long it has been idle; **end** lets its session go, and it ends on its own after an hour idle. The conversation stays, and your next message starts a new session told what was said.
-- **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
+- **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, whether the project's cards reach your phone, and what Shogun Flow needs.
+- **Machine** (`#/machine`, from the overview): what every project on the machine shares: the phone (on or off, the topic and the code to scan, the server, a test), the machine-wide cap, the port and whether the daemon is kept running.
 
 ## How it is built
 

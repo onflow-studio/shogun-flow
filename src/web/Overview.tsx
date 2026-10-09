@@ -144,7 +144,14 @@ export function Overview({ data }: { data: Data }) {
         </a>
       </Section>
 
-      <Section title="machine">
+      <Section
+        title="machine"
+        right={
+          <a href="#/machine" className="text-12 text-muted no-underline hover:text-text">
+            machine settings →
+          </a>
+        }
+      >
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
           <Pane label="agents" means="runs at work now, over every project, out of the machine's cap" value={`${data.live} of ${data.maxAgents} working`} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} />
           {machine && (
