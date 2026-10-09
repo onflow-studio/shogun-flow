@@ -1440,6 +1440,24 @@ describe("a handed-over pull request", () => {
     expect(tracker.asked).toBe(asked);
   });
 
+  it("is recorded merged when a stopped run's pull request merges off the board", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { pr: 41 });
+    await runs.stop(run.id);
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ merged_at: null, pr_closed_at: null });
+    expect(db.liveRuns()).toEqual([]);
+    tracker.state = "merged";
+    tracker.mergedAt = Date.now() - 5_000;
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ merged_at: tracker.mergedAt });
+    expect(db.runEvents(run.id).find((e) => e.type === "pr.merged")).toMatchObject({ actor: "code-host" });
+    expect(db.mergedPrs()).toMatchObject([{ issue: ISSUE.id, pr: 41 }]);
+    const asked = tracker.asked;
+    await runs.monitor();
+    expect(tracker.asked).toBe(asked);
+  });
+
   it("is not followed when the run ended without one", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.stop(run.id);
