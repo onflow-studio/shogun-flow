@@ -26,12 +26,12 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
       <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline">
         {run.title}
       </a>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{run.stage ?? statusLabel(run)}</span>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`}>{run.stage ?? statusLabel(run)}</span>
       <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
         <RoleSquare index={roleIndex} />
         {run.role}
       </span>
-      <span className="w-16 flex-none text-right text-11 text-dim" title="running for">
+      <span className="w-16 flex-none text-right text-11 text-muted" title="running for">
         {ago(run.started_at, now)}
       </span>
       {confirmStop ? (
@@ -78,7 +78,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
           title={`queue · label ${state.settings.readyLabel}`}
           right={
             <div className="flex items-center gap-3">
-              <span className="flex-none text-11 text-dim" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
+              <span className="flex-none text-11 text-muted" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
                 <span className={busyLoad ? "text-warning" : ""}>load {machine.loadPerCore.toFixed(1)} per core</span>
                 {" · "}
                 <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
@@ -94,12 +94,12 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
           ) : queued.length ? (
             queued.map(({ issue, reason }) => (
               <div key={issue.id} className="row cursor-default">
-                <span className="dot" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
                 <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
                   {issue.title}
                 </a>
-                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-dim"}`}>{reason}</span>
+                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-muted"}`}>{reason}</span>
                 {dry && state.settings.permissions && (
                   <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
                     start this one

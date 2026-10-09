@@ -28,7 +28,7 @@ export function kindClass(kind: FeedItem["kind"]): string {
   if (kind === "merged") return "text-stage-merged";
   if (kind === "sent back") return "text-info";
   if (kind === "opened" || kind === "handed over" || kind === "passed") return "text-accent";
-  return "text-dim";
+  return "text-muted";
 }
 
 /** Whether the feed is shown: yes until the owner hides it in this browser. */

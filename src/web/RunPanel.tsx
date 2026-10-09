@@ -94,10 +94,10 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               {ended.label}
             </span>
           )}
-          <span className="text-dim">·</span>
+          <span className="text-dim" aria-hidden="true">·</span>
           <RoleSquare index={roleIndex(run.role)} />
           <span>{run.role}</span>
-          <span className="text-dim">·</span>
+          <span className="text-dim" aria-hidden="true">·</span>
           {live ? (
             <span className="tabular-nums" title="running for">
               {elapsed(now - run.started_at)}
@@ -107,7 +107,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
           )}
           {live && (
             <>
-              <span className="text-dim">·</span>
+              <span className="text-dim" aria-hidden="true">·</span>
               <span className="tabular-nums">{tokens(used)} tokens</span>
             </>
           )}
@@ -144,18 +144,18 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               pull request #{run.pr}
             </a>
           )}
-          <span className="verbatim text-dim">{run.branch}</span>
-          {run.stage && live && <span className="verbatim text-dim">{run.stage}</span>}
+          <span className="verbatim text-muted">{run.branch}</span>
+          {run.stage && live && <span className="verbatim text-muted">{run.stage}</span>}
         </div>
         {(live || used > 0) && (
           <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted">
             <span>
               {tokens(run.tokens_in)} in · {tokens(run.tokens_out)} out
             </span>
-            <span className="text-dim">
+            <span className="text-muted">
               cache {tokens(run.tokens_cache_read)} read · {tokens(run.tokens_cache_write)} written
             </span>
-            {run.model && <span className="verbatim text-dim">{run.model}</span>}
+            {run.model && <span className="verbatim text-muted">{run.model}</span>}
           </div>
         )}
       </div>
@@ -173,7 +173,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
           >
             {shown}
           </pre>
-          <div className="px-3 pt-1 text-11 text-dim">
+          <div className="px-3 pt-1 text-11 text-muted">
             read-only view. full terminal: <span className="verbatim select-all text-muted">{detail.attach}</span>
           </div>
           <form
@@ -191,7 +191,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
             </Button>
           </form>
           <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
-            <span className="text-11 text-dim">keys</span>
+            <span className="text-11 text-muted">keys</span>
             {KEYS.map(([label, key]) => (
               <Button key={key} variant="ghost" onClick={() => act(post(scoped(`/runs/${run.id}/keys`, project), { keys: [key] }))}>
                 {label}
@@ -206,8 +206,8 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
       <div className={`${live ? "max-h-40" : "flex-1"} min-h-0 overflow-auto border-t border-border`}>
         {detail.events.map((e) => (
           <div key={e.id} className="flex gap-3 px-3 py-1 text-12">
-            <span className="w-10 flex-none text-right text-11 text-dim">{ago(e.ts, now)}</span>
-            <span className="w-20 flex-none truncate text-dim">{e.actor}</span>
+            <span className="w-10 flex-none text-right text-11 text-muted">{ago(e.ts, now)}</span>
+            <span className="w-20 flex-none truncate text-muted">{e.actor}</span>
             <span className="w-24 flex-none truncate text-muted">{e.type}</span>
             <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
               {e.summary}

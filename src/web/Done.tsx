@@ -27,10 +27,10 @@ function Tile({ label, value, detail, on, hue, means }: { label: string; value: 
   return (
     <div className="flex-1 bg-surface px-4 py-3" title={means}>
       <div className="text-12 text-muted">{label}</div>
-      <div className={`mt-1 text-20 font-semibold ${on ? "" : "text-dim"}`} style={on ? { color: hue } : undefined}>
+      <div className={`mt-1 text-20 font-semibold ${on ? "" : "text-muted"}`} style={on ? { color: hue } : undefined}>
         {value}
       </div>
-      <div className="mt-1 text-12 text-dim">{detail}</div>
+      <div className="mt-1 text-12 text-muted">{detail}</div>
     </div>
   );
 }
@@ -59,7 +59,7 @@ export function MergedRow({ item, now }: { item: MergedPr; now: number }) {
   const used = item.input + item.output;
   return (
     <div className={`row cursor-default max-md:flex-wrap ${now - item.merged_at < AFTERGLOW_MS ? "afterglow-merged" : ""}`}>
-      <span className="dot" style={{ background: stageHue("merged") }} />
+      <span className="dot" aria-hidden="true" style={{ background: stageHue("merged") }} />
       <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
       <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)}>
         {item.title}
@@ -73,14 +73,14 @@ export function MergedRow({ item, now }: { item: MergedPr; now: number }) {
           `pr ${item.pr}`
         )}
       </span>
-      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-dim"}`} title={TOUCH}>{plural(item.touches, "touch", "touches")}</span>
-      <span className={`w-28 flex-none text-right text-12 max-md:hidden ${used ? "text-muted" : "text-dim"}`} title={`${TOKENS}: cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
+      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-muted"}`} title={TOUCH}>{plural(item.touches, "touch", "touches")}</span>
+      <span className={`w-28 flex-none text-right text-12 max-md:hidden text-muted`} title={`${TOKENS}: cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
         {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
       </span>
-      <span className="w-20 flex-none text-right text-11 text-dim max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
+      <span className="w-20 flex-none text-right text-11 text-muted max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
         {item.auto ? "auto-merge" : ""}
       </span>
-      <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden" title="merged">
+      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden" title="merged">
         {ago(item.merged_at, now)} ago
       </span>
     </div>
@@ -103,12 +103,12 @@ export function Done({ project, tick }: { project: string; tick: number }) {
     };
   }, [project, tick]);
 
-  if (!view) return failed ? <Empty title="done could not be read" hint={failed} /> : <div className="p-6 text-dim">loading</div>;
+  if (!view) return failed ? <Empty title="done could not be read" hint={failed} /> : <div className="p-6 text-muted">loading</div>;
   const prs = view.pullRequests;
 
   return (
     <div className="h-full min-h-0 overflow-auto">
-      <p className="px-3 pt-3 pb-3 text-12 text-dim" data-define="touch">
+      <p className="px-3 pt-3 pb-3 text-12 text-muted" data-define="touch">
         {TOUCH} · tokens: {TOKENS}
       </p>
       <Section title="merged">

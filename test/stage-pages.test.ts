@@ -127,7 +127,7 @@ describe("history", () => {
     expect(outcomeChip(run({ status: "failed", outcome: "the build broke" }))).toEqual({ label: "failed", color: "var(--color-danger)" });
     expect(outcomeChip(run({ status: "failed", outcome: "the session is gone, after 2 resumes" })).label).toBe("lost");
     expect(outcomeChip(run({ status: "failed", outcome: "the session ended (exit 1), after 2 resumes" })).label).toBe("lost");
-    expect(outcomeChip(run({ status: "stopped", outcome: "stopped by owner" }))).toEqual({ label: "stopped", color: "var(--color-dim)" });
+    expect(outcomeChip(run({ status: "stopped", outcome: "stopped by owner" }))).toEqual({ label: "stopped", color: "var(--color-muted)" });
     expect(outcomeChip(run({ status: "stopped", outcome: "stopped by owner", last_message: "BLOCKED: no access to the API" })).label).toBe("blocked");
   });
 

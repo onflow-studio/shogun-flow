@@ -21,7 +21,7 @@ const STATE: Record<AuditIssue["state"], { text: string; className: string } | n
   plan: { text: "plan", className: "border-info text-info" },
   working: { text: "working", className: "border-accent-dim bg-accent-dim text-text" },
   review: { text: "review", className: "border-info/40 text-info/70" },
-  skipped: { text: "skipped", className: "border-border text-dim line-through" },
+  skipped: { text: "skipped", className: "border-border text-muted line-through" },
   open: null,
 };
 const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };
@@ -93,7 +93,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
             <Button onClick={() => void load()}>retry</Button>
           </div>
         ) : (
-          <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">
+          <div className="flex items-center gap-3 px-6 py-4 text-muted max-md:px-4">
             <Orb state="searching" label="reading the issues" />
             <span>reading the issues</span>
           </div>
@@ -137,11 +137,11 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
             <div className="seg max-md:w-full" role="group" aria-label="show">
               {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
-                  {f} <span className={`max-md:hidden ${filter === f ? "text-muted" : "text-dim"}`}>{listed.filter(SHOWN[f]).length}</span>
+                  {f} <span className={"max-md:hidden text-muted"}>{listed.filter(SHOWN[f]).length}</span>
                 </button>
               ))}
             </div>
-            <label className={`ml-auto flex items-center gap-2 text-12 ${open.length ? "cursor-pointer text-muted" : "text-dim"}`}>
+            <label className={`ml-auto flex items-center gap-2 text-12 ${open.length ? "cursor-pointer text-muted" : "text-muted"}`}>
               <input type="checkbox" className="size-3.5 accent-accent" disabled={!open.length} checked={all} onChange={() => setPicked((p) => new Set(all ? [...p].filter((id) => !open.some((i) => i.id === id)) : [...p, ...open.map((i) => i.id)]))} />
               select all shown
             </label>
@@ -150,7 +150,7 @@ export function IssuesPanel({ title = "Issues", about = "the open issues, and wh
             {shown.map((i) => (
               <IssueRow key={i.id} issue={i} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
             ))}
-            {!shown.length && <li className="px-6 py-4 text-dim max-md:px-4">nothing here</li>}
+            {!shown.length && <li className="px-6 py-4 text-muted max-md:px-4">nothing here</li>}
           </ul>
         </>
       )}
@@ -191,7 +191,7 @@ function Counts({ counts }: { counts: IssueAudit["counts"] }) {
     <div className="flex flex-wrap gap-2 border-b border-border px-6 py-4 max-md:px-4">
       {stats.map(([n, label, hue]) => (
         <div key={label} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5">
-          <span className={`text-15 font-medium ${n ? (hue ?? "text-text") : "text-dim"}`}>{n}</span>
+          <span className={`text-15 font-medium ${n ? (hue ?? "text-text") : "text-muted"}`}>{n}</span>
           <span className="text-12 text-muted">{label}</span>
         </div>
       ))}
@@ -215,7 +215,7 @@ function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: Audit
     <li className="border-b border-border px-6 py-3 last:border-b-0 max-md:px-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span className="flex min-w-0 flex-1 basis-64 items-start gap-3">
-          <span className="dot mt-1.5" style={{ background: MARK[f.kind] }} />
+          <span className="dot mt-1.5" aria-hidden="true" style={{ background: MARK[f.kind] }} />
           <span className="min-w-0">
             <span className="verbatim text-text">{f.detail}</span>
             {f.issues.length > 0 && (
@@ -273,8 +273,8 @@ function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: b
     <li>
       <label className={`relative flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 transition-colors duration-80 max-md:flex-wrap max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${picked ? "focused" : can ? "cursor-pointer hover:bg-raised/50" : "cursor-default"}`}>
         <input type="checkbox" className="size-3.5 flex-none accent-accent disabled:opacity-30" disabled={!can} checked={picked} onChange={onToggle} aria-label={`select ${issueRef(i.id)}`} />
-        <span className={`verbatim w-12 flex-none text-12 ${dim ? "text-dim" : "text-muted"}`}>{issueRef(i.id)}</span>
-        <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${i.state === "skipped" ? "text-dim line-through" : dim ? "text-muted" : "text-text"}`} title={i.title}>
+        <span className={`verbatim w-12 flex-none text-12 text-muted`}>{issueRef(i.id)}</span>
+        <span className={`verbatim min-w-0 flex-1 truncate max-md:basis-[calc(100%-7rem)] ${i.state === "skipped" ? "text-muted line-through" : dim ? "text-muted" : "text-text"}`} title={i.title}>
           {i.title}
         </span>
         <span className="flex flex-none flex-wrap items-center justify-end gap-1.5 max-md:ml-[calc(0.875rem+0.75rem)] max-md:justify-start">
@@ -285,7 +285,7 @@ function IssueRow({ issue: i, picked, onToggle }: { issue: AuditIssue; picked: b
           ))}
           {state && <Badge className={state.className}>{state.text}</Badge>}
           {i.waits && (
-            <span className="verbatim whitespace-nowrap text-11 text-dim" title={i.waits}>
+            <span className="verbatim whitespace-nowrap text-11 text-muted" title={i.waits}>
               {shortWaits(i.waits)}
             </span>
           )}

@@ -17,10 +17,10 @@ export const CHECKS: Record<string, Tone> = {
 export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now: number; reviewerIndex: number; onMerged(): void; onError(e: string): void }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const checks: Tone = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-dim)" };
+  const checks: Tone = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
   const reviewed = item.review.verdict !== "none";
   const review = item.review.verdict === "ok" ? "reviewed: ok" : item.review.verdict === "changes" ? "reviewer asks for changes" : "not reviewed";
-  const conflicts = item.mergeable === false ? { label: "conflicts", tone: "text-warning" } : item.mergeable ? { label: "no conflicts", tone: "text-accent" } : { label: "conflicts unknown", tone: "text-dim" };
+  const conflicts = item.mergeable === false ? { label: "conflicts", tone: "text-warning" } : item.mergeable ? { label: "no conflicts", tone: "text-accent" } : { label: "conflicts unknown", tone: "text-muted" };
   const merge = () => {
     setConfirm(false);
     setBusy(true);
@@ -43,7 +43,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         ) : (
           <span className="flex-none text-12 text-muted">pr {item.pr}</span>
         )}
-        <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden" title="handed over">
+        <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden" title="handed over">
           {`${ago(item.at, now)} ago`}
         </span>
         {item.refused ? (
@@ -66,7 +66,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         )}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-15 text-12 max-md:pl-0">
-        <span className={`flex items-center gap-2 ${reviewed ? "" : "text-dim"}`} style={reviewed ? { color: roleHue(reviewerIndex) } : undefined} title={item.review.reason ?? undefined} data-review={item.review.verdict}>
+        <span className={`flex items-center gap-2 ${reviewed ? "" : "text-muted"}`} style={reviewed ? { color: roleHue(reviewerIndex) } : undefined} title={item.review.reason ?? undefined} data-review={item.review.verdict}>
           {reviewed && <RoleSquare index={reviewerIndex} />}
           {review}
         </span>
@@ -75,7 +75,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         </Pill>
         <span className={conflicts.tone}>{conflicts.label}</span>
         {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
-        <span className="text-dim">{item.auto}</span>
+        <span className="text-muted">{item.auto}</span>
       </div>
       {item.refused && <div className="verbatim pl-15 pt-1 text-12 text-warning max-md:pl-0">{`cannot merge: ${item.refused}`}</div>}
     </div>
@@ -104,12 +104,12 @@ export function Merge({ project, tick, roleIndex, onError }: { project: string; 
     <div className="h-full min-h-0 overflow-auto">
       <Section
         title={queue ? `merge · ${prs.length} ${prs.length === 1 ? "pull request" : "pull requests"}` : "merge"}
-        right={queue && <span className="text-11 text-dim">{queue.autoMerge ? `auto-merge on · ${queue.method}` : `auto-merge off · ${queue.method}`}</span>}
+        right={queue && <span className="text-11 text-muted">{queue.autoMerge ? `auto-merge on · ${queue.method}` : `auto-merge off · ${queue.method}`}</span>}
       >
         {failed ? (
           <div className="verbatim px-3 py-3 text-danger">could not read the pull requests: {failed}</div>
         ) : !queue ? (
-          <div className="px-3 py-3 text-12 text-dim">asking the code host</div>
+          <div className="px-3 py-3 text-12 text-muted">asking the code host</div>
         ) : prs.length ? (
           prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} now={now} reviewerIndex={roleIndex("reviewer")} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
         ) : (

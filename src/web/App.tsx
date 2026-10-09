@@ -190,7 +190,7 @@ export function App() {
             <Ninja />
             <span className="max-md:hidden">shogun-flow</span>
           </span>
-          <span className="text-dim">/</span>
+          <span className="text-dim" aria-hidden="true">/</span>
           <Crumbs trail={ADD_CRUMBS} />
         </header>
         <div className="flex min-h-0 flex-1">
@@ -216,7 +216,7 @@ export function App() {
   if (!state || stale)
     return (
       <div className="grid h-full place-items-center">
-        {offline ? <Empty title="the daemon is not answering" hint="start it again: shogun-flow start" /> : <span className="text-dim">loading</span>}
+        {offline ? <Empty title="the daemon is not answering" hint="start it again: shogun-flow start" /> : <span className="text-muted">loading</span>}
       </div>
     );
 
@@ -248,11 +248,11 @@ export function App() {
           <Ninja />
           <span className="max-md:hidden">shogun-flow</span>
         </a>
-        <span className="text-dim">/</span>
+        <span className="text-dim" aria-hidden="true">/</span>
         {many && (
           <>
             <Switcher projects={projects} current={across || adding || missing ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
-            <span className="text-dim">/</span>
+            <span className="text-dim" aria-hidden="true">/</span>
           </>
         )}
         <Crumbs trail={crumbs} hue={hue} />
@@ -371,7 +371,7 @@ export function App() {
           </button>
         )}
         <span className="flex-1" />
-        <span className="truncate text-dim max-md:hidden">{statusShortcuts(view, needs, many).map((k) => `${k.keys} ${k.does}`).join(" · ")}</span>
+        <span className="truncate text-muted max-md:hidden">{statusShortcuts(view, needs, many).map((k) => `${k.keys} ${k.does}`).join(" · ")}</span>
         {helpButton}
       </footer>
       {helpOverlay}
@@ -409,7 +409,7 @@ function NoProject({ project, projects, many }: { project: string; projects: str
 /** Adding a repository: the rail's last row, quiet until it is the page. */
 function AddLink({ adding }: { adding: boolean }) {
   return (
-    <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-dim hover:text-muted"}`} aria-current={adding ? "page" : undefined} title="add a repository">
+    <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-muted hover:text-text"}`} aria-current={adding ? "page" : undefined} title="add a repository">
       <Icon view="add" />
       <span className="flex-1 max-[1100px]:hidden">add a repository</span>
     </a>
@@ -533,7 +533,7 @@ function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>
         const last = i === trail.length - 1;
         return (
           <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none max-md:hidden"}`}>
-            {i > 0 && <span className="text-dim max-md:hidden">/</span>}
+            {i > 0 && <span className="text-dim max-md:hidden" aria-hidden="true">/</span>}
             {last || !c.href ? (
               <span className={`truncate ${last ? "text-text" : "text-muted"}`} style={i === 0 && hue ? { color: hue } : undefined} aria-current={last ? "page" : undefined}>
                 {c.label}
@@ -570,7 +570,7 @@ function Switcher({ projects, current, needs }: { projects: string[]; current: s
   }, [open]);
   return (
     <div ref={ref} className="relative min-w-0">
-      <button type="button" className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[2px] px-2 text-muted hover:bg-raised" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[2px] px-2 text-muted hover:bg-raised" aria-label={`switch project: ${current ?? "all projects"}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         {current ? (
           <>
             <ProjectName project={current} className="max-md:hidden" />

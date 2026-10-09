@@ -7,8 +7,8 @@ import { STAGES } from "./route.ts";
 import { Button, Empty, Orb, ProjectName, Section } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
-const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-dim)");
-const Square = ({ s }: { s: StageSummary }) => <span className="inline-block size-2 flex-none" style={{ background: stageHue(s.key) }} />;
+const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-muted)");
+const Square = ({ s }: { s: StageSummary }) => <span aria-hidden="true" className="inline-block size-2 flex-none" style={{ background: stageHue(s.key) }} />;
 
 /**
  * The headline at 20: when quiet, in the slowly moving light; otherwise the needs-you count in `--signal`, breathing,
@@ -50,11 +50,11 @@ const name = (x: { issue: string | null; title: string }) => (
 function NeedRow({ item, now }: { item: NeedItem; now: number }) {
   return (
     <a href={link(item.page)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
-      <span className="dot glow-signal" style={{ background: "var(--color-signal)" }} />
+      <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
       <span className="w-20 flex-none text-12 text-signal max-md:w-auto">{item.label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
       <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5">{item.detail}</span>
-      <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden">{ago(item.at, now)} ago</span>
+      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{ago(item.at, now)} ago</span>
     </a>
   );
 }
@@ -98,17 +98,17 @@ export function StuckFix({ ids, plan, project, onDone }: { ids: string[]; plan: 
 export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
   const body = (
     <>
-      <span className="dot" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
+      <span className="dot" aria-hidden="true" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className={`flex min-w-0 flex-1 items-center gap-3 ${item.quiet ? "text-muted" : ""}`}>{name(item)}</span>
-      <span className={`min-w-0 flex-[2] text-12 max-md:basis-full max-md:pl-5 ${item.quiet ? "text-dim" : "text-muted"}`}>
+      <span className={`min-w-0 flex-[2] text-12 max-md:basis-full max-md:pl-5 text-muted`}>
         {item.reason}
         {item.quiet && " · nothing to do"}
       </span>
     </>
   );
   const style = item.quiet ? undefined : { boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--color-warning) 70%, transparent)" };
-  const since = <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden">{item.since ? `${ago(item.since, now)} ago` : ""}</span>;
+  const since = <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{item.since ? `${ago(item.since, now)} ago` : ""}</span>;
   if (!item.fix) {
     return (
       <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" style={style}>
@@ -156,7 +156,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
   const body = small ? (
     <>
       <Square s={s} />
-      <span className="truncate text-11 text-dim">{STAGES[s.key].name}</span>
+      <span className="truncate text-11 text-muted">{STAGES[s.key].name}</span>
       <span className="ml-auto text-12 font-medium" style={{ color: countColor(s) }}>{s.count}</span>
     </>
   ) : (
@@ -169,7 +169,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
         <span className="text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</span>
         {orb && <Orb state={orb} label={`${STAGES[s.key].name}: at work`} />}
       </div>
-      <div className="mt-1 text-12 break-words text-dim">{s.detail}</div>
+      <div className="mt-1 text-12 break-words text-muted">{s.detail}</div>
     </>
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
@@ -206,7 +206,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
     };
   }, [state.project, tick, minute]);
 
-  if (!view) return error ? <Empty title="home could not be read" hint={error} /> : <div className="p-6 text-dim">loading</div>;
+  if (!view) return error ? <Empty title="home could not be read" hint={error} /> : <div className="p-6 text-muted">loading</div>;
   const quiet = !view.needs.length && !view.stopped.length;
 
   return (
@@ -216,10 +216,10 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       {!quiet && (
         <>
           <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
-            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">no card open and no pull request waiting for you</div>}
+            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
           </Section>
           <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>
-            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">everything that was started is moving</div>}
+            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">everything that was started is moving</div>}
           </Section>
         </>
       )}

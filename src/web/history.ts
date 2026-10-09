@@ -34,7 +34,7 @@ const HUE: Record<Ending, string> = {
   "changes asked": "var(--color-stage-waiting)",
   blocked: "var(--color-warning)",
   failed: "var(--color-danger)",
-  stopped: "var(--color-dim)",
+  stopped: "var(--color-muted)",
   lost: "var(--color-muted)",
 };
 

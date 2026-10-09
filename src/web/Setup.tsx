@@ -67,14 +67,14 @@ function Stepper({ view, at, reach, onPick }: { view: SetupView | null; at: numb
           const failing = s?.state === "failing";
           const current = i === at;
           const hue = key === "start" ? "var(--color-accent)" : HUE[key];
-          const style = done ? { background: hue, color: "var(--color-bg)" } : current ? { boxShadow: `inset 0 0 0 2px ${hue}`, color: hue } : failing ? { boxShadow: "inset 0 0 0 1px var(--color-danger)", color: "var(--color-danger)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)", color: "var(--color-dim)" };
+          const style = done ? { background: hue, color: "var(--color-bg)" } : current ? { boxShadow: `inset 0 0 0 2px ${hue}`, color: hue } : failing ? { boxShadow: "inset 0 0 0 1px var(--color-danger)", color: "var(--color-danger)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)", color: "var(--color-muted)" };
           return (
             <li key={key} className="min-w-0 flex-1">
-              <button type="button" disabled={i > reach} onClick={() => onPick(i)} className="flex w-full flex-col items-center gap-2 text-center disabled:cursor-default" aria-current={current ? "step" : undefined}>
+              <button type="button" disabled={i > reach} onClick={() => onPick(i)} className="flex w-full flex-col items-center gap-2 text-center disabled:cursor-default" aria-label={`step ${i + 1}: ${NAMES[key]}${done ? ", done" : failing ? ", failing" : ""}`} aria-current={current ? "step" : undefined}>
                 <span className="step-dot" style={style}>
                   {done ? "✓" : i + 1}
                 </span>
-                <span className={`text-12 normal-case max-md:hidden ${current ? "font-medium" : ""}`} style={{ color: current ? hue : done ? "var(--color-muted)" : "var(--color-dim)" }}>
+                <span className={`text-12 normal-case max-md:hidden ${current ? "font-medium" : ""}`} style={{ color: current ? hue : "var(--color-muted)" }}>
                   {key === "start" && current ? <span className="flow-text">{NAMES[key]}</span> : NAMES[key]}
                 </span>
               </button>
@@ -185,7 +185,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       title: (
         <span className="flex flex-wrap items-center gap-x-3">
           <span style={{ color: HUE[k] }}>{NAMES[k]}</span>
-          {(k === "phone" || k === "issues") && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-dim">optional</span>}
+          {(k === "phone" || k === "issues") && <span className="inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 font-normal lowercase text-muted">optional</span>}
         </span>
       ),
       ...(s ? { about: <span className={s.state === "failing" ? "text-danger" : undefined}>{s.detail}</span> } : {}),
@@ -246,7 +246,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
           <>
             <Panel id="setup-start" title={<span className="flow-text">Start</span>} about="go live: agents start on the issues that are ready, and on each one that becomes ready">
               {!view ? (
-                <div className={`px-6 py-4 max-md:px-4 ${failed ? "verbatim text-danger" : "text-dim"}`}>{failed ?? "reading the setup"}</div>
+                <div className={`px-6 py-4 max-md:px-4 ${failed ? "verbatim text-danger" : "text-muted"}`}>{failed ?? "reading the setup"}</div>
               ) : blockers.length ? (
                 <div className="px-6 py-4 max-md:px-4">
                   <div className="text-13 text-muted">before you can start:</div>
@@ -254,7 +254,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                     {blockers.map((b, i) => (
                       <li key={i} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-2 last:border-b-0">
                         <span className="flex min-w-0 items-center gap-3">
-                          <span className="dot" style={{ background: "var(--color-danger)" }} />
+                          <span className="dot" aria-hidden="true" style={{ background: "var(--color-danger)" }} />
                           <span className="verbatim min-w-0 text-text">{b.detail}</span>
                         </span>
                         <Button variant="ghost" onClick={() => setAt(STEPS.indexOf(b.section))}>
@@ -280,7 +280,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                   </div>
                 </div>
               )}
-              <div className="border-t border-border bg-bg px-6 py-3 text-12 text-dim max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · turn it off any time</div>
+              <div className="border-t border-border bg-bg px-6 py-3 text-12 text-muted max-md:px-4">{state.settings.permissions === "auto" ? "prompts off" : state.settings.permissions === "ask" ? "prompts on" : "no permission mode chosen"} · up to {state.settings.maxAgents} at once · turn it off any time</div>
               {startError && <div className="verbatim border-t border-border px-6 py-3 text-13 text-danger max-md:px-4">{startError}</div>}
             </Panel>
             <div className="mt-4">

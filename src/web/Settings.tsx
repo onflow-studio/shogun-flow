@@ -122,7 +122,7 @@ function Choice<T extends string | boolean>({ value, options, onChange, label, c
 
 function Def({ value }: { value: unknown }) {
   return (
-    <span className="ml-1 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 text-dim">
+    <span className="ml-1 inline-block whitespace-nowrap rounded-[2px] border border-border px-1.5 text-11 text-muted">
       default <span className="verbatim text-muted">{value === null || value === undefined ? "none" : String(value)}</span>
     </span>
   );
@@ -207,7 +207,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
         {rows.map((r) =>
           r.removed ? (
             <div key={r.id} className="flex items-center gap-2 text-13">
-              <span className="verbatim min-w-0 flex-1 truncate text-dim line-through">{r.key}</span>
+              <span className="verbatim min-w-0 flex-1 truncate text-muted line-through">{r.key}</span>
               <span className="text-12 text-warning">removed on save</span>
               <Button variant="ghost" onClick={() => edit(r.id, { removed: false })}>
                 undo
@@ -222,7 +222,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
                   <input className="field verbatim w-52 flex-none max-md:w-full" aria-label="variable name" placeholder="AWS_PROFILE" spellCheck={false} autoComplete="off" value={r.key} onChange={(e) => edit(r.id, { key: e.target.value })} />
                 )}
                 {r.saved && !r.replacing ? (
-                  <span className="field flex min-w-0 flex-1 items-center justify-between text-dim">
+                  <span className="field flex min-w-0 flex-1 items-center justify-between text-muted">
                     •••• set
                     <button type="button" className="text-12 text-muted hover:text-text" onClick={() => edit(r.id, { replacing: true })}>
                       replace
@@ -246,7 +246,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
         </div>
         {env?.error && <div className="verbatim text-12 text-danger">{env.error}</div>}
         {env && env.ignored.length > 0 && <div className="text-12 text-warning">ignored, shogun-flow sets these itself: {env.ignored.join(" ")}</div>}
-        <div className="text-12 text-dim">
+        <div className="text-12 text-muted">
           {env ? (
             <>
               kept in <span className="verbatim text-muted">{env.path}</span>, readable by you only.{" "}
@@ -342,7 +342,7 @@ function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; top
               cancel
             </Button>
           )}
-          {fromEnv && <span className="text-12 text-dim">the topic comes from the environment, which wins: change it there.</span>}
+          {fromEnv && <span className="text-12 text-muted">the topic comes from the environment, which wins: change it there.</span>}
           {sure && <span className="text-12 text-warning">the phone stops getting pushes until it subscribes to the new one.</span>}
         </div>
       </div>
@@ -354,7 +354,7 @@ function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; top
           </button>
         </div>
       ) : (
-        <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[2px] border border-dashed border-border px-4 text-center text-12 text-dim max-md:hidden">{topic?.source ? "a code to scan shows here when you generate a topic" : "generate a topic and a code to scan shows here"}</div>
+        <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[2px] border border-dashed border-border px-4 text-center text-12 text-muted max-md:hidden">{topic?.source ? "a code to scan shows here when you generate a topic" : "generate a topic and a code to scan shows here"}</div>
       )}
     </div>
   );
@@ -377,7 +377,7 @@ export function SkipLabels({ value, error, onChange }: { value: string[]; error?
             {value.map((l) => (
               <span key={l} className="verbatim inline-flex items-center gap-1 rounded-[2px] border border-border px-2 py-0.5 text-13">
                 {l}
-                <button type="button" className="text-12 text-dim hover:text-text" aria-label={`remove ${l}`} onClick={() => onChange(value.filter((x) => x !== l))}>
+                <button type="button" className="text-12 text-muted hover:text-text" aria-label={`remove ${l}`} onClick={() => onChange(value.filter((x) => x !== l))}>
                   ✕
                 </button>
               </span>
@@ -511,7 +511,7 @@ function Secret({ secret, onChange, onError }: { secret: SecretView | undefined;
     <Line label={secret.name} hint={secret.what} error={secret.error ?? error ?? undefined}>
       <span className="w-full text-12">
         {status}
-        {secret.source === "env" && <span className="text-dim"> · the exported variable wins while it is set</span>}
+        {secret.source === "env" && <span className="text-muted"> · the exported variable wins while it is set</span>}
       </span>
       <form
         className="flex min-w-0 flex-1 flex-wrap gap-2"
@@ -607,7 +607,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     return () => window.removeEventListener("focus", loadDrift);
   }, [state.project]);
 
-  if (!view || !draft) return <div className="px-3 py-2 text-dim">loading settings</div>;
+  if (!view || !draft) return <div className="px-3 py-2 text-muted">loading settings</div>;
   const saved = view.config;
   const d = (path: string) => at(draft, path);
   const set = (path: string, value: unknown) =>
@@ -725,7 +725,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       onError={onError}
     />;
   const defaults = view.defaults;
-  const hint = (text: React.ReactNode) => <span className="text-12 text-dim">{text}</span>;
+  const hint = (text: React.ReactNode) => <span className="text-12 text-muted">{text}</span>;
 
   /** Each section as one panel, headed by its own name or by what the page stacking it gives. */
   const head = (t: Tab) => ({ id: layout === "stacked" ? `setup-${t}` : undefined, title: heads[t]?.title ?? SECTION_NAMES[t], about: heads[t]?.about ?? ABOUT[t], mark: heads[t]?.mark });
@@ -759,7 +759,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Line label="comment on issues" hint={<>say on the issue when a run starts and ends <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
           <OnOff label="comment on issues" on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
         </Line>
-        {linear && trackerChecks === "checking" && <div className="border-b border-border px-6 py-3 text-dim max-md:px-4">checking the key, the team and its states</div>}
+        {linear && trackerChecks === "checking" && <div className="border-b border-border px-6 py-3 text-muted max-md:px-4">checking the key, the team and its states</div>}
         {linear && Array.isArray(trackerChecks) && (
           <div className="border-b border-border">
             <CheckRows checks={trackerChecks} />
@@ -807,7 +807,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             {MODES.map((m) => (
               <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>
-                <span className="dot mt-1.5 flex-none" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                <span className="dot mt-1.5 flex-none" aria-hidden="true" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-0">
                   <span className="block text-15 font-medium">{m.title}</span>
                   <span className="mt-1 block text-13 leading-relaxed text-muted">{m.text}</span>
@@ -834,7 +834,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
               hint={
                 <>
                   runs <span className="verbatim text-text">{r.when}</span>
-                  {r.description && <span className="mt-1 block text-12 text-dim">{r.description}</span>}
+                  {r.description && <span className="mt-1 block text-12 text-muted">{r.description}</span>}
                 </>
               }
               error={r.error ?? undefined}
@@ -931,7 +931,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         }
       >
         {checks === null ? (
-          <div className="flex items-center gap-3 px-6 py-4 text-dim max-md:px-4">
+          <div className="flex items-center gap-3 px-6 py-4 text-muted max-md:px-4">
             <Orb state="searching" label="checking" />
             checking
           </div>
@@ -987,9 +987,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
             const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
             const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
             return (
-              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-current={tab === t ? "page" : undefined} style={TAB_HUES[t] ? ({ "--hue": TAB_HUES[t] } as CSSProperties) : undefined}>
+              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-label={[SECTION_NAMES[t], invalid ? "check the fields marked" : t !== "checks" && dirty(t) ? "not saved" : "", failing ? `${failing} failing` : ""].filter(Boolean).join(", ")} aria-current={tab === t ? "page" : undefined} style={TAB_HUES[t] ? ({ "--hue": TAB_HUES[t] } as CSSProperties) : undefined}>
                 <span className="flex-1">{SECTION_NAMES[t]}</span>
-                {t !== "checks" && (invalid || dirty(t)) && <span className="dot" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
+                {t !== "checks" && (invalid || dirty(t)) && <span className="dot" aria-hidden="true" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
                 {failing > 0 && <span className="text-12 text-danger">{failing}</span>}
               </a>
             );
@@ -1001,7 +1001,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           {panels[tab]()}
 
           {tab !== "checks" && (
-            <p className="mt-3 px-1 text-11 leading-relaxed text-dim max-md:px-4 max-md:pb-6">
+            <p className="mt-3 px-1 text-11 leading-relaxed text-muted max-md:px-4 max-md:pb-6">
               settings save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
             </p>
           )}

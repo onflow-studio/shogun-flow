@@ -34,7 +34,7 @@ export function Help({ many, ready, hold, onClose }: { many: boolean; ready: str
             {CARDS.map((c) => (
               <Row key={c.kind} term={<span className="text-signal">{c.kind}</span>} text={c.answer} />
             ))}
-            <p className="mt-1 text-dim">the inbox is the only place you answer anything. a lettered choice answers with its key.</p>
+            <p className="mt-1 text-muted">the inbox is the only place you answer anything. a lettered choice answers with its key.</p>
           </Section>
           <Section title="outcomes">
             {OUTCOMES.map((o) => (
@@ -47,11 +47,11 @@ export function Help({ many, ready, hold, onClose }: { many: boolean; ready: str
                 {g}
               </p>
             ))}
-            <p className="mt-1 text-dim">a guard against known mistakes, not a sandbox.</p>
+            <p className="mt-1 text-muted">a guard against known mistakes, not a sandbox.</p>
           </Section>
           <Section title="only the owner decides">
             <p className="text-muted">merging pull requests (or turning auto-merge on), secrets, production.</p>
-            <p className="mt-1 text-dim">agents never merge: the daemon does, on your click or with auto-merge.</p>
+            <p className="mt-1 text-muted">agents never merge: the daemon does, on your click or with auto-merge.</p>
           </Section>
         </div>
       </div>

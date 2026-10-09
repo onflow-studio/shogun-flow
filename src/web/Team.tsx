@@ -16,7 +16,7 @@ const perRun = (n: number | null) => (n === null ? "–" : Number.isInteger(n) ?
 function roleState(r: RoleCard): { text: string; className: string } {
   if (r.error) return { text: "refused", className: "text-danger" };
   if (r.off) return { text: "off", className: "text-warning" };
-  return r.live ? { text: `${r.live} live`, className: "text-accent" } : { text: "nothing live", className: "text-dim" };
+  return r.live ? { text: `${r.live} live`, className: "text-accent" } : { text: "nothing live", className: "text-muted" };
 }
 
 /** History filtered by a role: where a role's run count leads. */
@@ -33,7 +33,7 @@ function Stat({ label, value, means, href }: { label: string; value: string; mea
     : undefined;
   return (
     <div className="min-w-0" title={means}>
-      <dt className="whitespace-nowrap text-11 text-dim">{label}</dt>
+      <dt className="whitespace-nowrap text-11 text-muted">{label}</dt>
       <dd className={`verbatim truncate text-12 text-text ${go ? "underline decoration-dim underline-offset-2 hover:decoration-text" : ""}`} onClick={go} data-href={href}>
         {value}
       </dd>
@@ -50,7 +50,7 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
     <div className={`rounded-[2px] ${live ? "flow-border glow p-px" : ""}`} style={{ "--hue": roleHue(role.index) } as CSSProperties} data-live={live || undefined}>
       <a
         href={link(`/team/${encodeURIComponent(role.name)}`)}
-        className={`team-card team-card-hue focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${live ? "" : "opacity-55 hover:opacity-100"}`}
+        className={`team-card team-card-hue focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${live ? "" : "opacity-80 hover:opacity-100"}`}
         aria-current={open ? "page" : undefined}
       >
         <span className="flex items-center gap-2">
@@ -87,7 +87,7 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
           <span className="font-medium text-text">you</span>
           <span className="text-12 text-muted">the owner</span>
         </div>
-        <div className="mt-1 text-11 text-dim">only you decide</div>
+        <div className="mt-1 text-11 text-muted">only you decide</div>
         <ul className="mt-1 text-12 text-muted">
           {team.owner.map((d) => (
             <li key={d}>{d}</li>
@@ -111,7 +111,7 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
           </section>
         ))}
       </div>
-      <p className="mt-6 max-w-[80ch] text-12 text-dim">
+      <p className="mt-6 max-w-[80ch] text-12 text-muted">
         a role is a markdown file. put one in <span className="verbatim text-muted">.shogun/roles/</span> to change a built-in role or add your own, and commit it to share it.
       </p>
     </div>
@@ -186,7 +186,7 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
             {ending.label}
           </span>
         )}
-        <span className="flex-none text-11 text-dim">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
+        <span className="flex-none text-11 text-muted">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
       </a>
       {shown.length ? (
         <ul className="mt-1 pl-7">
@@ -196,19 +196,19 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
               <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.text}>
                 {e.text}
               </span>
-              <span className="flex-none text-11 text-dim">{ago(e.ts, now)}</span>
+              <span className="flex-none text-11 text-muted">{ago(e.ts, now)}</span>
             </li>
           ))}
           {folded > 0 && (
             <li>
-              <button type="button" className="text-12 text-dim hover:text-text" onClick={() => setOpen(true)}>
+              <button type="button" className="text-12 text-muted hover:text-text" onClick={() => setOpen(true)}>
                 {folded} earlier {folded === 1 ? "update" : "updates"}
               </button>
             </li>
           )}
         </ul>
       ) : (
-        <div className="mt-1 pl-7 text-12 text-dim">no update yet</div>
+        <div className="mt-1 pl-7 text-12 text-muted">no update yet</div>
       )}
     </li>
   );

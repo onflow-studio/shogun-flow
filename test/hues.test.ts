@@ -83,7 +83,7 @@ describe("the stage strip", () => {
     expect(pane("building")).toContain("color:var(--color-stage-building)");
     expect(html.match(/flow-edge-top/g)).toHaveLength(1);
     expect(pane("ready")).toContain("color:var(--color-warning)");
-    expect(pane("waiting")).toContain("color:var(--color-dim)");
+    expect(pane("waiting")).toContain("color:var(--color-muted)");
   });
 });
 

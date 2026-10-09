@@ -22,19 +22,19 @@ function Message({ m, project, now, onView, onError }: { m: HrMessage; project: 
       .finally(() => setBusy(false));
   };
   const who = m.who === "owner" ? "you" : m.who === "hr" ? "hr" : m.who === "ask" ? "hr asks" : m.who === "change" ? "changed" : "note";
-  const tone = m.who === "owner" ? "text-muted" : m.who === "ask" ? (m.status === "open" ? "text-signal" : "text-info") : m.who === "change" ? "text-accent" : m.who === "hr" ? "text-info" : "text-dim";
+  const tone = m.who === "owner" ? "text-muted" : m.who === "ask" ? (m.status === "open" ? "text-signal" : "text-info") : m.who === "change" ? "text-accent" : m.who === "hr" ? "text-info" : "text-muted";
   // HR's lines carry a faint periwinkle edge, the owner's a faint cyan one.
   const edge = m.who === "owner" ? "edge-owner" : m.who === "hr" || m.who === "ask" ? "edge-hr" : "";
   return (
     <li className={`border-b border-border px-3 py-2 ${edge}`}>
       <div className="flex items-center gap-2 text-11">
         <span className={tone}>{who}</span>
-        <span className="ml-auto text-dim">{ago(m.ts, now)}</span>
+        <span className="ml-auto text-muted">{ago(m.ts, now)}</span>
       </div>
       {m.who === "hr" || m.who === "ask" ? (
         <Markdown text={m.text} className="mt-1 text-13 text-text" />
       ) : (
-        <div className={`verbatim mt-1 whitespace-pre-wrap break-words text-13 ${m.who === "note" ? "text-dim" : m.who === "owner" ? "text-muted" : "text-text"}`}>{m.text}</div>
+        <div className={`verbatim mt-1 whitespace-pre-wrap break-words text-13 ${m.who === "note" ? "text-muted" : m.who === "owner" ? "text-muted" : "text-text"}`}>{m.text}</div>
       )}
       {m.who === "ask" && m.status === "open" && m.choices.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
@@ -112,7 +112,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
       <div className={`flex h-8 flex-none items-center gap-2 border-b border-border px-3 ${working ? "flow-edge flow-edge-top" : ""}`} data-live={working || undefined}>
         <span className="label-caps">hr</span>
         {working && <Orb state="composing" label="hr is working" />}
-        <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-dim"}`}>{STATUS[status]}</span>
+        <span className={`truncate text-11 ${status === "waiting" ? "text-signal" : "text-muted"}`}>{STATUS[status]}</span>
         {live && (
           <button type="button" className="ml-auto whitespace-nowrap text-12 text-muted hover:text-text" onClick={stop} title="let HR's session go; the changes stay">
             end
@@ -121,7 +121,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
       </div>
       <ol ref={list} className="min-h-0 flex-1 overflow-auto" aria-live="polite" aria-relevant="additions">
         {!view?.messages.length && (
-          <li className="px-3 py-3 text-12 text-dim">
+          <li className="px-3 py-3 text-12 text-muted">
             tell HR how the team should change: <span className="verbatim text-muted">add a security reviewer after the builder</span>, <span className="verbatim text-muted">run the planner every hour</span>, <span className="verbatim text-muted">use a cheaper model for the ci-fixer</span>. it writes role files in .shogun/roles/ and the settings, and leaves them uncommitted.
           </li>
         )}
@@ -131,7 +131,7 @@ export function Hr({ project, tick }: { project: string; tick: number }) {
       </ol>
       <div className="flex-none border-t border-border p-3">
         {error && <div className="verbatim mb-2 text-12 text-danger">{error}</div>}
-        {view?.attach && <div className="verbatim mb-2 truncate text-11 text-dim" title="watch HR's session from a terminal">{view.attach}</div>}
+        {view?.attach && <div className="verbatim mb-2 truncate text-11 text-muted" title="watch HR's session from a terminal">{view.attach}</div>}
         <div className="flex items-end gap-2">
           <textarea className="field h-auto min-h-16 flex-1 resize-y py-1.5" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder={status === "waiting" ? "or answer in your own words" : "say how the team should change"} aria-label="message to hr" />
           <Button className="btn-flow flow-bar" disabled={busy || !text.trim()} onClick={send}>

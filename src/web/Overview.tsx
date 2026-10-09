@@ -31,7 +31,7 @@ function Pane({ label, value, hint, means, warn, ratio }: { label: string; value
           <div className="h-full" style={{ width: bar.width, background: bar.color }} />
         </div>
       )}
-      <div className="mt-1 truncate text-12 text-dim">{hint}</div>
+      <div className="mt-1 truncate text-12 text-muted">{hint}</div>
     </div>
   );
 }
@@ -56,13 +56,13 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
         <a href={home} className="min-w-0 flex-1 no-underline max-md:basis-full">
           <ProjectName project={row.project} className="text-text" />
         </a>
-        <span className={`w-20 flex-none text-right text-12 max-md:w-auto max-md:text-left ${needs ? "font-medium text-signal" : "text-dim"}`} title="open cards and pull requests handed over to you">{needs} need you</span>
-        <span className={`w-20 flex-none text-right text-12 max-md:w-auto ${stopped ? "text-warning" : "text-dim"}`} title="what quietly stopped moving: listed on its home with why">{stopped} stopped</span>
-        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.runs ? "text-accent" : "text-dim"}`} title="runs at work now">{row.runs} working</span>
-        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.held ? "text-warning" : row.queue ? "text-muted" : "text-dim"}`} title={row.held ?? "issues queued to build or to plan, not started yet"}>
+        <span className={`w-20 flex-none text-right text-12 max-md:w-auto max-md:text-left ${needs ? "font-medium text-signal" : "text-muted"}`} title="open cards and pull requests handed over to you">{needs} need you</span>
+        <span className={`w-20 flex-none text-right text-12 max-md:w-auto ${stopped ? "text-warning" : "text-muted"}`} title="what quietly stopped moving: listed on its home with why">{stopped} stopped</span>
+        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.runs ? "text-accent" : "text-muted"}`} title="runs at work now">{row.runs} working</span>
+        <span className={`w-24 flex-none text-right text-12 max-md:w-auto ${row.held ? "text-warning" : "text-muted"}`} title={row.held ?? "issues queued to build or to plan, not started yet"}>
           {row.queue} queued
         </span>
-        <span className={`w-28 flex-none text-right text-12 max-md:w-auto ${row.touches.merged ? "text-muted" : "text-dim"}`} title={`your touches per merged pull request, last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}. ${TOUCH}`}>
+        <span className={`w-28 flex-none text-right text-12 max-md:w-auto text-muted`} title={`your touches per merged pull request, last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}. ${TOUCH}`}>
           {perPr(row)} per pr
         </span>
         <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "off"}</span>
@@ -72,11 +72,11 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
       </div>
       {first && (
         <a href={link(first.page, row.project)} className="flex items-center gap-3 px-3 pb-2 text-12 no-underline">
-          <span className="dot glow-signal" style={{ background: "var(--color-signal)" }} />
+          <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
           <span className="w-16 flex-none text-signal">{first.label}</span>
           {first.issue && <span className="flex-none text-muted">{issueRef(first.issue)}</span>}
           <span className="verbatim min-w-0 flex-1 truncate text-text">{first.detail}</span>
-          <span className="flex-none text-11 text-dim">{needs > 1 ? `and ${needs - 1} more · ` : ""}{ago(first.at, now)} ago</span>
+          <span className="flex-none text-11 text-muted">{needs > 1 ? `and ${needs - 1} more · ` : ""}{ago(first.at, now)} ago</span>
         </a>
       )}
     </div>
@@ -97,13 +97,13 @@ export function Overview({ data }: { data: Data }) {
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
           <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-4 py-3 no-underline hover:bg-raised" title="open cards and pull requests handed over to you, in every project">
             <div className="text-12 text-muted">needs you</div>
-            <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "pulse-signal text-signal" : "text-dim"}`}>{pipeline.needs}</div>
-            <div className="mt-1 truncate text-12 text-dim">{cards.length ? `${plural(cards.length, "card", "cards")} in the inbox` : "no card open"}</div>
+            <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "pulse-signal text-signal" : "text-muted"}`}>{pipeline.needs}</div>
+            <div className="mt-1 truncate text-12 text-muted">{cards.length ? `${plural(cards.length, "card", "cards")} in the inbox` : "no card open"}</div>
           </a>
           <div className="min-w-0 flex-1 bg-surface px-4 py-3" title="what quietly stopped moving, in every project">
             <div className="text-12 text-muted">stopped</div>
-            <div className={`mt-1 text-20 font-semibold ${pipeline.stopped ? "text-warning" : "text-dim"}`}>{pipeline.stopped}</div>
-            <div className="mt-1 truncate text-12 text-dim">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
+            <div className={`mt-1 text-20 font-semibold ${pipeline.stopped ? "text-warning" : "text-muted"}`}>{pipeline.stopped}</div>
+            <div className="mt-1 truncate text-12 text-muted">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
           </div>
         </div>
         <Strip stages={pipeline.stages} href={(key) => (key === "merged" ? activityLink(null, "merges") : undefined)} />
@@ -117,7 +117,7 @@ export function Overview({ data }: { data: Data }) {
         </Section>
       )}
 
-      <Section title="projects" right={<span className="text-11 text-dim max-md:hidden" title={TOUCH}>touches per merged pull request, last 30 days</span>}>
+      <Section title="projects" right={<span className="text-11 text-muted max-md:hidden" title={TOUCH}>touches per merged pull request, last 30 days</span>}>
         {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" docs={docs("several-repositories")} />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
@@ -125,7 +125,7 @@ export function Overview({ data }: { data: Data }) {
             <span className="verbatim truncate text-danger">{p.error}</span>
           </div>
         ))}
-        <a href="#/add" className="row text-12 text-dim no-underline hover:text-muted">
+        <a href="#/add" className="row text-12 text-muted no-underline hover:text-muted">
           + add a repository
         </a>
       </Section>
@@ -143,7 +143,7 @@ export function Overview({ data }: { data: Data }) {
       </Section>
 
       {used(data.tokensToday) && (
-        <Section title="tokens today" right={<span className="text-11 text-dim max-md:hidden">{TOKENS}</span>}>
+        <Section title="tokens today" right={<span className="text-11 text-muted max-md:hidden">{TOKENS}</span>}>
           {data.projects
             .filter((row) => used(row.tokensToday))
             .map((row) => (
@@ -152,7 +152,7 @@ export function Overview({ data }: { data: Data }) {
                 <span className="text-12 text-text" title={`tokens of the runs started today. ${TOKENS}`}>
                   {tokens(row.tokensToday.input)} in · {tokens(row.tokensToday.output)} out
                 </span>
-                <span className="w-60 flex-none text-right text-12 text-dim max-md:hidden" title="input read from the cache, and written to it">cache {tokens(row.tokensToday.cacheRead)} read · {tokens(row.tokensToday.cacheWrite)} written</span>
+                <span className="w-60 flex-none text-right text-12 text-muted max-md:hidden" title="input read from the cache, and written to it">cache {tokens(row.tokensToday.cacheRead)} read · {tokens(row.tokensToday.cacheWrite)} written</span>
               </div>
             ))}
           <div className="row cursor-default">
@@ -160,7 +160,7 @@ export function Overview({ data }: { data: Data }) {
             <span className="text-12 font-medium text-text" title={`tokens of the runs started today, every project. ${TOKENS}`}>
               {tokens(data.tokensToday.input)} in · {tokens(data.tokensToday.output)} out
             </span>
-            <span className="w-60 flex-none text-right text-12 text-dim max-md:hidden" title="input read from the cache, and written to it">cache {tokens(data.tokensToday.cacheRead)} read · {tokens(data.tokensToday.cacheWrite)} written</span>
+            <span className="w-60 flex-none text-right text-12 text-muted max-md:hidden" title="input read from the cache, and written to it">cache {tokens(data.tokensToday.cacheRead)} read · {tokens(data.tokensToday.cacheWrite)} written</span>
           </div>
         </Section>
       )}

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
+import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
 import { projectIndex, type Run } from "./api.ts";
 
@@ -34,8 +34,9 @@ export function roleHue(index: number): string {
   return HUES[Math.max(0, index) % HUES.length]!;
 }
 
+/** A hue's square: it always sits beside the name it marks, so it is hidden from the accessibility tree. */
 export function RoleSquare({ index }: { index: number }) {
-  return <span className="inline-block size-2 flex-none" style={{ background: roleHue(index) }} />;
+  return <span aria-hidden="true" className="inline-block size-2 flex-none" style={{ background: roleHue(index) }} />;
 }
 
 /** A project's identity: a square in its hue before its name. */
@@ -49,12 +50,27 @@ export function ProjectName({ project, name = project, className = "" }: { proje
   );
 }
 
+/** The text a node reads as, children and all: a control's accessible name. */
+export function textOf(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode; "aria-hidden"?: unknown }>(node)) return node.props["aria-hidden"] ? "" : Children.toArray(node.props.children).map(textOf).join("");
+  return "";
+}
+
+/** A button named by its label (never by its shortcut, which is `aria-keyshortcuts`), so the accessibility tree always reads it. */
 export function Button({ variant = "secondary", shortcut, children, className = "", ...rest }: { variant?: "secondary" | "primary" | "ghost" | "danger"; shortcut?: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const kind = variant === "primary" ? "btn-primary" : variant === "ghost" ? "btn-ghost" : variant === "danger" ? "btn-danger" : "";
+  const name = textOf(children).replace(/\s+/g, " ").trim() || undefined;
   return (
-    <button type="button" className={`btn ${kind} ${className}`} {...rest}>
+    <button type="button" className={`btn ${kind} ${className}`} aria-label={name} aria-keyshortcuts={shortcut} {...rest}>
       <span className="label">{children}</span>
-      {shortcut && <span className="key max-md:hidden">{shortcut}</span>}
+      {shortcut && (
+        <span className="key max-md:hidden" aria-hidden="true">
+          {shortcut}
+        </span>
+      )}
     </button>
   );
 }
@@ -76,7 +92,7 @@ export function statusLabel(run: Pick<Run, "status">): string {
 
 export function StatusDot({ status }: { status: Run["status"] }) {
   const d = DOT[status];
-  return <span className="dot" title={d.label} style={d.ring ? { boxShadow: `inset 0 0 0 1px ${d.color}` } : { background: d.color }} />;
+  return <span className="dot" role="img" aria-label={d.label} title={d.label} style={d.ring ? { boxShadow: `inset 0 0 0 1px ${d.color}` } : { background: d.color }} />;
 }
 
 export function Section({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
@@ -93,7 +109,8 @@ export function Section({ title, right, children }: { title: string; right?: Rea
 
 /** An agent at work, as a dotted orb (thinking-orbs): light ink, since the board is dark only. */
 export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 64; label?: string }) {
-  return <ThinkingOrb state={state} size={size} theme="dark" aria-label={label} className="flex-none" />;
+  // A canvas with `role="img"`: read as its label; without one, the text beside it says the same, and it is hidden.
+  return <ThinkingOrb state={state} size={size} theme="dark" aria-label={label} aria-hidden={label ? undefined : true} className="flex-none" />;
 }
 
 /** How a role thinks while it works, as an orb: each role in its own way. */
@@ -165,7 +182,7 @@ export function Empty({ title, hint, orb, docs }: { title: string; hint?: string
         </div>
       )}
       <div className="text-muted">{title}</div>
-      {hint && <div className="mt-1 text-12 text-dim">{hint}</div>}
+      {hint && <div className="mt-1 text-12 text-muted">{hint}</div>}
       {docs && (
         <div className="mt-2">
           <DocsLink href={docs} />
