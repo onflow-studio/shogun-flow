@@ -3,7 +3,7 @@
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -133,6 +133,34 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
   return null;
 }
 
+/**
+ * Why a command is refused for reaching the daemon, or null: its file (`daemon.json`), its token, or
+ * its port on this machine. The hook forwarder reaches the port on its own, never through a command.
+ */
+export function daemonRefusal(command, daemon = {}, home = homedir()) {
+  const why = "reaching shogun-flow's daemon is refused";
+  if (/\bdaemon\.json\b/.test(command)) return why;
+  if (daemon.home && pathIn(command, join(daemon.home, "token"), home)) return why;
+  if (daemon.port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[?::1?\\]?):${daemon.port}(?!\\d)`).test(command)) return why;
+  return null;
+}
+
+/** Whether text names a path, as it is or under `~`, `$HOME` or `${HOME}`; `*` stands for one name. */
+function pathIn(text, path, home) {
+  const abs = path.startsWith("~/") ? `${home}${path.slice(1)}` : path;
+  const forms = [abs];
+  if (home && abs.startsWith(`${home}/`)) for (const h of ["~", "$HOME", "${HOME}"]) forms.push(`${h}${abs.slice(home.length)}`);
+  return forms.some((f) => new RegExp(`${esc(f).replace(/\\\*/g, `[^/\\s'"\\\\]*`)}(?=$|[/\\s'";|&<>)\\\\])`).test(text));
+}
+
+/**
+ * The closed path a command or a file edit names, or null: what Claude Code's file rules close, handed
+ * to a Codex session's guard (`--closed`), as `~/.aws/**` (the folder and all in it) or a full path.
+ */
+export function closedIn(text, closed, home = homedir()) {
+  return closed.find((c) => pathIn(text, c.replace(/\/\*\*$/, ""), home)) ?? null;
+}
+
 /** One argument of a `shogun-hr` command: a plain word, or single-quoted text on one line, which the shell takes as it is. */
 const HR_ARG = String.raw`(?:[A-Za-z0-9@%._/:=,+-]+|'[^'\n]*')`;
 const HR_COMMAND = new RegExp(String.raw`^shogun-hr(?:[ \t]+${HR_ARG})*(?:[ \t]+<<[ \t]*'([A-Za-z_]+)'\n([\s\S]*)\n\1)?$`);
@@ -164,11 +192,21 @@ if (direct) {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    // Claude Code hands the command over as a string; Codex may as an argv list.
-    const command = payload?.tool_input?.command;
-    const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
-    const env = process.env;
-    why = env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port: daemonPort(env.SHOGUN_PORT_FILE) });
+    // `--closed <json>`: the paths a session may not name (a Codex session's stand-in for Claude
+    // Code's file rules); with `--files` the call is a file edit, and only those paths are checked.
+    const at = process.argv.indexOf("--closed");
+    const closed = at > 0 ? JSON.parse(process.argv[at + 1] ?? "[]") : [];
+    const named = (text) => (closedIn(text, closed) ? "that path is closed to agents" : null);
+    if (process.argv.includes("--files")) why = named(JSON.stringify(payload?.tool_input ?? ""));
+    else {
+      // Claude Code hands the command over as a string; Codex may as an argv list.
+      const command = payload?.tool_input?.command;
+      const text = Array.isArray(command) ? command.join(" ") : String(command ?? "");
+      const env = process.env;
+      const port = daemonPort(env.SHOGUN_PORT_FILE);
+      const daemon = env.SHOGUN_PORT_FILE ? { home: dirname(env.SHOGUN_PORT_FILE), port } : {};
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port }) ?? daemonRefusal(text, daemon) ?? named(text));
+    }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
     if (process.env.SHOGUN_HR === "1") why = "the command could not be read";

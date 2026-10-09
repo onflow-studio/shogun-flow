@@ -5,7 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-/** The running daemon's token: the page vite serves does not carry it, so the proxy adds it. */
+/** The running daemon's token: the page vite serves sets no cookie, so the proxy adds it. */
 function daemonToken(): string {
   try {
     return (JSON.parse(readFileSync(join(process.env.SHOGUN_HOME || join(homedir(), ".shogun"), "daemon.json"), "utf8")) as { token?: string }).token ?? "";

@@ -42,6 +42,22 @@ export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**
 export const CLOSED_READ = ["~/.claude/.credentials.json", "~/.claude/*.json", "~/.claude.json"];
 export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
 
+/**
+ * What a session may neither read nor change, as `~/...` or absolute paths (`/**`: a folder and all in
+ * it). The secret store and the daemon's token sit next to the port file, in the daemon's home wherever
+ * SHOGUN_HOME puts it; the project's environment file; and the run's own files (`own`), which say what
+ * the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
+ */
+export function closedPaths(req: LaunchRequest, own: string[]): { read: string[]; write: string[] } {
+  const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
+  const unreadable = [...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
+  const daemonHome = home ? [`${home}/**`] : [];
+  return {
+    read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
+    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...own.map((f) => `${req.runDir}/${f}`)],
+  };
+}
+
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
 
 /** One line saying what a tool call is about to do. */
@@ -116,13 +132,11 @@ export class ClaudeAgent implements Agent {
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
-    // The secret store and the daemon's token sit next to the port file; no session reads them, or the project's environment file, with its own tools.
-    const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
-    const unreadable = [...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
-    // The daemon's home wherever SHOGUN_HOME puts it, and the run's own settings and launch script, which say what the session may do.
-    const daemonHome = home ? [`/${home}/**`] : [];
-    const read = [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable.map((f) => `/${f}`)];
-    const write = [...CLOSED, ...CLOSED_WRITE, ...daemonHome, `/${req.runDir}/settings.json`, `/${req.runDir}/launch.sh`];
+    // An absolute path is written `//path` in Claude Code's rules.
+    const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
+    const closed = closedPaths(req, ["settings.json", "launch.sh"]);
+    const read = closed.read.map(rule);
+    const write = closed.write.map(rule);
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },

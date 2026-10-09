@@ -147,7 +147,7 @@ export const CLOSED_FILES =
   "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
 
 /** The same for codex with prompts off: it runs without its sandbox, so only the guard stands in front of it. */
-export const CODEX_OPEN = "codex with prompts off runs without its sandbox: its file edits reach anything your user can, and only the guard reads its shell commands.";
+export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
 
 export const GUARD: string[] = [
   "merging a pull request, with gh pr merge or through gh api",

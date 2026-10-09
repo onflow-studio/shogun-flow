@@ -33,7 +33,7 @@ describe("shogun-flow start", () => {
     const { port, token } = JSON.parse(readFileSync(daemonFile, "utf8")) as { port: number; token: string };
 
     // The board's live updates hold a connection open, as an open tab does.
-    const events = await fetch(`http://127.0.0.1:${port}/api/events?token=${token}`, { headers: { origin: `http://127.0.0.1:${port}` } });
+    const events = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { origin: `http://127.0.0.1:${port}`, "x-shogun-token": token } });
     expect(events.status).toBe(200);
     const reader = events.body!.getReader();
     await reader.read();
