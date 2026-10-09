@@ -615,6 +615,12 @@ function pushRefusal(words, baseBranch, branch) {
 const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
 /** Words before a program that leave it the program. */
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "builtin"]);
+/** The shell's words that a command may follow (`then $G push`, `{ git push; }`, `! git push`). */
+const KEYWORDS = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "("]);
+/** The wrappers' options that take their value as the next word (`nice -n 5`, `exec -a name`, `env -u NAME`). */
+const WRAPPER_VALUED = { env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], nice: ["-n", "--adjustment"], exec: ["-a"], time: ["-o", "--output", "-f", "--format"] };
+/** `$TMPDIR` or `${TMPDIR}` at the start of a path, written plainly (not `${TMPDIR/…}`, which rewrites it). */
+const TMPDIR_START = /^(\$TMPDIR|\$\{TMPDIR\})(?=\/)/;
 /** Shells that run a command line given as a string with `-c`. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
@@ -632,18 +638,30 @@ function madeUpProgram(command) {
       words.push(t);
       continue;
     }
-    let i = 0;
-    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].word) || WRAPPERS.has(words[i].word))) i++;
-    if (words[i]?.expands) return true;
+    if (words[programAt(words.map((w) => w.word))]?.expands) return true;
     words = [];
   }
   return false;
 }
 
-/** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
-function program(words) {
+/** Where a command's program is among its words: past the shell's keywords, variables set for it, the usual wrappers and their options. */
+function programAt(words) {
   let i = 0;
-  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]))) i++;
+  while (i < words.length) {
+    const w = words[i];
+    if (KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) i++;
+    else if (WRAPPERS.has(w)) {
+      i++;
+      while (i < words.length && /^-/.test(words[i]) && words[i] !== "--") i += (WRAPPER_VALUED[w] ?? []).includes(words[i]) ? 2 : 1;
+      if (words[i] === "--") i++;
+    } else break;
+  }
+  return i;
+}
+
+/** The program a command's words run and its arguments, past what `programAt` steps over. */
+function program(words) {
+  const i = programAt(words);
   return { name: basename(words[i] ?? ""), args: words.slice(i + 1) };
 }
 
@@ -662,9 +680,7 @@ function shellStrings(words) {
 
 /** Whether a command's program is a variable, `$(…)` or backticks (`$X push`), which the shell works out when it runs and no rule could read; `$TMPDIR` is let through. */
 function variableProgram(words) {
-  let i = 0;
-  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]))) i++;
-  return /[$`]/.test((words[i] ?? "").replace(/^\$\{?TMPDIR\}?(?=\/)/, ""));
+  return /[$`]/.test((words[programAt(words)] ?? "").replace(TMPDIR_START, ""));
 }
 
 /**
@@ -674,7 +690,7 @@ function variableProgram(words) {
  */
 export function plainFile(file, cwd = "", tmp = process.env.TMPDIR ?? "") {
   if (file === "-") return true;
-  const named = file.replace(/^\$\{?TMPDIR\}?(?=\/)/, tmp.replace(/\/$/, "") || "/tmp");
+  const named = file.replace(TMPDIR_START, tmp.replace(/\/$/, "") || "/tmp");
   if (/[$`~*?[\]{}]/.test(named) || named.split("/").includes("..")) return false;
   const temps = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", ...(tmp ? [tmp.replace(/\/$/, "")] : [])];
   const inside = (p, roots) => roots.some((r) => r && (p === r || p.startsWith(`${r}${sep}`)));
