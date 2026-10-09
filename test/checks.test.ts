@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { platformCheck, runChecks } from "../src/checks.ts";
+import { platformCheck, protectionCheck, runChecks } from "../src/checks.ts";
 
 describe("platform", () => {
   it("passes on macOS and Linux", () => {
@@ -12,5 +12,41 @@ describe("platform", () => {
     const checks = await runChecks(tmpdir(), ["claude"], undefined, { get: () => undefined } as never, "win32");
     expect(checks.map((c) => c.name)).toEqual(["node", "platform"]);
     expect(checks[1]).toMatchObject({ ok: false, detail: "Windows is not supported, use WSL" });
+  });
+});
+
+describe("branch protection", () => {
+  type Answers = Record<string, { code: number; stdout?: string; stderr?: string }>;
+  const fake = (answers: Answers) => async (_cmd: string, args: string[]) => ({ code: 1, stdout: "", stderr: "", ...answers[args[1] ?? ""] });
+  const RULES = "repos/acme/widgets/rules/branches/main";
+  const CLASSIC = "repos/acme/widgets/branches/main/protection";
+
+  it("passes when a ruleset requires a pull request and blocks force pushes", async () => {
+    const check = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 0, stdout: JSON.stringify([{ type: "pull_request" }, { type: "non_fast_forward" }]) } }));
+    expect(check).toEqual({ name: "branch protection", ok: true, detail: "main requires a pull request and refuses force pushes" });
+  });
+
+  it("passes on classic protection that requires a review and leaves force pushes off", async () => {
+    const check = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 0, stdout: "[]" }, [CLASSIC]: { code: 0, stdout: JSON.stringify({ required_pull_request_reviews: {}, allow_force_pushes: { enabled: false } }) } }));
+    expect(check.warn).toBeUndefined();
+  });
+
+  it("warns, without blocking, on an unprotected base with the rules to set and the settings link", async () => {
+    const check = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 0, stdout: "[]" }, [CLASSIC]: { code: 1, stderr: "gh: Branch not protected (HTTP 404)" } }));
+    expect(check).toEqual({
+      name: "branch protection",
+      ok: true,
+      warn: true,
+      detail: "main isn't protected: an agent that got past the guard could push to it",
+      fix: "on main, require a pull request before merging and block force pushes: https://github.com/acme/widgets/settings/branches",
+    });
+  });
+
+  it("names only the missing rule, and says why it could not read the rules", async () => {
+    const partial = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 0, stdout: JSON.stringify([{ type: "pull_request" }]) }, [CLASSIC]: { code: 1, stderr: "gh: Branch not protected (HTTP 404)" } }));
+    expect(partial.fix).toBe("on main, block force pushes: https://github.com/acme/widgets/settings/branches");
+    const plan = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)";
+    const unread = await protectionCheck("acme/widgets", "main", fake({ [RULES]: { code: 1, stderr: plan }, [CLASSIC]: { code: 1, stderr: plan } }));
+    expect(unread).toMatchObject({ ok: true, warn: true, detail: "main isn't protected (could not read its rules: Upgrade to GitHub Pro or make this repository public to enable this feature.): an agent that got past the guard could push to it" });
   });
 });

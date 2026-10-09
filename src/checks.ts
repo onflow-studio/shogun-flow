@@ -12,11 +12,21 @@ export interface Check {
   name: string;
   ok: boolean;
   detail: string;
-  /** What to do when it is not ok. */
+  /** What to do when it is not ok, or when it warns. */
   fix?: string;
+  /** Ok, so nothing waits on it, but the owner should know: the base branch is not protected. */
+  warn?: boolean;
 }
 
 const first = (s: string) => s.trim().split("\n")[0] ?? "";
+
+const parse = <T>(s: string): T | null => {
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return null;
+  }
+};
 
 /** Runs a command for the checks; tests pass a fake, so they never reach the machine's tools or the network. */
 export type Run = (cmd: string, args: string[], cwd?: string) => Promise<ExecResult>;
@@ -50,12 +60,13 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
     const auth = await run("gh", ["auth", "status"]);
     checks.push(auth.code === 0 ? { name: "gh login", ok: true, detail: "logged in" } : { name: "gh login", ok: false, detail: "gh is not logged in", fix: "run: gh auth login" });
     if (auth.code === 0 && root) {
-      const repo = await run("gh", ["repo", "view", "--json", "nameWithOwner,hasIssuesEnabled"], root);
-      const info = repo.code === 0 ? (JSON.parse(repo.stdout) as { nameWithOwner: string; hasIssuesEnabled: boolean }) : null;
+      const repo = await run("gh", ["repo", "view", "--json", "nameWithOwner,hasIssuesEnabled,defaultBranchRef"], root);
+      const info = repo.code === 0 ? (JSON.parse(repo.stdout) as { nameWithOwner: string; hasIssuesEnabled: boolean; defaultBranchRef?: { name?: string } | null }) : null;
       if (!info) checks.push({ name: "github repository", ok: false, detail: "this repository has no GitHub remote gh can see", fix: "push it to GitHub first: gh repo create --source . --push" });
       // With issues in Linear, GitHub's own may stay off: only the pull requests are there.
       else if (!info.hasIssuesEnabled && !linear) checks.push({ name: "github repository", ok: false, detail: `${info.nameWithOwner} has issues turned off`, fix: "turn issues on in the repository's settings" });
       else checks.push({ name: "github repository", ok: true, detail: info.nameWithOwner });
+      if (info) checks.push(await protectionCheck(info.nameWithOwner, config?.workspace.baseBranch || info.defaultBranchRef?.name || "main", run));
     }
   }
 
@@ -89,9 +100,42 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
   return checks;
 }
 
+/**
+ * Whether the base branch requires a pull request and refuses force pushes, from its rulesets or
+ * its classic protection. What holds when an agent gets past the guard is outside the machine, so
+ * an unprotected base warns and never blocks: the owner decides.
+ */
+export async function protectionCheck(slug: string, base: string, run: Run = exec): Promise<Check> {
+  const name = "branch protection";
+  let pr = false;
+  let noForce = false;
+  let unread: string | null = null;
+  const rules = await run("gh", ["api", `repos/${slug}/rules/branches/${encodeURIComponent(base)}`]);
+  const found = rules.code === 0 ? parse<Array<{ type?: string }>>(rules.stdout) : null;
+  if (Array.isArray(found)) {
+    const types = found.map((r) => r.type);
+    pr = types.includes("pull_request");
+    noForce = types.includes("non_fast_forward");
+  } else unread = rules.stderr;
+  if (!pr || !noForce) {
+    const classic = await run("gh", ["api", `repos/${slug}/branches/${encodeURIComponent(base)}/protection`]);
+    const p = classic.code === 0 ? parse<{ required_pull_request_reviews?: unknown; allow_force_pushes?: { enabled?: boolean } }>(classic.stdout) : null;
+    if (p) {
+      pr ||= !!p.required_pull_request_reviews;
+      noForce ||= !p.allow_force_pushes?.enabled;
+      unread = null;
+    } else if (/not protected/i.test(classic.stderr)) unread = null;
+    else unread ??= classic.stderr;
+  }
+  if (pr && noForce) return { name, ok: true, detail: `${base} requires a pull request and refuses force pushes` };
+  const missing = [...(pr ? [] : ["require a pull request before merging"]), ...(noForce ? [] : ["block force pushes"])];
+  const why = unread ? ` (could not read its rules: ${first(unread).replace(/^gh: /, "").replace(/ \(HTTP \d+\)$/, "")})` : "";
+  return { name, ok: true, warn: true, detail: `${base} isn't protected${why}: an agent that got past the guard could push to it`, fix: `on ${base}, ${missing.join(" and ")}: https://github.com/${slug}/settings/branches` };
+}
+
 export function printChecks(checks: Check[]): void {
   for (const c of checks) {
-    console.log(`  ${c.ok ? "ok  " : "fail"}  ${c.name.padEnd(18)} ${c.detail}`);
-    if (!c.ok && c.fix) console.log(`        ${"".padEnd(18)} ${c.fix}`);
+    console.log(`  ${c.warn ? "warn" : c.ok ? "ok  " : "fail"}  ${c.name.padEnd(18)} ${c.detail}`);
+    if ((!c.ok || c.warn) && c.fix) console.log(`        ${"".padEnd(18)} ${c.fix}`);
   }
 }
