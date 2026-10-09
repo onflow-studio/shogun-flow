@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ago, type FinishedRun, get, issueRef, link, scoped, tokens, useNow } from "./api.ts";
-import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES } from "./history.ts";
+import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES, outcomeWhy } from "./history.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { Empty, Pill, RoleSquare, RunMark, Section } from "./ui.tsx";
@@ -15,13 +15,13 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
       </span>
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate text-muted">{run.title}</span>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{run.outcome && run.outcome !== chip.label ? run.outcome : ""}</span>
-      <span className="flex w-20 flex-none justify-end" data-outcome={chip.label}>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{outcomeWhy(run)}</span>
+      <span className="flex w-28 flex-none justify-end" data-outcome={chip.label}>
         <Pill hue={chip.color}>{chip.label}</Pill>
       </span>
-      <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
+      <span className={`flex flex-none items-center gap-2 text-12 text-muted ${compact ? "" : "w-24 max-md:hidden"}`} title={run.role} data-role={run.role}>
         <RoleSquare index={roleIndex} />
-        {run.role}
+        {!compact && run.role}
       </span>
       <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
         {run.touches ? `${run.touches} ${run.touches === 1 ? "touch" : "touches"}` : ""}
@@ -118,7 +118,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           ) : runs.length ? (
             <Empty title="no run matches" hint="pick another role or outcome" />
           ) : (
-            <Empty title="no finished run yet" hint="a run shows up here once it is done, failed or stopped" />
+            <Empty title="no finished run yet" hint="a run shows up here once it ends" />
           )}
         </Section>
       </div>

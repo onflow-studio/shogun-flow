@@ -83,6 +83,7 @@ describe("the feed", () => {
     db.addEvent(P, "b4", "owner", "mode", "went live");
     const feed = feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN));
     expect(feed[0]!.run.id).toBe("b4");
+    expect(feed[0]!.ending).toBeNull();
     expect(feed[0]!.items.map((e) => [e.kind, e.text])).toEqual([
       ["opened", "pull request #12"],
       ["note", "writing the tests"],
@@ -93,6 +94,14 @@ describe("the feed", () => {
     // Updates written later show on the next read.
     db.addEvent(P, "b4", "agent", "turn.end", "READY PR 12");
     expect(feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN))[0]!.items[0]).toMatchObject({ kind: "handed over", text: "pull request #12" });
+  });
+
+  it("says how an ended run ended, in History's words", () => {
+    const db = fixture();
+    db.insertRun(run("e1", "reviewer", { status: "done", outcome: "changes", pr: 12, ended_at: Date.now() - 60_000, last_event_at: Date.now() - 60_000 }));
+    db.addEvent(P, "e1", "agent", "note", "reading the diff");
+    const feed = feedView(db.runFeed(P, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN));
+    expect(feed.find((f) => f.run.id === "e1")!.ending).toBe("changes asked");
   });
 
   it("reads like the agent's words: no plumbing, questions and pull requests in plain words", () => {
