@@ -18,7 +18,7 @@ export const REFUSED = {
   gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
-  credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
+  credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
   outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
@@ -56,6 +56,7 @@ const RULES = [
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(["']?(\/|~|\$\{?HOME\b|\.\.)(["'\s/}]|$)|["']?(\$\(|`|\$\{?[A-Za-z_]))/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/\brm\s+(-[a-zA-Z-]+\s+)*--recursive\b[^|;&]*\s["']?(\/|~|\$|`|\.\.)/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
+  [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\b(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|-\S+))*\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
   [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
@@ -306,6 +307,39 @@ export function names(command, file, home = homedir()) {
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
 }
 
+/** gh or git run by a path (`/opt/homebrew/bin/gh`, `./git`) or escaped (`\\gh`): the bare name, so every rule reads it as either. */
+function vcsWord(word) {
+  const name = basename(word.replace(/\\(.)/g, "$1"));
+  return name === "gh" || name === "git" ? name : word;
+}
+
+/** Where the program a command's words run is: past the shell's keywords, variables set for it, wrappers and their options. */
+function programAt(words) {
+  let i = 0;
+  for (let wrapper = ""; i < words.length; i++) {
+    const w = words[i];
+    if (SHELL_WORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+    if (wrapper && w.startsWith("-")) {
+      if (WRAPPER_VALUED[wrapper]?.includes(w)) i++;
+      continue;
+    }
+    if (!WRAPPERS.has(w)) break;
+    wrapper = w;
+  }
+  return i;
+}
+
+/**
+ * A command with the aliases it sets (`alias g=gh`, `alias p='git push'`) put in place where they are
+ * run: at a command's start or after a wrapper, so the rules read what runs.
+ */
+export function withAliases(command) {
+  const aliases = new Map();
+  for (const m of command.matchAll(/\balias\s+([A-Za-z_][\w.-]*)=(?:'([^']*)'|"([^"]*)"|([^\s;&|]+))/g)) aliases.set(m[1], m[2] ?? m[3] ?? m[4]);
+  if (!aliases.size) return command;
+  return command.replace(/(^\s*|[;&|\n(]\s*|\b(?:env|command|exec|xargs|nohup|time|nice)\s+)([A-Za-z_][\w.-]*)(?=\s|$)/g, (all, before, name) => (aliases.has(name) ? `${before}${aliases.get(name)}` : all));
+}
+
 /** ANSI-C quoting's escapes (`$'…'`) that stand for one character. */
 const ANSI_C = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 
@@ -538,14 +572,17 @@ function lex(command) {
   return { tokens, found };
 }
 
-/** A command split into words as bash reads them, one list per command between operators and new lines. */
+/**
+ * A command split into words as bash reads them, one list per command between operators and new lines;
+ * every word that is gh or git by any path read as `gh` and `git`, wherever it stands, as the bare words are.
+ */
 function commands(command) {
   const out = [[]];
   for (const t of lex(command).tokens) {
     if (t.op) out.push([]);
     else out.at(-1).push(t.word);
   }
-  return out.filter((c) => c.length);
+  return out.filter((c) => c.length).map((words) => words.map(vcsWord));
 }
 
 /**
@@ -614,7 +651,11 @@ function pushRefusal(words, baseBranch, branch) {
  */
 const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
 /** Words before a program that leave it the program. */
-const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice"]);
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "xargs"]);
+/** The wrappers' options that take their value as the next word. */
+const WRAPPER_VALUED = { env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], nice: ["-n"], xargs: ["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a"] };
+/** The shell's words that come before a command and leave the next word its program. */
+const SHELL_WORDS = new Set(["{", "}", "(", "!", "if", "then", "else", "elif", "do", "while", "until"]);
 
 /** The options of git's remote subcommands that take their value as the next word, so it is not taken for the remote. */
 const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "-o", "--server-option", "--negotiation-tip", "--refmap", "-X", "--strategy-option"];
@@ -640,8 +681,7 @@ function madeUpProgram(command) {
 
 /** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
 function program(words) {
-  let i = 0;
-  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]))) i++;
+  const i = programAt(words);
   return { name: basename(words[i] ?? ""), args: words.slice(i + 1) };
 }
 
@@ -826,7 +866,9 @@ export function signingRefusal(command) {
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = {}) {
+export function refusal(line, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = {}) {
+  // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
+  const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
   const texts = readings(command);
   const lines = commands(command);
