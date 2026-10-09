@@ -1,12 +1,37 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
-import { stageHue } from "./hues.ts";
+import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Empty, ProjectName, Section } from "./ui.tsx";
+import { Empty, Orb, ProjectName, Section } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
 const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-dim)");
 const Square = ({ s }: { s: StageSummary }) => <span className="inline-block size-2 flex-none" style={{ background: stageHue(s.key) }} />;
+
+/**
+ * The headline at 20: when quiet, in the slowly moving light; otherwise the needs-you count in `--signal`, breathing,
+ * and the stopped count in `--warning`. The words are the server's.
+ */
+export function Headline({ text, needs, stopped }: { text: string; needs: number; stopped: number }) {
+  if (!needs && !stopped) {
+    return (
+      <h1 className="px-3 pt-6 pb-5 text-20 font-semibold">
+        <span className="flow-text">{text}</span>
+      </h1>
+    );
+  }
+  // The first number is what needs you when anything does, the next what has stopped.
+  const order = [needs ? "needs" : null, stopped ? "stopped" : null].filter(Boolean);
+  let n = 0;
+  const parts: ReactNode[] = text.split(/(\d+)/).map((part, i) => {
+    if (!/^\d+$/.test(part)) return part;
+    const kind = order[n++];
+    if (kind === "needs") return <span key={i} className="pulse-signal text-signal" data-count="needs">{part}</span>;
+    if (kind === "stopped") return <span key={i} className="text-warning" data-count="stopped">{part}</span>;
+    return part;
+  });
+  return <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text">{parts}</h1>;
+}
 
 const name = (x: { issue: string | null; title: string }) => (
   <>
@@ -18,7 +43,7 @@ const name = (x: { issue: string | null; title: string }) => (
 function NeedRow({ item, now }: { item: NeedItem; now: number }) {
   return (
     <a href={link(item.page)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
-      <span className="dot" style={{ background: "var(--color-signal)" }} />
+      <span className="dot glow-signal" style={{ background: "var(--color-signal)" }} />
       <span className="w-20 flex-none text-12 text-signal max-md:w-auto">{item.label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
       <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5">{item.detail}</span>
@@ -30,7 +55,7 @@ function NeedRow({ item, now }: { item: NeedItem; now: number }) {
 /** Something that stopped, with its reason in full; on the overview, `project` names it and the row opens that project's page. */
 export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
   return (
-    <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
+    <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" style={item.quiet ? undefined : { boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--color-warning) 70%, transparent)" }}>
       <span className="dot" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className={`flex min-w-0 flex-1 items-center gap-3 ${item.quiet ? "text-muted" : ""}`}>{name(item)}</span>
@@ -47,37 +72,61 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
 export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string; small?: boolean }) {
   return (
     <nav className={`grid gap-px bg-border ${small ? "grid-cols-[repeat(auto-fit,minmax(88px,1fr))]" : "grid-cols-[repeat(auto-fit,minmax(140px,1fr))] border-b border-border"}`} aria-label="stages">
-      {stages.map((s) => {
-        const body = small ? (
-          <>
-            <Square s={s} />
-            <span className="truncate text-11 text-dim">{STAGES[s.key].name}</span>
-            <span className="ml-auto text-12 font-medium" style={{ color: countColor(s) }}>{s.count}</span>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 text-12 text-muted">
-              <Square s={s} />
-              {STAGES[s.key].name}
-            </div>
-            <div className="mt-1 text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</div>
-            <div className="mt-1 text-12 break-words text-dim">{s.detail}</div>
-          </>
-        );
-        const moving = s.state === "moving" ? "flow-edge flow-edge-top" : "";
-        const className = `bg-surface no-underline ${moving} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
-        const style = { "--hue": stageHue(s.key) } as CSSProperties;
-        return href ? (
-          <a key={s.key} href={href(s.key)} className={`${className} hover:bg-raised`} style={style} title={s.detail} data-stage={s.key}>
-            {body}
-          </a>
-        ) : (
-          <div key={s.key} className={className} style={style} title={s.detail} data-stage={s.key}>
-            {body}
-          </div>
-        );
-      })}
+      {stages.map((s) => (
+        <StagePane key={s.key} s={s} href={href?.(s.key)} small={small} />
+      ))}
     </nav>
+  );
+}
+
+/**
+ * One stage: a hue edge on top (moving while the stage moves), the count in its hue, and, on a stage agents work in,
+ * their orb beside it while it moves. Merged glows green for a moment when its count goes up.
+ */
+function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?: boolean }) {
+  const moving = s.state === "moving";
+  const orb = moving && !small ? STAGE_ORB[s.key] : undefined;
+  const previous = useRef(s.count);
+  const [glow, setGlow] = useState(false);
+  useEffect(() => {
+    if (s.key === "merged" && s.count > previous.current) setGlow(true);
+    previous.current = s.count;
+  }, [s.key, s.count]);
+
+  const body = small ? (
+    <>
+      <Square s={s} />
+      <span className="truncate text-11 text-dim">{STAGES[s.key].name}</span>
+      <span className="ml-auto text-12 font-medium" style={{ color: countColor(s) }}>{s.count}</span>
+    </>
+  ) : (
+    <>
+      <div className="flex items-center gap-2 text-12 text-muted">
+        <Square s={s} />
+        {STAGES[s.key].name}
+      </div>
+      <div className="mt-1 flex items-center gap-2">
+        <span className="text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</span>
+        {orb && <Orb state={orb} label={`${STAGES[s.key].name}: at work`} />}
+      </div>
+      <div className="mt-1 text-12 break-words text-dim">{s.detail}</div>
+    </>
+  );
+  // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
+  const edge = moving ? "flow-edge flow-edge-top" : "";
+  const className = `bg-surface no-underline ${edge} ${glow ? "afterglow-merged" : ""} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
+  const hue = stageHue(s.key);
+  const style = {
+    "--hue": hue,
+    boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
+  } as CSSProperties;
+  const props = { className, style, title: s.detail, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  return href ? (
+    <a href={href} {...props} className={`${className} hover:bg-raised`}>
+      {body}
+    </a>
+  ) : (
+    <div {...props}>{body}</div>
   );
 }
 
@@ -102,7 +151,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
   return (
     <div className="mx-auto max-w-[960px]">
-      <h1 className={`px-3 pt-6 pb-5 text-20 font-semibold ${quiet ? "text-muted" : "text-text"}`}>{view.headline}</h1>
+      <Headline text={view.headline} needs={view.needs.length} stopped={view.stopped.length} />
 
       {!quiet && (
         <>

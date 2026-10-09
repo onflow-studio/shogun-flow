@@ -1,7 +1,9 @@
-import { ago, issueRef, link, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
-import { StoppedRow, Strip } from "./Home.tsx";
+import { ago, issueRef, link, projectIndex, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
+import type { CSSProperties } from "react";
+import { Headline, StoppedRow, Strip } from "./Home.tsx";
+import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Empty, ProjectName, Section } from "./ui.tsx";
+import { Empty, HUES, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -14,11 +16,18 @@ function perPr(row: ProjectRow): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
-function Pane({ label, value, hint, warn }: { label: string; value: string; hint: string; warn?: boolean }) {
+/** A machine pane; `ratio` (1 at the limit) draws its bar, cyan turning to warning as it nears the limit. */
+function Pane({ label, value, hint, warn, ratio }: { label: string; value: string; hint: string; warn?: boolean; ratio?: number }) {
+  const bar = ratio === undefined ? null : loadBar(ratio);
   return (
     <div className="min-w-0 flex-1 bg-surface px-4 py-3 max-md:min-w-[40%]">
       <div className="text-12 text-muted">{label}</div>
       <div className={`mt-1 font-medium ${warn ? "text-warning" : "text-text"}`}>{value}</div>
+      {bar && (
+        <div className="mt-2 h-0.5 bg-border" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={parseInt(bar.width)} data-bar={label}>
+          <div className="h-full" style={{ width: bar.width, background: bar.color }} />
+        </div>
+      )}
       <div className="mt-1 truncate text-12 text-dim">{hint}</div>
     </div>
   );
@@ -29,9 +38,13 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
   const live = row.mode === "live";
   const home = link("/home", row.project);
   const { needs, stopped, first } = row.pipeline;
+  // A project with runs at work carries a thin moving edge in its own hue.
+  const working = row.runs > 0;
   return (
     <div
-      className="cursor-pointer border-b border-border hover:bg-[color-mix(in_srgb,var(--color-raised)_50%,transparent)]"
+      className={`cursor-pointer border-b border-border ${working ? "flow-edge" : ""} hover:bg-[color-mix(in_srgb,var(--color-raised)_50%,transparent)]`}
+      style={working ? ({ "--hue": HUES[projectIndex(row.project) % HUES.length] } as CSSProperties) : undefined}
+      data-working={working || undefined}
       onClick={(e) => {
         if (!(e.target as HTMLElement).closest("a")) location.hash = home;
       }}
@@ -56,7 +69,7 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
       </div>
       {first && (
         <a href={link(first.page, row.project)} className="flex items-center gap-3 px-3 pb-2 text-12 no-underline">
-          <span className="dot" style={{ background: "var(--color-signal)" }} />
+          <span className="dot glow-signal" style={{ background: "var(--color-signal)" }} />
           <span className="w-16 flex-none text-signal">{first.label}</span>
           {first.issue && <span className="flex-none text-muted">{issueRef(first.issue)}</span>}
           <span className="verbatim min-w-0 flex-1 truncate text-text">{first.detail}</span>
@@ -75,13 +88,13 @@ export function Overview({ data }: { data: Data }) {
 
   return (
     <div className="mx-auto max-w-[960px]">
-      <h1 className={`px-3 pt-6 pb-5 text-20 font-semibold ${pipeline.needs || pipeline.stopped ? "text-text" : "text-muted"}`}>{pipeline.headline}</h1>
+      <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} />
 
       <Section title="all projects">
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
           <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-4 py-3 no-underline hover:bg-raised">
             <div className="text-12 text-muted">needs you</div>
-            <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "text-signal" : "text-dim"}`}>{pipeline.needs}</div>
+            <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "pulse-signal text-signal" : "text-dim"}`}>{pipeline.needs}</div>
             <div className="mt-1 truncate text-12 text-dim">{cards.length ? `${plural(cards.length, "card", "cards")} in the inbox` : "no card open"}</div>
           </a>
           <div className="min-w-0 flex-1 bg-surface px-4 py-3">
@@ -119,8 +132,8 @@ export function Overview({ data }: { data: Data }) {
           <Pane label="agents" value={`${data.live} of ${data.maxAgents} working`} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} />
           {machine && (
             <>
-              <Pane label="load" value={`${Number(machine.loadPerCore.toFixed(2))} per core`} hint={`starts hold above ${machine.limits.maxLoadPerCore}`} warn={machine.loadPerCore > machine.limits.maxLoadPerCore} />
-              <Pane label="memory" value={`${percent(machine.freeMemory)} free`} hint={`starts hold below ${percent(machine.limits.minFreeMemory)}`} warn={machine.freeMemory < machine.limits.minFreeMemory} />
+              <Pane label="load" value={`${Number(machine.loadPerCore.toFixed(2))} per core`} hint={`starts hold above ${machine.limits.maxLoadPerCore}`} warn={machine.loadPerCore > machine.limits.maxLoadPerCore} ratio={machine.loadPerCore / machine.limits.maxLoadPerCore} />
+              <Pane label="memory" value={`${percent(machine.freeMemory)} free`} hint={`starts hold below ${percent(machine.limits.minFreeMemory)}`} warn={machine.freeMemory < machine.limits.minFreeMemory} ratio={(1 - machine.freeMemory) / (1 - machine.limits.minFreeMemory)} />
             </>
           )}
         </div>
