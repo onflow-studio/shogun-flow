@@ -13,7 +13,7 @@ import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { parseRoute, STAGES } from "../src/web/route.ts";
 import type { IssueAudit } from "../src/web/api.ts";
-import { planningView } from "../src/web/queue.ts";
+import { planningView, queueRows } from "../src/web/queue.ts";
 
 const NOW = Date.UTC(2026, 9, 8, 12);
 const MIN = 60_000;
@@ -138,7 +138,7 @@ describe("stopped", () => {
     expect(v.headline).toBe("Nothing needs you, 3 things have stopped.");
   });
 
-  it("reads a stuck issue the same on Home, Planning and the overview, and offers its fix there", () => {
+  it("reads a stuck issue the same on Home, Planning, the overview and Development's queue, and offers its fix there", () => {
     const plan = { start: [], planning: [], waiting: [{ issue: issue("204", { blockedBy: ["331"] }), reason: "waits for #331" }] };
     const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan, live: [], cards: [], handed: [], merged: [], now: NOW };
     const pipeline = pipelineView(pin);
@@ -146,8 +146,11 @@ describe("stopped", () => {
     const said = "stuck: waits for #331, which isn't queued";
     expect(home.stopped).toEqual([expect.objectContaining({ issue: "204", reason: said, fix: { ids: ["331"], plan: true } })]);
     expect(projectPipeline({ ...home, stages: pipeline.stages }).stoppedItems[0]).toMatchObject({ reason: said, fix: { ids: ["331"], plan: true } });
-    const audit: IssueAudit = { counts: { open: 1, ready: 1, plan: 0, working: 0, review: 0, skipped: 0, waiting: 1 }, findings: [], issues: [{ id: "204", title: "issue 204", url: "", labels: [], state: "ready", waits: "waits for #331", flags: [] }], skipLabels: [], canPlan: true };
+    const audit: IssueAudit = { counts: { open: 1, ready: 1, plan: 0, working: 0, review: 0, skipped: 0, waiting: 1 }, findings: [], issues: [{ id: "204", title: "issue 204", url: "", labels: [], state: "ready", waits: "waits for #331", flags: [] }], skipLabels: [], canPlan: true, newIssue: { url: "https://github.com/acme/widgets/issues/new", where: "github" } };
     expect(planningView(audit, pipeline, []).waiting).toEqual([expect.objectContaining({ issue: "204", why: said, held: true, stuck: ["331"] })]);
+    expect(queueRows(plan, [], false, pipeline)).toEqual([expect.objectContaining({ reason: said, stuck: ["331"] })]);
+    // Before the pipeline is read, Development's queue says what the dispatcher says.
+    expect(queueRows(plan, [], false, null)).toEqual([{ issue: plan.waiting[0]!.issue, reason: "waits for #331" }]);
     // Linear cannot plan, and with the planner off there is nothing to plan with: only queueing to build is offered.
     expect(attentionView({ mode: "live", pipeline, cards: [], live: [], free: 0, lastChange: NOW, redSince: new Map(), canPlan: false, now: NOW }).stopped[0]!.fix).toEqual({ ids: ["331"], plan: false });
     const off = pipelineView({ ...pin, config: ConfigSchema.parse({ roles: { plan: false } }) });

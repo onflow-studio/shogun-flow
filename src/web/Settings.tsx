@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type State, type Uncommitted } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Orb } from "./ui.tsx";
 
 const MODES = [
@@ -147,6 +147,18 @@ function CheckRows({ checks }: { checks: Check[] }) {
         </div>
       ))}
     </>
+  );
+}
+
+/** Whether the daemon is kept running (`shogun-flow install`): not a check, since a board in a terminal works as well. */
+function ServiceRow({ value }: { value: ServiceView | null }) {
+  if (!value) return null;
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-6 py-3 max-md:px-4" role="status">
+      <span className={`w-10 flex-none ${value.kept ? "text-accent" : "text-muted"}`}>{value.kept ? "yes" : "no"}</span>
+      <span className="w-44 flex-none font-medium">kept running</span>
+      <span className="verbatim min-w-0 flex-1 text-muted max-md:basis-full">{value.line}</span>
+    </div>
   );
 }
 
@@ -567,6 +579,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [trackerChecks, setTrackerChecks] = useState<Check[] | null | "checking">(null);
   const [phoneNote, setPhoneNote] = useState<Note | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
+  const [service, setService] = useState<ServiceView | null>(null);
   const [env, setEnv] = useState<EnvRow[]>([]);
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
   const [roles, setRoles] = useState<Role[]>([]);
@@ -589,6 +602,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   };
   const loadChecks = () => {
     setChecks(null);
+    get<{ service: ServiceView }>("/api/service")
+      .then((r) => setService(r.service))
+      .catch(() => setService(null));
     get<{ checks: Check[] }>(scoped("/checks"))
       .then((r) => {
         setChecks(r.checks);
@@ -941,6 +957,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
             checking
           </div>
         ) : <CheckRows checks={layout === "stacked" ? checks.filter((c) => !c.name.startsWith("phone")) : checks} />}
+        {layout === "tabs" && <ServiceRow value={service} />}
         {state.started && (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-bg px-6 py-3 max-md:px-4">
             <span className="text-13 text-muted">set this project up again: off, and the setup page until you press start again</span>

@@ -269,6 +269,14 @@ describe("the API", () => {
     expect((await read("/api/activity?kind=daemon")).events.map((e) => e.summary)).toEqual(["removed .shogun/worktrees/issue-7"]);
   });
 
+  it("shows a run's events with the same paths as Activity, never an absolute one", async () => {
+    const { db, get, p } = setup();
+    db.addEvent("acme/widgets", "aaaa0001", "shogun", "cleanup", "removed /src/acme/widgets/.shogun/worktrees/issue-7");
+    const run = (await (await get(`${p("acme/widgets")}/runs/aaaa0001`)).json()) as { events: Array<{ type: string; summary: string }> };
+    expect(run.events.find((e) => e.type === "cleanup")?.summary).toBe("removed .shogun/worktrees/issue-7");
+    expect(JSON.stringify(run.events)).not.toContain("/src/acme/widgets/");
+  });
+
   it("acts on a card or a run only through its own project", async () => {
     const { db, answered, post, p } = setup();
     const [widgets, gadgets] = [db.openCards(undefined, "acme/widgets")[0]!, db.openCards(undefined, "acme/gadgets")[0]!];

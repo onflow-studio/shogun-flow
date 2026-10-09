@@ -9,6 +9,11 @@ import { Ago, Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx
 
 const DRAW = 25;
 
+const touchText = (n: number) => `${n} ${n === 1 ? "touch" : "touches"}`;
+
+/** What the touches and tokens columns hold, for a row's tooltip when a run is open beside the list and they are hidden. */
+export const numbersTitle = (touches: number, used: number) => `${touchText(touches)} · ${tokens(used)} tokens in and out`;
+
 const tokensTitle = (r: Pick<Run, "tokens_in" | "tokens_out" | "tokens_cache_read" | "tokens_cache_write">) =>
   `tokens in and out (${TOKENS}): ${tokens(r.tokens_in)} in · ${tokens(r.tokens_out)} out · cache ${tokens(r.tokens_cache_read)} read · ${tokens(r.tokens_cache_write)} written`;
 
@@ -18,7 +23,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
   const live = run.ended_at === null;
   const chip = live ? { label: "at work", color: stateHue("at work") } : outcomeChip(run);
   return (
-    <a href={link(`/${runPage(run)}/${run.id}`)} className={`row no-underline ${open ? "focused" : ""}`} data-run={run.id}>
+    <a href={link(`/${runPage(run)}/${run.id}`)} className={`row no-underline ${open ? "focused" : ""}`} data-run={run.id} title={compact ? numbersTitle(run.touches ?? 0, used) : undefined}>
       <span className="flex w-5 flex-none justify-center">
         <RunMark run={run} />
       </span>
@@ -34,7 +39,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
         </Pill>
       </span>
       <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
-        {run.touches ? `${run.touches} ${run.touches === 1 ? "touch" : "touches"}` : ""}
+        {run.touches ? touchText(run.touches) : ""}
       </span>
       <span className={`w-14 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={tokensTitle(run)}>
         {used ? tokens(used) : ""}
@@ -55,7 +60,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
 });
 
 /** An issue's line: where it ended up, its pull request and when, its runs' touches and tokens added up. */
-export const IssueRow = memo(function IssueRow({ item, index, focused, now, onFocus }: { item: IssueHistory; index: number; focused: boolean; now?: number; onFocus(index: number): void }) {
+export const IssueRow = memo(function IssueRow({ item, index, focused, compact = false, now, onFocus }: { item: IssueHistory; index: number; focused: boolean; compact?: boolean; now?: number; onFocus(index: number): void }) {
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "nearest" });
@@ -64,7 +69,7 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, now, onFo
   const used = item.runs.reduce((n, r) => n + r.tokens_in + r.tokens_out, 0);
   const last = item.runs.at(-1)!;
   return (
-    <a ref={ref} href={link(`/${runPage(last)}/${last.id}`)} onClick={() => onFocus(index)} className={`row focusable no-underline ${focused ? "focused" : ""}`} data-issue={item.issue}>
+    <a ref={ref} href={link(`/${runPage(last)}/${last.id}`)} onClick={() => onFocus(index)} className={`row focusable no-underline ${focused ? "focused" : ""}`} data-issue={item.issue} title={compact ? numbersTitle(touches, used) : undefined}>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">{issueRef(item.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate">{item.title}</span>
@@ -73,10 +78,10 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, now, onFo
           {item.state}
         </Pill>
       </span>
-      <span className="w-16 flex-none text-right text-12 text-muted max-md:hidden" title={TOUCH}>
-        {touches ? `${touches} ${touches === 1 ? "touch" : "touches"}` : ""}
+      <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
+        {touches ? touchText(touches) : ""}
       </span>
-      <span className="w-14 flex-none text-right text-12 text-muted max-md:hidden" title={`tokens in and out over its runs, without the cache. ${TOKENS}`}>
+      <span className={`w-14 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={`tokens in and out over its runs, without the cache. ${TOKENS}`}>
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{item.pr ? `pr ${item.pr}` : ""}</span>
@@ -87,14 +92,14 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, now, onFo
   );
 });
 
-/** The columns' names over the rows, each with what it counts on hover; the widths are the rows'. */
+/** The columns' names over the rows, each with what it counts on hover; the widths are the rows'. With a run open beside the list, one line: issue · state · pr · when, the numbers in each row's tooltip. */
 export function EndedHeader({ compact }: { compact: boolean }) {
   const wide = `max-md:hidden ${compact ? "hidden" : ""}`;
   return (
-    <div className="flex h-7 items-center gap-3 border-b border-border pr-3 pl-[14px] text-11 text-muted" data-history-header>
+    <div className="flex h-7 items-center gap-3 whitespace-nowrap border-b border-border pr-3 pl-[14px] text-11 text-muted" data-history-header>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">issue</span>
-      <span className="min-w-0 flex-1" title="the issue, and under it each run on it: the role, and why it ended that way">title · runs</span>
+      <span className="min-w-0 flex-1 truncate" title="the issue, and under it each run on it: the role, and why it ended that way">{compact ? "" : "title · runs"}</span>
       <span className="w-28 flex-none text-right" title="where the issue ended up (merged, with you, blocked, failed, stopped, at work); under it, how each run ended">state</span>
       <span className={`w-16 flex-none text-right ${wide}`} title={TOUCH}>touches</span>
       <span className={`w-14 flex-none text-right ${wide}`} title={`tokens in and out, without the cache. ${TOKENS}`}>tokens</span>
@@ -216,7 +221,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
               <EndedHeader compact={!!openId} />
               {shown.map((it, i) => (
                 <div key={it.issue} className="border-b border-border" data-issue-group={it.issue}>
-                  <IssueRow item={it} index={i} focused={i === at} onFocus={setFocus} />
+                  <IssueRow item={it} index={i} focused={i === at} compact={!!openId} onFocus={setFocus} />
                   {it.runs.map((r) => (
                     <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} />
                   ))}

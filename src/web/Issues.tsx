@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, post, scoped } from "./api.ts";
+import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, link, post, scoped } from "./api.ts";
 import { Panel } from "./Settings.tsx";
 import { Button, Orb, Section, textOf } from "./ui.tsx";
 
@@ -15,12 +15,44 @@ const SHOWN: Record<Filter, (i: AuditIssue) => boolean> = {
 };
 const HUE: Partial<Record<Filter, string>> = { queued: "text-accent", flagged: "text-warning" };
 
-/** The issues a panel lists, and how many each filter shows: computed once, read by the chips and the tabs alike. `unqueued` leaves out the queued and the ones at work. */
+/** The issues a panel lists, and how many each filter shows: computed once, the tabs read them. `unqueued` leaves out the queued and the ones at work. */
 export function issueCounts(issues: AuditIssue[], unqueued: boolean): { listed: AuditIssue[]; filters: Filter[]; counts: Record<Filter, number> } {
   const listed = unqueued ? issues.filter((i) => i.state === "open" || i.state === "skipped") : issues;
   const filters = unqueued ? FILTERS.filter((f) => f !== "queued") : FILTERS;
   const counts = Object.fromEntries(FILTERS.map((f) => [f, listed.filter(SHOWN[f]).length])) as Record<Filter, number>;
   return { listed, filters, counts };
+}
+
+/** Planning's list of the open issues not queued yet, where one click queues one. */
+export const NOT_QUEUED = "/planning/not-queued";
+
+/** A repository with no open issue: where to write one, and what makes it one an agent can finish. */
+export function NewIssue({ to }: { to: IssueAudit["newIssue"] }) {
+  return (
+    <>
+      no open issues yet:{" "}
+      <a href={to.url} target="_blank" rel="noreferrer">
+        write one on {to.where} →
+      </a>{" "}
+      · end it with a “done when” line, so an agent knows when it is finished
+    </>
+  );
+}
+
+/** The way to a first ready issue from an empty state: Planning's not-queued list, or, with no open issue at all, the tracker's new-issue page. Until the issues are read, the list. */
+export function QueueOne({ audit }: { audit: Pick<IssueAudit, "issues" | "newIssue"> | null }) {
+  return audit && !audit.issues.length ? <NewIssue to={audit.newIssue} /> : <a href={link(NOT_QUEUED)}>or pick one here →</a>;
+}
+
+/** `QueueOne`, reading the issues once. */
+export function FirstIssue() {
+  const [audit, setAudit] = useState<IssueAudit | null>(null);
+  useEffect(() => {
+    get<IssueAudit>(scoped("/issues/audit"))
+      .then(setAudit)
+      .catch(() => {});
+  }, []);
+  return <QueueOne audit={audit} />;
 }
 
 /** Why a skipped issue is kept out, as the dispatcher says it: the skip label it carries. */
@@ -52,9 +84,9 @@ function Badge({ className, children }: { className: string; children: ReactNode
 }
 
 /** The panel's chrome: a settings panel, or a stage page's (Planning): the uppercase title line, what it is for at right. */
-function Frame({ chrome, title, about, children }: { chrome: "panel" | "section"; title: ReactNode; about: ReactNode; children: ReactNode }) {
+function Frame({ id, chrome, title, about, children }: { id?: string; chrome: "panel" | "section"; title: ReactNode; about: ReactNode; children: ReactNode }) {
   return chrome === "section" ? (
-    <Section title={textOf(title)} right={<span className="text-11 text-muted max-md:hidden">{about}</span>}>
+    <Section id={id} title={textOf(title)} right={<span className="text-11 text-muted max-md:hidden">{about}</span>}>
       {children}
     </Section>
   ) : (
@@ -71,7 +103,7 @@ function Frame({ chrome, title, about, children }: { chrome: "panel" | "section"
  * only the issues not queued and not at work (the planning page shows the queued ones above it). The selection
  * bar sticks above `--pinned` (a pinned bar under the panel, as setup's).
  */
-export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the open issues, and what in them would stall an agent", unqueued = false, refresh = 0, onChanged, onAudit, onError }: { chrome?: "panel" | "section"; title?: ReactNode; about?: ReactNode; unqueued?: boolean; refresh?: number; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
+export function IssuesPanel({ id, chrome = "panel", title = "Issues", about = "the open issues, and what in them would stall an agent", unqueued = false, refresh = 0, onChanged, onAudit, onError }: { id?: string; chrome?: "panel" | "section"; title?: ReactNode; about?: ReactNode; unqueued?: boolean; refresh?: number; onChanged?(): void; onAudit?(audit: IssueAudit): void; onError?(e: string): void }) {
   const [audit, setAudit] = useState<IssueAudit | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -116,7 +148,7 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
 
   if (!audit)
     return (
-      <Frame chrome={chrome} title={title} about={about}>
+      <Frame id={id} chrome={chrome} title={title} about={about}>
         {failed ? (
           <div className="flex flex-wrap items-center gap-3 px-[var(--gutter,1.5rem)] py-4 max-md:px-4">
             <span className="verbatim min-w-0 flex-1 text-13 text-danger">{failed}</span>
@@ -147,9 +179,7 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
     });
 
   return (
-    <Frame chrome={chrome} title={title} about={about}>
-      <Counts filters={filters} counts={counts} />
-
+    <Frame id={id} chrome={chrome} title={title} about={about}>
       {audit.findings.length > 0 && (
         <ul className="border-b border-border">
           {audit.findings.map((f, i) => (
@@ -159,14 +189,14 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
       )}
 
       {!listed.length ? (
-        <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">{audit.issues.length ? "every open issue is queued or at work" : "no open issues: open one that says when it is done, queue it here, and an agent picks it up"}</div>
+        <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">{audit.issues.length ? "every open issue is queued or at work" : <NewIssue to={audit.newIssue} />}</div>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4">
             <div className="seg max-md:w-full" role="group" aria-label="show">
               {filters.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)} className="whitespace-nowrap max-md:flex-1 max-md:px-1">
-                  {f} <span className={"max-md:hidden text-muted"}>{counts[f]}</span>
+                  {f} <span className={counts[f] ? (HUE[f] ?? "text-muted") : "text-muted"} data-count={f}>{counts[f]}</span>
                 </button>
               ))}
             </div>
@@ -203,20 +233,6 @@ export function IssuesPanel({ chrome = "panel", title = "Issues", about = "the o
       )}
       {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
     </Frame>
-  );
-}
-
-/** The backlog in numbers: a row of stat chips, the same numbers as the tabs under it. */
-function Counts({ filters, counts }: { filters: Filter[]; counts: Record<Filter, number> }) {
-  return (
-    <div className="flex flex-wrap gap-2 border-b border-border px-[var(--gutter,1.5rem)] py-4 max-md:px-4">
-      {filters.map((f) => (
-        <div key={f} className="flex items-baseline gap-2 rounded-[2px] border border-border bg-bg px-3 py-1.5" data-count={f}>
-          <span className={`text-15 font-medium ${counts[f] ? (HUE[f] ?? "text-text") : "text-muted"}`}>{counts[f]}</span>
-          <span className="text-12 text-muted">{f}</span>
-        </div>
-      ))}
-    </div>
   );
 }
 

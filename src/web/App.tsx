@@ -235,7 +235,7 @@ export function App() {
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
   const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : (view === "inbox" || view === "activity") && across ? `#/${view}` : link(`/${view}`) } : {}) },
-    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
+    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
   // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
@@ -340,12 +340,12 @@ export function App() {
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "home" && <Home state={state} tick={tick} />}
             {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "planning" && <Planning state={state} onError={onError} />}
+            {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
             {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "done" && <Done project={state.project} tick={tick} />}
+            {!setup && view === "done" && <Done project={state.project} tick={tick} onError={onError} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}

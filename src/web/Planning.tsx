@@ -15,7 +15,7 @@ type As = "ready" | "plan" | "off";
  * queued yet with the audit. Every action goes through `issues/mark`, whose answer is the new audit,
  * so the page follows at once; the pipeline is read again whenever the board's state changes.
  */
-export function Planning({ state, onError }: { state: State; onError(e: string): void }) {
+export function Planning({ state, focus, onError }: { state: State; focus?: string | null; onError(e: string): void }) {
   const [audit, setAudit] = useState<IssueAudit | null>(null);
   const [pipeline, setPipeline] = useState<PipelineView | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -27,6 +27,12 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
       .then(setPipeline)
       .catch(() => {});
   }, [state]);
+
+  // `#/planning/not-queued` (an empty state's "pick one here") lands on the list once it is read.
+  const read = !!audit;
+  useEffect(() => {
+    if (read && focus === "not-queued") document.getElementById("not-queued")?.scrollIntoView({ block: "start" });
+  }, [read, focus]);
 
   const act = async (id: string, as: As, ids = [id]) => {
     setBusy(`${id}:${as}`);
@@ -99,7 +105,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
         {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
       </Section>
 
-      <IssuesPanel chrome="section" title="not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
+      <IssuesPanel id="not-queued" chrome="section" title="not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
     </div>
   );
 }

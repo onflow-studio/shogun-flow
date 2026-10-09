@@ -10,7 +10,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
-import { auditIssues, type IssueAudit } from "../audit.ts";
+import { auditIssues, type IssueAudit, newIssue } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
@@ -34,6 +34,7 @@ import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
+import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -85,10 +86,14 @@ export interface ApiDeps {
   gh?: GhRun;
   /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
   userHome?: string;
+  /** Whether the daemon is kept running (`shogun-flow install`); tests pass a fake. */
+  service?(): Promise<ServiceStatus>;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
   /** When the daemon started; the time the API was made when left out. */
   startedAt?: number;
+  /** The machine's last wake from a sleep, and how long it slept; null when it has not slept. */
+  woke?(): { at: number; ms: number } | null;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -97,8 +102,8 @@ export function makeApi(d: ApiDeps): Hono {
   const webDir = d.webDir ?? WEB_DIR;
   const build = buildId(join(webDir, "index.html"));
   const startedAt = d.startedAt ?? Date.now();
-  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, and when it started. */
-  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null });
+  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, when it started, and the machine's last wake. */
+  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
@@ -174,7 +179,7 @@ export function makeApi(d: ApiDeps): Hono {
       // Linear's ready state is not a label: what the tracker calls ready says which issues are in it.
       const [issues, ready] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([])]);
       // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
-      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear" });
+      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear", newIssue: newIssue(t, p.project) });
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
     made.catch(() => auditCache.delete(p.project));
@@ -367,7 +372,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
-    return c.json({ run, events: db.runEvents(run.id), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
+    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
   });
 
   app.post("/api/p/:project/runs", async (c) => {
@@ -521,6 +526,15 @@ export function makeApi(d: ApiDeps): Hono {
     mergeCache.delete(p.project);
     await p.runs.mergeByOwner(pr);
     return c.json({ ok: true });
+  });
+
+  /** The owner's revert of a merged pull request: a revert pull request waits on Merge, and the issue is open again; 400 with why when it is not opened. */
+  app.post("/api/p/:project/revert/:pr", async (c) => {
+    const p = served(c);
+    const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
+    const run = await p.runs.revert(pr);
+    mergeCache.delete(p.project);
+    return c.json({ ok: true, pr: run.pr });
   });
 
   /** `look now`: a dispatch pass at once, every project's tracker read again. */
@@ -770,6 +784,11 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ home: { maxAgents: next.maxAgents } });
   });
 
+  app.get("/api/service", async (c) => {
+    const s = await (d.service ?? (() => serviceStatus()))();
+    return c.json({ service: { kept: s.loaded, line: serviceLine(s) } });
+  });
+
   // Write-only: where each secret comes from, never its value, in no answer, event or error.
   app.get("/api/secrets", (c) => c.json({ secrets: d.secrets.view() }));
 
@@ -795,8 +814,10 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
     const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: p.config, stats: db.roleStats(p.project) });
-    // The runs live now or ended in the last day, with their latest updates.
-    return c.json({ ...team, feed: feedView(db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN)) });
+    // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
+    const home = d.userHome ?? homedir();
+    const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
+    return c.json({ ...team, feed: feedView(feed) });
   });
   // ---- HR: the chat on the Team page ----
 

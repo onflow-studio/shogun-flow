@@ -1,5 +1,7 @@
-import { useState } from "react";
-import { issueRef, link, post, type Run, scoped, type State } from "./api.ts";
+import { useEffect, useState } from "react";
+import { get, issueRef, link, type PipelineView, post, type Run, scoped, type State } from "./api.ts";
+import { StuckFix } from "./Home.tsx";
+import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { docs } from "./help.ts";
@@ -57,6 +59,15 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
   );
 }
 
+/** An empty state's way to a first ready issue: the label, or one click on Planning (or the new-issue page when there is no open issue). */
+function QueueHint({ readyLabel }: { readyLabel: string }) {
+  return (
+    <>
+      <Ticks text={`label an issue \`${readyLabel}\` to queue it,`} /> <FirstIssue />
+    </>
+  );
+}
+
 /** The live runs (building, reviewing, fixing CI) and the queue that feeds them. A finished run lives on History. */
 export function Development({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const plan = state.plan;
@@ -64,14 +75,21 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   const { machine } = state;
   const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
-  const queued = queueRows(plan, state.runs, dry);
+  const [pipeline, setPipeline] = useState<PipelineView | null>(null);
+  const [fixed, setFixed] = useState(0);
+  useEffect(() => {
+    get<PipelineView>(scoped("/pipeline"))
+      .then(setPipeline)
+      .catch(() => {});
+  }, [state, fixed]);
+  const queued = queueRows(plan, state.runs, dry, pipeline);
   const [looking, setLooking] = useState(false);
 
   return (
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} docs={docs("what-it-does")} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />}
         </Section>
 
         <Section
@@ -102,14 +120,15 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
           {plan?.error ? (
             <div className="verbatim px-3 py-3 text-danger">could not read the issues: {plan.error}</div>
           ) : queued.length ? (
-            queued.map(({ issue, reason }) => (
+            queued.map(({ issue, reason, stuck }) => (
               <div key={issue.id} className="row cursor-default">
                 <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-12 flex-none text-muted">{issueRef(issue.id)}</span>
                 <a className="verbatim min-w-0 flex-1 truncate no-underline" href={issue.url} target="_blank" rel="noreferrer">
                   {issue.title}
                 </a>
-                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held ? "text-warning" : "text-muted"}`}><Ticks text={reason} /></span>
+                <span className={`flex-none text-12 ${reason === "would start now" || reason === plan?.held || stuck ? "text-warning" : "text-muted"}`}><Ticks text={reason} /></span>
+                {stuck && <StuckFix ids={stuck} plan={false} onDone={() => setFixed((n) => n + 1)} />}
                 {dry && state.settings.permissions && (
                   <Button variant="ghost" onClick={() => post(scoped("/runs"), { issue: issue.id }).catch((e: Error) => onError(e.message))}>
                     start this one
@@ -118,7 +137,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
               </div>
             ))
           ) : (
-            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} docs={docs("what-it-does")} />
+            <Empty title="the queue is empty" hint={<QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />
           )}
         </Section>
       </div>

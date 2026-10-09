@@ -92,6 +92,20 @@ describe("GitHub as the code host", () => {
     expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
   });
 
+  it("opens GitHub's own revert of a merged pull request, titled after it", async () => {
+    const calls: string[][] = [];
+    const answers = [JSON.stringify({ id: "PR_kw41", title: "Add a health endpoint", state: "MERGED" }), JSON.stringify({ data: { revertPullRequest: { revertPullRequest: { number: 43, url: "https://github.com/acme/widgets/pull/43", headRefName: "revert-41-shogun/7-add-a-health-endpoint" } } } })];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
+    expect(await t.revert(41)).toEqual({ number: 43, url: "https://github.com/acme/widgets/pull/43", branch: "revert-41-shogun/7-add-a-health-endpoint" });
+    expect(calls[1]).toContain("id=PR_kw41");
+    expect(calls[1]).toContain("title=Revert #41: Add a health endpoint");
+  });
+
+  it("refuses to revert a pull request that is not merged, and says why when GitHub refuses", async () => {
+    await expect(host({ stdout: JSON.stringify({ id: "PR_kw41", title: "x", state: "OPEN" }) }).t.revert(41)).rejects.toThrow("pull request #41 is open, not merged");
+    await expect(host({ code: 1, stderr: "could not revert automatically" }).t.revert(41)).rejects.toThrow("could not revert automatically");
+  });
+
   it("tells which of the pull request's files an update changed", async () => {
     const calls: string[][] = [];
     const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {

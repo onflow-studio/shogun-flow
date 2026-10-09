@@ -155,12 +155,13 @@ export class GithubTracker extends Gh implements Tracker {
     return r.code === 0 ? toIssue(JSON.parse(r.stdout) as GhIssue) : null;
   }
 
-  private async relabel(issue: string, add: string | null, remove: string[], note: string): Promise<void> {
+  /** `comment`: the note goes on the issue even when comments are off. */
+  private async relabel(issue: string, add: string | null, remove: string[], note: string, comment = false): Promise<void> {
     const args = ["issue", "edit", issue];
     if (add) args.push("--add-label", add);
     for (const r of remove) args.push("--remove-label", r);
     await this.gh(args);
-    if (this.comments()) await this.gh(["issue", "comment", issue, "--body", note]);
+    if (comment || this.comments()) await this.gh(["issue", "comment", issue, "--body", note]);
   }
 
   async claim(issue: string, note: string): Promise<void> {
@@ -194,6 +195,14 @@ export class GithubTracker extends Gh implements Tracker {
   async merged(issue: string, _pr: number, note: string): Promise<void> {
     const l = this.labels();
     await this.relabel(issue, null, [l.ready, l.working, l.review], note);
+  }
+
+  /** Reopened when it was closed, off both queues, and the note always said: the owner asked for the revert. */
+  async reopen(issue: string, note: string): Promise<void> {
+    const l = this.labels();
+    const { state } = JSON.parse(await this.gh(["issue", "view", issue, "--json", "state"])) as { state: string };
+    if (state !== "OPEN") await this.gh(["issue", "reopen", issue]);
+    await this.relabel(issue, null, [l.ready, l.plan, l.working, l.review], note, true);
   }
 }
 
@@ -246,6 +255,20 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   async updateBranch(pr: number, head: string): Promise<void> {
     await this.gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+  }
+
+  /** GitHub's own revert (the button on a merged pull request): a branch from the base with the merge or squash commit reverted. A revert that conflicts is refused, never forced. */
+  async revert(pr: number): Promise<{ number: number; url: string; branch: string }> {
+    const info = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "id,title,state"])) as { id: string; title: string; state: string };
+    if (info.state !== "MERGED") throw new Error(`pull request #${pr} is ${info.state.toLowerCase()}, not merged`);
+    const query = "mutation($id: ID!, $title: String!, $body: String!) { revertPullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { revertPullRequest { number url headRefName } } }";
+    const body = `Reverts #${pr}. Opened from shogun-flow's board by the owner: it is never merged on its own.`;
+    const out = JSON.parse(await this.gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${info.id}`, "-f", `title=Revert #${pr}: ${info.title}`, "-f", `body=${body}`])) as {
+      data?: { revertPullRequest?: { revertPullRequest?: { number: number; url: string; headRefName: string } | null } | null };
+    };
+    const made = out.data?.revertPullRequest?.revertPullRequest;
+    if (!made) throw new Error(`gh api graphql: GitHub did not open a revert of #${pr}`);
+    return { number: made.number, url: made.url, branch: made.headRefName };
   }
 
   async touched(pr: number, from: string, to: string): Promise<string[]> {

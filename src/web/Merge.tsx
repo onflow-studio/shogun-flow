@@ -74,6 +74,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
           {checks.label}
         </Pill>
         <span className={conflicts.tone}>{conflicts.label}</span>
+        {item.reverts && <span className="text-warning" data-revert={item.reverts}>{`revert of #${item.reverts}`}</span>}
         {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
         <span className="text-muted">{item.auto}</span>
       </div>

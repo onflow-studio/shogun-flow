@@ -140,6 +140,13 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
             <div className="px-3 py-4 text-muted">{q ? <>no repository matches <span className="verbatim">{q}</span> that gh can see</> : "gh sees no repository yet"}</div>
           )
         ) : (
+          <>
+          <div className="row min-h-0 cursor-default py-1 text-11 text-muted hover:bg-transparent max-md:hidden" aria-hidden="true">
+            <span className="w-64 flex-none">repository</span>
+            <span className="min-w-0 flex-1">description</span>
+            <span className="w-24 flex-none text-right">last push</span>
+            <span className="w-44 flex-none text-right">on this machine</span>
+          </div>
           <ul className="md:max-h-[min(52vh,520px)] md:overflow-auto" role="listbox" aria-label="repositories">
             {found.repos.map((r) => (
               <RepoRow key={r.slug} repo={r} selected={picked?.slug === r.slug} onPick={() => pick(r)} />
@@ -159,6 +166,7 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
               </li>
             )}
           </ul>
+          </>
         )}
       </div>
 

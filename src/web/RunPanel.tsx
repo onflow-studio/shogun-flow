@@ -3,6 +3,7 @@ import { get, issueRef, link, post, type RunDetail, scoped, tokens } from "./api
 import { outcomeChip, runPage } from "./history.ts";
 import { usePoll } from "./poll.ts";
 import { Markdown } from "./Markdown.tsx";
+import { RevertButton } from "./Revert.tsx";
 import { Ago, Button, Elapsed, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
 const KEYS: Array<[string, string]> = [
@@ -141,6 +142,8 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
                 stop
               </Button>
             ))}
+          {!live && run.pr != null && run.merged_at != null && !run.reverts &&
+            (detail.revertedBy ? <span className="text-12 text-warning">{`reverted in #${detail.revertedBy}`}</span> : <RevertButton project={project} pr={run.pr} onError={onError} />)}
           <a className="ml-2" href={link(`/${base}`, project)}>
             close
           </a>

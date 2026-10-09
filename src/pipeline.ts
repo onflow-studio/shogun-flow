@@ -85,10 +85,25 @@ function mergedWindows(day: number, week: number, since: number | null, now: num
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const firstLine = (s: string) => s.split("\n")[0]!.slice(0, 120);
 
-/** What a stuck issue reads, wherever it is shown: Home, Planning and the overview. */
+/** What a stuck issue reads, wherever it is shown: Home, Planning, the overview and Development's queue. */
 export function stuckReason(ids: string[], sub: boolean): string {
   const refs = ids.map(issueRef).join(", ");
   return `stuck: ${sub ? `waits for its sub-issues (${refs})` : `waits for ${refs}`}, which ${ids.length === 1 ? "isn't" : "aren't"} queued`;
+}
+
+/** Why a waiting issue does not move and, when it is stuck, its fix: the issues to queue. */
+export interface Hold {
+  reason: string;
+  stuck?: string[];
+}
+
+/**
+ * A waiting issue's line and fix, from its pipeline item, or `otherwise` when the pipeline does not
+ * hold it: the one Home, Planning and Development's queue show, so a stuck issue reads the same and
+ * offers the same `queue #N` everywhere.
+ */
+export function holdOf(x: Pick<PipelineItem, "held" | "stuck"> | undefined, otherwise: string): Hold {
+  return { reason: x?.held ?? otherwise, ...(x?.stuck ? { stuck: x.stuck } : {}) };
 }
 
 /** The last run of each pull request: the one that speaks for it. */

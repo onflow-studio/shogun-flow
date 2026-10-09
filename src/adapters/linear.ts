@@ -242,7 +242,8 @@ export class LinearTracker implements Tracker {
   }
 
   /** Moves the issue to `state` (when given), adds and removes labels, then comments. */
-  private async update(id: string, change: { state?: string; add?: string; remove?: string[] }, note: string): Promise<void> {
+  /** `comment`: the note goes on the issue even when comments are off. */
+  private async update(id: string, change: { state?: string; add?: string; remove?: string[] }, note: string, comment = false): Promise<void> {
     const issue = await this.find(id);
     if (!issue) throw new Error(`linear: ${id} was not found in the team ${this.opts().team}`);
     const input: Record<string, unknown> = {};
@@ -254,7 +255,7 @@ export class LinearTracker implements Tracker {
     const labels = added && !kept.includes(added) ? [...kept, added] : kept;
     if (labels.length !== issue.labels.nodes.length || labels.some((l, i) => l !== issue.labels.nodes[i]!.id)) input.labelIds = labels;
     if (Object.keys(input).length) await this.gql(`mutation Update($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id: issue.id, input });
-    if (this.opts().comments) await this.gql(`mutation Comment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId: issue.id, body: note } });
+    if (comment || this.opts().comments) await this.gql(`mutation Comment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId: issue.id, body: note } });
   }
 
   private readyLabel(): string[] {
@@ -281,6 +282,12 @@ export class LinearTracker implements Tracker {
 
   async merged(issue: string, _pr: number, note: string): Promise<void> {
     await this.update(issue, { remove: this.readyLabel() }, note);
+  }
+
+  /** Back to the backlog (a not started state other than ready), off the queue, and the note always said. */
+  async reopen(issue: string, note: string): Promise<void> {
+    const r = this.opts().ready;
+    await this.update(issue, { state: await this.offState("state" in r ? r.state : ""), remove: this.readyLabel() }, note, true);
   }
 
   /** For doctor: whether the key works, and whether the team and the states it moves issues to exist. */

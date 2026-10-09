@@ -13,9 +13,10 @@
   },
   "files": [
     "dist",
-    "bin",
+    "bin/*.mjs",
     "prompts",
-    "roles"
+    "roles",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",
@@ -23,7 +24,8 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build",
+    "pack:check": "node scripts/pack-check.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.1",

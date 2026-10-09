@@ -81,7 +81,7 @@ describe("development", () => {
 });
 
 describe("merge", () => {
-  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, auto: "auto-merge is off", refused: null, at: NOW, ...over });
+  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, at: NOW, ...over });
   const row = (over: Partial<MergeItem> = {}) => renderToStaticMarkup(h(PrRow, { item: item(over), method: "squash", holdLabel: "hold", now: NOW, reviewerIndex: 1, onMerged: noop, onError: noop }));
 
   it("shows the checks as pills in their colour, a pending one moving", () => {
@@ -96,6 +96,11 @@ describe("merge", () => {
     expect(row({ review: { verdict: "none", reason: null } })).not.toContain(`color:${HUES[1]}`);
   });
 
+  it("marks a revert", () => {
+    expect(row({ reverts: 41 })).toContain("revert of #41");
+    expect(row()).not.toContain("revert of");
+  });
+
   it("lights the merge button only when it can merge", () => {
     expect(row()).toContain("btn-flow");
     expect(row({ refused: "checks red", checks: "red" })).not.toContain("btn-flow");
@@ -103,13 +108,21 @@ describe("merge", () => {
 });
 
 describe("done", () => {
-  const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, auto: false });
+  const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, auto: false, reverts: null, reverted_by: null });
 
   it("marks a merged row green, and a merge in the last minute glows", () => {
     const fresh = renderToStaticMarkup(h(MergedRow, { item: pr(10_000), now: NOW }));
     expect(fresh).toContain("background:var(--color-stage-merged)");
     expect(fresh).toContain("afterglow-merged");
     expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW }))).not.toContain("afterglow-merged");
+  });
+
+  it("offers a revert, and says when one is open or the row is a revert itself", () => {
+    expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW, onError: noop }))).toContain(">revert<");
+    expect(renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), reverted_by: 43 }, now: NOW, onError: noop }))).toContain("reverted in #43");
+    const revert = renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), reverts: 41 }, now: NOW, onError: noop }));
+    expect(revert).toContain("revert of #41");
+    expect(revert).not.toContain(">revert<");
   });
 
   it("says which merges auto-merge made on its own", () => {
@@ -162,6 +175,14 @@ describe("history", () => {
     expect(html).toContain('data-state="merged"');
     expect(html).toContain("pr 12");
     expect(item!.runs).toHaveLength(2);
+  });
+
+  it("with a run open, hides the touches and tokens columns and keeps them in the row's tooltip", () => {
+    const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW - 60_000, tokens_in: 1000, tokens_out: 500 }), touches: 2 };
+    const [item] = historyIssues([build], [], { role: null, state: null });
+    const html = renderToStaticMarkup(h(IssueRow, { item: item!, index: 0, focused: false, compact: true, now: NOW, onFocus: noop }));
+    expect(html).toContain('title="2 touches · 1.5k tokens in and out"');
+    expect(html.match(/max-md:hidden hidden"/g)).toHaveLength(2);
   });
 });
 

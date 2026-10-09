@@ -14,13 +14,13 @@ describe("honest windows", () => {
       { days: 7, label: "last 7 days" },
       { days: 30, label: "last 30 days" },
     ]);
-    expect(windows([1, 7], null, NOW).map((w) => w.label)).toEqual(["last 24 hours", "last 7 days"]);
+    expect(windows([1, 7], null, NOW).map((w) => w.label)).toEqual(["today", "last 7 days"]);
   });
 
   it("says the first window that holds the project's whole life as such, and leaves the longer ones out", () => {
     expect(windows([7, 30], NOW - 3 * DAY - HOUR, NOW)).toEqual([{ days: 7, label: "since the project started, 3 days" }]);
     expect(windows([1, 7], NOW - 3 * DAY, NOW)).toEqual([
-      { days: 1, label: "last 24 hours" },
+      { days: 1, label: "today" },
       { days: 7, label: "since the project started, 3 days" },
     ]);
     expect(windows([1, 7], NOW - 5 * HOUR, NOW)).toEqual([{ days: 1, label: "since the project started, 5 hours" }]);

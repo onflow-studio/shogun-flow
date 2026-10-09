@@ -99,10 +99,18 @@ export interface Overview {
 
 export interface RunDetail {
   run: Run;
+  /** The open revert pull request of the run's merged one, if the owner reverted it. */
+  revertedBy?: number | null;
   events: EventRow[];
   cards: Card[];
   screen: string;
   attach: string;
+}
+
+/** Whether the daemon is kept running, and the command that changes it. */
+export interface ServiceView {
+  kept: boolean;
+  line: string;
 }
 
 export interface Check {
@@ -221,6 +229,8 @@ export interface IssueAudit {
   skipLabels: string[];
   /** Whether issues can be queued to plan: the planner writes through GitHub, so not with Linear yet. */
   canPlan: boolean;
+  /** The tracker's new-issue page, for a repository with no open issue yet. */
+  newIssue: { url: string; where: "github" | "linear" };
 }
 
 /**
