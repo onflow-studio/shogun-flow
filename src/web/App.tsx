@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
 import { Activity, activityLink } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
@@ -16,7 +16,7 @@ import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
-import { openCurrent, railNames, readOpen, restoreOpen, toggleOpen, writeOpen } from "./rail.ts";
+import { applyWidth, dragWidth, openCurrent, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railNames, railPx, readOpen, readWidth, restoreOpen, stepWidth, toggleOpen, writeOpen, writeWidth } from "./rail.ts";
 import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
@@ -201,11 +201,12 @@ export function App() {
           <Crumbs trail={ADD_CRUMBS} />
         </header>
         <div className="flex min-h-0 flex-1">
-          <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
+          <nav className="rail flex flex-none flex-col">
             <a href="#/add" className="rail-row no-underline" aria-current="page" title="Setup">
               <Icon view="setup" />
-              <span className="flex-1 max-[1100px]:hidden">Setup</span>
+              <span className="flex-1 folded:hidden">Setup</span>
             </a>
+            <RailEdge />
           </nav>
           <main className="min-w-0 flex-1 overflow-auto">
             <AddRepo canBack={false} onAdded={onAdded} />
@@ -307,27 +308,28 @@ export function App() {
         {many ? (
           <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} />
         ) : (
-          <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
+          <nav className="rail flex flex-none flex-col">
             {(settingUp || (adding && !state.started)) && (
               <a href={link("/setup")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
                 <Icon view="setup" />
-                <span className="flex-1 max-[1100px]:hidden">Setup</span>
+                <span className="flex-1 folded:hidden">Setup</span>
               </a>
             )}
             {!settingUp && !(adding && !state.started) && VIEWS.map((v) => (
               <a key={v.view} href={link(`/${v.view}`)} className="rail-row no-underline" aria-current={view === v.view ? "page" : undefined} title={v.label}>
                 <Icon view={v.view} />
-                <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
-                {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
-                {v.view === "development" && state.runs.length > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{state.runs.length}</span>}
+                <span className="flex-1 folded:hidden">{v.label}</span>
+                {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal folded:hidden">{needs}</span>}
+                {v.view === "development" && state.runs.length > 0 && <span className="text-12 text-muted folded:hidden">{state.runs.length}</span>}
               </a>
             ))}
             <a href={link("/settings")} className="rail-row no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
               <Icon view="settings" />
-              <span className="flex-1 max-[1100px]:hidden">Settings</span>
+              <span className="flex-1 folded:hidden">Settings</span>
             </a>
             <span className="flex-1" />
             <AddLink adding={adding} />
+            <RailEdge />
           </nav>
         )}
 
@@ -420,12 +422,76 @@ function NoProject({ project, projects, many }: { project: string; projects: str
   );
 }
 
+/**
+ * The rail's edge: dragged to resize the rail, past the narrowest to fold it to its icons; arrow keys move
+ * it a step, a double click sets it back. The width goes straight onto the page while dragging (no render
+ * of the rail on the way) and is kept in this browser when let go. Hidden where the rail is icons anyway.
+ */
+function RailEdge() {
+  const [width, setWidth] = useState<RailWidth>(readWidth);
+  const drag = useRef<{ x: number; from: number; to: RailWidth; frame: number } | null>(null);
+  const set = (w: RailWidth) => {
+    setWidth(w);
+    applyWidth(w);
+    writeWidth(w);
+  };
+  const end = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    cancelAnimationFrame(d.frame);
+    e.currentTarget.removeAttribute("data-dragging");
+    document.documentElement.removeAttribute("data-rail-dragging");
+    set(d.to);
+  };
+  return (
+    <div
+      className="rail-edge"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="resize the menu"
+      aria-valuemin={RAIL_MIN}
+      aria-valuemax={RAIL_MAX}
+      aria-valuenow={width === "icons" ? RAIL_MIN : width}
+      aria-valuetext={width === "icons" ? "icons only" : `${width} pixels`}
+      tabIndex={0}
+      title="drag to resize, double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.setAttribute("data-dragging", "");
+        document.documentElement.setAttribute("data-rail-dragging", "");
+        drag.current = { x: e.clientX, from: railPx(width), to: width, frame: 0 };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        const next = dragWidth(d.from + e.clientX - d.x);
+        if (next === d.to) return;
+        d.to = next;
+        cancelAnimationFrame(d.frame);
+        d.frame = requestAnimationFrame(() => applyWidth(next));
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => set(RAIL_DEFAULT)}
+      onKeyDown={(e) => {
+        const next = e.key === "ArrowLeft" ? stepWidth(width, -1) : e.key === "ArrowRight" ? stepWidth(width, 1) : e.key === "Home" ? "icons" : e.key === "End" ? RAIL_MAX : null;
+        if (next === null) return;
+        e.preventDefault();
+        set(next);
+      }}
+    />
+  );
+}
+
 /** Adding a repository: the rail's last row, quiet until it is the page. */
 function AddLink({ adding }: { adding: boolean }) {
   return (
     <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-muted hover:text-text"}`} aria-current={adding ? "page" : undefined} title="add a repository">
       <Icon view="add" />
-      <span className="flex-1 max-[1100px]:hidden">add a repository</span>
+      <span className="flex-1 folded:hidden">add a repository</span>
     </a>
   );
 }
@@ -451,20 +517,20 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   const all = cards.length;
   const names = railNames(projects);
   return (
-    <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12" aria-label="projects">
+    <nav className="rail flex flex-none flex-col" aria-label="projects">
       <div className="rail-top">
         <a href="#/" className="rail-row no-underline" aria-current={view === "overview" ? "page" : undefined} title="Overview">
           <Icon view="overview" />
-          <span className="flex-1 max-[1100px]:hidden">Overview</span>
+          <span className="flex-1 folded:hidden">Overview</span>
         </a>
         <a href="#/inbox" className="rail-row no-underline" aria-current={view === "inbox" && !current && !adding ? "page" : undefined} title="Inbox: every project">
           <Icon view="inbox" />
-          <span className="flex-1 max-[1100px]:hidden">Inbox</span>
+          <span className="flex-1 folded:hidden">Inbox</span>
           {all > 0 && <span className="rail-count text-12 font-medium text-signal">{all}</span>}
         </a>
         <a href={activityLink(null)} className="rail-row no-underline" aria-current={view === "activity" && !current && !adding ? "page" : undefined} title="Activity: every project">
           <Icon view="activity" />
-          <span className="flex-1 max-[1100px]:hidden">Activity</span>
+          <span className="flex-1 folded:hidden">Activity</span>
         </a>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -482,6 +548,7 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
         ))}
       </div>
       <AddLink adding={adding} />
+      <RailEdge />
     </nav>
   );
 }
@@ -496,14 +563,14 @@ export function ProjectGroup({ project, name, row, needs, open, onToggle, page }
   return (
     <div className="rail-group">
       <button type="button" className={`rail-row rail-head ${page ? "text-text" : "text-muted"}`} aria-expanded={open} aria-controls={id} title={`${project}${state ? `: ${state}` : ""}${needs ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}${working ? `, ${working} working` : ""}`} onClick={onToggle}>
-        <svg viewBox="0 0 10 10" className="rail-chevron max-[1100px]:hidden" aria-hidden="true">
+        <svg viewBox="0 0 10 10" className="rail-chevron folded:hidden" aria-hidden="true">
           <path d="M3 2l3 3-3 3" />
         </svg>
-        <span className="rail-initial min-[1101px]:hidden" style={{ color: HUES[projectIndex(project) % HUES.length] }} aria-hidden="true">
+        <span className="rail-initial hidden folded:inline-block" style={{ color: HUES[projectIndex(project) % HUES.length] }} aria-hidden="true">
           {name.charAt(0)}
         </span>
-        <ProjectName project={project} name={name} className="flex-1 max-[1100px]:hidden" />
-        {state && <span className={`rail-dot max-[1100px]:hidden ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
+        <ProjectName project={project} name={name} className="flex-1 folded:hidden" />
+        {state && <span className={`rail-dot folded:hidden ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
         {needs > 0 && (
           <span className="rail-count text-12 font-medium text-signal">
             {needs}
@@ -511,7 +578,7 @@ export function ProjectGroup({ project, name, row, needs, open, onToggle, page }
           </span>
         )}
         {working > 0 && (
-          <span className="flex flex-none items-center gap-1 text-12 text-muted max-[1100px]:hidden">
+          <span className="flex flex-none items-center gap-1 text-12 text-muted folded:hidden">
             <span className="rail-orb" aria-hidden="true">
               <Orb state="working" />
             </span>
@@ -524,9 +591,9 @@ export function ProjectGroup({ project, name, row, needs, open, onToggle, page }
         {pages.map((v) => (
           <a key={v.view} href={v.view === "setup" ? link("/setup", project) : link(`/${v.view}`, project)} className="rail-row rail-sub no-underline" aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
             <Icon view={v.view} />
-            <span className="flex-1 max-[1100px]:hidden">{v.label}</span>
-            {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal max-[1100px]:hidden">{needs}</span>}
-            {v.view === "development" && working > 0 && <span className="text-12 text-muted max-[1100px]:hidden">{working}</span>}
+            <span className="flex-1 folded:hidden">{v.label}</span>
+            {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal folded:hidden">{needs}</span>}
+            {v.view === "development" && working > 0 && <span className="text-12 text-muted folded:hidden">{working}</span>}
           </a>
         ))}
       </div>
