@@ -26,3 +26,50 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  # The package as npm would publish it: only the intended files, nothing published.
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm pack:check
+      - run: npm publish --dry-run --ignore-scripts
+      - run: npm pack --pack-destination packed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: packed/*.tgz
+          if-no-files-found: error
+
+  # A stranger's first run: the tarball installed on a clean runner (node 22, git, gh logged out),
+  # its version, doctor saying what is missing, and the board answering on its port.
+  clean-install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: packed
+      - run: scripts/clean-install.sh packed/shogun-flow-*.tgz

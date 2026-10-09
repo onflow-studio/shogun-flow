@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release: a local control plane for coding agents. Issues marked ready become pull requests, and every question an agent has lands in one inbox.
+
+### Run it
+
+- `npx shogun-flow` inside a git repository checks what it needs (git, gh logged in, tmux, the agent's CLI) and says exactly what to install or run, asks how agents may act, creates the labels, writes `shogun.config.json` and opens the board on the repository's setup page. Nothing starts until you press Start.
+- One daemon per machine (127.0.0.1 only) serves every repository on your list; `start`, `stop`, `status`, `add`, `remove`, `list` and `doctor` manage it.
+- `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
+- Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.
+
+### The work
+
+- Dispatch: ready issues start under a cap per machine, shared fairly between repositories; an issue another open one blocks, or one with open sub-issues, waits.
+- Each run gets its own git worktree and branch, and ends with a pull request handed to you, or a question.
+- Roles: builder, reviewer (one round of changes at most), CI fixer for a red pull request, planner for an issue too large to build at once, and your own in `.shogun/roles/`, each run at a place in the pipeline or on a schedule.
+- Opt-in auto-merge through a merge line, one pull request at a time; or merge from the Merge page. Only the daemon merges, never an agent. A merged pull request can be reverted from the board.
+- Trackers: GitHub Issues, and Linear. Agents: Claude Code and Codex.
+
+### The board
+
+- One inbox for every question and permission request, with phone notifications through ntfy for the ones that block a run.
+- Home says what needs you and what has stopped and why; the pipeline shows every piece of work by stage.
+- Planning, Development, Merge, Done (touches and tokens per merged pull request), Activity (every event), Team (the roles and their numbers, and HR, a chat that changes the team) and Settings, which writes back to `shogun.config.json`.
+- Secrets live in the environment or `~/.shogun/secrets.json` (mode 600) and never leave it through the API.
