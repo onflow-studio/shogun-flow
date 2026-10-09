@@ -5,7 +5,6 @@ import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
 import { type PlanningRow, planningView } from "./queue.ts";
 import { stageHue } from "./hues.ts";
-import { docs } from "./help.ts";
 import { Button, DocsLink, LitOrb, Orb, Section, Ticks } from "./ui.tsx";
 
 type As = "ready" | "plan" | "off";
@@ -61,7 +60,7 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
     <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "12px" } as CSSProperties}>
       <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
         {!view ? reading : !view.waiting.length ? (
-          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink href={docs("what-it-does")} /></div>
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink section="what-it-does" /></div>
         ) : (
           <ul>
             {view.waiting.map((r) => (
@@ -81,7 +80,7 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
             the planner is off: turn it on in <a href={link("/settings/roles")}>settings, roles</a>
           </div>
         ) : !view.planning.length ? (
-          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below · <DocsLink href={docs("what-it-does")} /></div>
+          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing to plan: send a rough issue to the planner below · <DocsLink section="what-it-does" /></div>
         ) : (
           <ul>
             {view.planning.map((r) => (

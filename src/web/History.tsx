@@ -4,7 +4,6 @@ import { historyIssues, historyRoles, type HistoryRun, type IssueFilter, type Is
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { usePoll } from "./poll.ts";
-import { docs } from "./help.ts";
 import { Ago, Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
 
 const DRAW = 25;
@@ -45,7 +44,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-muted">{live ? (
+      <span className="w-20 flex-none whitespace-nowrap text-right text-11 text-muted" data-when>{live ? (
           <>
             since <Ago ts={run.started_at} now={now} />
           </>
@@ -85,7 +84,7 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, compact =
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{item.pr ? `pr ${item.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-muted">
+      <span className="w-20 flex-none whitespace-nowrap text-right text-11 text-muted" data-when>
         <Ago ts={item.at} now={now} /> ago
       </span>
     </a>
@@ -104,7 +103,7 @@ export function EndedHeader({ compact }: { compact: boolean }) {
       <span className={`w-16 flex-none text-right ${wide}`} title={TOUCH}>touches</span>
       <span className={`w-14 flex-none text-right ${wide}`} title={`tokens in and out, without the cache. ${TOKENS}`}>tokens</span>
       <span className="w-12 flex-none text-right" title="the pull request the issue ended on, or the run opened or worked on">pr</span>
-      <span className="w-16 flex-none text-right" title="when the issue got there, or the run ended">when</span>
+      <span className="w-20 flex-none text-right" title="when the issue got there, or the run ended">when</span>
     </div>
   );
 }
@@ -231,7 +230,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           ) : data.runs.length ? (
             <Empty title="no issue matches" hint="pick another state or role" />
           ) : (
-            <Empty title="no finished run yet" hint="an issue shows up here once one of its runs ends" docs={docs("the-board")} />
+            <Empty title="no finished run yet" hint="an issue shows up here once one of its runs ends" docs="the-board" />
           )}
         </Section>
       </div>

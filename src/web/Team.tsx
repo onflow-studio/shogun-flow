@@ -252,7 +252,7 @@ function Feed({ feed, roles }: { feed: FeedRun[]; roles: RoleCard[] }) {
         </div>
       )}
       {!feed.length ? (
-        <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" docs={docs("roles")} />
+        <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" docs="roles" />
       ) : (
         <ol aria-live="polite" aria-relevant="additions">
           {shown.map((entry) => (
@@ -308,7 +308,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
               {feedShown ? "hide the feed" : "show the feed"}
             </button>
           </div>
-          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" docs={docs("roles")} />}</div>
+          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" docs="roles" />}</div>
         </div>
         {feedShown && (
           <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">

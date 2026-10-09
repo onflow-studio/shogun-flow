@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
 import { get, issueRef, link, scoped } from "./api.ts";
-import { docs } from "./help.ts";
 import { Ago, Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
 
 /** Where the page lives: a project's, or every project's (`project` null). `kind` is the filter in the address. */
@@ -99,7 +98,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
         <div className="p-6 text-muted">loading</div>
       ) : !rows.length ? (
         search || kind ? (
-          <Empty title="nothing matches" hint="try another kind or search" docs={docs("the-board")} />
+          <Empty title="nothing matches" hint="try another kind or search" docs="the-board" />
         ) : (
           <Empty
             title="nothing happened yet"
@@ -108,7 +107,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
                 what shogun-flow, its agents and you do shows here · the daemon's own rows (serving, spools, cleanup) are under <a href={activityLink(project, "daemon")}>daemon</a>
               </>
             }
-            docs={docs("the-board")}
+            docs="the-board"
           />
         )
       ) : (

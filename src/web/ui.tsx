@@ -1,5 +1,6 @@
 import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
+import { docs, type HelpSection, openHelp } from "./help.ts";
 import { ago, elapsed, projectIndex, type Run, useNow } from "./api.ts";
 
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
@@ -164,12 +165,18 @@ export function Pill({ hue, moving, title, children }: { hue: string; moving?: b
   );
 }
 
-/** A link to the README section that explains what an empty page is for. */
-export function DocsLink({ href }: { href: string }) {
+/** What an empty page is for: the help at its section, on the board (offline, or a private fork, still reads it), then the README. */
+export function DocsLink({ section }: { section: HelpSection }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer" className="text-12">
-      how this works
-    </a>
+    <span className="text-12">
+      <button type="button" className="text-accent hover:underline" onClick={() => openHelp(section)}>
+        how this works
+      </button>
+      <span className="text-muted"> · </span>
+      <a href={docs(section)} target="_blank" rel="noreferrer" className="text-muted">
+        README
+      </a>
+    </span>
   );
 }
 
@@ -183,7 +190,7 @@ export function Ticks({ text }: { text: string }) {
 /** A node as given, but a string has its `inline code` rendered as code. */
 const ticked = (node: ReactNode) => (typeof node === "string" ? <Ticks text={node} /> : node);
 
-export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactNode; orb?: OrbState; docs?: string }) {
+export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactNode; orb?: OrbState; docs?: HelpSection }) {
   return (
     <div className="flex flex-col items-center px-3 py-8 text-center">
       {orb && (
@@ -195,7 +202,7 @@ export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactN
       {hint && <div className="mt-1 text-12 text-muted">{ticked(hint)}</div>}
       {docs && (
         <div className="mt-2">
-          <DocsLink href={docs} />
+          <DocsLink section={docs} />
         </div>
       )}
     </div>

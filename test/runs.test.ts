@@ -1772,6 +1772,11 @@ describe("a revert", () => {
     expect(merges().at(-1)).toBe("merge 43 squash 1f3a9c0");
     expect(tracker.log.at(-1)).toBe("merge 43 squash 1f3a9c0");
     expect(db.runEvents(run.id).find((e) => e.type === "pr.merged")!.summary).toBe("revert of #41, pull request #43 merged (squash) by the owner, green, no conflicts");
+    // Once the revert is merged, Done still says #41 was reverted in #43, and a second revert is refused.
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(db.mergedPrs().find((p) => p.pr === 41)).toMatchObject({ reverted_by: 43 });
+    expect(db.mergedPrs().find((p) => p.pr === 43)).toMatchObject({ reverts: 41, reverted_by: null });
+    await expect(runs.revert(41)).rejects.toThrow("pull request #41 is already reverted in #43");
   });
 
   it("refuses a second revert, and one of a pull request not merged", async () => {

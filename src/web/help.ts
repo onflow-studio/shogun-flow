@@ -6,10 +6,64 @@ export interface Shortcut {
   does: string;
 }
 
-/** The README on GitHub, at one of its sections. */
-export function docs(section: "what-it-does" | "the-board" | "roles" | "merging-from-the-board" | "how-agents-may-act" | "several-repositories"): string {
+/** A part of the help, named as the README section that says more about it. */
+export type HelpSection = "what-it-does" | "the-board" | "roles" | "merging-from-the-board" | "how-agents-may-act" | "several-repositories";
+
+/** The README on GitHub, at one of its sections: the second link, for when the help is not enough. */
+export function docs(section: HelpSection): string {
   return `https://github.com/onflow-studio/shogun-flow#${section}`;
 }
+
+/** The event that opens the help at a section; the board listens for it. */
+export const OPEN_HELP = "shogun:help";
+
+/** Opens the help over the board, at `section`. */
+export function openHelp(section: HelpSection): void {
+  window.dispatchEvent(new CustomEvent<HelpSection>(OPEN_HELP, { detail: section }));
+}
+
+/** How an issue becomes a merged pull request, in steps. */
+export const HOW_IT_WORKS: string[] = [
+  "label an issue ready: a builder starts on it in a worktree and a branch of its own, when there is a free place",
+  "it implements the issue, opens a pull request and waits for its checks; red checks send it back to fix them",
+  "anything it needs from you becomes one card in the inbox",
+  "a reviewer reads the green pull request and posts what it finds; one round of changes at most",
+  "the pull request is handed to you on Merge; merging stays yours unless auto-merge is on",
+  "while it waits, a ci-fixer brings it up to date and fixes it if its checks turn red",
+  "a rough issue labelled shogun:plan is planned first; a card asks whether to build the plan",
+];
+
+/** Each page in one line. */
+export const PAGES: Array<{ page: string; shows: string }> = [
+  { page: "home", shows: "what needs you, what has stopped and why, and the stages" },
+  { page: "inbox", shows: "the cards: the only place you answer anything" },
+  { page: "planning", shows: "what waits to start, what is being planned, the issues not queued yet" },
+  { page: "development", shows: "the runs at work and the queue; open one to read its screen or stop it" },
+  { page: "merge", shows: "the pull requests handed to you, what stands before each merge, a merge button" },
+  { page: "done", shows: "what merged, your touches and the tokens per merged pull request; revert" },
+  { page: "history", shows: "each issue where it ended up, with its runs under it" },
+  { page: "activity", shows: "everything shogun-flow did, newest first, by kind" },
+  { page: "team", shows: "the roles, what the agents are doing, and hr to change the team" },
+  { page: "settings", shows: "the whole setup, the secrets, and what shogun-flow needs" },
+];
+
+/** Where in the pipeline a role runs, by its `on:`. */
+export const ROLE_PLACES: Array<{ on: string; runs: string }> = [
+  { on: "plan", runs: "on an issue labelled to be planned (planner)" },
+  { on: "before-build", runs: "on a ready issue, before the builder" },
+  { on: "build", runs: "on a ready issue, ending on a pull request (builder)" },
+  { on: "after-build", runs: "on the builder's green pull request (reviewer)" },
+  { on: "red", runs: "on a handed-over pull request that turns red (ci-fixer)" },
+  { on: "after-merge", runs: "on a pull request once it is merged" },
+  { on: "every 30m", runs: "on the project as a whole, once per period" },
+];
+
+/** Several repositories, one daemon. */
+export const SEVERAL: string[] = [
+  "one daemon serves every repository on the list, with one database and one inbox",
+  "add one from the board, or run shogun-flow inside it",
+  "each keeps its own config, labels, roles, worktrees and mode; the machine's cap is shared, the quietest first",
+];
 
 /** `g` then a letter goes to a page; the overview only with more than one project. */
 export function goShortcuts(many: boolean): Shortcut[] {

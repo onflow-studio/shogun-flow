@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Orb } from "./ui.tsx";
 
@@ -24,7 +25,7 @@ const SECTIONS = {
 } as const;
 type SectionName = keyof typeof SECTIONS;
 /** One tab per section, then what shogun-flow needs. The open one is in the address: `#/settings/<tab>`. */
-const TABS = [...(Object.keys(SECTIONS) as SectionName[]), "checks"] as const;
+const TABS = SETTINGS_TABS;
 export type Tab = (typeof TABS)[number];
 
 /** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`. */

@@ -3,7 +3,8 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Help } from "../src/web/Help.tsx";
-import { docs, helpShortcuts, statusShortcuts } from "../src/web/help.ts";
+import { docs, type HelpSection, helpShortcuts, statusShortcuts } from "../src/web/help.ts";
+import { DocsLink } from "../src/web/ui.tsx";
 import type { View } from "../src/web/route.ts";
 
 const VIEWS: View[] = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"];
@@ -56,5 +57,22 @@ describe("help", () => {
       const heading = readme.split("\n").some((l) => /^#+ /.test(l) && l.replace(/^#+ /, "").toLowerCase().replace(/ /g, "-") === s);
       expect(heading, s).toBe(true);
     }
+  });
+
+  it("has a section for every page's \"how this works\", and opens at it marked", () => {
+    const sections: HelpSection[] = ["what-it-does", "the-board", "roles", "merging-from-the-board", "how-agents-may-act", "several-repositories"];
+    for (const at of sections) {
+      const html = renderToStaticMarkup(h(Help, { many: true, ready: "ready", hold: "hold", at, onClose: noop }));
+      expect(html).toContain(`data-help="${at}" data-at="true"`);
+      expect(html.match(/data-at=/g)).toHaveLength(1);
+      expect(html).toContain(`href="${docs(at)}"`);
+    }
+  });
+
+  it("opens the help on the board first, the README second", () => {
+    const html = renderToStaticMarkup(h(DocsLink, { section: "roles" }));
+    expect(html).toMatch(/<button[^>]*>how this works<\/button>/);
+    expect(html).toContain(`href="${docs("roles")}"`);
+    expect(html.indexOf("how this works")).toBeLessThan(html.indexOf("README"));
   });
 });

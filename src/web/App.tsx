@@ -9,7 +9,7 @@ import { Merge } from "./Merge.tsx";
 import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard, useNow } from "./api.ts";
 import { Help } from "./Help.tsx";
-import { statusShortcuts } from "./help.ts";
+import { type HelpSection, OPEN_HELP, statusShortcuts } from "./help.ts";
 import { Home } from "./Home.tsx";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox } from "./Inbox.tsx";
@@ -92,7 +92,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
-  const [help, setHelp] = useState(false);
+  /** The help open (at a section, from a page's "how this works"), or closed. */
+  const [help, setHelp] = useState<boolean | HelpSection>(false);
   const onError = useCallback((e: string) => setError(e), []);
   const roleIndex = useCallback((role: string) => Math.max(0, roles.findIndex((r) => r.name === role)), [roles]);
 
@@ -156,7 +157,12 @@ export function App() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [help]);
-  const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} onClose={() => setHelp(false)} />;
+  useEffect(() => {
+    const on = (e: Event) => setHelp((e as CustomEvent<HelpSection>).detail);
+    window.addEventListener(OPEN_HELP, on);
+    return () => window.removeEventListener(OPEN_HELP, on);
+  }, []);
+  const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} {...(typeof help === "string" ? { at: help } : {})} onClose={() => setHelp(false)} />;
   const helpButton = (
     <button type="button" className="help-key flex-none text-muted hover:text-text" aria-label="help" title="help: shortcuts, labels, cards and the guard" onClick={() => setHelp(true)}>
       ?
