@@ -707,6 +707,7 @@ describe("auto-merge", () => {
     expect(db.mergedPrs()).toMatchObject([{ pr: 41, auto: true }]);
     // It counts as a merged pull request at once and the tracker is not asked about it again.
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
+    expect(db.autoMerged(7)).toBe(1);
     const asked = tracker.asked;
     await runs.monitor();
     expect(tracker.asked).toBe(asked);
@@ -1309,6 +1310,8 @@ describe("the owner's merge", () => {
     expect(event.summary).toBe("pull request #41 merged (rebase) by the owner, green, no conflicts");
     expect(await runs.mergeQueue()).toEqual([]);
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
+    // The owner merged it: not one shogun-flow merged on its own.
+    expect(db.autoMerged(7)).toBe(0);
   });
 
   it("merges one the hold label or a missing review keeps from auto-merge", async () => {

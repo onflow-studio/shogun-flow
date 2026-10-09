@@ -144,7 +144,7 @@ export class Db {
   }
 
   /** The pull requests the daemon merged on its own since `since` (auto-merge, not the owner). */
-  autoMerged(since: number, project?: string): number[] {
+  autoMergedPrs(since: number, project?: string): number[] {
     return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND (? IS NULL OR p.project = ?)`).all(since, project ?? null, project ?? null) as Array<{ pr: number }>).map((r) => r.pr);
   }
 
@@ -166,6 +166,17 @@ export class Db {
       )
       .get(now - days * 86_400_000, project ?? null, project ?? null) as { merged: number; touches: number };
     return { days, merged: r.merged, touches: r.touches };
+  }
+
+  /** Pull requests merged since `since` that shogun-flow merged on its own (auto-merge), not the owner. */
+  autoMerged(days: number, now = Date.now(), project?: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT r.project || '#' || r.pr) AS n FROM runs r JOIN events e ON e.run_id = r.id
+         WHERE r.merged_at >= ? AND r.pr IS NOT NULL AND (? IS NULL OR r.project = ?) AND e.type = 'pr.merged' AND e.actor = 'shogun'`,
+      )
+      .get(now - days * 86_400_000, project ?? null, project ?? null) as { n: number };
+    return r.n;
   }
 
   /**

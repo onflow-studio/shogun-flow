@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
+import { TOKENS, TOUCH } from "./define.ts";
 import { stageHue } from "./hues.ts";
 import { Empty, Section } from "./ui.tsx";
 
@@ -8,9 +9,6 @@ const AFTERGLOW_MS = 60_000;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** How many merged, and how many of them auto-merge merged on its own. */
-const mergedDetail = (n: number, auto: number) => `${plural(n, "pull request", "pull requests")}${auto ? ` · ${auto} on ${auto === 1 ? "its" : "their"} own` : ""}`;
-
 /** Touches per merged pull request: one decimal, none when it is a whole number. */
 function ratio(s: TouchStats): string {
   if (!s.merged) return "–";
@@ -18,10 +16,15 @@ function ratio(s: TouchStats): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
+const MERGED = "pull requests from runs merged, by shogun-flow on its own (auto-merge) or by you";
+
+/** How many merged and how many of them shogun-flow merged on its own: `22 pull requests · 20 on its own`. */
+export const mergedDetail = (merged: number, auto: number) => `${plural(merged, "pull request", "pull requests")}${merged ? ` · ${auto} on its own` : ""}`;
+
 /** A number on top, in its hue (merged green, touches in the accent, tokens in the info) when there is one. */
-function Tile({ label, value, detail, on, hue }: { label: string; value: string; detail: string; on: boolean; hue: string }) {
+function Tile({ label, value, detail, on, hue, means }: { label: string; value: string; detail: string; on: boolean; hue: string; means: string }) {
   return (
-    <div className="flex-1 bg-surface px-4 py-3">
+    <div className="flex-1 bg-surface px-4 py-3" title={means}>
       <div className="text-12 text-muted">{label}</div>
       <div className={`mt-1 text-20 font-semibold ${on ? "" : "text-dim"}`} style={on ? { color: hue } : undefined}>
         {value}
@@ -32,7 +35,7 @@ function Tile({ label, value, detail, on, hue }: { label: string; value: string;
 }
 
 const touchTile = (s: TouchStats) => (
-  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} hue="var(--color-accent)" detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
+  <Tile key={s.days} label={`last ${s.days} days`} value={ratio(s)} on={s.merged > 0} hue="var(--color-accent)" means={`your touches per merged pull request. ${TOUCH}`} detail={s.merged ? `${plural(s.merged, "merged pull request", "merged pull requests")} · ${plural(s.touches, "touch", "touches")}` : "no merged pull request"} />
 );
 
 function tokenTile(s: TokenStats) {
@@ -44,6 +47,7 @@ function tokenTile(s: TokenStats) {
       value={s.merged ? `${per(s.input)} in · ${per(s.output)} out` : "–"}
       on={s.merged > 0}
       hue="var(--color-info)"
+      means={`tokens per merged pull request, over every run that led to it. ${TOKENS}`}
       detail={s.merged ? `cache ${per(s.cacheRead)} read · ${per(s.cacheWrite)} written · ${plural(s.merged, "merged pull request", "merged pull requests")}` : "no merged pull request"}
     />
   );
@@ -68,8 +72,8 @@ export function MergedRow({ item, now }: { item: MergedPr; now: number }) {
           `pr ${item.pr}`
         )}
       </span>
-      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-dim"}`}>{plural(item.touches, "touch", "touches")}</span>
-      <span className={`w-28 flex-none text-right text-12 max-md:hidden ${used ? "text-muted" : "text-dim"}`} title={`cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
+      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-dim"}`} title={TOUCH}>{plural(item.touches, "touch", "touches")}</span>
+      <span className={`w-28 flex-none text-right text-12 max-md:hidden ${used ? "text-muted" : "text-dim"}`} title={`${TOKENS}: cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
         {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
       </span>
       <span className="w-20 flex-none text-right text-11 text-dim max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
@@ -103,10 +107,13 @@ export function Done({ project, tick }: { project: string; tick: number }) {
 
   return (
     <div className="h-full min-h-0 overflow-auto">
+      <p className="px-3 pt-3 pb-3 text-12 text-dim" data-define="touch">
+        {TOUCH} · tokens: {TOKENS}
+      </p>
       <Section title="merged">
         <div className="flex gap-px border-b border-border bg-border">
-          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} hue={stageHue("merged")} detail={mergedDetail(view.merged.day, view.merged.autoDay)} />
-          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} hue={stageHue("merged")} detail={mergedDetail(view.merged.week, view.merged.autoWeek)} />
+          <Tile label="last 24 hours" value={String(view.merged.day)} on={view.merged.day > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(view.merged.day, view.auto.day)} />
+          <Tile label="last 7 days" value={String(view.merged.week)} on={view.merged.week > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(view.merged.week, view.auto.week)} />
         </div>
       </Section>
       <Section title="your touches per merged pull request">
