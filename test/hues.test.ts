@@ -3,8 +3,8 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { StageSummary } from "../src/web/api.ts";
-import { Strip } from "../src/web/Home.tsx";
-import { STAGE_HUES, stageHue } from "../src/web/hues.ts";
+import { Headline, StoppedRow, Strip } from "../src/web/Home.tsx";
+import { loadBar, STAGE_HUES, stageHue } from "../src/web/hues.ts";
 import { Live } from "../src/web/ui.tsx";
 
 const css = readFileSync(new URL("../src/web/index.css", import.meta.url), "utf8");
@@ -84,5 +84,50 @@ describe("the stage strip", () => {
     expect(html.match(/flow-edge-top/g)).toHaveLength(1);
     expect(pane("ready")).toContain("color:var(--color-warning)");
     expect(pane("waiting")).toContain("color:var(--color-dim)");
+  });
+});
+
+describe("home's colour", () => {
+  const pane = (s: StageSummary) => renderToStaticMarkup(h(Strip, { stages: [s] }));
+
+  it("puts an orb next to a stage agents work in while it moves, and none at rest", () => {
+    expect(pane({ key: "building", count: 2, detail: "", state: "moving" })).toContain("<canvas");
+    expect(pane({ key: "reviewing", count: 1, detail: "", state: "moving" })).toContain("flow-edge-top");
+    expect(pane({ key: "building", count: 0, detail: "", state: "empty" })).not.toMatch(/<svg|<canvas/);
+    expect(pane({ key: "ready", count: 3, detail: "", state: "moving" })).not.toMatch(/<svg|<canvas/);
+  });
+
+  it("gives every pane a hue edge on top, faint when empty", () => {
+    expect(pane({ key: "ready", count: 1, detail: "", state: "held" })).toContain("box-shadow:inset 0 2px 0 var(--color-stage-ready)");
+    expect(pane({ key: "waiting", count: 0, detail: "", state: "empty" })).toContain("color-mix(in srgb, var(--color-stage-waiting) 25%, transparent)");
+  });
+
+  it("writes the quiet headline in the moving light", () => {
+    const html = renderToStaticMarkup(h(Headline, { text: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0 }));
+    expect(html).toContain('class="flow-text"');
+  });
+
+  it("lights the needs-you count in the signal, breathing, and the stopped count in warning", () => {
+    const html = renderToStaticMarkup(h(Headline, { text: "2 things need you, 1 has stopped.", needs: 2, stopped: 1 }));
+    expect(html).toMatch(/<span class="pulse-signal text-signal" data-count="needs">2<\/span>/);
+    expect(html).toMatch(/<span class="text-warning" data-count="stopped">1<\/span>/);
+    const only = renderToStaticMarkup(h(Headline, { text: "Nothing needs you, 3 things have stopped.", needs: 0, stopped: 3 }));
+    expect(only).toMatch(/data-count="stopped">3</);
+    expect(only).not.toContain("text-signal");
+  });
+
+  it("gives a stopped row a warning edge, and one that only waits none", () => {
+    const item = { issue: "7", title: "a thing", reason: "cannot start", page: "/planning", since: null, quiet: false };
+    expect(renderToStaticMarkup(h(StoppedRow, { item, now: 0 }))).toContain("inset 2px 0 0 color-mix(in srgb, var(--color-warning)");
+    expect(renderToStaticMarkup(h(StoppedRow, { item: { ...item, quiet: true }, now: 0 }))).not.toContain("inset 2px 0 0");
+  });
+});
+
+describe("the machine bars", () => {
+  it("fill to the limit and turn from cyan to warning as they near it", () => {
+    expect(loadBar(0.2)).toEqual({ width: "20%", color: "color-mix(in srgb, var(--color-warning) 0%, var(--color-accent))" });
+    expect(loadBar(0.75).color).toContain("warning) 50%");
+    expect(loadBar(3)).toEqual({ width: "100%", color: "color-mix(in srgb, var(--color-warning) 100%, var(--color-accent))" });
+    expect(loadBar(Number.NaN).width).toBe("0%");
   });
 });
