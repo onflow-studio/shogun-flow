@@ -39,11 +39,35 @@ export interface StoppedItem {
   fix?: { ids: string[]; plan: boolean };
 }
 
-/** `GET /api/p/:project/home`: the headline, the two boxes and the stage strip. */
+/** A pull request that just merged or was handed over, for Home's recent list. */
+export interface RecentItem {
+  kind: "merged" | "handed";
+  issue: string;
+  title: string;
+  pr: number | null;
+  run: string | null;
+  /** When it merged, or was handed over. */
+  at: number;
+  /** Done for a merge, the run for a hand-over. */
+  page: string;
+  /** On the overview, the project it is in. */
+  project?: string;
+}
+
+/** What the next pass would start, or why nothing would. */
+export interface NextView {
+  /** One line: how many would start, or why none. */
+  line: string;
+  items: Array<{ issue: string; title: string; plan: boolean }>;
+}
+
+/** `GET /api/p/:project/home`: the headline, the two boxes, recent and next, and the stage strip. */
 export interface AttentionView {
   headline: string;
   needs: NeedItem[];
   stopped: StoppedItem[];
+  recent: RecentItem[];
+  next: NextView;
 }
 
 export interface AttentionInput {
@@ -60,8 +84,13 @@ export interface AttentionInput {
   redSince: Map<number, number>;
   /** Whether the tracker lets an issue be queued to plan; with the planner on, a stuck issue offers it. */
   canPlan?: boolean;
+  /** How the owner queues an issue, for next when nothing is ready: "label an issue `ready`". */
+  howToQueue?: string;
   now: number;
 }
+
+/** How many recent pull requests Home lists. */
+export const RECENT = 5;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -143,7 +172,36 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the ${r.role} has shown no sign of work for ${duration(i.now - r.last_event_at)}, without an outcome`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: r.last_event_at });
   }
 
-  return { headline: headline(needs.length, stopped.length), needs, stopped };
+  return { headline: headline(needs.length, stopped.length), needs, stopped, recent: recentOf(i.pipeline), next: nextOf(i) };
+}
+
+/** The latest merged or handed-over pull requests, newest first. */
+function recentOf(pipeline: PipelineView): RecentItem[] {
+  const items = (key: StageKey, kind: RecentItem["kind"]) =>
+    (pipeline.stages.find((s) => s.key === key)?.items ?? [])
+      .filter((x) => x.at != null)
+      .map((x): RecentItem => ({ kind, issue: x.issue, title: x.title, pr: x.pr, run: x.run, at: x.at!, page: kind === "merged" || !x.run ? "/done" : `/development/${x.run}` }));
+  return [...items("merged", "merged"), ...items("ready", "handed")].sort((a, b) => b.at - a.at).slice(0, RECENT);
+}
+
+const OFF = "off until the project is live";
+
+/** What the next dispatch pass would start: the issues not started that nothing holds but, in a dry run, the project being off. */
+function nextOf(i: AttentionInput): NextView {
+  const items: NextView["items"] = [];
+  const queued: PipelineStage["items"] = [];
+  for (const s of i.pipeline.stages.filter((s) => s.key === "waiting" || s.key === "planning")) {
+    for (const x of s.items.filter((x) => !x.run)) {
+      queued.push(x);
+      if (x.held == null || x.held === OFF) items.push({ issue: x.issue, title: x.title, plan: s.key === "planning" });
+    }
+  }
+  if (items.length) {
+    const what = count(items.length, "issue", "issues");
+    return { line: i.mode === "live" ? `the next pass starts ${what}` : `${what} would start once the project is live`, items };
+  }
+  if (queued.length) return { line: `nothing can start: ${count(queued.length, "issue waits", "issues wait")} · ${queued[0]!.held}`, items };
+  return { line: `nothing ready: ${i.howToQueue ?? "label an issue `ready`"}`, items };
 }
 
 
@@ -159,6 +217,9 @@ export interface ProjectPipeline {
   /** What has stopped there, each with its reason, for the overview to list. */
   stoppedItems: StoppedItem[];
   stages: StageSummary[];
+  /** What the next pass would start there. */
+  next: NextView;
+  recent: RecentItem[];
 }
 
 /** The overview's summary: every project's needs, stopped and stages added up. */
@@ -167,16 +228,19 @@ export interface CombinedPipeline {
   needs: number;
   stopped: number;
   stages: StageSummary[];
+  /** The latest merged or handed-over pull requests in every project, newest first, each with its project. */
+  recent: RecentItem[];
 }
 
 const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing", "ready", "merged"];
 
 export function projectPipeline(home: AttentionView & { stages: PipelineStage[] }): ProjectPipeline {
   const first = [...home.needs].sort((a, b) => a.at - b.at)[0] ?? null;
-  return { needs: home.needs.length, stopped: home.stopped.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s) };
+  return { needs: home.needs.length, stopped: home.stopped.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s), next: home.next, recent: home.recent };
 }
 
-export function combinePipelines(rows: ProjectPipeline[]): CombinedPipeline {
+/** `project` names a row, for recent across projects. */
+export function combinePipelines(rows: Array<ProjectPipeline & { project?: string }>): CombinedPipeline {
   const needs = rows.reduce((n, r) => n + r.needs, 0);
   const stopped = rows.reduce((n, r) => n + r.stopped, 0);
   const stages: StageSummary[] = [];
@@ -190,5 +254,9 @@ export function combinePipelines(rows: ProjectPipeline[]): CombinedPipeline {
     const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `in ${busy.length} projects${state === "held" ? " · all held" : ""}`;
     stages.push({ key, count, detail, state });
   }
-  return { headline: headline(needs, stopped), needs, stopped, stages };
+  const recent = rows
+    .flatMap((r) => r.recent.map((x) => ({ ...x, ...(r.project ? { project: r.project } : {}) })))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, RECENT);
+  return { headline: headline(needs, stopped), needs, stopped, stages, recent };
 }

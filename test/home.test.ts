@@ -70,7 +70,7 @@ describe("home's headline", () => {
   });
 
   it("reads the empty state for a project with no work", () => {
-    expect(view()).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: [], stopped: [] });
+    expect(view()).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: [], stopped: [], recent: [], next: { line: "nothing ready: label an issue `ready`", items: [] } });
   });
 });
 
@@ -183,6 +183,39 @@ describe("stopped", () => {
   });
 });
 
+describe("recent and next", () => {
+  it("lists the last five merged or handed-over pull requests, newest first, linking to Done or the run", () => {
+    const merged = [1, 2, 3, 4, 5].map((k) => run(`${k}`, { status: "done", outcome: "ready", pr: 50 + k, ended_at: NOW - 10 * HOUR, merged_at: NOW - k * HOUR }));
+    const handed = run("9", { status: "done", outcome: "ready", pr: 60, ended_at: NOW - 90 * MIN });
+    const v = view({ merged, handed: [handed] });
+    expect(v.recent.map((x) => [x.kind, x.pr, x.page])).toEqual([
+      ["merged", 51, "/done"],
+      ["handed", 60, `/development/${handed.id}`],
+      ["merged", 52, "/done"],
+      ["merged", 53, "/done"],
+      ["merged", 54, "/done"],
+    ]);
+  });
+
+  it("says what the next pass starts, what would start in a dry run, and why nothing can", () => {
+    const plan = { start: [issue("7")], planning: [], waiting: [{ issue: issue("8"), reason: "the cap of 2 is reached" }] };
+    expect(view({ plan }).next).toEqual({ line: "the next pass starts 1 issue", items: [{ issue: "7", title: "issue 7", plan: false }] });
+    expect(view({ plan, mode: "dry" }, { mode: "dry" }).next.line).toBe("1 issue would start once the project is live");
+    expect(view({ plan: { start: [], planning: [], waiting: [{ issue: issue("8"), reason: "labelled blocked" }] } }).next).toEqual({ line: "nothing can start: 1 issue waits · labelled blocked", items: [] });
+    expect(view({}, { howToQueue: "move an issue to Todo" }).next.line).toBe("nothing ready: move an issue to Todo");
+  });
+
+  it("puts every project's recent together on the overview, each with its project", () => {
+    const at = (pr: number, ago: number) => ({ kind: "merged" as const, issue: `${pr}`, title: "t", pr, run: null, at: NOW - ago, page: "/done" });
+    const base = { needs: 0, stopped: 0, first: null, stoppedItems: [], stages: [], next: { line: "", items: [] } };
+    const all = combinePipelines([
+      { ...base, project: "acme/widgets", recent: [at(1, 1), at(2, 5), at(3, 7)] },
+      { ...base, project: "acme/gadgets", recent: [at(4, 2), at(5, 3), at(6, 9)] },
+    ]);
+    expect(all.recent.map((x) => [x.project, x.pr])).toEqual([["acme/widgets", 1], ["acme/gadgets", 4], ["acme/gadgets", 5], ["acme/widgets", 2], ["acme/widgets", 3]]);
+  });
+});
+
 describe("the stage strip", () => {
   it("links every stage to its page", () => {
     expect(Object.fromEntries(Object.entries(STAGES).map(([k, s]) => [k, s.page]))).toEqual({ waiting: "/planning", planning: "/planning", building: "/development", reviewing: "/development", ready: "/merge", merged: "/done" });
@@ -240,13 +273,15 @@ describe("GET /api/p/:project/home", () => {
     expect(v.needs.map((x) => x.detail)).toEqual(["which table?", "pull request #70 waits for you to merge", "pull request #71 has failing checks"]);
     expect(v.stopped.map((x) => x.reason)).toEqual(["waits for #29"]);
     expect(v.headline).toBe("3 things need you, 1 has stopped.");
+    expect(v.recent.map((x) => x.pr).sort()).toEqual([70, 71]);
+    expect(v.next.line).toBe("nothing can start: 1 issue waits · waits for #29");
     expect(v.stages.map((s) => [s.key, s.count])).toEqual([["waiting", 1], ["planning", 0], ["building", 1], ["reviewing", 0], ["ready", 2], ["merged", 0]]);
   });
 });
 
 describe("the overview's pipeline across projects", () => {
   const st = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = `${key} ${count}`): StageSummary => ({ key, count, detail, state });
-  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stoppedItems: [], stages });
+  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stoppedItems: [], stages, next: { line: "", items: [] }, recent: [] });
 
   it("sums needs, stopped and every stage by its key, in the strip's order", () => {
     const widgets = row(2, 1, [st("waiting", 3, "held"), st("planning", 1), st("building", 2), st("reviewing", 0), st("ready", 1), st("merged", 4)]);
@@ -272,6 +307,6 @@ describe("the overview's pipeline across projects", () => {
     const all = combinePipelines([row(0, 0, [st("waiting", 0), st("building", 0)])]);
     expect(all.stages.map((s) => s.key)).toEqual(["waiting", "building"]);
     expect(all.headline).toBe("Nothing needs you, nothing has stopped.");
-    expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, stages: [] });
+    expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, stages: [], recent: [] });
   });
 });

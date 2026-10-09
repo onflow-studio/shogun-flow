@@ -1,7 +1,7 @@
 import { ago, issueRef, link, projectIndex, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
-import { Headline, StoppedRow, Strip } from "./Home.tsx";
+import { Headline, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
@@ -113,6 +113,18 @@ export function Overview({ data }: { data: Data }) {
         <Section title="stopped" right={<span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{stopped.length}</span>}>
           {stopped.map(({ project, item }, i) => (
             <StoppedRow key={i} item={item} project={project} now={now} />
+          ))}
+        </Section>
+      )}
+
+      <Section title="recent">
+        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} now={now} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+      </Section>
+
+      {data.projects.length > 0 && (
+        <Section title="next">
+          {data.projects.map((row) => (
+            <NextRow key={row.project} next={row.pipeline.next} project={row.project} />
           ))}
         </Section>
       )}
