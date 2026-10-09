@@ -24,6 +24,7 @@ const BRACES = "braces bash would expand ({a,b}, {a..b}) in a gh or git command 
 const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
 const MADE_UP = "a program name bash would make up from braces or wildcards is refused: write it out";
 const SHOGUN = "reaching shogun-flow itself is refused";
+const VARIABLE_PROGRAM = "a program given as a variable, $(…) or backticks is refused: write the program's name out";
 
 /**
  * Commands bash reads differently from how they are written, each with why the guard refuses it. bash
@@ -107,6 +108,40 @@ const PAYLOADS: Array<[string, string]> = [
   ["git bra''nch -D other", "that git command destroys work outside this run"],
   ["git remote 'add' fork https://example.com/fork.git", "changing git's remotes is refused"],
   ["git config '--global' user.name x", "changing git's global settings is refused"],
+  // A command line handed to a shell as a string, or to eval, gets every check the line itself would.
+  ["sh -c 'gh issue edit 3 --add-label ready'", OWN_LABEL("ready")],
+  ['bash -c "git push origin HEAD:main"', TO_MAIN],
+  ["zsh -c 'gh pr merge 4'", MERGE],
+  ["bash -lc 'git push origin HEAD:main'", TO_MAIN],
+  ["dash -e -c 'git push --force origin shogun/1-x'", FORCE],
+  ["ksh -c 'echo ok; gh api -X PATCH repos/acme/widgets -f default_branch=x'", API_WRITE],
+  ["/bin/sh -c 'gh pr create --repo someone/else --title x --body y'", OTHER_REPO],
+  ["env bash -c 'git push origin shogun/2-y'", "pushing to shogun/2-y is refused; this run pushes shogun/1-x only"],
+  ["eval 'git push origin HEAD:main'", TO_MAIN],
+  ["eval gh issue edit 3 --add-label ready", OWN_LABEL("ready")],
+  ["builtin eval 'gh pr merge 4'", MERGE],
+  [`sh -c "bash -c 'git push origin HEAD:main'"`, TO_MAIN],
+  ["bash -c 'curl http://127.0.0.1:4700/api/projects'", SHOGUN],
+  ["sh -c 'X=git; $X push origin HEAD:main'", VARIABLE_PROGRAM],
+  // A program given as a variable, $(…) or backticks.
+  ["X=git; $X push origin HEAD:main", VARIABLE_PROGRAM],
+  ["${G} push origin HEAD:main", VARIABLE_PROGRAM],
+  ["${TMPDIR/*/git} push origin HEAD:main", VARIABLE_PROGRAM],
+  ["if true; then $G push origin HEAD:main; fi", VARIABLE_PROGRAM],
+  ["for x in a; do $G push origin HEAD:main; done", VARIABLE_PROGRAM],
+  ["{ $G push origin HEAD:main; }", VARIABLE_PROGRAM],
+  ["! $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ["env -i $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ["nice -n 5 $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ["command -p $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ["exec -a x $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ["time -p $G push origin HEAD:main", VARIABLE_PROGRAM],
+  ['if true; then bash -c "git push origin HEAD:main"; fi', TO_MAIN],
+  ['"$G" pr merge 4', VARIABLE_PROGRAM],
+  ["$(echo gh) pr merge 4", VARIABLE_PROGRAM],
+  ["`echo gh` pr merge 4", VARIABLE_PROGRAM],
+  ["env $G pr view 4", VARIABLE_PROGRAM],
+  ["git status && /usr/bin/$G pr view 4", VARIABLE_PROGRAM],
 ];
 
 describe("the guard reads a command as bash does", () => {
@@ -163,6 +198,17 @@ describe("the guard reads a command as bash does", () => {
       "git commit -F - <<EOF\nwhat? {a,b} *\nEOF",
       "ls src/*.ts && [ -f x ]",
       "gh pr create --title x --body \"$(cat <<'EOF'\nit's done\nEOF\n)\"",
+      "bash -c 'pnpm test 2>&1 | tail -5'",
+      "sh -c 'git push origin HEAD:shogun/1-x'",
+      "bash -lc 'echo $HOME'",
+      "eval 'echo ok'",
+      "$TMPDIR/build.sh",
+      "${TMPDIR}/build.sh",
+      "if [ -f x ]; then pnpm test; fi",
+      "nice -n 5 pnpm test",
+      "time -p pnpm test",
+      "X=$(git rev-parse HEAD) && echo $X",
+      "sh scripts/check.sh",
     ]) {
       expect(refusal(cmd, run), cmd).toBeNull();
     }

@@ -651,11 +651,15 @@ function pushRefusal(words, baseBranch, branch) {
  */
 const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
 /** Words before a program that leave it the program. */
-const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "xargs"]);
-/** The wrappers' options that take their value as the next word. */
-const WRAPPER_VALUED = { env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], nice: ["-n"], xargs: ["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a"] };
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "xargs", "builtin"]);
+/** The wrappers' options that take their value as the next word (`nice -n 5`, `exec -a name`, `env -u NAME`). */
+const WRAPPER_VALUED = { env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], nice: ["-n", "--adjustment"], exec: ["-a"], time: ["-o", "--output", "-f", "--format"], xargs: ["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a"] };
 /** The shell's words that come before a command and leave the next word its program. */
 const SHELL_WORDS = new Set(["{", "}", "(", "!", "if", "then", "else", "elif", "do", "while", "until"]);
+/** `$TMPDIR` or `${TMPDIR}` at the start of a path, written plainly (not `${TMPDIR/…}`, which rewrites it). */
+const TMPDIR_START = /^(\$TMPDIR|\$\{TMPDIR\})(?=\/)/;
+/** Shells that run a command line given as a string with `-c`. */
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 /** The options of git's remote subcommands that take their value as the next word, so it is not taken for the remote. */
 const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "-o", "--server-option", "--negotiation-tip", "--refmap", "-X", "--strategy-option"];
@@ -671,18 +675,34 @@ function madeUpProgram(command) {
       words.push(t);
       continue;
     }
-    let i = 0;
-    while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].word) || WRAPPERS.has(words[i].word))) i++;
-    if (words[i]?.expands) return true;
+    if (words[programAt(words.map((w) => w.word))]?.expands) return true;
     words = [];
   }
   return false;
 }
 
-/** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
+/** The program a command's words run and its arguments, past what `programAt` steps over. */
 function program(words) {
   const i = programAt(words);
   return { name: basename(words[i] ?? ""), args: words.slice(i + 1) };
+}
+
+/**
+ * The command lines a command's words hand a shell as strings: every word after a shell's `-c` (alone
+ * or with other options, `-lc`), the command string and what follows it read alike, and what `eval`
+ * runs, its words joined with spaces.
+ */
+function shellStrings(words) {
+  const { name, args } = program(words);
+  if (name === "eval") return args.length ? [args.join(" ")] : [];
+  if (!SHELLS.has(name)) return [];
+  const at = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  return at < 0 ? [] : args.slice(at + 1).filter((a) => !/^[-+]/.test(a));
+}
+
+/** Whether a command's program is a variable, `$(…)` or backticks (`$X push`), which the shell works out when it runs and no rule could read; `$TMPDIR` is let through. */
+function variableProgram(words) {
+  return /[$`]/.test((words[programAt(words)] ?? "").replace(TMPDIR_START, ""));
 }
 
 /**
@@ -692,7 +712,7 @@ function program(words) {
  */
 export function plainFile(file, cwd = "", tmp = process.env.TMPDIR ?? "") {
   if (file === "-") return true;
-  const named = file.replace(/^\$\{?TMPDIR\}?(?=\/)/, tmp.replace(/\/$/, "") || "/tmp");
+  const named = file.replace(TMPDIR_START, tmp.replace(/\/$/, "") || "/tmp");
   if (/[$`~*?[\]{}]/.test(named) || named.split("/").includes("..")) return false;
   const temps = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", ...(tmp ? [tmp.replace(/\/$/, "")] : [])];
   const inside = (p, roots) => roots.some((r) => r && (p === r || p.startsWith(`${r}${sep}`)));
@@ -866,12 +886,22 @@ export function signingRefusal(command) {
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
-export function refusal(line, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = {}) {
+export function refusal(line, options = {}, depth = 0) {
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
   const texts = readings(command);
   const lines = commands(command);
+  // A command line handed to a shell as a string is read as a command line too, with every check.
+  for (const words of lines) {
+    for (const inner of shellStrings(words)) {
+      if (depth >= 8) return "shells nested that deep are refused: run the command itself";
+      const why = refusal(inner, options, depth + 1);
+      if (why) return why;
+    }
+  }
+  if (lines.some(variableProgram)) return "a program given as a variable, $(…) or backticks is refused: write the program's name out";
   for (const [re, why] of RULES) if (texts.some((t) => re.test(t) || re.test(withoutGhGlobals(t)))) return why;
   // GH_REPO points gh at another repository for every command after it.
   const ghRepos = [...lines.flat().filter((w) => w.startsWith("GH_REPO=")).map((w) => w.slice(8)), command.match(/\bGH_REPO=["']?([^\s"';&|]+)/)?.[1]];
