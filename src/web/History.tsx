@@ -115,7 +115,7 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, expanded 
         {expanded ? "▾" : "▸"}
       </span>
       <span className="min-w-12 flex-none">{issueRef(item.issue)}</span>
-      <span className="verbatim min-w-0 flex-1 truncate">{item.title}</span>
+      <span className="verbatim min-w-0 flex-1 truncate" title={item.title}>{item.title}</span>
       <span className="flex w-28 flex-none justify-end" data-state={item.state}>
         <Pill hue={stateHue(item.state)} moving={item.state === "at work"}>
           {item.state}
@@ -139,7 +139,7 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, expanded 
 export function EndedHeader({ compact }: { compact: boolean }) {
   const wide = `max-md:hidden ${compact ? "hidden" : ""}`;
   return (
-    <div className="flex h-7 items-center gap-3 whitespace-nowrap border-b border-border pr-3 pl-[14px] text-11 text-muted" data-history-header>
+    <div className="flex h-7 items-center gap-3 whitespace-nowrap border-b border-border pr-(--page-x) pl-[calc(var(--page-x)+2px)] text-11 text-muted" data-history-header>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">issue</span>
       <span className="min-w-0 flex-1 truncate" title="the issue, and under it each run on it: the role, and why it ended that way">{compact ? "" : "title · runs"}</span>
@@ -307,7 +307,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           }
         >
           {failed && !data ? (
-            <div className="verbatim px-3 py-3 text-danger">could not read the history: {failed}</div>
+            <div className="verbatim px-page py-3 text-danger">could not read the history: {failed}</div>
           ) : !data ? (
             <Empty title="loading" />
           ) : issues.length || more ? (
@@ -320,7 +320,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
                     it.runs.map((r) => <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} />)}
                 </div>
               ))}
-              {!issues.length && <p className="px-3 py-3 text-12 text-muted">no issue on the pages read so far matches · older ones may</p>}
+              {!issues.length && <p className="px-page py-3 text-12 text-muted">no issue on the pages read so far matches · older ones may</p>}
               {more && shown.length >= issues.length && (
                 <div className="flex justify-center p-3">
                   <Button variant="ghost" onClick={readOlder} disabled={loading}>

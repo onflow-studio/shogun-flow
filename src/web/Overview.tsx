@@ -22,7 +22,7 @@ function perPr(row: ProjectRow): string {
 function Pane({ label, value, hint, means, warn, ratio }: { label: string; value: string; hint: string; means: string; warn?: boolean; ratio?: number }) {
   const bar = ratio === undefined ? null : loadBar(ratio);
   return (
-    <div className="min-w-0 flex-1 bg-surface px-4 py-3 max-md:min-w-[40%]" title={means}>
+    <div className="min-w-0 flex-1 bg-surface px-page py-3 max-md:min-w-[40%]" title={means}>
       <div className="text-12 text-muted">{label}</div>
       <div className={`mt-1 font-medium ${warn ? "text-warning" : "text-text"}`}>{value}</div>
       {bar && (
@@ -51,7 +51,7 @@ function Row({ row }: { row: ProjectRow }) {
         if (!(e.target as HTMLElement).closest("a")) location.hash = home;
       }}
     >
-      <div className="flex items-center gap-4 px-3 py-2 max-md:flex-wrap max-md:gap-y-0">
+      <div className="flex items-center gap-4 px-page py-2 max-md:flex-wrap max-md:gap-y-0">
         <a href={home} className="min-w-0 flex-1 no-underline max-md:basis-full">
           <ProjectName project={row.project} className="text-text" />
         </a>
@@ -66,15 +66,15 @@ function Row({ row }: { row: ProjectRow }) {
         </span>
         <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "off"}</span>
       </div>
-      <div className="px-3 pb-2">
+      <div className="px-page pb-2">
         <Strip small stages={row.pipeline.stages} href={(key) => (key === "merged" ? activityLink(row.project, "merges") : link(STAGES[key].page, row.project))} />
       </div>
       {first && (
-        <a href={link(first.page, row.project)} className="flex items-center gap-3 px-3 pb-2 text-12 no-underline">
+        <a href={link(first.page, row.project)} className="flex items-center gap-3 px-page pb-2 text-12 no-underline">
           <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
           <span className="w-16 flex-none text-signal">{first.label}</span>
           {first.issue && <span className="flex-none text-muted">{issueRef(first.issue)}</span>}
-          <span className="verbatim min-w-0 flex-1 truncate text-text">{first.detail}</span>
+          <span className="verbatim min-w-0 flex-1 truncate text-text" title={first.detail}>{first.detail}</span>
           <span className="flex-none text-11 text-muted">{needs > 1 ? `and ${needs - 1} more · ` : ""}<Ago ts={first.at} /> ago</span>
         </a>
       )}
@@ -91,18 +91,18 @@ export function Overview({ data }: { data: Data }) {
   const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
 
   return (
-    <div className="mx-auto max-w-[960px]">
+    <div>
       <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
       <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
       <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
-          <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-4 py-3 no-underline hover:bg-raised" title="open cards and pull requests handed over to you, in every project">
+          <a href="#/inbox" className="min-w-0 flex-1 bg-surface px-page py-3 no-underline hover:bg-raised" title="open cards and pull requests handed over to you, in every project">
             <div className="text-12 text-muted">needs you</div>
             <div className={`mt-1 text-20 font-semibold ${pipeline.needs ? "pulse-signal text-signal" : "text-muted"}`}>{pipeline.needs}</div>
             <div className="mt-1 truncate text-12 text-muted">{cards.length ? `${plural(cards.length, "card", "cards")} in the inbox` : "no card open"}</div>
           </a>
-          <div className="min-w-0 flex-1 bg-surface px-4 py-3" title="what quietly stopped moving, in every project">
+          <div className="min-w-0 flex-1 bg-surface px-page py-3" title="what quietly stopped moving, in every project">
             <div className="text-12 text-muted">stopped</div>
             <div className={`mt-1 text-20 font-semibold ${pipeline.stopped ? "text-warning" : "text-muted"}`}>{pipeline.stopped}</div>
             <div className="mt-1 truncate text-12 text-muted">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
@@ -120,7 +120,7 @@ export function Overview({ data }: { data: Data }) {
       )}
 
       <Section title="recent">
-        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} />) : <div className="px-page py-3 text-12 text-muted">nothing merged or handed over this week</div>}
       </Section>
 
       {data.projects.length > 0 && (
@@ -135,8 +135,8 @@ export function Overview({ data }: { data: Data }) {
         {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} />) : <Empty title="no project is served" docs="several-repositories" />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
-            <span className="verbatim min-w-0 flex-1 truncate text-muted">{p.repo}</span>
-            <span className="verbatim truncate text-danger">{p.error}</span>
+            <span className="verbatim min-w-0 flex-1 truncate text-muted" title={p.repo}>{p.repo}</span>
+            <span className="verbatim truncate text-danger" title={p.error}>{p.error}</span>
           </div>
         ))}
         <a href="#/add" className="row text-12 text-muted no-underline hover:text-muted">

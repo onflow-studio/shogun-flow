@@ -57,7 +57,7 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
   );
 
   return (
-    <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "12px" } as CSSProperties}>
+    <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "var(--page-x)" } as CSSProperties}>
       <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
         {!view ? reading : !view.waiting.length ? (
           <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink section="what-it-does" /></div>

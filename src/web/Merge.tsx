@@ -39,10 +39,10 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
       .finally(() => setBusy(false));
   };
   return (
-    <div className="border-b border-border px-3 py-2">
+    <div className="border-b border-border px-page py-2">
       <div className="flex min-h-8 items-center gap-3">
         <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
-        <a className="verbatim min-w-0 flex-1 truncate font-medium no-underline" href={item.url} target="_blank" rel="noreferrer">
+        <a className="verbatim min-w-0 flex-1 truncate font-medium no-underline" href={item.url} target="_blank" rel="noreferrer" title={item.title}>
           {item.title}
         </a>
         {item.prUrl ? (
@@ -125,12 +125,12 @@ const LINE: Record<LineItem["state"], Tone> = {
 export function LineRow({ item }: { item: LineItem }) {
   const tone = LINE[item.state];
   return (
-    <div className="flex min-h-8 items-center gap-3 border-b border-border px-3 py-1" data-line={item.state}>
+    <div className="flex min-h-8 items-center gap-3 border-b border-border px-page py-1" data-line={item.state}>
       <span className="w-6 flex-none text-right text-muted" title={item.place ? `place ${item.place} in line` : "out of line for now"}>
         {item.place ?? "·"}
       </span>
       <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
-      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={item.url} target="_blank" rel="noreferrer">
+      <a className="verbatim min-w-0 flex-1 truncate no-underline" href={item.url} target="_blank" rel="noreferrer" title={item.title}>
         {item.title}
       </a>
       <span className="flex-none text-12 text-muted">pr {item.pr}</span>
@@ -175,9 +175,9 @@ export function Merge({ project, tick, roleIndex, onError }: { project: string; 
         right={queue && <span className="text-11 text-muted">{queue.autoMerge ? `auto-merge on · ${queue.method}` : `auto-merge off · ${queue.method}`}</span>}
       >
         {failed ? (
-          <div className="verbatim px-3 py-3 text-danger">could not read the pull requests: {failed}</div>
+          <div className="verbatim px-page py-3 text-danger">could not read the pull requests: {failed}</div>
         ) : !queue ? (
-          <div className="px-3 py-3 text-12 text-muted">asking the code host</div>
+          <div className="px-page py-3 text-12 text-muted">asking the code host</div>
         ) : prs.length ? (
           prs.map((item) => <PrRow key={item.pr} item={item} method={queue.method} holdLabel={queue.holdLabel} reviewerIndex={roleIndex("reviewer")} onMerged={() => setAgain((n) => n + 1)} onError={onError} />)
         ) : (

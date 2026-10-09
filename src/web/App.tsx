@@ -396,7 +396,7 @@ function Beat({ beat }: { beat: (Partial<Heartbeat> & { startedAt: number }) | u
 /** An address naming a project this board does not serve: say so, and where to go instead. */
 function NoProject({ project, projects, many }: { project: string; projects: string[]; many: boolean }) {
   return (
-    <div className="mx-auto max-w-[640px] px-6 py-10">
+    <div className="measure px-6 py-10">
       <h1 className="text-15 font-medium">
         no project <span className="verbatim">{project}</span> on this board
       </h1>
