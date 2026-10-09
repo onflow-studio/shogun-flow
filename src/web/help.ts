@@ -91,14 +91,14 @@ export const INBOX_SHORTCUTS: Shortcut[] = [
 
 export const HISTORY_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move" },
-  { keys: "enter", does: "open run" },
+  { keys: "enter", does: "show runs" },
 ];
 
 /** The keys that work on some pages only, each saying where. */
 const PAGE_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move: inbox (cards), history (issues)" },
   { keys: "a b c", does: "answer: inbox" },
-  { keys: "enter", does: "open run: inbox, history" },
+  { keys: "enter", does: "open run: inbox · show runs: history" },
 ];
 
 export const HELP_SHORTCUTS: Shortcut[] = [
