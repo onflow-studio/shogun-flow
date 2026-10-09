@@ -25,7 +25,8 @@ import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { AUTO_MERGE_TOLD, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
+import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
@@ -216,15 +217,41 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- every project ----
 
-  app.get("/api/projects", (c) =>
-    c.json({
+  /** Each project's hue, as kept on the list; one not kept yet asks for its slug's. */
+  const huesOf = () => {
+    const kept = d.home().hues;
+    return (p: Served) => kept[p.repo] ?? slugHash(p.project);
+  };
+
+  app.get("/api/projects", (c) => {
+    const hue = huesOf();
+    return c.json({
       build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
-      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
+      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, hue: hue(p), mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
       problems: d.problems(),
-    }),
-  );
+    });
+  });
+
+  /** The owner's order of the projects, every served one named once: the list in `~/.shogun/config.json` takes it. */
+  app.post("/api/projects/order", async (c) => {
+    const body = z.object({ projects: z.array(z.string()).max(500) }).parse(await c.req.json());
+    const served = d.projects();
+    const repos = body.projects.map((name) => served.find((p) => p.project === name)?.repo);
+    const home = d.home();
+    const list = repos.length === served.length && repos.every((r): r is string => !!r) ? reorderProjects(home.projects, repos) : null;
+    if (!list) throw new FieldError("projects", "name every project on the list once");
+    const before = served.map((p) => p.project);
+    if (list.join("\n") !== home.projects.join("\n")) {
+      d.saveHome({ ...home, projects: list });
+      body.projects.forEach((name, i) => {
+        if (before.indexOf(name) !== i) db.addEvent(name, null, "owner", "project.order", `moved to ${i + 1} of ${body.projects.length} in the menu`);
+      });
+      d.changed();
+    }
+    return c.json({ projects: body.projects });
+  });
 
   app.post("/api/projects/reload", async (c) => {
     await d.reload();
@@ -255,6 +282,7 @@ export function makeApi(d: ApiDeps): Hono {
     const now = Date.now();
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
+    const hue = huesOf();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homeOf(p, now))]));
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
@@ -268,6 +296,7 @@ export function makeApi(d: ApiDeps): Hono {
       tokensToday: total,
       projects: projects.map((p) => ({
         project: p.project,
+        hue: hue(p),
         mode: d.mode(p.project),
         permissions: permissionsHere(db, p.project, p.config),
         maxAgents: p.config.dispatch.maxAgents,

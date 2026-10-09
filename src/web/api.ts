@@ -6,6 +6,7 @@ import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatc
 import type { Role as CoreRole } from "../core/roles.ts";
 import type { LineItem, MergeItem } from "../core/runs.ts";
 import type { Heartbeat } from "./heartbeat.ts";
+import { slugHash } from "../hues.ts";
 import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
@@ -69,6 +70,8 @@ export interface State {
 /** One project's row on the overview. */
 export interface ProjectRow {
   project: string;
+  /** Its hue, kept with it on the daemon's list. */
+  hue: number;
   mode: Mode;
   permissions: "auto" | "ask" | null;
   maxAgents: number;
@@ -315,11 +318,21 @@ export function link(path: string, project = current): string {
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }
 
-/** A hash of the project's slug picks its hue, so taking a project off the list recolours no other. */
+/** Each project's hue as the daemon keeps it. */
+let hues = new Map<string, number>();
+
+/** A project's hue: picked once and kept with it on the daemon (`hues.ts`), so neither moving it nor taking another off the list recolours it. */
 export function projectIndex(project: string): number {
-  let h = 0;
-  for (const ch of project) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
-  return h;
+  return hues.get(project) ?? slugHash(project);
+}
+
+/** The list in the given order: the projects named first, as named, then any it left out. */
+export function inOrder<T>(items: T[], order: string[], name: (item: T) => string): T[] {
+  const at = (x: T) => {
+    const i = order.indexOf(name(x));
+    return i < 0 ? order.length : i;
+  };
+  return [...items].sort((a, b) => at(a) - at(b));
 }
 
 /** The daemon's token, which the page it serves carries; the daemon refuses a request without it. */
@@ -357,7 +370,7 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void> } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void>; reorder(order: string[]): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
@@ -369,17 +382,20 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   const want = useRef(wanted);
   want.current = wanted;
   const reload = useRef<() => Promise<void>>(async () => {});
+  /** The order the owner just dropped, held over reads that left before the daemon took it. */
+  const moving = useRef<string[] | null>(null);
   useEffect(() => {
     let alive = true;
     const once = async () => {
       try {
-        const list = await get<{ build: string | null; projects: Array<{ project: string }> }>("/api/projects");
+        const list = await get<{ build: string | null; projects: Array<{ project: string; hue: number }> }>("/api/projects");
         // The first build seen is this page's own; vite's dev server is never the built board.
         if (list.build && !import.meta.env.DEV) {
           build.current ??= list.build;
           if (alive && list.build !== build.current) setOutdated(true);
         }
-        const served = list.projects.map((p) => p.project);
+        hues = new Map(list.projects.map((p) => [p.project, p.hue]));
+        const served = moving.current ? inOrder(list.projects.map((p) => p.project), moving.current, (p) => p) : list.projects.map((p) => p.project);
         const asked = want.current;
         current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
         names = served;
@@ -391,7 +407,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         const [s, o] = await Promise.all([get<State>(scoped("/state")), served.length > 1 ? get<Overview>("/api/overview") : null]);
         if (!alive || s.project !== current) return;
         setState(s);
-        setOverview(o);
+        setOverview(o && moving.current ? { ...o, projects: inOrder(o.projects, moving.current, (r) => r.project) } : o);
         setTick((t) => t + 1);
       } catch {
         if (alive) setOffline(true);
@@ -445,7 +461,20 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     if (wanted && wanted !== current) void reload.current();
   }, [wanted]);
   const again = useRef(() => reload.current()).current;
-  return { state, overview, projects, offline, empty, outdated, tick, reload: again };
+  // The new order shows at once; the daemon keeps it, and a refusal puts the daemon's back.
+  const reorder = useRef(async (order: string[]) => {
+    moving.current = order;
+    names = order;
+    setProjects(order);
+    setOverview((o) => o && { ...o, projects: inOrder(o.projects, order, (r) => r.project) });
+    try {
+      await post("/api/projects/order", { projects: order });
+    } finally {
+      if (moving.current === order) moving.current = null;
+      await reload.current();
+    }
+  }).current;
+  return { state, overview, projects, offline, empty, outdated, tick, reload: again, reorder };
 }
 
 export function ago(ts: number, now = Date.now()): string {

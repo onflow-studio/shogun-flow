@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type DOMAttributes, type KeyboardEvent as KeyEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
 import { Activity, activityLink } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
@@ -16,7 +16,7 @@ import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
-import { applyWidth, dragWidth, openCurrent, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railNames, railPx, readOpen, readWidth, restoreOpen, stepWidth, toggleOpen, writeOpen, writeWidth } from "./rail.ts";
+import { applyWidth, DRAG_PX, dragWidth, dropIndex, LONG_PRESS_MS, moveBy, movedText, moveTo, openCurrent, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railNames, railPx, readOpen, readWidth, restoreOpen, stepWidth, toggleOpen, writeOpen, writeWidth } from "./rail.ts";
 import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
@@ -79,7 +79,7 @@ function useRoute(): Route {
 
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, outdated, tick, reload } = useBoard(route.project);
+  const { state, overview, projects, offline, empty, outdated, tick, reload, reorder } = useBoard(route.project);
   // "later" hides the reload banner until the page loads again.
   const [later, setLater] = useState(false);
   const many = projects.length > 1;
@@ -308,7 +308,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} />
+          <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
         ) : (
           <nav className="rail flex flex-none flex-col">
             {(settingUp || (adding && !state.started)) && (
@@ -498,9 +498,11 @@ function AddLink({ adding }: { adding: boolean }) {
  * The rail with more than one project: Overview and every project's Inbox on top, then one group per
  * project (its name, off or live, what needs you, the agents at work) with its pages below it, and
  * adding a repository at the foot. Groups open and close from their row and stay as the owner left
- * them in this browser; the project being looked at opens when it is navigated to.
+ * them in this browser; the project being looked at opens when it is navigated to. A group's row drags
+ * the group up or down (a mouse once it moves, a finger or the icon-only rail after a long press), or
+ * Alt+arrows move it; the daemon keeps the order for every page and browser.
  */
-function ProjectsRail({ projects, overview, current, view, setup, adding }: { projects: string[]; overview: OverviewData | null; current: string | null; view: View; setup: boolean; adding: boolean }) {
+function ProjectsRail({ projects, overview, current, view, setup, adding, onReorder }: { projects: string[]; overview: OverviewData | null; current: string | null; view: View; setup: boolean; adding: boolean; onReorder(order: string[]): void }) {
   const [open, setOpen] = useState<string[]>(() => restoreOpen(readOpen(), current));
   const seen = useRef(current);
   useEffect(() => {
@@ -514,6 +516,103 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   const cards = overview?.cards ?? [];
   const all = cards.length;
   const names = railNames(projects);
+
+  // ---- moving a group ----
+  const list = useRef<HTMLDivElement>(null);
+  /** The order while a group is dragged: the groups move to it as the pointer goes. */
+  const [drag, setDrag] = useState<{ project: string; order: string[] } | null>(null);
+  const press = useRef<{ project: string; el: HTMLElement; id: number; mouse: boolean; y: number; timer: number; on: boolean; order: string[] } | null>(null);
+  /** A drag just ended on a row: the click that follows is not a toggle. */
+  const dragged = useRef(false);
+  const [said, setSaid] = useState("");
+  const refocus = useRef<string | null>(null);
+  const shown = drag?.order ?? projects;
+
+  const lift = () => {
+    const p = press.current;
+    if (!p || p.on) return;
+    clearTimeout(p.timer);
+    p.on = true;
+    try {
+      p.el.setPointerCapture(p.id);
+    } catch {}
+    p.order = projects;
+    setDrag({ project: p.project, order: projects });
+  };
+  const drop = (keep: boolean) => {
+    const p = press.current;
+    press.current = null;
+    if (!p) return;
+    clearTimeout(p.timer);
+    if (!p.on) return;
+    dragged.current = true;
+    setDrag(null);
+    if (keep && p.order.join("\n") !== projects.join("\n")) {
+      onReorder(p.order);
+      setSaid(movedText(names.get(p.project) ?? p.project, p.order, p.project));
+    }
+  };
+  // While a group is lifted, a finger moves it rather than scrolling the rail, and Escape puts it back.
+  useEffect(() => {
+    if (!drag) return;
+    const still = (e: TouchEvent) => e.preventDefault();
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && drop(false);
+    document.addEventListener("touchmove", still, { passive: false });
+    window.addEventListener("keydown", esc);
+    document.documentElement.setAttribute("data-rail-moving", "");
+    return () => {
+      document.removeEventListener("touchmove", still);
+      window.removeEventListener("keydown", esc);
+      document.documentElement.removeAttribute("data-rail-moving");
+    };
+  }, [!!drag]);
+  const handlers = (project: string) => ({
+    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+      dragged.current = false;
+      if (e.button !== 0 || press.current) return;
+      const mouse = e.pointerType === "mouse";
+      press.current = { project, el: e.currentTarget, id: e.pointerId, mouse, y: e.clientY, on: false, order: projects, timer: window.setTimeout(lift, LONG_PRESS_MS) };
+    },
+    onPointerMove: (e: PointerEvent<HTMLButtonElement>) => {
+      const p = press.current;
+      if (!p || p.id !== e.pointerId) return;
+      if (!p.on) {
+        const far = Math.abs(e.clientY - p.y);
+        if (p.mouse && far > DRAG_PX) lift();
+        // A finger that moves before the long press is scrolling the rail.
+        else if (!p.mouse && far > 8) drop(false);
+        return;
+      }
+      const groups = [...(list.current?.querySelectorAll<HTMLElement>("[data-group]") ?? [])].filter((g) => g.dataset.group !== p.project);
+      const order = moveTo(p.order, p.project, dropIndex(e.clientY, groups.map((g) => g.getBoundingClientRect())));
+      if (order.join("\n") === p.order.join("\n")) return;
+      p.order = order;
+      setDrag({ project: p.project, order });
+    },
+    onPointerUp: () => drop(true),
+    onPointerCancel: () => drop(false),
+    onContextMenu: (e: { preventDefault(): void }) => {
+      if (press.current) e.preventDefault();
+    },
+    onKeyDown: (e: KeyEvent<HTMLButtonElement>) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      const order = moveBy(projects, project, e.key === "ArrowUp" ? -1 : 1);
+      if (!order) return setSaid(`${names.get(project) ?? project} is ${e.key === "ArrowUp" ? "first" : "last"} already`);
+      refocus.current = project;
+      onReorder(order);
+      setSaid(movedText(names.get(project) ?? project, order, project));
+    },
+  });
+  // A group moved by the keyboard keeps the focus on its row.
+  useLayoutEffect(() => {
+    const p = refocus.current;
+    if (!p) return;
+    refocus.current = null;
+    const row = list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(p)}"] .rail-head`);
+    if (row && document.activeElement !== row) row.focus();
+  }, [projects]);
+
   return (
     <nav className="rail flex flex-none flex-col" aria-label="projects">
       <div className="rail-top">
@@ -531,8 +630,8 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
           <span className="flex-1 folded:hidden">Activity</span>
         </a>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {projects.map((p) => (
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto">
+        {shown.map((p) => (
           <ProjectGroup
             key={p}
             project={p}
@@ -540,18 +639,29 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
             row={overview?.projects.find((r) => r.project === p) ?? null}
             needs={cards.filter((c) => c.project === p).length}
             open={open.includes(p)}
-            onToggle={() => setOpen((o) => toggleOpen(o, p))}
+            onToggle={() => {
+              if (dragged.current) dragged.current = false;
+              else setOpen((o) => toggleOpen(o, p));
+            }}
             page={current === p ? (setup ? "setup" : view) : null}
+            moving={drag?.project === p}
+            move={handlers(p)}
           />
         ))}
       </div>
+      <p className="sr-only" aria-live="polite">
+        {said}
+      </p>
       <AddLink adding={adding} />
       <RailEdge />
     </nav>
   );
 }
 
-export function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
+/** What moves a group: its row's pointer and keyboard handlers. */
+type GroupMove = Partial<Pick<DOMAttributes<HTMLButtonElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onContextMenu" | "onKeyDown">>;
+
+export function ProjectGroup({ project, name, row, needs, open, onToggle, page, moving = false, move = {} }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null; moving?: boolean; move?: GroupMove }) {
   const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
   const started = row?.started ?? true;
   const live = row?.mode === "live" && started;
@@ -559,8 +669,17 @@ export function ProjectGroup({ project, name, row, needs, open, onToggle, page }
   const working = row?.runs ?? 0;
   const pages: Array<{ view: View; label: string }> = started ? [...VIEWS, { view: "settings", label: "Settings" }] : [{ view: "setup", label: "Setup" }, { view: "settings", label: "Settings" }];
   return (
-    <div className="rail-group">
-      <button type="button" className={`rail-row rail-head ${page ? "text-text" : "text-muted"}`} aria-expanded={open} aria-controls={id} title={`${project}${state ? `: ${state}` : ""}${needs ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}${working ? `, ${working} working` : ""}`} onClick={onToggle}>
+    <div className="rail-group" data-group={project} data-moving={moving || undefined}>
+      <button
+        type="button"
+        className={`rail-row rail-head ${page ? "text-text" : "text-muted"}`}
+        aria-expanded={open}
+        aria-controls={id}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        title={`${project}${state ? `: ${state}` : ""}${needs ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}${working ? `, ${working} working` : ""}. Drag, or Alt+arrows, to move it`}
+        onClick={onToggle}
+        {...move}
+      >
         <svg viewBox="0 0 10 10" className="rail-chevron folded:hidden" aria-hidden="true">
           <path d="M3 2l3 3-3 3" />
         </svg>

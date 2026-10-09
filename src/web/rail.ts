@@ -121,3 +121,34 @@ export function applyWidth(w: RailWidth, root: HTMLElement = document.documentEl
   if (w === "icons") root.setAttribute("data-rail-icons", "");
   else root.removeAttribute("data-rail-icons");
 }
+
+// The order of the project groups: dragged by a group's row, or moved with Alt+arrows; the daemon keeps it.
+
+/** How long a press holds before a group lifts to be dragged: a finger, or any pointer on the icon-only rail. */
+export const LONG_PRESS_MS = 400;
+/** How far a mouse moves a pressed group's row before it is a drag rather than a click. */
+export const DRAG_PX = 4;
+
+/** The list with `item` at `index`, the others in their order. */
+export function moveTo(list: string[], item: string, index: number): string[] {
+  const rest = list.filter((x) => x !== item);
+  const at = Math.max(0, Math.min(rest.length, index));
+  return [...rest.slice(0, at), item, ...rest.slice(at)];
+}
+
+/** The list with `item` one place up (-1) or down (1); null when it is at that end already. */
+export function moveBy(list: string[], item: string, dir: -1 | 1): string[] | null {
+  const i = list.indexOf(item);
+  const to = i + dir;
+  return i < 0 || to < 0 || to >= list.length ? null : moveTo(list, item, to);
+}
+
+/** Where a dragged group lands: after every other group whose middle is above the pointer. */
+export function dropIndex(y: number, others: Array<{ top: number; height: number }>): number {
+  return others.filter((r) => r.top + r.height / 2 < y).length;
+}
+
+/** What a screen reader hears once a group moved. */
+export function movedText(name: string, order: string[], project: string): string {
+  return `moved ${name} to ${order.indexOf(project) + 1} of ${order.length}`;
+}
