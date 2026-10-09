@@ -53,7 +53,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
   const live = run.ended_at === null;
   const chip = live ? { label: "at work", color: stateHue("at work") } : outcomeChip(run);
   return (
-    <a href={link(`/${runPage(run)}/${run.id}`)} className={`row no-underline ${open ? "focused" : ""}`} data-run={run.id} title={compact ? numbersTitle(run.touches ?? 0, used) : undefined}>
+    <a href={link(`/${runPage(run)}/${run.id}`)} className={`row no-underline ${open ? "focused" : ""}`} data-run={run.id} aria-label={`run ${run.id}, ${run.role}, ${chip.label}`} title={compact ? numbersTitle(run.touches ?? 0, used) : undefined}>
       <span className="flex w-5 flex-none justify-center">
         <RunMark run={run} />
       </span>

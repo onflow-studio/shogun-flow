@@ -96,6 +96,18 @@ describe("GitHub as the code host", () => {
     expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
   });
 
+  it("tells a branch behind its base from one up to date, against the pull request's own base", async () => {
+    const calls: string[][] = [];
+    const answers = [JSON.stringify({ baseRefName: "main" }), "3\n", JSON.stringify({ baseRefName: "main" }), "0\n"];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
+    expect(await t.behind(41, "1f3a9c0")).toBe(true);
+    expect(await t.behind(41, "5a6b7c8")).toBe(false);
+    expect(calls.slice(0, 2)).toEqual([
+      ["pr", "view", "41", "--json", "baseRefName"],
+      ["api", "repos/{owner}/{repo}/compare/main...1f3a9c0", "--jq", ".behind_by"],
+    ]);
+  });
+
   it("opens GitHub's own revert of a merged pull request, titled after it", async () => {
     const calls: string[][] = [];
     const answers = [JSON.stringify({ id: "PR_kw41", title: "Add a health endpoint", state: "MERGED" }), JSON.stringify({ data: { revertPullRequest: { revertPullRequest: { number: 43, url: "https://github.com/acme/widgets/pull/43", headRefName: "revert-41-shogun/7-add-a-health-endpoint" } } } })];

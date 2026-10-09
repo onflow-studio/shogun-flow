@@ -613,13 +613,13 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ autoMerge: autoMergeHere(db, p.project, p.config), method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, line: p.runs.mergeLineView(), pullRequests: await hit.items });
   });
 
-  /** The owner's merge button: the daemon merges a green pull request without conflicts, or answers 400 with why it did not. */
+  /** The owner's merge button: the daemon merges a green pull request without conflicts (`merged`), or updates one behind its base and merges it once green on the update (`updating`), or answers 400 with why it did neither. */
   app.post("/api/p/:project/merge/:pr", async (c) => {
     const p = served(c);
     const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
     mergeCache.delete(p.project);
-    await p.runs.mergeByOwner(pr);
-    return c.json({ ok: true });
+    const done = await p.runs.mergeByOwner(pr);
+    return c.json({ ok: true, done });
   });
 
   /** The owner's revert of a merged pull request: a revert pull request waits on Merge, and the issue is open again; 400 with why when it is not opened. */

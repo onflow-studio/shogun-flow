@@ -53,6 +53,14 @@ shogun-flow
 ```
 -->
 
+Once a release is out (a version tag attaches the packed package to a GitHub release), one line installs it, with Node 22.13 or later and no pnpm:
+
+```
+npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
+```
+
+Or from source:
+
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
@@ -82,7 +90,7 @@ Everything else (issues from Linear and its key, the labels that keep an issue f
 
 ## Upgrade
 
-Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
+Installed from a release, run its `npm install -g` line again. Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
 
 ```
 git pull && pnpm install && pnpm build
@@ -104,7 +112,7 @@ shogun-flow remove <path>    # take a repository off the list
 shogun-flow stop             # stop the daemon, if it still runs from a terminal
 ```
 
-Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from npm: `npm uninstall -g shogun-flow`).
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from a release or npm: `npm uninstall -g shogun-flow`).
 
 What stays behind, and how to remove it:
 
@@ -154,7 +162,19 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
-- **Prompts off.** Agents act on their own. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
+- **Prompts off.** Agents act on their own. A guard refuses known dangerous commands:
+
+  - merging a pull request, with gh pr merge or through gh api
+  - pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)
+  - gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)
+  - sudo and doas
+  - rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)
+  - reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file
+  - reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
+  - running a download: piped into a shell, or saved and then run
+  - git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x
+
+  The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
 
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 
@@ -318,7 +338,7 @@ The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in eve
 
 Pull requests built in parallel often trip over each other: the first to merge moves the base under the rest. Reviewed pull requests merge one at a time, each waiting in line on its reviewer's run, which keeps its issue's place:
 
-- When the merge is refused because the base moved, the daemon updates the branch through the code host (a merge commit, never a force-push), waits for green and merges. That still counts as unchanged since the review when no file the pull request changes moved; otherwise a reviewer reads it again, and its one round of changes is still there.
+- A branch behind its base is never merged as it is, whether the base branch's protection asks for it or not: the daemon updates the branch through the code host (a merge commit, never a force-push), waits for the checks on the update and merges only when they pass, so what merges was tested against the base as it is now. Red on the update goes to a ci-fixer, then a reviewer, never to the owner. The owner's merge button does the same: the Merge page's line says `updating to main · checks running` until it merges. That still counts as unchanged since the review when no file the pull request changes moved; otherwise a reviewer reads it again, and its one round of changes is still there.
 - When it conflicts, a ci-fixer resolves it at once, in the place its issue holds, ahead of new builds and whatever ran on it today; a reviewer reads what it pushed before it merges. Only a ci-fixer that ends on `BLOCKED` brings it to you, with what it could not resolve.
 
 The Merge page shows the line while it moves: each pull request in it with its place and what it waits for (`next`, `updating its branch`, `waiting for checks`, `merging`), then the ones out of line for now (`conflict: the ci-fixer is at work`, `read again before it merges`), which come back at the end. Home's ready-to-merge stage counts them (`2 in line`), and Activity names each step in plain words.
