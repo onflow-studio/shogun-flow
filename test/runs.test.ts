@@ -629,6 +629,30 @@ describe("a planner", () => {
     expect(db.liveRuns()).toEqual([]);
   });
 
+  it("writes an event for each tracker write, with who made it", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "PLAN READY");
+    await runs.answer(db.openCards()[0]!.id, { option: 0 });
+    const tracked = db.runEvents(run.id).filter((e) => e.type === "tracker").map((e) => [e.actor, e.summary]);
+    expect(tracked).toEqual(expect.arrayContaining([
+      ["shogun", "claimed #8: in progress"],
+      ["shogun", "released #8: the plan is written"],
+      ["owner", "marked #8 ready to build"],
+    ]));
+    expect(tracked).toHaveLength(3);
+  });
+
+  it("whose issue the tracker refuses to mark ready logs a warning instead of failing the answer", async () => {
+    tracker.markReady = async () => { throw new Error("gh: label not found"); };
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "PLAN READY");
+    await expect(runs.answer(db.openCards()[0]!.id, { option: 0 })).resolves.toBeUndefined();
+    expect(db.openCards()).toEqual([]);
+    const events = db.runEvents(run.id);
+    expect(events.find((e) => e.type === "tracker.warn")).toMatchObject({ actor: "tracker", summary: "marking it ready failed: gh: label not found" });
+    expect(events.some((e) => e.type === "tracker" && e.summary.includes("ready to build"))).toBe(false);
+  });
+
   it("whose plan the owner leaves for later changes nothing on the issue", async () => {
     const run = await runs.plan(OTHER, "dispatcher");
     await says(run.id, "PLAN READY");
