@@ -24,3 +24,15 @@ export function historyRuns(runs: FinishedRun[], filter: HistoryFilter): Finishe
 export function historyRoles(runs: FinishedRun[]): string[] {
   return [...new Set(runs.map((r) => r.role))];
 }
+
+export type OutcomeChip = { label: "merged" | "ready" | "changes" | "failed" | "stopped" | "done"; color: string };
+
+/** A finished run's outcome as a chip: merged green, a pull request handed over in the accent, changes asked in info, failed in danger, stopped dim. */
+export function outcomeChip(run: Pick<Run, "status" | "outcome" | "pr" | "merged_at">): OutcomeChip {
+  if (run.merged_at) return { label: "merged", color: "var(--color-stage-merged)" };
+  if (run.status === "failed") return { label: "failed", color: "var(--color-danger)" };
+  if (run.status === "stopped") return { label: "stopped", color: "var(--color-dim)" };
+  if (run.outcome === "changes") return { label: "changes", color: "var(--color-info)" };
+  if (run.pr || run.outcome === "ready" || run.outcome === "review") return { label: "ready", color: "var(--color-accent)" };
+  return { label: "done", color: "var(--color-muted)" };
+}

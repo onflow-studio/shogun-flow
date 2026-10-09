@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
 import { Done } from "./Done.tsx";
@@ -6,12 +6,13 @@ import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
+import { pageStage, stageHue } from "./hues.ts";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { openCurrent, railNames, readOpen, restoreOpen, toggleOpen, writeOpen } from "./rail.ts";
-import { parseRoute, type Route, type View } from "./route.ts";
+import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
@@ -76,6 +77,9 @@ export function App() {
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
   const id = route.id;
   const across = many && !route.project && (view === "overview" || view === "inbox");
+  // An address naming a project the board does not serve shows that, never another project's pages.
+  const missing = missingProject(route, projects);
+  const lost = unknownNotice(route);
   const [roles, setRoles] = useState<Role[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -190,7 +194,7 @@ export function App() {
   // A project never started shows its setup (`#/setup/step-N`) in place of every page of its own but
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
-  const settingUp = !state.started && !across && !adding;
+  const settingUp = !state.started && !across && !adding && !missing;
   const setup = settingUp && view !== "settings" && view !== "overview";
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
@@ -198,11 +202,14 @@ export function App() {
   };
   const wouldStart = state.plan?.start.length ?? 0;
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
-  const crumbs: Array<{ label: string; href?: string }> = adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
+  const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
+  // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
+  const stage = setup || adding || across ? null : pageStage(view);
+  const hue = stage ? stageHue(stage) : undefined;
 
   return (
     <div className="flex h-full flex-col">
@@ -214,13 +221,13 @@ export function App() {
         <span className="text-dim">/</span>
         {many && (
           <>
-            <Switcher projects={projects} current={across || adding ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
+            <Switcher projects={projects} current={across || adding || missing ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
             <span className="text-dim">/</span>
           </>
         )}
-        <Crumbs trail={crumbs} />
+        <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
-        {across || settingUp || adding ? null : (
+        {across || settingUp || adding || missing ? null : (
           <>
             {confirmLive && (
               <>
@@ -245,15 +252,18 @@ export function App() {
               onClick={() => (live ? setMode("dry") : state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = "#/settings"))}
             >
               <span data-on={!live}>off</span>
-              <span data-on={live}>live</span>
+              <span data-on={live} className={live ? "flow-bar" : undefined}>
+                live
+              </span>
             </button>
           </>
         )}
       </header>
+      {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} current={across || adding ? null : state.project} view={view} setup={setup} adding={adding} />
+          <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} />
         ) : (
           <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
             {(settingUp || (adding && !state.started)) && (
@@ -281,6 +291,15 @@ export function App() {
 
         <main className="min-w-0 flex-1 overflow-auto">
           <PageBoundary page={`${route.project ?? ""}/${view}/${id ?? ""}`} outdated={outdated}>
+            {missing ? (
+              <NoProject project={missing} projects={projects} many={many} />
+            ) : (
+              <>
+            {lost && (
+              <p className="border-b border-border px-6 py-2 text-13 text-warning" role="status">
+                {lost}
+              </p>
+            )}
             {view === "overview" && overview && <Overview data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "home" && <Home state={state} tick={tick} />}
@@ -288,19 +307,21 @@ export function App() {
             {!setup && view === "planning" && <Planning state={state} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
+            {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+              </>
+            )}
           </PageBoundary>
         </main>
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
-        {(across && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
-        <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
+        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across || missing ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
+        {((across || missing) && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
+        <span className="text-muted">{(across || missing) && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">
             {needs} {needs === 1 ? "needs" : "need"} you
@@ -310,13 +331,40 @@ export function App() {
         {notice && !error && <span className="verbatim truncate text-warning">{notice}</span>}
         {outdated && (
           <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
-            a new version of the board is ready · reload
+            <span className="flow-text">a new version of the board is ready · reload</span>
           </button>
         )}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
           {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g t team · g s settings</span>
       </footer>
+    </div>
+  );
+}
+
+/** An address naming a project this board does not serve: say so, and where to go instead. */
+function NoProject({ project, projects, many }: { project: string; projects: string[]; many: boolean }) {
+  return (
+    <div className="mx-auto max-w-[640px] px-6 py-10">
+      <h1 className="text-15 font-medium">
+        no project <span className="verbatim">{project}</span> on this board
+      </h1>
+      <p className="mt-2 text-muted">The address names a repository that is not on the list. Nothing of another project is shown in its place.</p>
+      <ul className="mt-6 flex flex-col gap-2">
+        <li>
+          <a href="#/">{many ? "the overview" : "the board"}</a>
+        </li>
+        {projects.map((p) => (
+          <li key={p}>
+            <a href={link("/home", p)}>
+              <ProjectName project={p} />
+            </a>
+          </li>
+        ))}
+        <li>
+          <a href="#/add">add a repository</a>
+        </li>
+      </ul>
     </div>
   );
 }
@@ -383,7 +431,7 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
   );
 }
 
-function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
+export function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null }) {
   const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
   const started = row?.started ?? true;
   const live = row?.mode === "live" && started;
@@ -408,7 +456,10 @@ function ProjectGroup({ project, name, row, needs, open, onToggle, page }: { pro
           </span>
         )}
         {working > 0 && (
-          <span className="text-12 text-muted max-[1100px]:hidden">
+          <span className="flex flex-none items-center gap-1 text-12 text-muted max-[1100px]:hidden">
+            <span className="rail-orb" aria-hidden="true">
+              <Orb state="working" />
+            </span>
             {working}
             <span className="sr-only"> working</span>
           </span>
@@ -434,7 +485,7 @@ const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", i
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 
 /** Where you are, after the project: the view, then what is open in it. The last one is not a link. */
-function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
+function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>; hue?: string }) {
   return (
     <nav className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb">
       {trail.map((c, i) => {
@@ -443,11 +494,11 @@ function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
           <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none max-md:hidden"}`}>
             {i > 0 && <span className="text-dim max-md:hidden">/</span>}
             {last || !c.href ? (
-              <span className={`truncate ${last ? "text-text" : "text-muted"}`} aria-current={last ? "page" : undefined}>
+              <span className={`truncate ${last ? "text-text" : "text-muted"}`} style={i === 0 && hue ? { color: hue } : undefined} aria-current={last ? "page" : undefined}>
                 {c.label}
               </span>
             ) : (
-              <a href={c.href} className="text-muted no-underline hover:text-text">
+              <a href={c.href} className="text-muted no-underline hover:text-text" style={i === 0 && hue ? { color: hue } : undefined}>
                 {c.label}
               </a>
             )}

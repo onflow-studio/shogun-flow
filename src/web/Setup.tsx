@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { IssuesPanel } from "./Issues.tsx";
-import { type Head, Panel, type SectionControls, Settings } from "./Settings.tsx";
+import { type Head, Panel, type SectionControls, Settings, TAB_HUES } from "./Settings.tsx";
 import { Button, HUES, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
@@ -10,7 +10,7 @@ type Step = SetupSection["key"] | "start";
 const STEPS: Step[] = ["checks", "tracker", "agent", "issues", "phone", "start"];
 const NAMES: Record<Step, string> = { checks: "What it needs", tracker: "Where issues come from", agent: "The agent", issues: "Your issues", phone: "Your phone", start: "Start" };
 /** Each step's hue, from the role palette; Start takes the moving light. */
-const HUE: Record<SetupSection["key"], string> = { checks: HUES[0]!, tracker: HUES[1]!, agent: HUES[2]!, issues: HUES[3]!, phone: HUES[4]! };
+const HUE: Record<SetupSection["key"], string> = { checks: TAB_HUES.checks!, tracker: TAB_HUES.tracker!, agent: TAB_HUES.agent!, issues: HUES[3]!, phone: TAB_HUES.phone! };
 
 /** `#3`, `#3 and #7`, `#3, #7 and #9`. */
 function refs(ids: string[]): string {

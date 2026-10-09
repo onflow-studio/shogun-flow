@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { ago, type FinishedRun, get, issueRef, link, scoped, tokens, useNow } from "./api.ts";
-import { historyRoles, historyRuns, type HistoryFilter, type Outcome, OUTCOMES } from "./history.ts";
+import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES } from "./history.ts";
 import { RunPanel } from "./RunPanel.tsx";
-import { Empty, RoleSquare, RunMark, Section } from "./ui.tsx";
+import { Empty, Pill, RoleSquare, RunMark, Section } from "./ui.tsx";
 
-function EndedRow({ run, open, compact, roleIndex, now }: { run: FinishedRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
+export function EndedRow({ run, open, compact, roleIndex, now }: { run: FinishedRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
   const used = run.tokens_in + run.tokens_out;
+  const chip = outcomeChip(run);
   return (
     <a href={link(`/history/${run.id}`)} className={`row focusable no-underline ${open ? "focused" : ""}`}>
       <span className="flex w-5 flex-none justify-center">
@@ -13,7 +14,10 @@ function EndedRow({ run, open, compact, roleIndex, now }: { run: FinishedRun; op
       </span>
       <span className="min-w-12 flex-none text-muted">{issueRef(run.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate text-muted">{run.title}</span>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{run.outcome ?? run.status}</span>
+      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-dim ${compact ? "" : "lg:block"}`}>{run.outcome && run.outcome !== chip.label ? run.outcome : ""}</span>
+      <span className="flex w-20 flex-none justify-end" data-outcome={chip.label}>
+        <Pill hue={chip.color}>{chip.label}</Pill>
+      </span>
       <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
         <RoleSquare index={roleIndex} />
         {run.role}

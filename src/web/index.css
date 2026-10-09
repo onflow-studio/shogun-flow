@@ -237,19 +237,15 @@ textarea {
   background: var(--color-accent-dim);
   font-weight: 500;
 }
-.rail-row[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: var(--light);
-}
 
 /* ---- the rail with more than one project: what spans them on top, then one group per project ---- */
 .rail-top {
   flex: none;
   padding: 4px 0;
-  background: var(--color-surface);
+  /* A faint wash of the light: what spans every project. */
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 8%, transparent), color-mix(in srgb, var(--color-info) 5%, transparent)),
+    var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
 .rail-group + .rail-group {
@@ -275,6 +271,17 @@ textarea {
   height: 6px;
   flex: none;
   border-radius: 50%;
+}
+/* A project with runs at work: a small orb before the count. */
+.rail-orb {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+}
+.rail-orb > * {
+  transform: scale(0.7);
 }
 .rail-initial {
   width: 18px;
@@ -560,10 +567,10 @@ textarea {
   color: var(--color-warning);
   font-weight: 500;
 }
+/* Live is filled with the moving light (`.flow-bar` on the span); off stays quiet. */
 .mode-switch > span[data-on="true"]:last-child {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 500;
+  color: var(--color-bg);
+  font-weight: 600;
 }
 .mode-switch:focus-visible {
   outline: none;
@@ -591,9 +598,28 @@ textarea {
   color: var(--color-text);
 }
 .subnav-row[aria-current="page"] {
+  position: relative;
   background: var(--color-accent-dim);
   color: var(--color-text);
   font-weight: 500;
+}
+/* The selected tab is underlined in its hue (--hue), else the light. */
+.subnav-row[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 0 12px;
+  height: 2px;
+  background: var(--hue, var(--light-x));
+}
+/* A switch turned on: the accent with a soft glow, still. */
+.seg-switch > button[aria-pressed="true"]:first-child {
+  color: var(--color-accent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent),
+    0 0 10px -2px color-mix(in srgb, var(--color-accent) 50%, transparent);
+}
+.seg-switch {
+  overflow: visible;
 }
 .option {
   display: flex;
@@ -621,8 +647,9 @@ textarea {
 }
 /* ---- setup: the one place the light moves ---- */
 .flow-text,
-.flow-bar {
-  background-image: linear-gradient(90deg, var(--color-accent), var(--color-info), #c792ea, var(--color-info), var(--color-accent));
+.flow-bar,
+.btn-flow {
+  background-image: linear-gradient(90deg, var(--color-accent), var(--color-info), var(--color-stage-planning), var(--color-info), var(--color-accent));
   background-size: 300% 100%;
   animation: flow 8s linear infinite;
 }
@@ -717,8 +744,10 @@ textarea {
 .flow-border {
   position: relative;
 }
+/* The rail's current page takes the moving edge in place of a flat bar. */
 .flow-edge::before,
-.flow-border::before {
+.flow-border::before,
+.rail-row[aria-current="page"]::before {
   content: "";
   position: absolute;
   pointer-events: none;
@@ -730,7 +759,8 @@ textarea {
     var(--hue, var(--color-accent))
   );
 }
-.flow-edge::before {
+.flow-edge::before,
+.rail-row[aria-current="page"]::before {
   inset: 0 auto 0 0;
   width: 2px;
   background-size: 100% 300%;
@@ -849,6 +879,66 @@ textarea {
 }
 .afterglow-merged {
   animation: afterglow-merged 1200ms var(--ease-snap);
+}
+
+/* The inbox's open card: its left edge moves from the signal to the info. */
+.flow-edge-signal::before {
+  background-image: linear-gradient(180deg, var(--color-signal), var(--color-info), var(--color-signal));
+}
+/* An orb at work, a size up and glowing in its hue. */
+.orb-lit {
+  display: inline-flex;
+  flex: none;
+  transform: scale(1.35);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--hue, var(--color-accent)) 80%, transparent));
+  animation: orb-glow 6s var(--ease-snap) infinite alternate;
+}
+@keyframes orb-glow {
+  to {
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--color-accent)) 50%, transparent));
+  }
+}
+/* A state in its hue: checks, a verdict, an outcome. A pending one has a moving border instead. */
+.pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--hue, var(--color-muted)) 45%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hue, var(--color-muted)) 8%, transparent);
+  color: var(--hue, var(--color-muted));
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pill.flow-border {
+  border-color: transparent;
+}
+/* The merge button when it can merge: the moving light. */
+.btn-flow {
+  border-color: transparent;
+}
+.btn-flow > .label,
+.btn-flow:hover > .label {
+  background: transparent;
+  color: var(--color-bg);
+  font-weight: 500;
+}
+.btn-recommended {
+  border-color: var(--color-info);
+}
+/* The count of what needs you breathes in the signal colour, softly: a light, not a blink. */
+.pulse-signal {
+  animation: pulse-signal 6s var(--ease-snap) infinite alternate;
+}
+@keyframes pulse-signal {
+  from {
+    text-shadow: 0 0 0 transparent;
+  }
+  to {
+    text-shadow: 0 0 12px color-mix(in srgb, var(--color-signal) 55%, transparent);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
