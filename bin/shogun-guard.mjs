@@ -188,22 +188,20 @@ function vcsWord(word) {
   return name === "gh" || name === "git" ? name : word;
 }
 
-/** Where the program a command's words run is: past variables set for it, wrappers and their options. */
+/** Where the program a command's words run is: past the shell's keywords, variables set for it, wrappers and their options. */
 function programAt(words) {
   let i = 0;
-  for (let wrapped = false; i < words.length; i++) {
+  for (let wrapper = ""; i < words.length; i++) {
     const w = words[i];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || (wrapped && w.startsWith("-"))) continue;
+    if (SHELL_WORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+    if (wrapper && w.startsWith("-")) {
+      if (WRAPPER_VALUED[wrapper]?.includes(w)) i++;
+      continue;
+    }
     if (!WRAPPERS.has(w)) break;
-    wrapped = true;
+    wrapper = w;
   }
   return i;
-}
-
-/** A command's words with the program it runs named as `vcsWord` names it. */
-function namedProgram(words) {
-  const i = programAt(words);
-  return i < words.length ? [...words.slice(0, i), vcsWord(words[i]), ...words.slice(i + 1)] : words;
 }
 
 /**
@@ -220,7 +218,7 @@ export function withAliases(command) {
 /**
  * A command split into words, roughly as the shell would: quotes taken off, redirections (`2>&1`,
  * `>/dev/null`, `&> log`) dropped, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines;
- * gh and git by any path read as `gh` and `git`.
+ * every word that is gh or git by any path read as `gh` and `git`, wherever it stands, as the bare words are.
  */
 function commands(command) {
   const out = [[]];
@@ -229,7 +227,7 @@ function commands(command) {
     if (m[1] || m[3]) out.push([]);
     else out.at(-1).push(m[4] ?? m[5] ?? m[6]);
   }
-  return out.filter((c) => c.length).map(namedProgram);
+  return out.filter((c) => c.length).map((words) => words.map(vcsWord));
 }
 
 /** git's own options that take their value as the next word, before the subcommand. */
@@ -282,6 +280,10 @@ const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
 const GH_OUTSIDE = new Set(["api", "pr", "issue", "run", "workflow", "repo", "label", "search", "release", "status", "cache", "project", "ruleset", "auth", "help", "version"]);
 /** Words before a program that leave it the program. */
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice", "xargs"]);
+/** The wrappers' options that take their value as the next word. */
+const WRAPPER_VALUED = { env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], nice: ["-n"], xargs: ["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a"] };
+/** The shell's words that come before a command and leave the next word its program. */
+const SHELL_WORDS = new Set(["{", "}", "(", "!", "if", "then", "else", "elif", "do", "while", "until"]);
 
 /** The options of git's remote subcommands that take their value as the next word, so it is not taken for the remote. */
 const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "-o", "--server-option", "--negotiation-tip", "--refmap", "-X", "--strategy-option"];

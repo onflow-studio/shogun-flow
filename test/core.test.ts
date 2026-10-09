@@ -549,6 +549,13 @@ describe("guard", () => {
       `echo 4 | xargs -n1 /usr/bin/${tool} ${rest}`,
       `alias t=${tool}; t ${rest}`,
       `alias t='/usr/bin/${tool}'\nt ${rest}`,
+      `env -u FOO /usr/bin/${tool} ${rest}`,
+      `nice -n 5 /usr/bin/${tool} ${rest}`,
+      `echo 4 | xargs -n 1 /usr/bin/${tool} ${rest}`,
+      `{ /usr/bin/${tool} ${rest}; }`,
+      `if true; then /usr/bin/${tool} ${rest}; fi`,
+      `while true; do /usr/bin/${tool} ${rest}; done`,
+      `! /usr/bin/${tool} ${rest}`,
     ];
     let checked = 0;
     for (const [, cmd] of REFUSES) {
