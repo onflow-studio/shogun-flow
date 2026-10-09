@@ -44,7 +44,7 @@ jobs:
       - run: pnpm build
       - run: pnpm pack:check
       - run: npm publish --dry-run --ignore-scripts
-      - run: npm pack --pack-destination packed
+      - run: mkdir packed && npm pack --pack-destination packed
       - uses: actions/upload-artifact@v4
         with:
           name: package
