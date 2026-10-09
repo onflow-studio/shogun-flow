@@ -148,8 +148,9 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
 export const CLOSED_FILES =
   "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
 
-/** The same for codex with prompts off: it runs without its sandbox, so only the guard stands in front of it. */
-export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
+/** The boundary below the guard: every session's shell runs in its agent's own sandbox. */
+export const SANDBOX =
+  "every shell command runs in the agent's own sandbox: writes only in the worktree, no reads of those paths, no network but github, the package registries and agent.hosts, never this machine. gh, git's remote commands and git commit run outside it, behind the guard.";
 
 /** Where the machine's protection ends, said where prompts off is chosen and in the help. */
 export const BOUNDARY = "the sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch.";
@@ -164,6 +165,7 @@ export const GUARD: string[] = [
   "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
+  "gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable",
   "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
 ];
 

@@ -1,17 +1,17 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { BOUNDARY, CLOSED_FILES, CODEX_OPEN } from "./help.ts";
+import { BOUNDARY, CLOSED_FILES } from "./help.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 const MODES = [
-  { value: "auto", title: "prompts off", text: `agents act on their own. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: a command can reach anything else your user can. ${BOUNDARY}` },
+  { value: "auto", title: "prompts off", text: `agents act on their own. their shell commands run in the agent's sandbox (writes only in the worktree, no credentials, no network but github and the registries), and a guard refuses known dangerous commands (merging, force-pushing, sudo). ${BOUNDARY}` },
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
 /** What prompts on means for codex: its own sandbox, not a card per command. */
-const CODEX_ASK = "codex works in its own sandbox (workspace-write): it writes in its worktree and the repository's git folder, and anything beyond that becomes a card in your inbox. safer, and slower.";
+const CODEX_ASK = "codex works in its own sandbox: it writes in its worktree and the repository's git folder, and anything beyond that becomes a card in your inbox. safer, and slower.";
 
 const METHODS = ["squash", "merge", "rebase"] as const;
 
@@ -843,7 +843,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
                 <span className="dot mt-1.5 flex-none" aria-hidden="true" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-0">
                   <span className="block text-15 font-medium">{m.title}</span>
-                  <span className="mt-1 block text-13 leading-relaxed text-muted">{m.value === "ask" ? (codex ? CODEX_ASK : m.text) : `${m.text} ${codex ? CODEX_OPEN : CLOSED_FILES}`}</span>
+                  <span className="mt-1 block text-13 leading-relaxed text-muted">{m.value === "ask" ? (codex ? CODEX_ASK : m.text) : codex ? m.text : `${m.text} ${CLOSED_FILES}`}</span>
                 </span>
               </button>
             ))}

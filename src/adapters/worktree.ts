@@ -3,7 +3,10 @@
 import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Workspace } from "../core/types.ts";
-import { exec } from "./exec.ts";
+import { exec, GIT_SAFE } from "./exec.ts";
+
+/** git, set safe for a worktree a session could change (`GIT_SAFE`): the daemon runs it outside any sandbox. */
+const git = (args: string[], cwd: string, timeoutMs?: number) => exec("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd, timeoutMs);
 
 export class WorktreeWorkspace implements Workspace {
   readonly kind = "worktree";
@@ -15,7 +18,7 @@ export class WorktreeWorkspace implements Workspace {
   ) {}
 
   private git(args: string[], timeoutMs?: number) {
-    return exec("git", args, this.repo, timeoutMs);
+    return git(args, this.repo, timeoutMs);
   }
 
   dirOf(issue: string, readOnly = false): string {
@@ -52,19 +55,19 @@ export class WorktreeWorkspace implements Workspace {
   /** A checkout reused only when it is a worktree of this repository on the run's branch. */
   private async check(dir: string, branch: string): Promise<string> {
     const common = async (cwd: string) => {
-      const r = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd);
+      const r = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd);
       return r.code === 0 ? realpathSync(r.stdout.trim()) : null;
     };
     const at = relative(this.repo, dir) || ".";
     const theirs = await common(dir);
     if (!theirs || theirs !== (await common(this.repo))) throw new Error(`${at} is not a worktree of this repository`);
-    const on = (await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], dir)).stdout.trim();
+    const on = (await git(["rev-parse", "--abbrev-ref", "HEAD"], dir)).stdout.trim();
     if (on !== branch) throw new Error(`${at} is on ${on || "no branch"}, not ${branch}`);
     return dir;
   }
 
   async head(dir: string): Promise<string | null> {
-    const r = await exec("git", ["rev-parse", "HEAD"], dir);
+    const r = await git(["rev-parse", "HEAD"], dir);
     return r.code === 0 ? r.stdout.trim() || null : null;
   }
 
@@ -77,7 +80,7 @@ export class WorktreeWorkspace implements Workspace {
       const r = await this.git(["worktree", "remove", "--force", dir]);
       return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;
     }
-    const dirty = (await exec("git", ["status", "--porcelain"], dir)).stdout.trim();
+    const dirty = (await git(["status", "--porcelain"], dir)).stdout.trim();
     if (dirty) return `kept ${at}: uncommitted changes`;
     const r = await this.git(["worktree", "remove", dir]);
     return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;

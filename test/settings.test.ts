@@ -291,10 +291,10 @@ describe("settings through the API", () => {
     const { repo, calls, get, post, p, project } = setup();
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString();
     git("init", "-q", "-b", "main");
-    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "--allow-empty", "-m", "start");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start");
     git("branch", "release");
     git("add", "shogun.config.json");
-    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "config");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "config");
     const drift = async () => ((await (await get(`${p}/uncommitted`)).json()) as { uncommitted: { keys: string[]; roles: string[] } }).uncommitted;
     expect(await drift()).toEqual({ keys: [], roles: [] });
 
@@ -315,7 +315,7 @@ describe("settings through the API", () => {
     writeFileSync(join(repo, ".shogun", "roles", "audit.md"), "---\nname: audit\non: every 6h\n---\nAudit");
     expect(await drift()).toEqual({ keys: ["dispatch.intervalSec", "tracker.skipLabels", "workspace.baseBranch"], roles: ["audit.md"] });
     git("add", "shogun.config.json", ".shogun/roles/audit.md");
-    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "share");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "share");
     expect(await drift()).toEqual({ keys: [], roles: [] });
   });
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
+import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -20,6 +21,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
 };
 
@@ -232,13 +234,144 @@ function pushRefusal(words, baseBranch, branch) {
 }
 
 /**
+ * What runs outside the sandbox: with Claude Code, gh and these git subcommands (`UNSANDBOXED` in
+ * `src/adapters/claude.ts`), when the line is that one command alone. Claude Code 2.1.295 runs a line
+ * with `;`, `&&`, a pipe, a redirection or `$(…)` in its sandbox whole, but expands a plain `$NAME`
+ * outside it. What they could run, read or reach there is refused here, whatever the line.
+ */
+const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
+/** gh's commands that only reach GitHub; the rest (alias, extension, config, codespace, gist, …) may run a program or touch files. */
+const GH_OUTSIDE = new Set(["api", "pr", "issue", "run", "workflow", "repo", "label", "search", "release", "status", "cache", "project", "ruleset", "auth", "help", "version"]);
+/** Words before a program that leave it the program. */
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice"]);
+
+/** The options of git's remote subcommands that take their value as the next word, so it is not taken for the remote. */
+const FETCH_VALUED = ["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "-o", "--server-option", "--negotiation-tip", "--refmap", "-X", "--strategy-option"];
+const GIT_SUB_VALUED = { fetch: FETCH_VALUED, pull: FETCH_VALUED, "ls-remote": ["--sort", "-o", "--server-option"], push: [...PUSH_VALUED] };
+/** Options with which git runs a program it is given, or the submodules' own setup. */
+const GIT_RUNS = /^(--upload-pack|--receive-pack|--exec|--recurse-submodules|-s|--strategy)(=|$)/;
+
+/** The program a command's words run and its arguments, past variables set for it and the usual wrappers. */
+function program(words) {
+  let i = 0;
+  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]))) i++;
+  return { name: basename(words[i] ?? ""), args: words.slice(i + 1) };
+}
+
+/**
+ * Whether a file a command outside the sandbox reads is one a session could read itself: in the
+ * worktree (`cwd`) or the temp folder, named plainly (no `~`, variable but `$TMPDIR`, wildcard or
+ * `..`); with `cwd` known, where it leads once links are followed too.
+ */
+export function plainFile(file, cwd = "", tmp = process.env.TMPDIR ?? "") {
+  if (file === "-") return true;
+  const named = file.replace(/^\$\{?TMPDIR\}?(?=\/)/, tmp.replace(/\/$/, "") || "/tmp");
+  if (/[$`~*?[\]{}]/.test(named) || named.split("/").includes("..")) return false;
+  const temps = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", ...(tmp ? [tmp.replace(/\/$/, "")] : [])];
+  const inside = (p, roots) => roots.some((r) => r && (p === r || p.startsWith(`${r}${sep}`)));
+  if (isAbsolute(named) && !inside(named, temps)) return false;
+  if (!cwd) return true;
+  let real;
+  try {
+    real = realpathSync(resolve(cwd, named));
+  } catch {
+    return true;
+  }
+  const roots = [cwd, ...temps].flatMap((r) => {
+    try {
+      return [r, realpathSync(r)];
+    } catch {
+      return [r];
+    }
+  });
+  return inside(real, roots);
+}
+
+/** The values a command's words give a flag: `--file x`, `--file=x`, `-F x`, `-Fx`, `-aF x`. `valued`: the short flags that take a value. */
+function optionValues(args, longs, shorts, valued = shorts) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--") break;
+    if (a.startsWith("--")) {
+      const [name, value] = a.split(/=(.*)/s);
+      if (longs.includes(name)) out.push(value ?? args[++k] ?? "");
+      continue;
+    }
+    if (!/^-[A-Za-z]/.test(a)) continue;
+    for (let c = 1; c < a.length; c++) {
+      if (!valued.includes(a[c])) continue;
+      const value = a.slice(c + 1) || args[++k] || "";
+      if (shorts.includes(a[c])) out.push(value);
+      break;
+    }
+  }
+  return out;
+}
+
+/** Why a git command that runs outside the sandbox is refused, or null. `remotes`: the remotes it may name, when known. */
+function gitOutsideRefusal(args, { cwd, remotes }) {
+  let i = 0;
+  for (; i < args.length && args[i].startsWith("-"); i++) if (GIT_VALUED.has(args[i])) i++;
+  const sub = args[i];
+  if (!GIT_OUTSIDE.has(sub)) return null;
+  if (args.slice(0, i).some((a) => !["--no-pager", "-P", "--no-optional-locks"].includes(a))) return "git's options before the subcommand are refused on a git command that runs outside the sandbox";
+  const rest = args.slice(i + 1);
+  if (sub === "commit") {
+    const files = optionValues(rest, ["--file", "--template", "--pathspec-from-file"], ["F", "t"], ["F", "t", "m", "c", "C"]);
+    return files.some((f) => !plainFile(f, cwd)) ? "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or the temp folder" : null;
+  }
+  if (rest.some((a) => GIT_RUNS.test(a)) || (sub === "ls-remote" && rest.includes("-u"))) return `that git ${sub} option runs a program outside the sandbox`;
+  if (rest.some((a) => /^--repo(=|$)/.test(a))) return `git ${sub} --repo is refused: name the remote`;
+  const valued = new Set(GIT_SUB_VALUED[sub]);
+  let remote;
+  for (let k = 0; k < rest.length && remote === undefined; k++) {
+    if (valued.has(rest[k])) k++;
+    else if (!rest[k].startsWith("-")) remote = rest[k];
+  }
+  if (remote === undefined) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote) || (remotes && !remotes.includes(remote))) return `git ${sub} from or to ${remote} is refused: name one of the repository's remotes${remotes?.length ? ` (${remotes.join(", ")})` : ""}`;
+  return null;
+}
+
+/** Why a gh command, which runs outside the sandbox, is refused, or null. */
+function ghOutsideRefusal(args, { cwd }) {
+  const [top, sub] = positionals(args, GH_GLOBAL_VALUED);
+  if (top === undefined) return null;
+  if (!GH_OUTSIDE.has(top)) return `gh ${top} is refused: it could run a program or reach files outside the sandbox`;
+  if (top === "auth" && sub !== "status") return "gh auth is refused, but gh auth status";
+  if ((top === "repo" && sub === "clone") || (["release", "run"].includes(top) && ["download", "upload"].includes(sub)) || args.some((a) => a === "--clone" || a === "--clone=true")) return "that gh command writes or reads files outside the sandbox";
+  if (args.some((a) => /^--hostname(=|$)/.test(a)) || (top === "api" && sub?.includes("://"))) return "gh reaches github.com only";
+  const files = top === "api" ? [...optionValues(args, ["--input"], []), ...optionValues(args, ["--field"], ["F"]).flatMap((f) => (f.includes("=@") ? [f.slice(f.indexOf("=@") + 2)] : []))] : optionValues(args, ["--body-file", "--recover", "--notes-file"], ["F"]);
+  return files.some((f) => !plainFile(f, cwd)) ? "gh reads that file outside the sandbox: use a file in the worktree or the temp folder" : null;
+}
+
+/**
+ * Why a line with a command that runs outside the sandbox is refused, or null. A plain variable is
+ * expanded outside it, with the owner's rights; `$TMPDIR` alone is let through.
+ */
+function outsideRefusal(command, options) {
+  let outside = false;
+  for (const words of commands(command)) {
+    const { name, args } = program(words);
+    const why = name === "git" ? gitOutsideRefusal(args, options) : name === "gh" ? ghOutsideRefusal(args, options) : null;
+    if (why) return why;
+    outside ||= name === "gh" || (name === "git" && args.some((a) => GIT_OUTSIDE.has(a)));
+  }
+  if (outside && !command.includes("$(") && /\$(?!\{?TMPDIR\b)[{A-Za-z_]/.test(command.replace(/'[^']*'/g, ""))) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+  return null;
+}
+
+/**
  * Why a command is refused, or null when it may run. `baseBranch`: the branch nothing pushes to.
  * `readOnly`: a session that may not push at all. `envFile`: the project's environment file, which
  * no command may name. `branch`: the run's own branch, the only one it may push to. `daemonFile`:
  * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `labels`:
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
+ * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
+ * command outside it may name, when known.
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "" } = {}) {
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes } = {}) {
   const plain = withoutGhGlobals(command);
   for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
   // GH_REPO points gh at another repository for every command after it.
@@ -252,7 +385,7 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
     if (why) return why;
   }
-  return null;
+  return outsideRefusal(command, { cwd, remotes });
 }
 
 /**
@@ -298,6 +431,15 @@ export function hrRefusal(command) {
   return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
 }
 
+/** The repository's remotes, which only its config (closed to a session) names; undefined when they cannot be read. */
+function remotesOf(cwd) {
+  try {
+    return execFileSync("git", ["remote"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The daemon's port from its `daemon.json`, or 0 when it cannot be read. */
 function daemonPort(file) {
   try {
@@ -327,7 +469,9 @@ if (direct) {
       const env = process.env;
       const port = daemonPort(env.SHOGUN_PORT_FILE);
       const daemon = env.SHOGUN_PORT_FILE ? { home: dirname(env.SHOGUN_PORT_FILE), port } : {};
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT }) ?? daemonRefusal(text, daemon) ?? named(text));
+      const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
+      const remotes = /\b(git|gh)\b/.test(text) ? remotesOf(cwd) : undefined;
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes }) ?? daemonRefusal(text, daemon) ?? named(text));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.

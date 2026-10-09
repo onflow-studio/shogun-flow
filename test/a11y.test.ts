@@ -242,7 +242,7 @@ describe("every page of the board", () => {
     // The help, over the last page.
     await act(async () => (el.querySelector('button[aria-label="help"]') as HTMLButtonElement).click());
     await settle();
-    expect(el.textContent).toContain("a guard against known mistakes");
+    expect(el.textContent).toContain("a second layer, for what a push or a gh call means");
     const help = { unnamed: unnamed(el), dim: dimText(el) };
     if (help.unnamed.length || help.dim.length) found.help = help;
     expect(found).toEqual({});

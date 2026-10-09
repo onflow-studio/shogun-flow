@@ -94,6 +94,13 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
       continue;
     }
     checks.push({ name: agent.bin, ok: true, detail: first(version.stdout) });
+    // Sessions run their shell commands in the agent's sandbox, and do not start without it.
+    const needs = agent.sandboxNeeds?.[platform];
+    if (needs) {
+      const missing: string[] = [];
+      for (const bin of needs.bins) if ((await run("sh", ["-c", `command -v ${bin}`])).code !== 0) missing.push(bin);
+      checks.push(missing.length ? { name: `${agent.bin} sandbox`, ok: false, detail: `${missing.join(" and ")} not installed: ${agent.bin}'s sandbox cannot run`, fix: needs.install } : { name: `${agent.bin} sandbox`, ok: true, detail: needs.bins.join(", ") });
+    }
     const login = await run(agent.bin, agent.setup.status);
     checks.push(login.code === 0 ? { name: `${agent.bin} login`, ok: true, detail: "logged in" } : { name: `${agent.bin} login`, ok: false, detail: `${agent.bin} is not logged in`, fix: agent.setup.login });
   }
