@@ -15,7 +15,7 @@ import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
-import { runChecks, type Check } from "../checks.ts";
+import { runChecks, type Check, type Run } from "../checks.ts";
 import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
@@ -84,6 +84,8 @@ export interface ApiDeps {
   devOrigin?: string;
   /** Runs `gh` for the GitHub endpoints and a new project's labels; tests pass a fake. */
   gh?: GhRun;
+  /** Runs the commands the checks need (git, gh, tmux, the agents); tests pass a fake. */
+  run?: Run;
   /** The user's home directory: where clones are looked for, and the only place a repository may be added from. */
   userHome?: string;
   /** Whether the daemon is kept running (`shogun-flow install`); tests pass a fake. */
@@ -151,7 +153,7 @@ export function makeApi(d: ApiDeps): Hono {
   const cachedChecks = (p: Served, fresh = false): Promise<Check[]> => {
     const hit = checksCache.get(p.project);
     if (!fresh && hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
-    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets);
+    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run);
     checksCache.set(p.project, { at: Date.now(), checks });
     checks.catch(() => checksCache.delete(p.project));
     return checks;
@@ -953,7 +955,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/activity", (c) => c.json(activity(c, [served(c)])));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
-    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets)), p.phone.check()] });
+    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run)), p.phone.check()] });
   });
 
   app.get("*", (c) => {
