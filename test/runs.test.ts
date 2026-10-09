@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
+import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
@@ -361,6 +362,39 @@ describe("a run", () => {
     await runs.monitor();
     expect(db.openCards()).toEqual([]);
     expect(status(run.id)).toBe("working");
+  });
+
+  it("gives runs a grace window after the machine slept, and writes the sleep down once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const watch = new SleepWatch(15_000, Date.now());
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      sessions.screen = "────\n❯ \n────\n";
+      // The lid closes mid-turn; the loop fires again six hours later.
+      vi.setSystemTime(Date.now() + 6 * 3_600_000);
+      const slept = watch.tick(Date.now());
+      expect(slept).toBeGreaterThan(5 * 3_600_000);
+      expect(watch.tick(Date.now() + 15_000)).toBeNull();
+      runs.woke(Date.now(), slept!);
+      await runs.monitor();
+      expect(db.openCards()).toEqual([]);
+      expect(status(run.id)).toBe("working");
+      expect(db.activity(["acme/widgets"], { kind: null, q: null, before: null }).events.filter((e) => e.type === "machine.slept").map((e) => e.summary)).toEqual(["the machine slept 6 h"]);
+      // It resumes within the window: still no card once the window is over.
+      vi.setSystemTime(Date.now() + 60_000);
+      await runs.onHook(run.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "pnpm test" } });
+      await runs.monitor();
+      vi.setSystemTime(Date.now() + 130_000);
+      await runs.monitor();
+      expect(db.openCards()).toEqual([]);
+      // One that stays quiet past the window is asked about as before.
+      vi.setSystemTime(Date.now() + 200_000);
+      await runs.monitor();
+      expect(db.openCards()).toMatchObject([{ kind: "idle", question: "the session is waiting for input" }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes as its pull request only the one on its own branch", async () => {

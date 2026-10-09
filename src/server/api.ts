@@ -89,6 +89,8 @@ export interface ApiDeps {
   webDir?: string;
   /** When the daemon started; the time the API was made when left out. */
   startedAt?: number;
+  /** The machine's last wake from a sleep, and how long it slept; null when it has not slept. */
+  woke?(): { at: number; ms: number } | null;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -97,8 +99,8 @@ export function makeApi(d: ApiDeps): Hono {
   const webDir = d.webDir ?? WEB_DIR;
   const build = buildId(join(webDir, "index.html"));
   const startedAt = d.startedAt ?? Date.now();
-  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, and when it started. */
-  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null });
+  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, when it started, and the machine's last wake. */
+  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).

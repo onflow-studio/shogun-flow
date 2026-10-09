@@ -11,6 +11,7 @@ import { Phone } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
+import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
@@ -97,6 +98,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
   const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0) + unserved();
   let dispatching = false;
+  /** The machine's last wake from a sleep, for the status line. */
+  let woke: { at: number; ms: number } | null = null;
 
   async function serveProject(repo: string): Promise<void> {
     const old = oldDaemon(repo);
@@ -265,9 +268,17 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
 
   await reload();
 
+  const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now());
   const timers = [
     setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
     setInterval(() => {
+      const now = Date.now();
+      const slept = sleep.tick(now);
+      if (slept !== null) {
+        woke = { at: now, ms: slept };
+        for (const p of served.values()) p.runs.woke(now, slept);
+        void dispatch();
+      }
       for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
       for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
     }, MONITOR_SEC * 1000),
@@ -279,6 +290,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   // ---- API ----
   const app = makeApi({
     db,
+    woke: () => woke,
     sessions,
     projects: () => [...served.values()],
     problems: () => problems,
