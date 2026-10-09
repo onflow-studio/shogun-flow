@@ -1135,11 +1135,13 @@ export function makeApi(d: ApiDeps): Hono {
     // names carry their content's hash, so they never change and are kept for good.
     const hashed = target.startsWith(join(webDir, "assets") + sep);
     // The page hands the board the token in a cookie only its requests to the API carry, never in
-    // its text; no page may hold it in a frame.
+    // its text, and only to a browser's own navigation (a plain fetch of the page gets none); no
+    // page may hold it in a frame.
     c.header("x-frame-options", "DENY");
     c.header("content-security-policy", "frame-ancestors 'none'");
     if (target === join(webDir, "index.html")) {
-      setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api" });
+      if (c.req.header("sec-fetch-dest") === "document" && c.req.header("sec-fetch-mode") === "navigate")
+        setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api" });
       return c.html(readFileSync(target, "utf8"), 200, { "cache-control": "no-cache" });
     }
     return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
