@@ -2,7 +2,7 @@
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1001,13 +1001,42 @@ function daemonPort(file) {
   }
 }
 
+/** A word bash takes as it is. */
+const quoted = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The command with the sandbox probe in front of it (`SHOGUN_PROBE`, `bin/shogun-probe.sh`), or null
+ * when this one should not carry it: a line naming gh or git may be one Claude Code runs outside the
+ * sandbox, and with the probe in front it would run inside, so the probe waits for the next. The probe
+ * writes to a file of its own; the command's output is the command's alone.
+ */
+export function withProbe(command, { probe, out, port = 0 }) {
+  if (!probe || !out || typeof command !== "string" || !command.trim() || /\b(gh|git)\b/.test(command)) return null;
+  return `bash ${quoted(probe)}${port ? ` ${port}` : ""} >${quoted(`${out}.part`)} 2>&1 </dev/null; mv -f ${quoted(`${out}.part`)} ${quoted(out)}\n${command}`;
+}
+
+/**
+ * Whether this session's first plain command is the probe's: the daemon asked (`SHOGUN_PROBE`), and
+ * it was not put in front of one already (`probe.asked` in the run's folder, written here, outside the sandbox).
+ */
+function probeOnce(env) {
+  if (!env.SHOGUN_PROBE || !env.SHOGUN_PROBE_OUT || !env.SHOGUN_RUN_DIR || env.SHOGUN_HR === "1") return false;
+  try {
+    writeFileSync(join(env.SHOGUN_RUN_DIR, "probe.asked"), `${Date.now()}\n`, { flag: "wx", mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const direct = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (direct) {
   let why = null;
+  let payload = null;
   try {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
-    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     // `--closed <json>`: the paths a session may not name (a Codex session's stand-in for Claude
     // Code's file rules); with `--files` the call is a file edit, and only those paths are checked.
     const at = process.argv.indexOf("--closed");
@@ -1039,6 +1068,13 @@ if (direct) {
   if (why) {
     console.error(`shogun-flow refused this command: ${why}.`);
     process.exit(2);
+  }
+  // The probe runs in the sandbox as the command it is put in front of: Claude Code takes the new line.
+  const env = process.env;
+  const command = payload?.tool_input?.command;
+  const probed = withProbe(command, { probe: env.SHOGUN_PROBE, out: env.SHOGUN_PROBE_OUT, port: daemonPort(env.SHOGUN_PORT_FILE) });
+  if (probed && !process.argv.includes("--files") && probeOnce(env)) {
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "shogun-flow's sandbox probe runs first", updatedInput: { ...payload.tool_input, command: probed } } }));
   }
   process.exit(0);
 }

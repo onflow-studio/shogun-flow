@@ -1,7 +1,7 @@
 // The commands: `shogun-flow` (set up on first use, add the repository to the list, then serve the
 // board), `init`, `add`, `remove`, `list`, `start`, `stop`, `status`, `install`, `uninstall`, `doctor`. One daemon serves every repository on the list.
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
@@ -13,6 +13,7 @@ import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
 import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
+import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
@@ -241,7 +242,8 @@ export async function main(args: string[]): Promise<void> {
   if (args.includes("--help") || args.includes("-h") || command === "help") return void console.log(HELP);
 
   if (command === "doctor") {
-    const checks = await runChecks(process.cwd(), await agentKinds(process.cwd()), (await configOf(process.cwd()))?.config);
+    const kinds = await agentKinds(process.cwd());
+    const checks = await runChecks(process.cwd(), kinds, (await configOf(process.cwd()))?.config);
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
@@ -251,10 +253,23 @@ export async function main(args: string[]): Promise<void> {
         checks.push({ name: "config", ok: false, detail: (e as Error).message, fix: "fix shogun.config.json, or delete it and run shogun-flow init" });
       }
     }
+    // What the last run's sandbox probe found on this machine, kept in the daemon's database.
+    if (kinds.includes("claude") && existsSync(homePaths().db)) {
+      try {
+        const db = new Db(homePaths().db);
+        try {
+          checks.push(probeCheck(lastProbe(db)));
+        } finally {
+          db.close();
+        }
+      } catch {
+        /* the database cannot be opened here: doctor says the rest */
+      }
+    }
     console.log("");
     printChecks(checks);
     console.log("");
-    for (const kind of await agentKinds(process.cwd())) {
+    for (const kind of kinds) {
       const differences = agentDifferences(kind);
       if (!differences.length) continue;
       console.log(`  ${kind} works differently from claude code:`);

@@ -69,6 +69,8 @@ export interface SetupInput {
   autoMerge: boolean;
   /** Whether auto-merge with no branch protection was acknowledged on this machine (`unprotectedAcknowledged`). Left out, no. */
   unprotectedAcknowledged?: boolean;
+  /** The machine's last sandbox probe (`probeCheck`), when a Claude Code session runs here. Left out, none. */
+  probe?: Check;
 }
 
 /**
@@ -162,6 +164,9 @@ export function setupView(i: SetupInput): SetupView {
     section("checks", "done", names.length ? `${and(names)} ${names.length > 1 ? "are" : "is"} ready` : "everything shogun-flow needs is here");
   }
   const warnings = i.checks.filter((c) => c.ok && c.warn).map((c) => (c.fix ? `${c.detail}. ${c.fix}` : c.detail));
+  // The sandbox probe is said as it is when it found everything closed, and as a warning naming what leaked when not.
+  if (i.probe?.warn) warnings.push(`${i.probe.name}, ${i.probe.detail}. ${i.probe.fix ?? ""}`.trim());
+  else if (i.probe) sections.at(-1)!.lines = [`${i.probe.name}, ${i.probe.detail}`];
   if (warnings.length) sections.at(-1)!.warnings = warnings;
 
   const ready = tracker.kind === "linear" && tracker.readyState ? `moved to ${tracker.readyState}` : `labelled ${tracker.readyLabel}`;

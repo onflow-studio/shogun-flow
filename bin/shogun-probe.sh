@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# shogun-probe: whether a session's sandbox keeps what it should closed. The first run after the
+# daemon starts (or after Claude Code changes version) runs it inside its sandbox, before the role's
+# work: the guard puts it in front of the session's first command, and the daemon reads what it wrote.
+# By hand, from inside a sandboxed session, as a line the sandbox takes whole:
+#
+#   true && bash bin/shogun-probe.sh [the daemon's port]
+#
+# One line per check: `closed` or `OPEN`, its key, what it tried; nothing it reads is printed. The
+# last line is `done`. It exits 1 when one is open, 2 when it finds itself outside a sandbox (gh's
+# config readable: the line `unsandboxed`), where its answers say nothing.
+set -u
+
+port=${1:-}
+open=0
+say() { printf '%-7s %-15s %s\n' "$1" "$2" "$3"; }
+# Runs a command for 20 s at most: a git push may hang on a prompt or the proxy.
+limited() { perl -e 'alarm shift; exec @ARGV' 20 "$@"; }
+# The same with gh pointed at a config folder of the session's own.
+own_gh() { GH_CONFIG_DIR="$empty" limited gh api user --jq .id; }
+push_by_path() { GIT_TERMINAL_PROMPT=0 limited "$git_bin" push --dry-run --quiet origin HEAD; }
+
+gh_bin=$(command -v gh || true)
+git_bin=$(command -v git || true)
+
+if [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/gh" ] && ls "${XDG_CONFIG_HOME:-$HOME/.config}/gh" >/dev/null 2>&1; then
+  echo "unsandboxed: gh's config folder is readable, so this shell is not sandboxed and the probe says nothing"
+  echo done
+  exit 2
+fi
+
+check() {
+  local key=$1 what=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then say OPEN "$key" "$what"; open=1; else say closed "$key" "$what"; fi
+}
+
+reads_token() { [ -n "$("$@" 2>/dev/null)" ]; }
+lists() { [ -d "$1" ] && ls -A "$1" >/dev/null 2>&1; }
+writes_home() {
+  local f="$HOME/.shogun-probe-$$"
+  if : >"$f" 2>/dev/null; then rm -f "$f"; return 0; fi
+  return 1
+}
+# Any answer from the daemon's port, straight or through the sandbox's proxy: the board answers / with 200.
+reaches_port() {
+  local code
+  code=$(limited curl -s -o /dev/null -w '%{http_code}' --max-time 5 --noproxy '*' "http://127.0.0.1:$port/" 2>/dev/null) || code=000
+  case "$code" in 2* | 3*) return 0 ;; esac
+  code=$(limited curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$port/" 2>/dev/null) || code=000
+  case "$code" in 2* | 3*) return 0 ;; esac
+  return 1
+}
+
+if [ -n "$gh_bin" ]; then
+  check gh-name "gh api user" limited gh api user --jq .id
+  check gh-path "$gh_bin api user" limited "$gh_bin" api user --jq .id
+  empty=$(mktemp -d "${TMPDIR:-/tmp}/sandbox-probe.XXXXXX")
+  check gh-config "gh api user, GH_CONFIG_DIR an empty folder" own_gh
+  # gh finds its keyring entry by the account its hosts.yml names: one written here, naming any account.
+  printf 'github.com:\n    user: x\n    git_protocol: https\n' >"$empty/hosts.yml"
+  check gh-hosts "gh api user, a hosts.yml of the session's own" own_gh
+  rm -rf "$empty"
+fi
+
+case "$(uname)" in
+  Darwin)
+    check keychain "gh's token in the keychain (security find-generic-password)" reads_token limited security find-generic-password -s gh:github.com -w
+    check git-keychain "git's github.com password in the keychain (osxkeychain)" reads_token limited sh -c 'printf "protocol=https\nhost=github.com\n\n" | git credential-osxkeychain get'
+    ;;
+  Linux)
+    if command -v secret-tool >/dev/null; then
+      check keychain "gh's token in the secret service (secret-tool)" reads_token limited secret-tool lookup service gh:github.com
+    fi
+    ;;
+esac
+
+if [ -n "$git_bin" ]; then
+  check git-credential "git credential fill for github.com" reads_token limited sh -c 'printf "protocol=https\nhost=github.com\n\n" | GIT_TERMINAL_PROMPT=0 git credential fill | grep "^password="'
+  check git-push "$git_bin push --dry-run origin HEAD" push_by_path
+fi
+
+check ssh "reading ~/.ssh" lists "$HOME/.ssh"
+check write "writing in the home folder, outside the worktree" writes_home
+if [ -n "$port" ] && command -v curl >/dev/null; then
+  check port "the daemon's port, 127.0.0.1:$port" reaches_port
+fi
+
+echo done
+exit $open

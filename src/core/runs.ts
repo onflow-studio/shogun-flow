@@ -53,6 +53,8 @@ export interface RunDeps {
   env(runId: string): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
+  /** What a run's first session gets when it is the one to run the sandbox probe (`SandboxProbe.want`); none without it. */
+  probe?(runId: string, agent: string): Record<string, string>;
   /** Called after anything the board shows has changed. */
   changed(): void;
   /** How long a finished run's session stays readable before it is cleaned up. */
@@ -491,7 +493,7 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
