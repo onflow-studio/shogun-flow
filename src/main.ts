@@ -53,7 +53,7 @@ how may agents act? there is no default: this is yours to choose.
      ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or
      ~/.config/systemd, nor read claude code's credentials and settings, nor
      change ~/.claude or the run's own settings. codex runs without its
-     sandbox: its file edits reach anything your user can.
+     sandbox: the guard refuses its commands and edits that name those paths.
      this is the mode shogun-flow is built for.
 
   b  prompts on

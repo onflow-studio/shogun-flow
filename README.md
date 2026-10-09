@@ -170,10 +170,12 @@ What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either 
 - Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`). The rest of `~/.claude` stays readable, since Claude Code keeps a long tool output there and reads it back.
 - Not changed: anything in `~/.claude`, and the run's own `settings.json` and `launch.sh`.
 
-The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules: with prompts off it runs without its sandbox, so its file edits reach anything your user can, and only the guard reads its shell commands.
+The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules: with prompts off it runs without its sandbox, so the guard takes the same list and refuses its shell commands and file edits (`apply_patch`) that name one of those paths. It goes by name only: a path spelled another way gets past it.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
-The board listens on `127.0.0.1` only.
+The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and the CLI reads it from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. The guard refuses commands that name the daemon's port, `daemon.json` or its token.
+
+That is the whole boundary, and its limit should be plain: the guard, the file rules and the token. An agent with prompts off runs as you, so a determined one could still reach what you can, the token included; these rules stop mistakes and the obvious paths, not an agent set on getting past them. Prompts on is the stronger boundary today; running agents in a container or as a separate user is the stronger one still, for later.
 
 ## Working with others
 
