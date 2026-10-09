@@ -87,6 +87,8 @@ export interface ApiDeps {
   userHome?: string;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
+  /** When the daemon started; the time the API was made when left out. */
+  startedAt?: number;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -94,6 +96,9 @@ export function makeApi(d: ApiDeps): Hono {
   const app = new Hono();
   const webDir = d.webDir ?? WEB_DIR;
   const build = buildId(join(webDir, "index.html"));
+  const startedAt = d.startedAt ?? Date.now();
+  /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, and when it started. */
+  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
@@ -222,6 +227,7 @@ export function makeApi(d: ApiDeps): Hono {
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
     return c.json({
+      startedAt,
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       machine: projects[0] ? d.machine(projects[0]) : null,
@@ -303,6 +309,7 @@ export function makeApi(d: ApiDeps): Hono {
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
       started: isStarted(db, p.project),
+      heartbeat: heartbeat(p),
     });
   });
 
@@ -510,10 +517,12 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
+  /** `look now`: a dispatch pass at once, every project's tracker read again. */
   app.post("/api/p/:project/dispatch", async (c) => {
     const p = served(c);
+    db.addEvent(p.project, null, "owner", "dispatch.look", "looked at the tracker now");
     await d.dispatch();
-    return c.json({ plan: p.plan });
+    return c.json({ plan: p.plan, heartbeat: heartbeat(p) });
   });
 
   app.get("/api/p/:project/config", (c) => {

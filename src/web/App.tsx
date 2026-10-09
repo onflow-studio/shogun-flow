@@ -6,7 +6,8 @@ import { Development } from "./Development.tsx";
 import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
-import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
+import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
+import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard, useNow } from "./api.ts";
 import { Help } from "./Help.tsx";
 import { statusShortcuts } from "./help.ts";
 import { Home } from "./Home.tsx";
@@ -355,9 +356,10 @@ export function App() {
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across || missing ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
-        {((across || missing) && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
-        <span className="text-muted">{(across || missing) && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
+        {offline ? <span className="flex-none whitespace-nowrap text-warning" role="status">daemon not answering · retrying · start it again: shogun-flow</span> : across || missing ? <span className="flex-none whitespace-nowrap text-muted">all projects</span> : settingUp ? <span className="flex-none whitespace-nowrap text-warning">setting up</span> : <span className={`flex-none ${live ? "text-accent" : "text-warning"}`}>{live ? "live" : "off"}</span>}
+        {!offline && ((across || missing) && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
+        {!offline && <span className="flex-none whitespace-nowrap text-muted">{(across || missing) && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>}
+        {!offline && <Beat beat={(across || missing) && overview ? { startedAt: overview.startedAt } : state.heartbeat} />}
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">
             {needs} {needs === 1 ? "needs" : "need"} you
@@ -377,6 +379,13 @@ export function App() {
       {helpOverlay}
     </div>
   );
+}
+
+/** The heartbeat on the status line, ticking every second. */
+function Beat({ beat }: { beat: (Partial<Heartbeat> & { startedAt: number }) | undefined }) {
+  const now = useNow();
+  if (!beat?.startedAt) return null;
+  return <span className="flex-none whitespace-nowrap tabular-nums text-muted max-sm:hidden" title="when the daemon last looked at the tracker for ready issues, when it looks next, and how long it has run">{heartbeatText(beat, now)}</span>;
 }
 
 /** An address naming a project this board does not serve: say so, and where to go instead. */

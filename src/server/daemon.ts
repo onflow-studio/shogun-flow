@@ -75,6 +75,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const agents = makeAgents();
   const node = shq(process.execPath);
   const gauge = await machineGauge();
+  const startedAt = Date.now();
 
   // ---- live updates ----
   const listeners = new Set<() => void>();
@@ -300,6 +301,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     changed,
     listeners,
     devOrigin: process.env.SHOGUN_DEV_ORIGIN,
+    startedAt,
   });
 
   // ---- serve ----

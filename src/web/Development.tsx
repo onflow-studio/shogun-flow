@@ -66,6 +66,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
   const queued = queueRows(plan, state.runs, dry);
+  const [looking, setLooking] = useState(false);
 
   return (
     <div className="flex h-full min-h-0">
@@ -83,8 +84,18 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
                 {" · "}
                 <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
               </span>
-              <Button variant="ghost" onClick={() => post(scoped("/dispatch")).catch((e: Error) => onError(e.message))}>
-                refresh
+              <Button
+                variant="ghost"
+                disabled={looking}
+                title="look at the tracker for ready issues now, without waiting for the next look"
+                onClick={() => {
+                  setLooking(true);
+                  post(scoped("/dispatch"))
+                    .catch((e: Error) => onError(e.message))
+                    .finally(() => setLooking(false));
+                }}
+              >
+                {looking ? "looking…" : "look now"}
               </Button>
             </div>
           }
