@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
+import { ago, elapsed, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
 import { runPage } from "./history.ts";
+import { Markdown } from "./Markdown.tsx";
 import { Button, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
 const KEYS: Array<[string, string]> = [
@@ -13,6 +14,12 @@ const KEYS: Array<[string, string]> = [
   ["3", "3"],
 ];
 
+/** The screen's font, 12px down to 10px, so its widest line fits `width` pixels; what still does not fit wraps. A monospace glyph is 0.6em wide. */
+export function screenFont(width: number, text: string): number {
+  const cols = Math.max(1, ...text.split("\n").map((l) => l.trimEnd().length));
+  return Math.max(10, Math.min(12, Math.floor((width / (cols * 0.6)) * 2) / 2));
+}
+
 /** One run: its terminal while it is live, its last message once it ended, and its events. `base`: the page it opened on. */
 export function RunPanel({ project, base, id, tick, roleIndex, onError }: { project: string; base: string; id: string; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -21,6 +28,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   const [confirmStop, setConfirmStop] = useState(false);
   const screen = useRef<HTMLPreElement>(null);
   const pinned = useRef(true);
+  const [width, setWidth] = useState(0);
   const now = useNow();
   const live = detail ? detail.run.ended_at === null : false;
 
@@ -54,23 +62,66 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [detail?.screen]);
 
+  // The pane's width, so the screen's font can follow it.
+  const hasScreen = live;
+  useEffect(() => {
+    const el = screen.current;
+    if (!el) return;
+    const measure = () => setWidth(el.clientWidth - 16);
+    measure();
+    const o = new ResizeObserver(measure);
+    o.observe(el);
+    return () => o.disconnect();
+  }, [hasScreen]);
+
   if (missing) return <Empty title="run not found" />;
   if (!detail) return <Empty title="loading" />;
   const { run } = detail;
   const act = (p: Promise<unknown>) => p.catch((e: Error) => onError(e.message));
+  const used = run.tokens_in + run.tokens_out + run.tokens_cache_read + run.tokens_cache_write;
+  const shown = detail.screen.replace(/\n+$/, "") || "the session has not drawn anything yet";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2 text-12 text-muted">
+        <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
           <RunMark run={run} />
           <span>{statusLabel(run)}</span>
           <span className="text-dim">·</span>
           <RoleSquare index={roleIndex(run.role)} />
           <span>{run.role}</span>
           <span className="text-dim">·</span>
-          <span>{live ? ago(run.started_at, now) : `ended ${ago(run.ended_at!, now)} ago`}</span>
-          <a className="ml-auto" href={link(`/${base}`, project)}>
+          {live ? (
+            <span className="tabular-nums" title="running for">
+              {elapsed(now - run.started_at)}
+            </span>
+          ) : (
+            <span>{`ended ${ago(run.ended_at!, now)} ago`}</span>
+          )}
+          {live && (
+            <>
+              <span className="text-dim">·</span>
+              <span className="tabular-nums">{tokens(used)} tokens</span>
+            </>
+          )}
+          <span className="flex-1" />
+          {live &&
+            (confirmStop ? (
+              <>
+                <span className="text-12 text-muted">stop this run? its branch is kept</span>
+                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(scoped(`/runs/${run.id}/stop`, project))))}>
+                  stop it
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmStop(false)}>
+                  keep it
+                </Button>
+              </>
+            ) : (
+              <Button variant="danger" onClick={() => setConfirmStop(true)}>
+                stop
+              </Button>
+            ))}
+          <a className="ml-2" href={link(`/${base}`, project)}>
             close
           </a>
         </div>
@@ -89,7 +140,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
           <span className="verbatim text-dim">{run.branch}</span>
           {run.stage && live && <span className="verbatim text-dim">{run.stage}</span>}
         </div>
-        {run.tokens_in + run.tokens_out + run.tokens_cache_read + run.tokens_cache_write > 0 && (
+        {(live || used > 0) && (
           <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted">
             <span>
               {tokens(run.tokens_in)} in · {tokens(run.tokens_out)} out
@@ -106,13 +157,14 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
         <>
           <pre
             ref={screen}
-            className="screen verbatim m-3 mb-0 min-h-40 flex-1 p-2 text-text"
+            className="screen screen-fit verbatim m-3 mb-0 min-h-40 flex-1 p-2 text-text"
+            style={width > 0 ? { fontSize: screenFont(width, shown) } : undefined}
             onScroll={(e) => {
               const el = e.currentTarget;
               pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
             }}
           >
-            {detail.screen.replace(/\n+$/, "") || "the session has not drawn anything yet"}
+            {shown}
           </pre>
           <div className="px-3 pt-1 text-11 text-dim">
             read-only view. full terminal: <span className="verbatim select-all text-muted">{detail.attach}</span>
@@ -138,26 +190,10 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
                 {label}
               </Button>
             ))}
-            <span className="flex-1" />
-            {confirmStop ? (
-              <>
-                <span className="text-12 text-muted">stop this run? its branch is kept</span>
-                <Button variant="danger" onClick={() => (setConfirmStop(false), act(post(scoped(`/runs/${run.id}/stop`, project))))}>
-                  stop it
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmStop(false)}>
-                  keep it
-                </Button>
-              </>
-            ) : (
-              <Button variant="danger" onClick={() => setConfirmStop(true)}>
-                stop
-              </Button>
-            )}
           </div>
         </>
       ) : (
-        run.last_message && <pre className="screen verbatim m-3 max-h-64 whitespace-pre-wrap p-2 text-muted">{run.last_message}</pre>
+        run.last_message && <Markdown text={run.last_message} className="screen m-3 max-h-64 p-2 text-12 text-muted" />
       )}
 
       <div className={`${live ? "max-h-40" : "flex-1"} min-h-0 overflow-auto border-t border-border`}>
