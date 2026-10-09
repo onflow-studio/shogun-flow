@@ -54,7 +54,7 @@ describe("the setup page", () => {
   it("says up front how codex works differently", () => {
     const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
     expect(notes).toHaveLength(4);
-    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*bypass-hook-trust/);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted/);
     expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });

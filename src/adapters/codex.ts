@@ -2,9 +2,10 @@
 // prompt and reports through Codex's hooks, which carry the same events and payloads as Claude
 // Code's (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop,
 // SessionEnd). The hooks are passed on the command line with `-c`, so nothing is written to
-// `~/.codex` or to the repository, and `--dangerously-bypass-hook-trust` runs them without the
-// review Codex asks for hooks it has not seen: that also runs, unreviewed, any hook in the
-// user's or the repository's own Codex configuration.
+// `~/.codex` or to the repository, each with the hash Codex keeps for a hook its owner trusted
+// (`hooks.state`), so they run without the review Codex asks for hooks it has not seen. No other
+// hook is trusted: a hook on the branch's own `.codex/` (which a reviewer or ci-fixer checks out
+// from another agent) holds the session on Codex's review, a card for the owner, and does not run.
 //
 // What Codex does not report:
 // - questions with choices: Codex has no tool that asks the owner one outside plan mode, so its
@@ -13,6 +14,7 @@
 // - progress: there is no hook for its plan, so a run shows no stage;
 // - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
@@ -30,13 +32,28 @@ export const SESSION_MARKERS = ["CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDB
 /** A string as TOML reads it: a basic string's escapes are JSON's. */
 const toml = (s: string) => JSON.stringify(s);
 
-/** The `hooks` table, as one `-c` value. */
-export function hooksConfig(hooks: Record<string, Array<{ matcher?: string; command: string; timeout?: number }>>): string {
-  const entry = (h: { matcher?: string; command: string; timeout?: number }) =>
-    `{${h.matcher ? `matcher=${toml(h.matcher)},` : ""}hooks=[{type="command",command=${toml(h.command)},timeout=${h.timeout ?? 5}}]}`;
-  return `hooks={${Object.entries(hooks)
-    .map(([event, list]) => `${event}=[${list.map(entry).join(",")}]`)
-    .join(",")}}`;
+type Hook = { matcher?: string; command: string; timeout?: number };
+
+/** JSON with every object's keys in order, as Codex hashes a hook. */
+const sortedJson = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+/** What Codex keeps for a hook its owner trusted: its key and hash, for a hook passed with `-c`. */
+export function hookTrust(event: string, index: number, h: Hook): { key: string; hash: string } {
+  const name = event.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+  const group = { event_name: name, ...(h.matcher ? { matcher: h.matcher } : {}), hooks: [{ type: "command", command: h.command, timeout: h.timeout ?? 5, async: false }] };
+  return { key: `/<session-flags>/config.toml:${name}:${index}:0`, hash: `sha256:${createHash("sha256").update(sortedJson(group)).digest("hex")}` };
+}
+
+/** The `hooks` table, as one `-c` value: the hooks, and each one trusted (`state`), so they need no review. */
+export function hooksConfig(hooks: Record<string, Hook[]>): string {
+  const entry = (h: Hook) => `{${h.matcher ? `matcher=${toml(h.matcher)},` : ""}hooks=[{type="command",command=${toml(h.command)},timeout=${h.timeout ?? 5}}]}`;
+  const state = Object.entries(hooks).flatMap(([event, list]) =>
+    list.map((h, i) => {
+      const t = hookTrust(event, i, h);
+      return `${toml(t.key)}={trusted_hash=${toml(t.hash)}}`;
+    }),
+  );
+  return `hooks={${[...Object.entries(hooks).map(([event, list]) => `${event}=[${list.map(entry).join(",")}]`), `state={${state.join(",")}}`].join(",")}}`;
 }
 
 /** A shell command as one line: Codex may hand it over as a string or as an argv list. */
@@ -112,7 +129,7 @@ export class CodexAgent implements Agent {
     "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
-    "hooks run with --dangerously-bypass-hook-trust: that also runs, unreviewed, any hook in your or the repository's own codex config",
+    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you, and they run only if you trust them there",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
@@ -145,7 +162,6 @@ export class CodexAgent implements Agent {
       // A worktree Codex has not seen would otherwise open on a question about trusting it.
       `-c ${shq(`projects.${toml(req.workdir)}.trust_level="trusted"`)}`,
       `-c "$(cat ${shq(`${req.runDir}/hooks.toml`)})"`,
-      "--dangerously-bypass-hook-trust",
     ];
     const script = [
       "#!/bin/bash",
