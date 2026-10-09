@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { type ActivityKind, eventKind, isKind, summaryOf, typeName, who } from "../src/activity.ts";
+import { type ActivityKind, dayLabel, eventKind, isKind, summaryOf, typeName, who } from "../src/activity.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
+import { noteStart } from "../src/server/daemon.ts";
 import { parseRoute } from "../src/web/route.ts";
 
 function run(id: string, project: string, n: number, role = "builder"): Run {
@@ -83,6 +84,47 @@ describe("the activity of a project", () => {
     expect(lines(db.activity(["acme/widgets"]).events)).toEqual(["shogun status #4"]);
   });
 
+  it("keeps the daemon's events an owner wants in everything", () => {
+    const db = new Db(":memory:");
+    db.addEvent("acme/widgets", null, "shogun", "project.serve", "serving acme/widgets from /home/alex/code/widgets");
+    db.addEvent("acme/widgets", null, "daemon", "machine.slept", "the machine slept 6 h");
+    db.addEvent("acme/widgets", null, "shogun", "sweep", "kept 30 days: removed 4 run folders");
+    noteStart(db, ["acme/widgets"], { version: "0.4.0", service: true });
+    expect(lines(db.activity(["acme/widgets"]).events)).toEqual(["shogun service.installed", "shogun version.started", "shogun sweep", "daemon machine.slept"]);
+    expect(db.activity(["acme/widgets"], { kind: "daemon" }).events).toHaveLength(5);
+    expect(db.activity(["acme/widgets"], { kind: "runs" }).events).toEqual([]);
+  });
+
+  it("says a new version and the service once each, as they change", () => {
+    const db = new Db(":memory:");
+    const said = () => db.activity(["acme/widgets"]).events.map((e) => e.summary);
+    noteStart(db, ["acme/widgets"], { version: "0.4.0", service: false });
+    expect(said()).toEqual(["shogun-flow 0.4.0 started"]);
+    noteStart(db, ["acme/widgets"], { version: "0.4.0", service: false });
+    expect(said()).toHaveLength(1);
+    noteStart(db, ["acme/widgets"], { version: "0.5.0", service: true });
+    noteStart(db, ["acme/widgets"], { version: "0.5.0", service: false });
+    expect(said()).toEqual(["shogun-flow no longer starts at login", "shogun-flow starts at login now", "shogun-flow 0.5.0 started, was 0.4.0", "shogun-flow 0.4.0 started"]);
+  });
+
+  it("finds an issue's or a pull request's number, whole", () => {
+    const db = new Db(":memory:");
+    db.insertRun({ ...run("dddd0001", "acme/widgets", 125), pr: 130 });
+    db.insertRun(run("dddd0002", "acme/widgets", 1250));
+    db.addEvent("acme/widgets", "dddd0001", "agent", "tool", "Bash: pnpm test");
+    db.addEvent("acme/widgets", "dddd0002", "agent", "tool", "Bash: pnpm build");
+    db.addEvent("acme/widgets", null, "owner", "issues.mark", "queued #125 to build");
+    db.addEvent("acme/widgets", null, "shogun", "cleanup", "removed .shogun/worktrees/issue-125");
+    db.addEvent("acme/widgets", null, "owner", "pr.merged", "pull request #130 merged");
+    db.addEvent("acme/widgets", null, "owner", "issues.mark", "queued #12 to build");
+    const q = (text: string) => db.activity(["acme/widgets"], { q: text }).events.map((e) => e.summary);
+    expect(q("#125")).toEqual(["queued #125 to build", "Bash: pnpm test"]);
+    expect(q("125")).toEqual(q("#125"));
+    expect(q("#130")).toEqual(["pull request #130 merged", "Bash: pnpm test"]);
+    expect(q("#12")).toEqual(["queued #12 to build"]);
+    expect(db.activity(["acme/widgets"], { kind: "daemon", q: "#125" }).events.map((e) => e.summary)).toEqual(["removed .shogun/worktrees/issue-125"]);
+  });
+
   it("finds by summary, issue, role or actor, with the search's own % and _ taken literally", () => {
     const db = day();
     const q = (text: string) => lines(db.activity(["acme/widgets"], { q: text }).events);
@@ -146,9 +188,23 @@ describe("kinds", () => {
     expect(["project.serve", "spool.read", "cleanup", "import"].map(eventKind)).toEqual(["daemon", "daemon", "daemon", "daemon"]);
   });
 
+  it("puts the daemon's events an owner wants under daemon too", () => {
+    expect(["machine.slept", "service.installed", "service.removed", "version.started", "sweep"].map(eventKind)).toEqual(["daemon", "daemon", "daemon", "daemon", "daemon"]);
+  });
+
   it("accepts only a known kind from the address", () => {
     expect([isKind("merges"), isKind("prs"), isKind("everything"), isKind(undefined)]).toEqual([true, true, false, false]);
     expect(parseRoute("#/p/acme/widgets/activity/merges")).toMatchObject({ project: "acme/widgets", view: "activity", id: "merges" });
     expect(parseRoute("#/activity")).toMatchObject({ project: null, view: "activity", unknown: null });
+  });
+});
+
+describe("a day's line", () => {
+  const now = new Date(2026, 9, 14, 9, 30).getTime();
+  it("says today, yesterday, or the day's date", () => {
+    expect(dayLabel(new Date(2026, 9, 14, 0, 5).getTime(), now)).toBe("today");
+    expect(dayLabel(new Date(2026, 9, 13, 23, 59).getTime(), now)).toBe("yesterday");
+    expect(dayLabel(new Date(2026, 9, 12, 12).getTime(), now)).toBe("Mon 12 Oct");
+    expect(dayLabel(new Date(2025, 11, 31, 12).getTime(), now)).toBe("Wed 31 Dec 2025");
   });
 });
