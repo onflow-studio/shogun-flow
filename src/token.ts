@@ -38,6 +38,9 @@ export function runSecret(token: string, runId: string): string {
   return createHmac("sha256", token).update(`run:${runId}`).digest("hex");
 }
 
+/** How long a run's (or an HR session's) secret is still taken once it ended: a last hook may come in just after. */
+export const ENDED_GRACE_MS = 30_000;
+
 /** Whether two secrets are the same, in a time that does not say how much of them matched. */
 export function same(given: string | undefined, secret: string): boolean {
   if (!given) return false;

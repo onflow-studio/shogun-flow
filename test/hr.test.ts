@@ -279,12 +279,16 @@ describe("the HR chat", () => {
   });
 
   it("ends the conversation, and the next message starts a new session told what was said", async () => {
-    const { post, p, sessions, hrId, paths } = setup();
+    const { post, p, sessions, hrId, paths, project } = setup();
     await post(`${p}/hr`, { text: "add a security reviewer" });
     const first = hrId();
     await post(`/api/hooks/${first}/Stop`, { last_assistant_message: "Done." });
+    expect(project.hr!.endedBefore(first, Date.now() + 1)).toBe(false);
     await post(`${p}/hr/end`);
     expect(sessions.alive.size).toBe(0);
+    // Its secret is good a few seconds more, for a last hook, then no more.
+    expect(project.hr!.endedBefore(first, Date.now() - 60_000)).toBe(false);
+    expect(project.hr!.endedBefore(first, Date.now() + 1)).toBe(true);
     await post(`${p}/hr`, { text: "now run it on codex" });
     expect(hrId()).not.toBe(first);
     expect(readFileSync(join(paths.data, "hr", hrId(), "prompt.txt"), "utf8")).toMatch(/owner: add a security reviewer\n\nhr: Done\.[\s\S]*now run it on codex/);

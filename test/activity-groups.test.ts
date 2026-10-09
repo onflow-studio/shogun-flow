@@ -38,12 +38,30 @@ function rows(): ActivityRow[] {
 }
 
 describe("activity grouped", () => {
-  it("across projects: days, then project blocks, then each run under its issue", () => {
+  it("across projects: days, then one block per project a day, then each issue's runs under it", () => {
     const days = activityGroups(rows(), true);
-    expect(days.map((d) => d.blocks.map((b) => `${b.project} ${b.count}`))).toEqual([["acme/widgets 6", "acme/gadgets 9", "acme/gizmos 1", "acme/widgets 1"], ["acme/widgets 1"]]);
+    expect(days.map((d) => d.blocks.map((b) => `${b.project} ${b.count}`))).toEqual([["acme/widgets 7", "acme/gadgets 9", "acme/gizmos 1"], ["acme/widgets 1"]]);
     const widgets = days[0]!.blocks[0]!;
-    expect(widgets.newest - widgets.oldest).toBe(4 * MIN);
-    expect(widgets.parts.map((p) => ("group" in p ? `#${p.group.issue}: ${p.group.items.length}` : p.item.row.type))).toEqual(["#7: 3", "settings", "#8: 1"]);
+    expect(widgets.newest - widgets.oldest).toBe(20 * MIN);
+    expect(widgets.parts.map((p) => ("group" in p ? `#${p.group.issue}: ${p.group.items.length}` : p.item.row.type))).toEqual(["#7: 3", "settings", "#8: 1", "mode"]);
+  });
+
+  it("folds every run of an issue, interleaved with another's, under its one header a day", () => {
+    id = 100;
+    const runOf = (r: ActivityRow, run: string): ActivityRow => ({ ...r, run_id: run });
+    const mixed = [
+      runOf(ev("acme/widgets", 1, "tool", "a", 271), "r6"),
+      runOf(ev("acme/widgets", 2, "tool", "b", 266), "q1"),
+      runOf(ev("acme/widgets", 3, "turn.end", "REVIEW OK", 271), "r5"),
+      runOf(ev("acme/widgets", 4, "tool", "c", 266), "q1"),
+      runOf(ev("acme/widgets", 5, "tool", "d", 271), "r4"),
+      runOf(ev("acme/widgets", 24 * 60, "tool", "e", 271), "r1"),
+    ];
+    const days = activityGroups(mixed, false);
+    const groups = days.map((d) => d.blocks.flatMap((b) => b.parts.map((p) => ("group" in p ? `#${p.group.issue} ${p.group.runs.join(",")} ${p.group.items.length}` : "row"))));
+    expect(groups).toEqual([["#271 r6,r5,r4 3", "#266 q1 2"], ["#271 r1 1"]]);
+    const first = days[0]!.blocks[0]!.parts[0]!;
+    expect("group" in first && first.group.run_id).toBe("r6");
   });
 
   it("folds a status change into the event that caused it", () => {
@@ -110,8 +128,8 @@ describe("the page", () => {
   it("shows project blocks with their header, issue groups, folding and days", async () => {
     const { el } = await render(null, rows());
     const blocks = [...el.querySelectorAll("[data-project]")];
-    expect(blocks.map((b) => b.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/gizmos", "acme/widgets", "acme/widgets"]);
-    expect(blocks[0]!.querySelector('[role="listitem"]')!.textContent).toBe("widgets1m–5m ago6 events");
+    expect(blocks.map((b) => b.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/gizmos", "acme/widgets"]);
+    expect(blocks[0]!.querySelector('[role="listitem"]')!.textContent).toBe("widgets1m–21m ago7 events");
     expect(el.querySelectorAll("[data-day]")).toHaveLength(2);
     // The turn's end carries its status change; the status is no row of its own.
     expect(el.querySelector('[data-type="turn.end"] [data-status]')!.textContent).toContain("working → done");
