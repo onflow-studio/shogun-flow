@@ -379,6 +379,9 @@ describe("the Codex agent", () => {
     // The keys and hashes Codex 0.160 wrote when these hooks were trusted in its own review.
     expect(hookTrust("Stop", 0, { command: "echo ours-stop >> /tmp/hits" })).toEqual({ key: "/<session-flags>/config.toml:stop:0:0", hash: "sha256:abf4a8240f1ae8996c824f6f719fae70f3b75ce66c2ea9bdf84710bf373e350b" });
     expect(hookTrust("PreToolUse", 0, { matcher: "^Bash$", command: "guard" })).toEqual({ key: "/<session-flags>/config.toml:pre_tool_use:0:0", hash: "sha256:0c85a04400744f7ddca04ef438e760b6bfc9c777d73d179bd11d1fe646ebeec0" });
+    // Codex cuts SessionEnd's timeout to 3 s and hashes that, so it is passed and hashed at 3 s.
+    expect(hooks).toMatch(/SessionEnd=\[\{hooks=\[\{type="command",command="[^"]*",timeout=3\}\]\}\]/);
+    expect(hookTrust("SessionEnd", 0, { command: "echo ours-end >> /tmp/hits" })).toEqual({ key: "/<session-flags>/config.toml:session_end:0:0", hash: "sha256:e06996745735719edd280024f77fafde2d06b62ddc05ef8e6d804bcfc2aa4046" });
   });
 
   it("turns its hooks into signals", () => {

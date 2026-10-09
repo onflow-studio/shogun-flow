@@ -37,23 +37,26 @@ type Hook = { matcher?: string; command: string; timeout?: number };
 /** JSON with every object's keys in order, as Codex hashes a hook. */
 const sortedJson = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 
+/** A hook's timeout as Codex keeps and hashes it: it cuts SessionEnd's to 3 s. */
+const timeoutOf = (event: string, h: Hook) => (event === "SessionEnd" ? Math.min(h.timeout ?? 5, 3) : (h.timeout ?? 5));
+
 /** What Codex keeps for a hook its owner trusted: its key and hash, for a hook passed with `-c`. */
 export function hookTrust(event: string, index: number, h: Hook): { key: string; hash: string } {
   const name = event.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
-  const group = { event_name: name, ...(h.matcher ? { matcher: h.matcher } : {}), hooks: [{ type: "command", command: h.command, timeout: h.timeout ?? 5, async: false }] };
+  const group = { event_name: name, ...(h.matcher ? { matcher: h.matcher } : {}), hooks: [{ type: "command", command: h.command, timeout: timeoutOf(event, h), async: false }] };
   return { key: `/<session-flags>/config.toml:${name}:${index}:0`, hash: `sha256:${createHash("sha256").update(sortedJson(group)).digest("hex")}` };
 }
 
 /** The `hooks` table, as one `-c` value: the hooks, and each one trusted (`state`), so they need no review. */
 export function hooksConfig(hooks: Record<string, Hook[]>): string {
-  const entry = (h: Hook) => `{${h.matcher ? `matcher=${toml(h.matcher)},` : ""}hooks=[{type="command",command=${toml(h.command)},timeout=${h.timeout ?? 5}}]}`;
+  const entry = (event: string, h: Hook) => `{${h.matcher ? `matcher=${toml(h.matcher)},` : ""}hooks=[{type="command",command=${toml(h.command)},timeout=${timeoutOf(event, h)}}]}`;
   const state = Object.entries(hooks).flatMap(([event, list]) =>
     list.map((h, i) => {
       const t = hookTrust(event, i, h);
       return `${toml(t.key)}={trusted_hash=${toml(t.hash)}}`;
     }),
   );
-  return `hooks={${[...Object.entries(hooks).map(([event, list]) => `${event}=[${list.map(entry).join(",")}]`), `state={${state.join(",")}}`].join(",")}}`;
+  return `hooks={${[...Object.entries(hooks).map(([event, list]) => `${event}=[${list.map((h) => entry(event, h)).join(",")}]`), `state={${state.join(",")}}`].join(",")}}`;
 }
 
 /** A shell command as one line: Codex may hand it over as a string or as an argv list. */
@@ -129,7 +132,7 @@ export class CodexAgent implements Agent {
     "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
-    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you, and they run only if you trust them there",
+    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; "Continue without trusting" keeps them off",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
