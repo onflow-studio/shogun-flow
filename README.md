@@ -108,8 +108,8 @@ Stopping the daemon leaves agent sessions running in tmux; stop a run from its p
 
 What stays behind, and how to remove it:
 
-- In each repository, `shogun.config.json` and `.shogun/` (worktrees, run folders, roles): `rm -rf .shogun && git worktree prune`, then `git rm shogun.config.json` if it was committed, or `rm shogun.config.json`. Branches named `shogun/...` stay too: `git branch -D` the ones you no longer want.
-- On GitHub, the labels it created: `gh label delete shogun:plan --yes`, and likewise `shogun:working` and `shogun:review` (or the names you set), and `ready` if nothing else uses it.
+- In each repository, `shogun.config.json` and `.shogun/` (worktrees, run folders, roles): `rm -rf .shogun && git worktree prune` (and `git rm -r .shogun/roles` if you committed roles), then `git rm shogun.config.json` if it was committed, or `rm shogun.config.json`. Branches named `shogun/...` stay too: `git branch -D` the ones you no longer want.
+- On GitHub, the labels it created: `gh label delete shogun:plan --yes`, and likewise `shogun:working`, `shogun:review` and `shogun:hold` (or the names you set), and `ready` if nothing else uses it.
 - On this machine, `~/.shogun/` (or `$SHOGUN_HOME`): the database, the list of projects, the secrets you set on the board and the daemon's log. `rm -rf ~/.shogun` removes them.
 
 ## Several repositories
