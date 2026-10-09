@@ -3,6 +3,7 @@ import { ago, type FinishedRun, get, issueRef, link, scoped, tokens, useNow } fr
 import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES } from "./history.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
+import { docs } from "./help.ts";
 import { Empty, Pill, RoleSquare, RunMark, Section } from "./ui.tsx";
 
 export function EndedRow({ run, open, compact, roleIndex, now }: { run: FinishedRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
@@ -118,7 +119,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           ) : runs.length ? (
             <Empty title="no run matches" hint="pick another role or outcome" />
           ) : (
-            <Empty title="no finished run yet" hint="a run shows up here once it is done, failed or stopped" />
+            <Empty title="no finished run yet" hint="a run shows up here once it is done, failed or stopped" docs={docs("the-board")} />
           )}
         </Section>
       </div>

@@ -147,7 +147,16 @@ export function Pill({ hue, moving, title, children }: { hue: string; moving?: b
   );
 }
 
-export function Empty({ title, hint, orb }: { title: string; hint?: string; orb?: OrbState }) {
+/** A link to the README section that explains what an empty page is for. */
+export function DocsLink({ href }: { href: string }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className="text-12">
+      how this works
+    </a>
+  );
+}
+
+export function Empty({ title, hint, orb, docs }: { title: string; hint?: string; orb?: OrbState; docs?: string }) {
   return (
     <div className="flex flex-col items-center px-3 py-8 text-center">
       {orb && (
@@ -157,6 +166,11 @@ export function Empty({ title, hint, orb }: { title: string; hint?: string; orb?
       )}
       <div className="text-muted">{title}</div>
       {hint && <div className="mt-1 text-12 text-dim">{hint}</div>}
+      {docs && (
+        <div className="mt-2">
+          <DocsLink href={docs} />
+        </div>
+      )}
     </div>
   );
 }

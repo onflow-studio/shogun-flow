@@ -5,6 +5,8 @@ import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
+import { Help } from "./Help.tsx";
+import { statusShortcuts } from "./help.ts";
 import { Home } from "./Home.tsx";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox } from "./Inbox.tsx";
@@ -84,6 +86,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
+  const [help, setHelp] = useState(false);
   const onError = useCallback((e: string) => setError(e), []);
   const roleIndex = useCallback((role: string) => Math.max(0, roles.findIndex((r) => r.name === role)), [roles]);
 
@@ -135,6 +138,25 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // `?` opens the help on every page and Esc closes it; while it is open, no other shortcut acts behind it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (help && e.key === "Escape") setHelp(false);
+      else if (e.key === "?" && !typing(e)) setHelp(!help);
+      else if (!help || typing(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [help]);
+  const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} onClose={() => setHelp(false)} />;
+  const helpButton = (
+    <button type="button" className="help-key flex-none text-muted hover:text-text" aria-label="help" title="help: shortcuts, labels, cards and the guard" onClick={() => setHelp(true)}>
+      ?
+    </button>
+  );
+
   const needs = many ? (overview?.cards.length ?? 0) : (state?.cards.length ?? 0);
   useEffect(() => {
     document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
@@ -180,7 +202,10 @@ export function App() {
         <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
           <span className="text-warning">setting up</span>
           <span className="text-muted">no repository yet</span>
+          <span className="flex-1" />
+          {helpButton}
         </footer>
+        {helpOverlay}
       </div>
     );
   if (!state || stale)
@@ -335,9 +360,10 @@ export function App() {
           </button>
         )}
         <span className="flex-1" />
-        <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
-          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g t team · g s settings</span>
+        <span className="truncate text-dim max-md:hidden">{statusShortcuts(view, needs, many).map((k) => `${k.keys} ${k.does}`).join(" · ")}</span>
+        {helpButton}
       </footer>
+      {helpOverlay}
     </div>
   );
 }

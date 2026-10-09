@@ -4,6 +4,7 @@ import { Headline, StoppedRow, Strip } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
+import { docs } from "./help.ts";
 import { Empty, HUES, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -116,7 +117,7 @@ export function Overview({ data }: { data: Data }) {
       )}
 
       <Section title="projects" right={<span className="text-11 text-dim max-md:hidden" title={TOUCH}>touches per merged pull request, last 30 days</span>}>
-        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" />}
+        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" docs={docs("several-repositories")} />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
             <span className="verbatim min-w-0 flex-1 truncate text-muted">{p.repo}</span>

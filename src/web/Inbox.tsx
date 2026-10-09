@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ago, issueRef, link, post, scoped, type BoardCard, useNow } from "./api.ts";
 import { runPage } from "./history.ts";
+import { docs } from "./help.ts";
 import { Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
@@ -156,7 +157,7 @@ export function Inbox({ cards: every, projects, filter, working, dry, roleIndex,
       {cards.length ? (
         cards.map((card, i) => <CardView key={card.id} card={card} focused={i === at} roleIndex={roleIndex(card.run?.role ?? "")} onFocus={() => setFocus(i)} onError={onError} fresh={fresh.has(card.id)} named={many && !filter} />)
       ) : (
-        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: the project is off" : "nothing running"} {...(working ? { orb: "working" as const } : {})} />
+        <Empty title="0 need you" hint={working ? "the army is working" : dry ? "nothing running: the project is off" : "nothing running"} docs={docs("the-board")} {...(working ? { orb: "working" as const } : {})} />
       )}
     </div>
   );
