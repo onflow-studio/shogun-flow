@@ -241,6 +241,7 @@ describe("GET /api/p/:project/pipeline", () => {
     db.insertRun(run("34", { project: "acme/gadgets", started_at: now }));
     db.addEvent("acme/widgets", "merged-33", "shogun", "pr.merged", "pull request #71 merged (squash): reviewed, nothing must change, green, no conflicts");
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: {} as Sessions,
       projects: () => [project],
@@ -258,7 +259,7 @@ describe("GET /api/p/:project/pipeline", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/pipeline`, { headers: { host: "127.0.0.1:4700" } });
+    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/pipeline`, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
     expect(res.status).toBe(200);
     const v = (await res.json()) as PipelineView;
     expect(ids(v, "waiting")).toEqual(["30"]);
@@ -268,7 +269,7 @@ describe("GET /api/p/:project/pipeline", () => {
     expect(ids(v, "merged")).toEqual(["33"]);
     expect(v.merged).toEqual({ day: 1, week: 1, auto: 1 });
 
-    const history = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/history`, { headers: { host: "127.0.0.1:4700" } });
+    const history = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/history`, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
     expect(history.status).toBe(200);
     const { runs } = (await history.json()) as { runs: Array<Run & { touches: number }> };
     expect(runs.map((r) => r.issue).sort()).toEqual(["32", "33"]);

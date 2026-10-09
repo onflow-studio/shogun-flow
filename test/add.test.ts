@@ -152,6 +152,7 @@ function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boole
   let changes = 0;
   const modes = new Map<string, string>();
   const app = makeApi({
+    token: "test-token",
     db,
     sessions: {} as Sessions,
     projects: () => served,
@@ -177,7 +178,7 @@ function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boole
     gh,
     userHome,
   });
-  const host = { host: "127.0.0.1:4700" };
+  const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
   const get = async (path: string) => {
     const r = await app.request(path, { headers: host });
     return { status: r.status, body: (await r.json()) as Record<string, unknown> };

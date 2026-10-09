@@ -258,6 +258,7 @@ describe("GET /api/p/:project/home", () => {
     db.addEvent("acme/widgets", red.id, "code-host", "pr.red", "checks on pull request #71 turned red");
     db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "ask", question: "which table?" });
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: {} as Sessions,
       projects: () => [project],
@@ -275,7 +276,7 @@ describe("GET /api/p/:project/home", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/home`, { headers: { host: "127.0.0.1:4700" } });
+    const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/home`, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
     expect(res.status).toBe(200);
     const v = (await res.json()) as AttentionView & { stages: PipelineStage[] };
     expect(v.needs.map((x) => x.detail)).toEqual(["which table?", "pull request #70 waits for you to merge", "pull request #71 has failing checks"]);

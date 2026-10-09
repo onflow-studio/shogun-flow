@@ -52,6 +52,7 @@ describe("the daemon's heartbeat", () => {
     };
     let looks = 0;
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: {} as Sessions,
       projects: () => [project],
@@ -73,7 +74,7 @@ describe("the daemon's heartbeat", () => {
       listeners: new Set(),
       startedAt: NOW - 3_600_000,
     });
-    const headers = { host: "127.0.0.1:4700", "content-type": "application/json" };
+    const headers = { host: "127.0.0.1:4700", "x-shogun-token": "test-token", "content-type": "application/json" };
     const path = `/api/p/${encodeURIComponent("acme/widgets")}`;
     return { db, app, headers, path, looks: () => looks };
   }

@@ -1,7 +1,7 @@
 // Wiring: one daemon for every repository on the user's list. Per project: its tracker, code host,
 // workspace, roles, run manager and dispatch mode. Shared: the database, the tmux socket, the
 // machine guard and the cap over every project. Bound to 127.0.0.1 only.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { makeAgents } from "../adapters/agents.ts";
@@ -25,6 +25,7 @@ import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion,
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
+import { daemonToken, runSecret, TOKEN_HEADER } from "../token.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -45,7 +46,7 @@ export interface Daemon {
 }
 
 /** The daemon already serving this machine, when its process is alive. */
-export function runningDaemon(home?: string): { port: number; pid: number } | null {
+export function runningDaemon(home?: string): { port: number; pid: number; token?: string } | null {
   return aliveDaemon(homePaths(home).daemon);
 }
 
@@ -59,9 +60,9 @@ export function moveHint(repo: string, old: { port: number; pid: number }): stri
 }
 
 /** Asks a running daemon to read the list of projects again; false when it did not answer. */
-export async function reloadDaemon(port: number): Promise<boolean> {
+export async function reloadDaemon(daemon: { port: number; token?: string }): Promise<boolean> {
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/projects/reload`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(30_000) });
+    const r = await fetch(`http://127.0.0.1:${daemon.port}/api/projects/reload`, { method: "POST", headers: { "content-type": "application/json", [TOKEN_HEADER]: daemon.token ?? "" }, body: "{}", signal: AbortSignal.timeout(30_000) });
     return r.ok;
   } catch {
     return false;
@@ -92,6 +93,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const home = () => loadHome(homeFiles.home);
   const db = new Db(homeFiles.db);
   const secrets = new SecretStore(homeFiles.secrets);
+  const token = daemonToken(homeFiles.token);
   const sessions = new Tmux(TMUX_SOCKET);
   const agents = makeAgents();
   const node = shq(process.execPath);
@@ -146,7 +148,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     const phone = new Phone(() => config.notify.ntfy, secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
-    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_DAEMON_FILE: homeFiles.daemon, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
+    // A session gets the port alone and its run's own secret, never the daemon's token.
+    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_HOOK_SECRET: runSecret(token, id), SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
       repo,
@@ -313,6 +316,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   // ---- API ----
   const app = makeApi({
     db,
+    token,
     woke: () => woke,
     sessions,
     projects: () => [...served.values()],
@@ -342,7 +346,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
 
   // ---- serve ----
   const { server, port } = await listen(app, opts.port ?? home().port);
-  writeFileSync(homeFiles.daemon, JSON.stringify({ port, pid: process.pid }));
+  writeFileSync(homeFiles.daemon, JSON.stringify({ port, pid: process.pid, token }), { mode: 0o600 });
+  chmodSync(homeFiles.daemon, 0o600);
+  writeFileSync(homeFiles.port, JSON.stringify({ port }));
 
   return {
     url: `http://127.0.0.1:${port}`,
@@ -352,6 +358,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       for (const t of timers) clearInterval(t);
       if (pending) clearTimeout(pending);
       rmSync(homeFiles.daemon, { force: true });
+      rmSync(homeFiles.port, { force: true });
       // An open board holds its live updates open forever: close waits for every connection, so drop them.
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       if ("closeAllConnections" in server) server.closeAllConnections();
