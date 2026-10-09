@@ -43,7 +43,7 @@ const RULES = [
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(["']?(\/|~|\$\{?HOME\b|\.\.)(["'\s/}]|$)|["']?(\$\(|`|\$\{?[A-Za-z_]))/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/\brm\s+(-[a-zA-Z-]+\s+)*--recursive\b[^|;&]*\s["']?(\/|~|\$|`|\.\.)/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
-  [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
+  [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\b(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|-\S+))*\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
   [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
@@ -738,7 +738,8 @@ export function signingRefusal(command) {
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`).
  */
 export function refusal(line, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false } = {}) {
-  const command = withAliases(line);
+  // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
+  const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
   const texts = readings(command);
   const lines = commands(command);
