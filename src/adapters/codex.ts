@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
+import { closedPaths } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -137,14 +138,19 @@ export class CodexAgent implements Agent {
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
+    const closed = closedPaths(req, ["hooks.toml", "launch.sh"]);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
       PreToolUse: [
         // With prompts on, every tool is noted so a permission card can say what is being asked.
         ...(req.permissions === "ask" ? [forward("PreToolUse")] : []),
-        { matcher: "^Bash$", command: req.guardCommand },
-        ...(req.readOnly ? [{ matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }] : []),
+        // Codex has no file rules: the guard takes Claude Code's, the ones closed to reading for its
+        // shell commands, the ones closed to changing for its file edits.
+        { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify(closed.read))}` },
+        req.readOnly
+          ? { matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }
+          : { matcher: `^(${FILE_TOOLS})$`, command: `${req.guardCommand} --files --closed ${shq(JSON.stringify(closed.write))}` },
       ],
       PostToolUse: [forward("PostToolUse", "^Bash$")],
       PermissionRequest: [forward("PermissionRequest")],

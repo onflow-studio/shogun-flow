@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSyn
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
@@ -25,7 +26,8 @@ import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
+import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
@@ -35,7 +37,7 @@ import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, set
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
-import { runSecret, same, TOKEN_HEADER } from "../token.ts";
+import { runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -111,12 +113,15 @@ export function makeApi(d: ApiDeps): Hono {
   const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
-  // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (a
-  // session's hooks carry their run's secret instead, good for that run only), same origin, JSON
-  // bodies only (no form posts).
+  // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (the
+  // board's in its cookie, the CLI's in the header; a session's hooks carry their run's secret
+  // instead, good for that run only), no request a browser marks as coming from another site, same
+  // origin, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
     if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
+    const site = c.req.header("sec-fetch-site");
+    if (c.req.path.startsWith("/api/") && site && site !== "same-origin" && site !== "none") return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET") {
       const origin = c.req.header("origin");
@@ -125,9 +130,10 @@ export function makeApi(d: ApiDeps): Hono {
     }
     await next();
   });
-  /** The token, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). The live updates may carry it in the query: an EventSource sends no header. */
+  /** The token, in the board's cookie or the CLI's header, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). */
   function allowed(c: Context): boolean {
-    const given = c.req.header(TOKEN_HEADER) ?? (c.req.path === "/api/events" ? c.req.query("token") : undefined);
+    if (same(getCookie(c, tokenCookie(c.req.header("host") ?? "")), d.token)) return true;
+    const given = c.req.header(TOKEN_HEADER);
     if (same(given, d.token)) return true;
     const [, kind, id] = c.req.path.match(/^\/api\/(hooks|hr)\/([^/]+)\/./) ?? [];
     if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
@@ -216,15 +222,41 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- every project ----
 
-  app.get("/api/projects", (c) =>
-    c.json({
+  /** Each project's hue, as kept on the list; one not kept yet asks for its slug's. */
+  const huesOf = () => {
+    const kept = d.home().hues;
+    return (p: Served) => kept[p.repo] ?? slugHash(p.project);
+  };
+
+  app.get("/api/projects", (c) => {
+    const hue = huesOf();
+    return c.json({
       build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
-      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
+      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, hue: hue(p), mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
       problems: d.problems(),
-    }),
-  );
+    });
+  });
+
+  /** The owner's order of the projects, every served one named once: the list in `~/.shogun/config.json` takes it. */
+  app.post("/api/projects/order", async (c) => {
+    const body = z.object({ projects: z.array(z.string()).max(500) }).parse(await c.req.json());
+    const served = d.projects();
+    const repos = body.projects.map((name) => served.find((p) => p.project === name)?.repo);
+    const home = d.home();
+    const list = repos.length === served.length && repos.every((r): r is string => !!r) ? reorderProjects(home.projects, repos) : null;
+    if (!list) throw new FieldError("projects", "name every project on the list once");
+    const before = served.map((p) => p.project);
+    if (list.join("\n") !== home.projects.join("\n")) {
+      d.saveHome({ ...home, projects: list });
+      body.projects.forEach((name, i) => {
+        if (before.indexOf(name) !== i) db.addEvent(name, null, "owner", "project.order", `moved to ${i + 1} of ${body.projects.length} in the menu`);
+      });
+      d.changed();
+    }
+    return c.json({ projects: body.projects });
+  });
 
   app.post("/api/projects/reload", async (c) => {
     await d.reload();
@@ -255,6 +287,7 @@ export function makeApi(d: ApiDeps): Hono {
     const now = Date.now();
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
+    const hue = huesOf();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homeOf(p, now))]));
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
@@ -269,6 +302,7 @@ export function makeApi(d: ApiDeps): Hono {
       tokensToday: total,
       projects: projects.map((p) => ({
         project: p.project,
+        hue: hue(p),
         mode: d.mode(p.project),
         permissions: permissionsHere(db, p.project, p.config),
         maxAgents: p.config.dispatch.maxAgents,
@@ -1100,18 +1134,18 @@ export function makeApi(d: ApiDeps): Hono {
     // The page is asked for again each time, so a new build shows on a plain reload; the files it
     // names carry their content's hash, so they never change and are kept for good.
     const hashed = target.startsWith(join(webDir, "assets") + sep);
-    // The page carries the token, read by the board only: another site's page cannot read this one.
-    if (target === join(webDir, "index.html")) return c.html(withToken(readFileSync(target, "utf8"), d.token), 200, { "cache-control": "no-cache" });
+    // The page hands the board the token in a cookie only its requests to the API carry, never in
+    // its text; no page may hold it in a frame.
+    c.header("x-frame-options", "DENY");
+    c.header("content-security-policy", "frame-ancestors 'none'");
+    if (target === join(webDir, "index.html")) {
+      setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api" });
+      return c.html(readFileSync(target, "utf8"), 200, { "cache-control": "no-cache" });
+    }
     return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
   return app;
-}
-
-/** The board's page with the daemon's token in a meta tag, which `web/api.ts` sends on every request. */
-export function withToken(html: string, token: string): string {
-  const meta = `<meta name="shogun-token" content="${token}" />`;
-  return html.includes("</head>") ? html.replace("</head>", `${meta}</head>`) : `${meta}${html}`;
 }
 
 /** The built board's id: the hash of its `index.html`, read again when the file changes. Null before a build. */

@@ -312,6 +312,30 @@ code.tick {
 }
 .rail-head {
   font-size: 13px;
+  /* A long press lifts the group: no callout or text selection on the way. */
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+/* A group being moved: lifted on the raised surface, with the drop line in the light above where it lands. */
+.rail-group {
+  position: relative;
+}
+.rail-group[data-moving] {
+  background: var(--color-raised);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.rail-group[data-moving]::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--color-accent), var(--color-info));
+  z-index: 1;
+}
+[data-rail-moving],
+[data-rail-moving] * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 .rail-chevron {
   width: 10px;
