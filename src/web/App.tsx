@@ -312,7 +312,7 @@ export function App() {
             {!setup && view === "planning" && <Planning state={state} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
-            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}

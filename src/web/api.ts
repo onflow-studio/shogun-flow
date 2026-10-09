@@ -26,6 +26,8 @@ export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageS
 export interface DoneView {
   /** Merged in the last 24 hours and the last 7 days. */
   merged: { day: number; week: number };
+  /** Of those, the ones shogun-flow merged on its own (auto-merge). */
+  auto: { day: number; week: number };
   touches: TouchStats[];
   tokens: TokenStats[];
   pullRequests: MergedPr[];
@@ -328,7 +330,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   const reload = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     let alive = true;
-    const load = async () => {
+    const once = async () => {
       try {
         const list = await get<{ build: string | null; projects: Array<{ project: string }> }>("/api/projects");
         // The first build seen is this page's own; vite's dev server is never the built board.
@@ -353,6 +355,22 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       } catch {
         if (alive) setOffline(true);
       }
+    };
+    // A burst of changes reads the board once more after the read in flight, never once per change.
+    let running: Promise<void> | null = null;
+    let again = false;
+    const load = (): Promise<void> => {
+      if (running) {
+        again = true;
+        return running;
+      }
+      running = (async () => {
+        do {
+          again = false;
+          await once();
+        } while (again && alive);
+      })().finally(() => (running = null));
+      return running;
     };
     reload.current = load;
     // The machine's figures move without an event: the overview is asked again every 30 s.
@@ -385,6 +403,15 @@ export function ago(ts: number, now = Date.now()): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+/** How long something has run, to the second: 45s, 12m 05s, 1h 02m 05s. */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${pad(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m ${pad(s % 60)}s`;
 }
 
 /** A token count in a few characters: 950, 12.3k, 4.1M. */

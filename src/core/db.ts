@@ -163,6 +163,17 @@ export class Db {
     return { days, merged: r.merged, touches: r.touches };
   }
 
+  /** Pull requests merged since `since` that shogun-flow merged on its own (auto-merge), not the owner. */
+  autoMerged(days: number, now = Date.now(), project?: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT r.project || '#' || r.pr) AS n FROM runs r JOIN events e ON e.run_id = r.id
+         WHERE r.merged_at >= ? AND r.pr IS NOT NULL AND (? IS NULL OR r.project = ?) AND e.type = 'pr.merged' AND e.actor = 'shogun'`,
+      )
+      .get(now - days * 86_400_000, project ?? null, project ?? null) as { n: number };
+    return r.n;
+  }
+
   /**
    * A session's usage so far replaces what was kept for the same source, and the run's totals
    * become the sum over its sources: reading a transcript again never counts it twice.

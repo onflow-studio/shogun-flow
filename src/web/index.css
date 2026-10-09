@@ -710,6 +710,16 @@ textarea {
   white-space: pre;
   overflow: auto;
 }
+/* A live run's screen fits its pane: no sideways scroll, long lines wrap. */
+.screen-fit {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+/* A summary in markdown keeps the screen's frame but wraps like text. */
+.screen.md {
+  white-space: normal;
+}
 
 .dot {
   width: 8px;
