@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -282,6 +283,43 @@ describe("settings through the API", () => {
     expect(model.reserved).toBe(false);
     const agent = (await (await post(`${p}/config`, { patch: { agent: { kind: "codex" } } })).json()) as { reserved: boolean };
     expect(agent.reserved).toBe(true);
+  });
+
+  it("saves skip labels, the interval and the base branch through the same checks, and says what isn't committed", async () => {
+    const { repo, calls, get, post, p, project } = setup();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" }).toString();
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "--allow-empty", "-m", "start");
+    git("branch", "release");
+    git("add", "shogun.config.json");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "config");
+    const drift = async () => ((await (await get(`${p}/uncommitted`)).json()) as { uncommitted: { keys: string[]; roles: string[] } }).uncommitted;
+    expect(await drift()).toEqual({ keys: [], roles: [] });
+
+    expect((await post(`${p}/config`, { patch: { tracker: { skipLabels: ["blocked", "on hold"] }, dispatch: { intervalSec: 120 } } })).status).toBe(200);
+    const bad = await post(`${p}/config`, { patch: { dispatch: { intervalSec: 900 } } });
+    expect(bad.status).toBe(400);
+    expect(Object.keys(((await bad.json()) as { fields: Record<string, string> }).fields)).toEqual(["dispatch.intervalSec"]);
+    const missing = await post(`${p}/config`, { patch: { workspace: { baseBranch: "nope" } } });
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { fields: Record<string, string> }).fields["workspace.baseBranch"]).toBe("there is no branch nope in this repository or on origin");
+    const base = (await (await post(`${p}/config`, { patch: { workspace: { baseBranch: "release" } } })).json()) as { reserved: boolean };
+    expect(base.reserved).toBe(true);
+    expect(calls).toContain("reserve acme/widgets");
+    expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8"))).toMatchObject({ tracker: { skipLabels: ["blocked", "on hold"] }, dispatch: { intervalSec: 120 }, workspace: { baseBranch: "release" } });
+    expect(project.config.dispatch.intervalSec).toBe(120);
+
+    mkdirSync(join(repo, ".shogun", "roles"), { recursive: true });
+    writeFileSync(join(repo, ".shogun", "roles", "audit.md"), "---\nname: audit\non: every 6h\n---\nAudit");
+    expect(await drift()).toEqual({ keys: ["dispatch.intervalSec", "tracker.skipLabels", "workspace.baseBranch"], roles: ["audit.md"] });
+    git("add", "shogun.config.json", ".shogun/roles/audit.md");
+    git("-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "share");
+    expect(await drift()).toEqual({ keys: [], roles: [] });
+  });
+
+  it("says nothing about commits outside a git repository", async () => {
+    const { get, p } = setup();
+    expect(((await (await get(`${p}/uncommitted`)).json()) as { uncommitted: unknown }).uncommitted).toBeNull();
   });
 });
 

@@ -107,6 +107,8 @@ export interface Check {
 export type { Config };
 
 /** A project's `shogun.config.json` with its defaults, and the machine's settings. */
+export type { Uncommitted } from "../uncommitted.ts";
+
 export interface ConfigView {
   config: Config;
   defaults: Config;
