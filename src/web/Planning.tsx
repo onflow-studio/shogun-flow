@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
+import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
 import { type PlanningRow, planningView } from "./queue.ts";
 import { Panel } from "./Settings.tsx";
@@ -58,6 +59,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
           <ul>
             {view.waiting.map((r) => (
               <Row key={r.issue} row={r}>
+                {r.stuck && <StuckFix ids={r.stuck} plan={canPlan} onDone={() => setRefresh((n) => n + 1)} />}
                 {canPlan && (
                   <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
                     {busy === `${r.issue}:plan` ? "moving…" : "plan first"}

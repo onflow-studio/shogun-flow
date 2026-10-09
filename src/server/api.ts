@@ -22,7 +22,7 @@ import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, settingPatch, type HrChat } from "../core/hr.ts";
 import { triggerText, type Role } from "../core/roles.ts";
-import type { MergeItem, RunManager } from "../core/runs.ts";
+import { AUTO_MERGE_TOLD, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig } from "../home.ts";
@@ -33,6 +33,7 @@ import { attentionView, combinePipelines, projectPipeline } from "../attention.t
 import { pipelineView } from "../pipeline.ts";
 import { isStarted, setupView } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
+import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -311,7 +312,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: p.config, mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -327,7 +328,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -336,12 +337,13 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/done", (c) => {
     const p = served(c);
     const now = Date.now();
+    const pullRequests = db.mergedPrs(200, p.project);
     return c.json({
       merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
       auto: { day: db.autoMerged(1, now, p.project), week: db.autoMerged(7, now, p.project) },
       touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
-      pullRequests: db.mergedPrs(200, p.project),
+      pullRequests,
     });
   });
 
@@ -516,6 +518,12 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ config: p.config, defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
+  /** The settings and the role files that differ from what is committed: commit them to share them. Null outside a git repository. */
+  app.get("/api/p/:project/uncommitted", async (c) => {
+    const p = served(c);
+    return c.json({ uncommitted: await uncommitted(p.repo, p.config) });
+  });
+
   /**
    * A patch on the project's `shogun.config.json`, checked against the schema and written back. A
    * change of the tracker's kind or team, or of the agent, serves the project again; its sessions go on.
@@ -543,6 +551,11 @@ export function makeApi(d: ApiDeps): Hono {
     const before = leaves(p.config);
     const after = leaves(parsed.data);
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+    const base = parsed.data.workspace.baseBranch;
+    if (changed.includes("workspace.baseBranch") && base && !(await branchExists(p.repo, base))) {
+      const why = `there is no branch ${base} in this repository or on origin`;
+      return { status: 400 as const, body: { error: `workspace.baseBranch: ${why}`, fields: { "workspace.baseBranch": why } } };
+    }
     if (!changed.length) return { status: 200 as const, body: { config: p.config, changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
     const autoMergeOn = parsed.data.merge.auto && !p.config.merge.auto;
     // In place: the tracker, the notifier and the run manager read the config through this object.
@@ -551,6 +564,7 @@ export function makeApi(d: ApiDeps): Hono {
     const what = changed.map((k) => `${k}=${after.get(k) ?? "default"}`).join(" ");
     if (by === "hr") p.hr?.changedByHr("settings", `HR changed ${what}`);
     else db.addEvent(p.project, null, "owner", "settings", what);
+    if (autoMergeOn) db.setSetting(`${p.project}:${AUTO_MERGE_TOLD}`, "no");
     const reserved = changed.some((k) => RESERVE.includes(k));
     let warning: string | null = null;
     if (reserved) {
@@ -911,16 +925,7 @@ function merge(base: unknown, patch: unknown): unknown {
   return out;
 }
 
-/** Every leaf of a config, by its dotted path. */
-function leaves(value: unknown, prefix = ""): Map<string, string> {
-  const out = new Map<string, string>();
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [k, v] of Object.entries(value)) for (const [p, s] of leaves(v, prefix ? `${prefix}.${k}` : k)) out.set(p, s);
-  } else out.set(prefix, JSON.stringify(value ?? null));
-  return out;
-}
-
 /** What a change needs a new tracker, code host or agent for: the project is served again. */
-const RESERVE = ["tracker.kind", "tracker.team", "agent.kind"];
+const RESERVE = ["tracker.kind", "tracker.team", "agent.kind", "workspace.baseBranch"];
 const LABELS = ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"];
 const DEFAULTS = ConfigSchema.parse({});

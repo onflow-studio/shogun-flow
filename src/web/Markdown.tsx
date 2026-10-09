@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
 
 function inlines(xs: Inline[]): ReactNode[] {
@@ -22,6 +22,43 @@ function inlines(xs: Inline[]): ReactNode[] {
   });
 }
 
+/** An inline's words without their marks, for a stacked cell's label. */
+export function plain(xs: Inline[]): string {
+  return xs.map((x) => (x.t === "text" || x.t === "code" ? x.text : plain(x.children))).join("");
+}
+
+/**
+ * A table's box: it scrolls sideways when the table is wider, with a fade on the edge that hides
+ * more. Below 360px of room the CSS stacks each row as label: value lines instead.
+ */
+function TableBox({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [fade, setFade] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setFade(left && right ? "both" : left ? "left" : right ? "right" : undefined);
+    };
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      ro?.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={box} className="md-table" data-fade={fade}>
+      {children}
+    </div>
+  );
+}
+
 function block(b: Block, i: number): ReactNode {
   switch (b.t) {
     case "p":
@@ -36,18 +73,18 @@ function block(b: Block, i: number): ReactNode {
     }
     case "table":
       return (
-        <div key={i} className="md-table">
+        <TableBox key={i}>
           <table>
             <thead>
               <tr>{b.head.map((h, k) => <th key={k} style={{ textAlign: b.align[k] ?? undefined }}>{inlines(h)}</th>)}</tr>
             </thead>
             <tbody>
               {b.rows.map((r, k) => (
-                <tr key={k}>{r.map((c, j) => <td key={j} style={{ textAlign: b.align[j] ?? undefined }}>{inlines(c)}</td>)}</tr>
+                <tr key={k}>{r.map((c, j) => <td key={j} data-label={plain(b.head[j] ?? [])} style={{ textAlign: b.align[j] ?? undefined }}>{inlines(c)}</td>)}</tr>
               ))}
             </tbody>
           </table>
-        </div>
+        </TableBox>
       );
     case "quote":
       return <blockquote key={i}>{b.children.map(block)}</blockquote>;

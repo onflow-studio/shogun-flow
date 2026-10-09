@@ -11,7 +11,7 @@ const pipeline = (waiting: PipelineItem[], planning: PipelineItem[] | null): Pip
     { key: "waiting", count: waiting.length, detail: "", state: "moving", items: waiting },
     ...(planning ? [{ key: "planning" as const, count: planning.length, detail: "", state: "moving" as const, items: planning }] : []),
   ],
-  merged: { day: 0, week: 0 },
+  merged: { day: 0, week: 0, auto: 0 },
 });
 
 describe("planning page", () => {

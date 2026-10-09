@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type State } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Orb } from "./ui.tsx";
 
 const MODES = [
@@ -12,11 +12,11 @@ const METHODS = ["squash", "merge", "rebase"] as const;
 
 /** The fields each section saves, by their path in `shogun.config.json`. */
 const SECTIONS = {
-  tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment"],
+  tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment", "tracker.skipLabels"],
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled", "notify.ntfy.server"],
-  dispatch: ["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"],
+  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "workspace.baseBranch"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
@@ -27,7 +27,7 @@ export type Tab = (typeof TABS)[number];
 /** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`. */
 const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
-const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"]);
+const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory"]);
 /** Linear's states when they are not named. */
 const STATE_DEFAULTS: Record<string, string> = { "tracker.workingState": "In Progress", "tracker.reviewState": "In Review" };
 
@@ -360,6 +360,70 @@ function PhoneSetup({ server, topic, onSecrets, onError }: { server: string; top
   );
 }
 
+/** The labels that keep an issue from starting: one chip each, removed with its ✕, added by name. */
+export function SkipLabels({ value, error, onChange }: { value: string[]; error?: string; onChange(next: string[]): void }) {
+  const [name, setName] = useState("");
+  const add = () => {
+    const label = name.trim();
+    if (!label) return;
+    if (!value.some((l) => l.toLowerCase() === label.toLowerCase())) onChange([...value, label]);
+    setName("");
+  };
+  return (
+    <Line label="skip labels" hint="an issue carrying any of these never starts, to be built or planned: blocked, on hold" error={error}>
+      <div className="grid w-full gap-2">
+        {value.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {value.map((l) => (
+              <span key={l} className="verbatim inline-flex items-center gap-1 rounded-[2px] border border-border px-2 py-0.5 text-13">
+                {l}
+                <button type="button" className="text-12 text-dim hover:text-text" aria-label={`remove ${l}`} onClick={() => onChange(value.filter((x) => x !== l))}>
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <form
+          className="flex flex-wrap gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            add();
+          }}
+        >
+          <input className="field verbatim w-56 max-md:w-full" aria-label="a label to skip" placeholder={value.length ? "another label" : "blocked"} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+          <Button type="submit" variant="ghost" disabled={!name.trim()}>
+            + add
+          </Button>
+        </form>
+      </div>
+    </Line>
+  );
+}
+
+/** The settings and role files not committed yet: committing them shares them with the team. */
+export function UncommittedLine({ value }: { value: Uncommitted | null }) {
+  if (!value || (!value.keys.length && !value.roles.length)) return null;
+  const n = value.keys.length;
+  const r = value.roles.length;
+  return (
+    <div className="mb-3 rounded-[4px] border border-border bg-surface px-4 py-3 text-13 text-warning max-md:mx-4" role="status">
+      {n > 0 && (
+        <div>
+          {n} {n === 1 ? "setting isn't" : "settings aren't"} committed: commit <span className="verbatim text-muted">shogun.config.json</span> to share {n === 1 ? "it" : "them"}.{" "}
+          <span className="verbatim text-muted">{value.keys.join(" ")}</span>
+        </div>
+      )}
+      {r > 0 && (
+        <div className={n ? "mt-1" : ""}>
+          {r} {r === 1 ? "role file isn't" : "role files aren't"} committed: commit <span className="verbatim text-muted">.shogun/roles/</span> to share {r === 1 ? "it" : "them"}.{" "}
+          <span className="verbatim text-muted">{value.roles.join(" ")}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Models each agent takes by name; anything else is typed in. */
 const MODELS: Record<string, Array<[string, string]>> = {
   claude: [
@@ -501,6 +565,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [env, setEnv] = useState<EnvRow[]>([]);
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
   const [roles, setRoles] = useState<Role[]>([]);
+  const [drift, setDrift] = useState<Uncommitted | null>(null);
 
   const load = () => {
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
@@ -526,9 +591,20 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       })
       .catch((e: Error) => onError(e.message));
   };
+  const loadDrift = () => {
+    get<{ uncommitted: Uncommitted | null }>(scoped("/uncommitted"))
+      .then((r) => setDrift(r.uncommitted))
+      .catch(() => {});
+  };
   useEffect(() => {
     load();
     loadChecks();
+    loadDrift();
+  }, [state.project]);
+  // A commit happens in a terminal: coming back to the board reads it again.
+  useEffect(() => {
+    window.addEventListener("focus", loadDrift);
+    return () => window.removeEventListener("focus", loadDrift);
   }, [state.project]);
 
   if (!view || !draft) return <div className="px-3 py-2 text-dim">loading settings</div>;
@@ -598,12 +674,13 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         return next as unknown as Config;
       });
       setErrors(cleared);
-      const what = section === "tracker" ? "tracker" : "agent";
+      const what = section === "tracker" ? "tracker" : section === "dispatch" ? "base branch" : "agent";
       setNotes((n) => ({
         ...n,
         [section]: r?.warning ? { text: r.warning, tone: "warning" } : r?.reserved ? { text: `saved. the project is served again with the new ${what}; running sessions went on.`, tone: "ok" } : { text: section === "dispatch" && capChanged && !patch ? "saved to the machine's config.json" : "saved to shogun.config.json", tone: "ok" },
       }));
       if (section === "tracker") setTrackerChecks(null);
+      loadDrift();
       onSaved?.();
       return true;
     } catch (e) {
@@ -678,6 +755,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
             {secret("LINEAR_API_KEY")}
           </>
         )}
+        <SkipLabels value={(d("tracker.skipLabels") as string[] | undefined) ?? []} error={errors["tracker.skipLabels"] ?? Object.entries(errors).find(([k]) => k.startsWith("tracker.skipLabels."))?.[1]} onChange={(v) => set("tracker.skipLabels", v)} />
         <Line label="comment on issues" hint={<>say on the issue when a run starts and ends <Def value={defaults.tracker.comment ? "on" : "off"} /></>}>
           <OnOff label="comment on issues" on={!!d("tracker.comment")} onChange={(v) => set("tracker.comment", v)} />
         </Line>
@@ -824,15 +902,11 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50 <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>
+        <Text path="dispatch.intervalSec" value={d("dispatch.intervalSec")} error={errors["dispatch.intervalSec"]} onChange={set} label="looks every" hint="seconds between looks for ready issues, 15 to 600" def={defaults.dispatch.intervalSec} />
+        <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint="where runs start from and pull requests go; empty is the repository's default. it must exist here or on origin" def={saved.workspace.baseBranch ? undefined : state.baseBranch} />
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
-        <Footer section="dispatch">
-          {hint(
-            <>
-              base branch <span className="verbatim text-muted">{state.baseBranch}</span>
-            </>,
-          )}
-        </Footer>
+        <Footer section="dispatch">{hint("a new base branch applies to runs that start after it")}</Footer>
       </Panel>
     ),
 
@@ -923,6 +997,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         </nav>
 
         <div className="min-w-0">
+          {tab !== "checks" && <UncommittedLine value={drift} />}
           {panels[tab]()}
 
           {tab !== "checks" && (

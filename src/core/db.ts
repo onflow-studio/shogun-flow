@@ -41,6 +41,8 @@ type Row = Record<string, unknown>;
 
 /** A touch: the owner stepped in on a run. Acknowledging the hand-over report is not one. */
 const TOUCH = "e.actor = 'owner' AND e.type IN ('answer', 'card.dismissed', 'reply', 'keys', 'run.stop') AND NOT (e.type = 'answer' AND e.summary LIKE 'report:%')";
+/** The daemon's own merge (auto-merge): the owner's carries the actor `owner`, one seen on the code host `code-host`. */
+const MERGED_ON_ITS_OWN = "e.type = 'pr.merged' AND e.actor = 'shogun'";
 
 /** A run as stored. A database from before issues had keys keeps them in an INTEGER column: they come back as text all the same. */
 function run(r: Row): Run {
@@ -143,6 +145,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** The pull requests the daemon merged on its own since `since` (auto-merge, not the owner). */
+  autoMergedPrs(since: number, project?: string): number[] {
+    return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND (? IS NULL OR p.project = ?)`).all(since, project ?? null, project ?? null) as Array<{ pr: number }>).map((r) => r.pr);
+  }
+
   /**
    * Pull requests merged since `since` and the owner's touches on them. A pull request's touches
    * are those on its run and on the earlier runs of the same issue that led to it (a retry is a new run).
@@ -217,6 +224,7 @@ export class Db {
     return (this.db
       .prepare(
         `SELECT r.project, r.issue, r.title, r.url, r.pr, r.merged_at, r.id AS run_id,
+           EXISTS (SELECT 1 FROM events e JOIN runs m ON m.id = e.run_id WHERE m.project = r.project AND m.pr = r.pr AND ${MERGED_ON_ITS_OWN}) AS auto,
            (SELECT COUNT(*) FROM events e JOIN runs p ON p.id = e.run_id
             WHERE p.project = r.project AND p.issue = r.issue AND p.started_at <= r.started_at
               AND (p.id = r.id OR p.merged_at IS NULL OR p.pr = r.pr) AND ${TOUCH}) AS touches,
@@ -226,7 +234,7 @@ export class Db {
            AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.project = r.project AND n.pr = r.pr AND n.merged_at IS NOT NULL AND n.started_at > r.started_at)
          GROUP BY r.id ORDER BY r.merged_at DESC LIMIT ?`,
       )
-      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue) }));
+      .all(project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...(r as unknown as MergedPr), issue: String(r.issue), auto: !!r.auto }));
   }
 
   /** Tokens of the runs started since `since`, live or finished. */

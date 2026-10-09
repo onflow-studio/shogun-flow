@@ -85,6 +85,9 @@ const CARRY_ON = "The connection to the API is back. Carry on where you left off
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
+/** The setting, per project, that says the owner was told auto-merge merged something; turning auto-merge on resets it. */
+export const AUTO_MERGE_TOLD = "autoMerge.told";
+
 /**
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
  * `reviewed` is the commit the reviewer read. One the code host cannot yet say merges cleanly is
@@ -816,6 +819,12 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
     await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    // The first merge on its own since auto-merge was turned on tells the owner, once.
+    const told = `${run.project}:${AUTO_MERGE_TOLD}`;
+    if (this.d.db.setting(told) !== "yes") {
+      this.d.db.setSetting(told, "yes");
+      await this.openCard(run, "report", `auto-merge merged pull request #${pr} on its own: ${issueRef(run.issue)} ${run.title}`, { detail: `auto-merge is on: a pull request the reviewer passed, green and without conflicts, is merged with no one in the loop. Settings, Roles turns it off. This card shows once.` });
+    }
     this.cleanup(run);
   }
 

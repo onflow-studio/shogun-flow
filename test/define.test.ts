@@ -33,7 +33,7 @@ describe("every number explained", () => {
   });
 
   it("defines a merged pull request's touches and tokens on hover", () => {
-    const item: MergedPr = { project: "acme/widgets", issue: "7", title: "fix the widget", url: "https://example.com/7", pr: 41, merged_at: 0, run_id: "r1", touches: 2, input: 10, output: 2000, cacheRead: 90_000, cacheWrite: 5000 };
+    const item: MergedPr = { project: "acme/widgets", issue: "7", title: "fix the widget", url: "https://example.com/7", pr: 41, merged_at: 0, run_id: "r1", touches: 2, input: 10, output: 2000, cacheRead: 90_000, cacheWrite: 5000, auto: false };
     const html = renderToStaticMarkup(h(MergedRow, { item, now: 1000 }));
     expect(html).toContain(`title="${attr(TOUCH)}"`);
     expect(html).toContain(attr(TOKENS));

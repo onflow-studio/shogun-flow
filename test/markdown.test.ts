@@ -45,11 +45,18 @@ describe("HR's replies in markdown", () => {
   it("renders them as a table, lists and code, the table in a pane that scrolls sideways", () => {
     const out = html(REPLY);
     expect(out).toContain('<div class="md-table"><table><thead><tr><th>role</th>');
-    expect(out).toContain("<td><code>builder</code></td>");
+    expect(out).toContain('<td data-label="role"><code>builder</code></td>');
     expect(out).toContain("<ul><li>wrote <code>.shogun/roles/security-reviewer.md</code></li>");
     expect(out).toContain("<strong>maxAgents</strong>");
     expect(out).toContain('<ol start="1"><li>review it</li>');
     expect(out).not.toContain("| ---");
+  });
+
+  it("labels every cell with its column, so a narrow panel can stack a row as label: value lines", () => {
+    const out = html("| role | **when** it runs | agent | model |\n| --- | --- | --- | --- |\n| reviewer | after-build | claude | opus |");
+    expect(out).toContain('<td data-label="role">reviewer</td>');
+    expect(out).toContain('<td data-label="when it runs">after-build</td>');
+    expect(out).toContain('<td data-label="model">opus</td>');
   });
 
   it("opens links in a new tab, and only http, https and mailto ones", () => {

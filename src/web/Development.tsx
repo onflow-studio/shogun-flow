@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from "./api.ts";
+import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel } from "./ui.tsx";
 
@@ -63,7 +64,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   const { machine } = state;
   const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
-  const queued = plan ? [...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })), ...plan.waiting.filter((w) => w.reason !== "already has a run")] : [];
+  const queued = queueRows(plan, state.runs, dry);
 
   return (
     <div className="flex h-full min-h-0">

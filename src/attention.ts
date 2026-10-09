@@ -2,7 +2,6 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
-import { issueRef } from "./core/outcome.ts";
 import type { Card, Run } from "./core/types.ts";
 import type { PipelineStage, PipelineView, StageKey } from "./pipeline.ts";
 
@@ -36,6 +35,8 @@ export interface StoppedItem {
   page: string;
   /** Since when it has not moved, when that is known. */
   since: number | null;
+  /** A stuck issue's fix in place: the issues it waits for, to queue to build or, when `plan`, to plan. */
+  fix?: { ids: string[]; plan: boolean };
 }
 
 /** `GET /api/p/:project/home`: the headline, the two boxes and the stage strip. */
@@ -57,6 +58,8 @@ export interface AttentionInput {
   lastChange: number | null;
   /** For a handed-over pull request, when its checks turned red; absent when they are not red. */
   redSince: Map<number, number>;
+  /** Whether the tracker lets an issue be queued to plan; with the planner on, a stuck issue offers it. */
+  canPlan?: boolean;
   now: number;
 }
 
@@ -109,21 +112,15 @@ export function attentionView(i: AttentionInput): AttentionView {
   const stopped: StoppedItem[] = [];
   const idleFor = i.lastChange == null ? null : i.now - i.lastChange;
   const idle = idleFor != null && idleFor >= PLACE_IDLE_MS;
-  // Issues on their way: queued, being planned, at work, under review or handed over.
-  const moving = new Set(i.pipeline.stages.filter((s) => s.key !== "merged").flatMap((s) => s.items.map((x) => x.issue)));
   // Ready issues that cannot start and that nothing will move, and why. Waiting for an issue on its
-  // way, or for a place while places change hands, is the plan working.
+  // way, or for a place while places change hands, is the plan working; a stuck one offers its fix.
+  const plan = !!i.canPlan && i.pipeline.stages.some((s) => s.key === "planning");
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
+    if (x.waitsOn && !x.stuck) continue;
     const quiet = forAPlace(x.held!);
     if (quiet && !idle) continue;
-    let reason = quiet ? `only waits for a place: ${x.held}` : x.held!;
-    if (x.waitsOn) {
-      const still = x.waitsOn.ids.filter((id) => !moving.has(id));
-      if (!still.length) continue;
-      const refs = still.map(issueRef).join(", ");
-      reason = `${x.waitsOn.sub ? `waits for its sub-issues (${refs})` : `waits for ${refs}`}, which ${still.length === 1 ? "isn't" : "aren't"} queued`;
-    }
-    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null });
+    const reason = quiet ? `only waits for a place: ${x.held}` : x.held!;
+    stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null, ...(x.stuck ? { fix: { ids: x.stuck, plan } } : {}) });
   }
 
   // A place idle while issues wait.
