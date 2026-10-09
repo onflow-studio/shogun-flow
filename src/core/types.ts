@@ -93,6 +93,12 @@ export interface CodeHost {
    * is never forced).
    */
   revert(pr: number): Promise<{ number: number; url: string; branch: string }>;
+  /**
+   * Whether the repository's pull requests get checks: a workflow that runs on pull requests, or
+   * checks on its recent pull requests. Checks not reported yet are then late, not missing. Throws
+   * when it cannot be told; a code host without it runs no checks.
+   */
+  checksExpected?(): Promise<boolean>;
 }
 
 /** Where a run happens. */

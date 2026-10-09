@@ -132,6 +132,16 @@ describe("GitHub as the code host", () => {
     expect(calls[1]).toEqual(["api", "repos/{owner}/{repo}/compare/1f3a9c0...9b2e7d4", "--jq", "[.files[]?.filename]"]);
   });
 
+  it("expects checks when recent pull requests had them, or a workflow runs on pull requests", async () => {
+    const answer = (byArgs: (args: string[]) => string) => new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => ({ code: 0, stderr: "", stdout: byArgs(args) }));
+    expect(await answer(() => JSON.stringify([{ statusCheckRollup: [] }, { statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }])).checksExpected()).toBe(true);
+    const workflows = (ci: string) => answer((args) => (args[0] === "pr" ? JSON.stringify([{ statusCheckRollup: [] }]) : args[1]!.endsWith("/workflows") ? JSON.stringify([".github/workflows/ci.yml"]) : ci));
+    expect(await workflows("on:\n  pull_request:\n    branches: [main]\n").checksExpected()).toBe(true);
+    expect(await workflows("on:\n  push:\n    tags: ['v*']\n").checksExpected()).toBe(false);
+    const none = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (args[0] === "pr" ? { code: 0, stderr: "", stdout: "[]" } : { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }));
+    expect(await none.checksExpected()).toBe(false);
+  });
+
   it("makes only the hold label", async () => {
     const { t, calls } = host({ stdout: "[]" });
     expect(await t.setup()).toEqual(["hold"]);

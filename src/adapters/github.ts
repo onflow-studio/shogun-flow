@@ -210,8 +210,17 @@ export class GithubTracker extends Gh implements Tracker {
   }
 }
 
+/** How long what `checksExpected` found is kept: workflows change rarely. */
+const EXPECTED_MS = 10 * 60_000;
+
+/** A workflow file that runs on pull requests. */
+export function onPullRequests(workflow: string): boolean {
+  return /\bpull_request(_target)?\b/.test(workflow);
+}
+
 export class GithubCodeHost extends Gh implements CodeHost {
   readonly kind = "github";
+  private expected: { at: number; value: boolean } | null = null;
 
   constructor(
     repo: string,
@@ -282,6 +291,27 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const made = out.data?.revertPullRequest?.revertPullRequest;
     if (!made) throw new Error(`gh api graphql: GitHub did not open a revert of #${pr}`);
     return { number: made.number, url: made.url, branch: made.headRefName };
+  }
+
+  /** Checks on any of the last ten pull requests, or else a workflow on the default branch that runs on pull requests. */
+  async checksExpected(): Promise<boolean> {
+    if (this.expected && Date.now() - this.expected.at < EXPECTED_MS) return this.expected.value;
+    const recent = JSON.parse(await this.gh(["pr", "list", "--state", "all", "--limit", "10", "--json", "statusCheckRollup"])) as Array<{ statusCheckRollup: RollupItem[] | null }>;
+    const value = recent.some((p) => (p.statusCheckRollup ?? []).length > 0) || (await this.prWorkflows());
+    this.expected = { at: Date.now(), value };
+    return value;
+  }
+
+  private async prWorkflows(): Promise<boolean> {
+    const r = await this.run(["api", "repos/{owner}/{repo}/contents/.github/workflows", "--jq", '[.[] | select(.type == "file") | .path]'], this.repo);
+    if (r.code !== 0) {
+      if (/not found|404/i.test(r.stderr)) return false;
+      throw new Error(`gh api: ${r.stderr.trim().slice(0, 300)}`);
+    }
+    for (const path of (JSON.parse(r.stdout) as string[]).filter((p) => /\.ya?ml$/.test(p))) {
+      if (onPullRequests(await this.gh(["api", `repos/{owner}/{repo}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]))) return true;
+    }
+    return false;
   }
 
   async touched(pr: number, from: string, to: string): Promise<string[]> {

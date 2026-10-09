@@ -11,7 +11,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, keptForOwner, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { agentSetupFiles, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
@@ -36,6 +36,9 @@ class FakeTracker implements Tracker, CodeHost {
   /** Set to make the tracker refuse a merge. */
   refuses: string | null = null;
   asked = 0;
+  /** Set when the repository's pull requests get checks. */
+  runsChecks = false;
+  checksExpected = async () => this.runsChecks;
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
@@ -1022,6 +1025,52 @@ describe("auto-merge", () => {
     const asked = tracker.asked;
     await runs.monitor();
     expect(tracker.asked).toBe(asked);
+  });
+
+  it("waits for checks that have not started yet where pull requests get them, and merges once they pass", async () => {
+    tracker.runsChecks = true;
+    tracker.checks = "none";
+    const run = await reviewed();
+    expect(merges()).toEqual([]);
+    expect(db.getRun(run.id)!.status).toBe("checking");
+    expect(db.runEvents(run.id).findLast((e) => e.type === "merge.wait")!.summary).toBe("pull request #41 waits to merge: waiting for checks to start");
+    expect(runs.mergeLineView()).toMatchObject([{ pr: 41, state: "checks" }]);
+    await runs.monitor();
+    expect(db.getRun(run.id)!.status).toBe("checking");
+    tracker.checks = "pending";
+    await runs.monitor();
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(tracker.log).not.toContain("handOver 7 41");
+  });
+
+  it("hands one over when no checks start in 15 minutes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      tracker.runsChecks = true;
+      tracker.checks = "none";
+      const run = await reviewed();
+      vi.setSystemTime(Date.now() + NO_CHECKS_MS - 60_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)!.status).toBe("checking");
+      vi.setSystemTime(Date.now() + 120_000);
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(tracker.log).toContain("handOver 7 41");
+      expect(db.runEvents(run.id).findLast((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: no checks started in 15 minutes");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands one over at once in a repository that runs no checks, saying so", async () => {
+    tracker.checks = "none";
+    const run = await reviewed();
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toContain("handOver 7 41");
+    expect(db.runEvents(run.id).findLast((e) => e.type === "merge.held")!.summary).toBe("pull request #41 is left to the owner: this repository runs no checks");
+    expect(db.openCards()[0]!.question).toContain("not merged on its own: this repository runs no checks");
   });
 
   it("keeps a pull request that changes the agents' own setup for the owner, though reviewed, green and clean", async () => {
