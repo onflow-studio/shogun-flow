@@ -243,7 +243,7 @@ export function Machine({ onError }: { onError(e: string): void }) {
 
   return (
     <div className="h-full overflow-auto">
-      <div className="mx-auto grid max-w-[880px] gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
+      <div className="grid gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
         <PhonePanel onError={onError} />
         <Panel title="This machine" about="what every project on this machine shares">
           {view ? (
