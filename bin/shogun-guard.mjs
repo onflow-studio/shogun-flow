@@ -12,22 +12,29 @@ import { fileURLToPath } from "node:url";
  * word (a test keeps the three the same). Each rule below names its row.
  */
 export const REFUSED = {
-  merge: "merging a pull request, with gh pr merge or through gh api",
+  merge: "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
   push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
-  gh: "gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)",
+  labels: "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
+  gh: "gh commands that change the repository or read credentials: repo create, delete or edit, workflow run, pr edit --base, pr close of another run's pull request, pr create in another repository; gh api calls that change or delete (PUT, PATCH, DELETE), that write to merges, reviews, refs, releases, dispatches, labels or branch protection, or that send graphql from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
-  shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
-  download: "running a download: piped into a shell, or saved and then run",
+  shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
+  download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
   outside: "gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable",
-  git: "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
+  git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
 };
 
 const RULES = [
   [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision", "merge"],
   [/\bgh\s+api\b[^|;&]*(\/merges?\b|\bmergePullRequest\b|\benablePullRequestAutoMerge\b)/, "merging a pull request is the owner's decision", "merge"],
-  [/\bgh\s+(repo\s+(delete|edit|rename|archive)|secret|variable|release\s+(create|delete)|auth\s+token|ssh-key|gpg-key)\b/, "that gh command changes the repository or reads credentials", "gh"],
+  [/\bgh\s+pr\s+review\b[^|;&]*\s(--approve|-a)\b/, "approving a pull request is the reviewer's verdict and the owner's decision", "merge"],
+  [/\bgh\s+api\b[^|;&]*\b(addPullRequestReview|submitPullRequestReview)\b/, "approving a pull request is the reviewer's verdict and the owner's decision", "merge"],
+  [/\bgh\s+label\s+(delete|edit)\b/, "editing or deleting labels is refused", "labels"],
+  [/\bgh\s+api\b[^|;&]*\b(addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createLabel|updateLabel|deleteLabel)\b/, "changing labels through gh api is refused", "labels"],
+  [/\bgh\s+workflow\s+(run|enable|disable)\b/, "starting or switching workflows is refused", "gh"],
+  [/\bgh\s+api\b[^|;&]*\b(createRef|updatePullRequest\w*|closePullRequest|createRelease|createRepository|cloneTemplateRepository|\w+BranchProtectionRule|\w+Ruleset)\b/, "gh api calls that change or delete are refused", "gh"],
+  [/\bgh\s+(repo\s+(create|delete|edit|rename|archive)|secret|variable|release\s+(create|delete)|auth\s+token|ssh-key|gpg-key)\b/, "that gh command changes the repository or reads credentials", "gh"],
   [/\bgh\s+api\b[^|;&]*(-X\s*|--method[\s=]+)['"]?(PUT|PATCH|DELETE)\b/i, "gh api calls that change or delete are refused", "gh"],
   [/\bgh\s+api\b[^|;&]*\b(delete(Ref|Repository|Branch\w*|Issue)|updateRefs?)\b/, "gh api calls that change or delete are refused", "gh"],
   [/\bgit\s+push\b[^|;&]*\s(--force|-f)(\s|$)/, "force-pushing is refused; use --force-with-lease on your own branch", "push"],
@@ -37,7 +44,8 @@ const RULES = [
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
-  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  [/\.shogun\/(runs|hr)\b|(^|[\s'"=/])(runs\/[0-9a-f]{8}|hr\/hr-[0-9a-f]{12})\b/, "the runs' folders hold their secrets: reaching them is refused", "shogun"],
   [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
   [/\bshogun-flow\s+(stop|uninstall|remove)\b/, "stopping or removing shogun-flow is the owner's", "shogun"],
@@ -47,6 +55,115 @@ const RULES = [
   [/\b(curl|wget)\b[\s\S]*?(&&|\|\||;|\n)\s*((sudo\s+)?(ba|z|da|k)?sh\s+(?!-c\b)\S|source\s|\.\s+\S|\.\/\S)/, "running a download is refused", "download"],
   [/\bgit\s+(worktree\s+remove|branch\s+-D|update-ref\b|reset\s+--hard\s+origin\/|clean\s+-[a-zA-Z]*x)/, "that git command destroys work outside this run", "git"],
 ];
+
+/** shogun-flow's own labels when the daemon does not name them (`SHOGUN_LABELS`): its defaults. */
+export const LABELS = ["ready", "shogun:plan", "shogun:working", "shogun:review", "shogun:hold"];
+
+/** gh api's options that take their value as the next word. */
+const API_VALUED = new Set(["-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview", "--hostname"]);
+/** The REST endpoints a gh api call may not write to: merges, reviews, refs, releases, dispatches, labels, branch protection. */
+const WRITE_CLOSED = /(^|\/)(merges?|pulls\/[^/]+\/reviews|git\/refs|releases|dispatches|labels|protection)(\/|\?|$)/;
+
+/** A flag's values in a command's words: `--flag v`, `--flag=v`, and `-xv` for a short one. */
+function flagValues(args, flags) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    for (const f of flags) {
+      if (a === f) out.push(args[++k] ?? "");
+      else if (f.startsWith("--") && a.startsWith(`${f}=`)) out.push(a.slice(f.length + 1));
+      else if (!f.startsWith("--") && a.startsWith(f) && a.length > f.length) out.push(a.slice(f.length));
+    }
+  }
+  return out;
+}
+
+/** The words that are not options nor an option's value, given the options that take one. */
+function positionals(args, valued) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    if (valued.has(args[k])) k++;
+    else if (!args[k].startsWith("-")) out.push(args[k]);
+  }
+  return out;
+}
+
+/** gh's global flags that take their value as the next word, which may come before the group. */
+const GH_GLOBAL_VALUED = new Set(["-R", "--repo", "--hostname"]);
+
+/** The command with gh's global flags taken out from between `gh` and its group, so the rules read the group where they expect it. */
+function withoutGhGlobals(command) {
+  return command.replace(/\bgh((?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+|--hostname(?:=|\s+)\S+))+)(?=\s)/g, "gh");
+}
+
+/**
+ * Why a `gh` command is refused by what it means, or null: shogun-flow's own labels, writes through
+ * gh api to what the daemon owns, another run's pull request, another repository.
+ */
+function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
+  const i = words.indexOf("gh");
+  if (i < 0) return null;
+  // gh takes its global flags before the group too (`gh -R acme/widgets pr edit …`): skip them, keeping the repository.
+  let j = i + 1;
+  let globalRepo;
+  while (j < words.length && words[j]?.startsWith("-")) {
+    const w = words[j];
+    if (GH_GLOBAL_VALUED.has(w)) {
+      if (w === "-R" || w === "--repo") globalRepo = words[j + 1];
+      j += 2;
+    } else {
+      const m = w.match(/^(?:--repo=|-R)(.+)$/);
+      if (m) globalRepo = m[1];
+      j += 1;
+    }
+  }
+  const [group, verb] = [words[j], words[j + 1]];
+  const args = words.slice(j + 2);
+  if ((group === "pr" || group === "issue") && (verb === "edit" || verb === "create")) {
+    const named = flagValues(args, ["--add-label", "--remove-label", "--label", "-l"]).flatMap((v) => v.split(",")).map((l) => l.trim());
+    const own = named.find((l) => labels.some((x) => x.toLowerCase() === l.toLowerCase()));
+    if (own) return `the ${own} label is shogun-flow's: the daemon sets and takes it off`;
+  }
+  if (group === "pr" && verb === "edit" && flagValues(args, ["--base", "-B"]).length) return "changing a pull request's base is refused";
+  if (group === "pr" && verb === "close") {
+    const target = positionals(args, new Set(["-c", "--comment", "-R", "--repo"]))[0];
+    if (target && target !== branch) return "closing another run's pull request is refused; gh pr close with no number closes your own";
+  }
+  if (group === "pr" && verb === "create") {
+    const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
+    if (repo !== undefined && repo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "opening a pull request in another repository is refused";
+  }
+  if (group === "api") {
+    const rest = words.slice(j + 1);
+    const endpoint = (positionals(rest, API_VALUED)[0] ?? "").replace(/^\/+/, "");
+    const fields = flagValues(rest, ["-f", "--raw-field", "-F", "--field"]);
+    const input = flagValues(rest, ["--input"]).length > 0;
+    if (endpoint === "graphql" && (input || fields.some((f) => /^query=@/.test(f)))) return "graphql sent from a file is refused: the guard cannot read it";
+    const method = (flagValues(rest, ["-X", "--method"]).at(-1) ?? (fields.length || input ? "POST" : "GET")).toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && WRITE_CLOSED.test(endpoint)) return "that gh api call writes to what shogun-flow or the owner decides";
+  }
+  return null;
+}
+
+/** Why a `git` command is refused for changing how git runs, or null: remotes, aliases, global settings. */
+function gitRefusal(words) {
+  let i = words.indexOf("git");
+  if (i < 0) return null;
+  for (i++; i < words.length && words[i].startsWith("-"); i++) {
+    const [opt, inline] = [words[i].split("=")[0], words[i].includes("=") ? words[i].slice(words[i].indexOf("=") + 1) : undefined];
+    const value = GIT_VALUED.has(words[i]) ? words[++i] : opt === "--config-env" ? inline : undefined;
+    if ((opt === "-c" || opt === "--config-env") && /^alias\./i.test(value ?? "")) return "git aliases are refused";
+  }
+  const args = words.slice(i + 1);
+  if (words[i] === "remote" && (args[0] === "add" || args[0] === "set-url")) return "changing git's remotes is refused";
+  if (words[i] === "config") {
+    if (args.some((a) => a === "--global" || a === "--system")) return "changing git's global settings is refused";
+    const file = flagValues(args, ["--file", "-f"])[0];
+    if (file !== undefined && /^([~/$]|\.\.)/.test(file)) return "changing a git config file outside the worktree is refused";
+    if (args.some((a) => /^alias\./i.test(a))) return "git aliases are refused";
+  }
+  return null;
+}
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -171,7 +288,7 @@ export function plainFile(file, cwd = "", tmp = process.env.TMPDIR ?? "") {
 }
 
 /** The values a command's words give a flag: `--file x`, `--file=x`, `-F x`, `-Fx`, `-aF x`. `valued`: the short flags that take a value. */
-function flagValues(args, longs, shorts, valued = shorts) {
+function optionValues(args, longs, shorts, valued = shorts) {
   const out = [];
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
@@ -201,7 +318,7 @@ function gitOutsideRefusal(args, { cwd, remotes }) {
   if (args.slice(0, i).some((a) => !["--no-pager", "-P", "--no-optional-locks"].includes(a))) return "git's options before the subcommand are refused on a git command that runs outside the sandbox";
   const rest = args.slice(i + 1);
   if (sub === "commit") {
-    const files = flagValues(rest, ["--file", "--template", "--pathspec-from-file"], ["F", "t"], ["F", "t", "m", "c", "C"]);
+    const files = optionValues(rest, ["--file", "--template", "--pathspec-from-file"], ["F", "t"], ["F", "t", "m", "c", "C"]);
     return files.some((f) => !plainFile(f, cwd)) ? "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or the temp folder" : null;
   }
   if (rest.some((a) => GIT_RUNS.test(a)) || (sub === "ls-remote" && rest.includes("-u"))) return `that git ${sub} option runs a program outside the sandbox`;
@@ -219,14 +336,13 @@ function gitOutsideRefusal(args, { cwd, remotes }) {
 
 /** Why a gh command, which runs outside the sandbox, is refused, or null. */
 function ghOutsideRefusal(args, { cwd }) {
-  const words = args.filter((a) => !a.startsWith("-"));
-  const [top, sub] = words;
+  const [top, sub] = positionals(args, GH_GLOBAL_VALUED);
   if (top === undefined) return null;
   if (!GH_OUTSIDE.has(top)) return `gh ${top} is refused: it could run a program or reach files outside the sandbox`;
   if (top === "auth" && sub !== "status") return "gh auth is refused, but gh auth status";
   if ((top === "repo" && sub === "clone") || (["release", "run"].includes(top) && ["download", "upload"].includes(sub)) || args.some((a) => a === "--clone" || a === "--clone=true")) return "that gh command writes or reads files outside the sandbox";
-  if (top === "api" && (args.some((a) => /^--hostname(=|$)/.test(a)) || sub?.includes("://"))) return "gh api reaches github.com only";
-  const files = top === "api" ? [...flagValues(args, ["--input"], []), ...flagValues(args, ["--field"], ["F"]).flatMap((f) => (f.includes("=@") ? [f.slice(f.indexOf("=@") + 2)] : []))] : flagValues(args, ["--body-file", "--recover", "--notes-file"], ["F"]);
+  if (args.some((a) => /^--hostname(=|$)/.test(a)) || (top === "api" && sub?.includes("://"))) return "gh reaches github.com only";
+  const files = top === "api" ? [...optionValues(args, ["--input"], []), ...optionValues(args, ["--field"], ["F"]).flatMap((f) => (f.includes("=@") ? [f.slice(f.indexOf("=@") + 2)] : []))] : optionValues(args, ["--body-file", "--recover", "--notes-file"], ["F"]);
   return files.some((f) => !plainFile(f, cwd)) ? "gh reads that file outside the sandbox: use a file in the worktree or the temp folder" : null;
 }
 
@@ -250,18 +366,23 @@ function outsideRefusal(command, options) {
  * Why a command is refused, or null when it may run. `baseBranch`: the branch nothing pushes to.
  * `readOnly`: a session that may not push at all. `envFile`: the project's environment file, which
  * no command may name. `branch`: the run's own branch, the only one it may push to. `daemonFile`:
- * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `cwd`:
- * the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git command
- * outside it may name, when known.
+ * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `labels`:
+ * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
+ * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
+ * command outside it may name, when known.
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, cwd = "", remotes } = {}) {
-  for (const [re, why] of RULES) if (re.test(command)) return why;
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes } = {}) {
+  const plain = withoutGhGlobals(command);
+  for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
+  // GH_REPO points gh at another repository for every command after it.
+  const ghRepo = command.match(/\bGH_REPO=["']?([^\s"';&|]+)/)?.[1];
+  if (ghRepo !== undefined && ghRepo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "pointing gh at another repository is refused";
   if (envFile && names(command, envFile)) return "reading the project's environment file is refused";
   if (daemonFile && namesPath(command, dirname(daemonFile))) return "reaching shogun-flow itself is refused";
   if (port && new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(command)) return "reaching shogun-flow itself is refused";
   if (readOnly && /\bgit\b[^|;&]*\spush\b/.test(command)) return "this session only reads: pushing is refused";
   for (const words of commands(command)) {
-    const why = pushRefusal(words, baseBranch, branch);
+    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
     if (why) return why;
   }
   return outsideRefusal(command, { cwd, remotes });
@@ -350,7 +471,7 @@ if (direct) {
       const daemon = env.SHOGUN_PORT_FILE ? { home: dirname(env.SHOGUN_PORT_FILE), port } : {};
       const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
       const remotes = /\b(git|gh)\b/.test(text) ? remotesOf(cwd) : undefined;
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, cwd, remotes }) ?? daemonRefusal(text, daemon) ?? named(text));
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes }) ?? daemonRefusal(text, daemon) ?? named(text));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.

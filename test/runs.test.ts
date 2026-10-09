@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
-import { canListen } from "./listen.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -173,7 +172,6 @@ beforeEach(() => {
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     env: (id) => ({ SHOGUN_RUN_ID: id }),
-    secret: (id) => `secret-of-${id}`,
     changed: () => {},
     cleanupDelayMs: 0,
     followEveryMs: 0,
@@ -2195,6 +2193,59 @@ describe("roles on a trigger", () => {
   });
 });
 
+describe("a run's folder", () => {
+  const HOOK = join(import.meta.dirname, "..", "bin", "shogun-hook.mjs");
+  const runDir = (id: string) => join(deps.dataDir, "runs", id);
+  const mode = (path: string) => statSync(path).mode & 0o777;
+  beforeEach(() => {
+    deps.hookSecret = (id) => `secret-of-${id}`;
+    runs = new RunManager(deps);
+  });
+
+  it("is its owner's alone: the folder and its launch script 700, every other file 600", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(mode(runDir(run.id))).toBe(0o700);
+    expect(mode(join(runDir(run.id), "launch.sh"))).toBe(0o700);
+    for (const f of ["prompt.txt", "settings.json", "secret"]) expect(mode(join(runDir(run.id), f))).toBe(0o600);
+  });
+
+  it("keeps the hook secret in a file of its own, never in the launch script", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(readFileSync(join(runDir(run.id), "secret"), "utf8").trim()).toBe(`secret-of-${run.id}`);
+    expect(launchScript(run.id)).not.toContain("secret-of-");
+    expect(launchScript(run.id)).not.toContain("SHOGUN_HOOK_SECRET");
+  });
+
+  it("closes every run's folder to the session's file tools, its own among them", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const deny: string[] = JSON.parse(readFileSync(join(runDir(run.id), "settings.json"), "utf8")).permissions.deny;
+    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit", "Write"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
+  });
+
+  it("closes them to a Codex session's guard too", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "built-in")];
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(mode(join(runDir(run.id), "hooks.toml"))).toBe(0o600);
+    expect(readFileSync(join(runDir(run.id), "hooks.toml"), "utf8")).toContain(`${join(deps.dataDir, "runs")}/**`);
+  });
+
+  it("is where the forwarder reads the secret it sends", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const got = new Promise<string | undefined>((resolve) => {
+      const server = createServer((req, res) => {
+        res.end("{}");
+        server.close();
+        resolve(req.headers["x-shogun-token"] as string | undefined);
+      }).listen(0, "127.0.0.1", () => {
+        const portFile = join(deps.dataDir, "port.json");
+        writeFileSync(portFile, JSON.stringify({ port: (server.address() as AddressInfo).port }));
+        execFile(process.execPath, [HOOK, "Stop"], { env: { ...process.env, SHOGUN_RUN_ID: run.id, SHOGUN_PORT_FILE: portFile, SHOGUN_RUN_DIR: runDir(run.id), SHOGUN_HOOK_SECRET: "" } }).stdin?.end("{}");
+      });
+    });
+    expect(await got).toBe(`secret-of-${run.id}`);
+  });
+});
+
 describe("a restart of the daemon", () => {
   const HOOK = join(import.meta.dirname, "..", "bin", "shogun-hook.mjs");
   const runDir = (id: string) => join(deps.dataDir, "runs", id);
@@ -2214,27 +2265,6 @@ describe("a restart of the daemon", () => {
   it("gives a session the run's directory, where the forwarder keeps what it could not send", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     expect(launchScript(run.id)).toContain(`SHOGUN_RUN_DIR='${runDir(run.id)}'`);
-  });
-
-  it.skipIf(!canListen)("keeps the run's secret in a file of its own, never in the session's environment, and the forwarder sends it from there", async () => {
-    const run = await runs.start(ISSUE, "dispatcher");
-    const file = join(runDir(run.id), "secret");
-    expect(readFileSync(file, "utf8").trim()).toBe(`secret-of-${run.id}`);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(launchScript(run.id)).not.toMatch(/secret-of-|SHOGUN_HOOK_SECRET/);
-    let sent: string | undefined;
-    const server = createServer((q, r) => {
-      sent = q.headers["x-shogun-token"] as string;
-      r.end("{}");
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    const portFile = join(deps.dataDir, "port.json");
-    writeFileSync(portFile, JSON.stringify({ port: (server.address() as AddressInfo).port }));
-    const env: NodeJS.ProcessEnv = { ...process.env, SHOGUN_RUN_ID: run.id, SHOGUN_PORT_FILE: portFile, SHOGUN_RUN_DIR: runDir(run.id) };
-    delete env.SHOGUN_HOOK_SECRET;
-    await new Promise<void>((done, fail) => execFile(process.execPath, [HOOK, "Stop"], { env }, (e) => (e ? fail(e) : done())).stdin!.end("{}"));
-    await new Promise<void>((done) => server.close(() => done()));
-    expect(sent).toBe(`secret-of-${run.id}`);
   });
 
   it("applies a turn's end sent while it was stopped, and the run ends on its outcome instead of an idle card", async () => {

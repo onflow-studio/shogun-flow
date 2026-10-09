@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodexAgent } from "../src/adapters/codex.ts";
-import { writeLaunch } from "../src/adapters/exec.ts";
+import { writeLaunch } from "../src/core/rundir.ts";
 
 // Run where Codex is installed and can start its sandbox: not from inside another one.
 const codex = (process.platform === "darwin" || process.platform === "linux") && spawnSync("codex", ["sandbox", "--", "true"], { cwd: tmpdir(), timeout: 30_000 }).status === 0;

@@ -4,13 +4,13 @@
 // waits for the owner goes to a ci-fixer. Which role runs at each step is the one whose trigger
 // names that place; a role on a schedule runs on the project as a whole.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { writeLaunch } from "../adapters/exec.ts";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review } from "./outcome.ts";
+import { makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -49,8 +49,8 @@ export interface RunDeps {
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
   envFile?(): { path: string; command: string } | null;
   env(runId: string): Record<string, string>;
-  /** The run's own secret for its hooks, written to `SECRET_FILE` in its directory, never into its environment. */
-  secret?(runId: string): string;
+  /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
+  hookSecret?(runId: string): string;
   /** Called after anything the board shows has changed. */
   changed(): void;
   /** How long a finished run's session stays readable before it is cleaned up. */
@@ -377,12 +377,12 @@ export class RunManager {
   private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string }): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
-    mkdirSync(runDir, { recursive: true });
+    makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
     const vars: Record<PlaceholderName, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
     const prompt = fillPrompt(role.prompt, vars);
-    writeFileSync(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
+    writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
     const run: Run = {
       id,
@@ -445,11 +445,12 @@ export class RunManager {
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile } : {}),
       readOnly,
+      // Every run's folder, this one's among them: what the session needs from its own is passed to it.
+      closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
       ...(resume ? { resume } : {}),
     });
-    writeLaunch(runDir, launch, this.d.secret?.(run.id));
-    return join(runDir, "launch.sh");
+    return writeLaunch(runDir, launch, this.d.hookSecret?.(run.id));
   }
 
   /**
@@ -485,7 +486,7 @@ export class RunManager {
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
-      writeFileSync(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
+      writePrivate(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
       const script = this.launchScript(run, promptFile, { sessionId });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
@@ -516,7 +517,7 @@ export class RunManager {
     if (typeof payload.transcript_path === "string" && this.transcripts.get(runId) !== payload.transcript_path) {
       this.transcripts.set(runId, payload.transcript_path);
       try {
-        writeFileSync(join(this.d.dataDir, "runs", runId, "transcript"), payload.transcript_path);
+        writePrivate(join(this.d.dataDir, "runs", runId, "transcript"), payload.transcript_path);
       } catch {
         /* the run's directory is gone */
       }

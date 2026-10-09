@@ -5,7 +5,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
-import { envFileLines, GIT_SAFE, SECRET_FILE, shq, workdirLines } from "./exec.ts";
+import { SECRET_FILE } from "../core/rundir.ts";
+import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -47,8 +48,8 @@ export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
 /**
  * What a session may neither read nor change, as `~/...` or absolute paths (`/**`: a folder and all in
  * it). The secret store and the daemon's token sit next to the port file, in the daemon's home wherever
- * SHOGUN_HOME puts it; the project's environment file; and the run's own files (`own`), which say what
- * the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
+ * SHOGUN_HOME puts it; the project's environment file; every run's folder (`closedDirs`), where each
+ * keeps its hook secret; and the run's own files (`own`), which say what the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
  */
 export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | null = null, ownGitDir: string | null = null): { read: string[]; write: string[] } {
   const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
@@ -59,7 +60,7 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
     // The run's secret, which only its hooks read.
     `${req.runDir}/${SECRET_FILE}`,
   ];
-  const daemonHome = home ? [`${home}/**`] : [];
+  const daemonHome = [...(home ? [`${home}/**`] : []), ...(req.closedDirs ?? []).map((d) => `${d}/**`)];
   return {
     read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
     write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...[...own, SECRET_FILE].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
