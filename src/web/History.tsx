@@ -3,6 +3,7 @@ import { ago, type FinishedRun, get, issueRef, link, type Run, scoped, tokens, u
 import { historyIssues, historyRoles, type HistoryRun, type IssueFilter, type IssueHistory, ISSUE_STATES, type IssueState, outcomeChip, outcomeWhy, runPage, stateHue } from "./history.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
+import { usePoll } from "./poll.ts";
 import { docs } from "./help.ts";
 import { Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
 
@@ -102,15 +103,18 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
     if (role) setFilter((f) => ({ ...f, role }));
   }, [role]);
 
-  useEffect(() => {
-    let alive = true;
-    get<{ runs: FinishedRun[]; live?: Run[] }>(scoped("/history", project))
-      .then((d) => alive && (setData({ runs: d.runs, live: d.live ?? [] }), setFailed(null)))
-      .catch((e: Error) => alive && setFailed(e.message));
-    return () => {
-      alive = false;
-    };
-  }, [project, tick]);
+  // Read again when the board changes, one read at a time; a failed one backs off.
+  usePoll(
+    project,
+    (signal) => get<{ runs: FinishedRun[]; live?: Run[] }>(scoped("/history", project), signal),
+    {
+      every: () => null,
+      ok: (d) => Array.isArray(d?.runs),
+      onValue: (d) => (setData({ runs: d.runs, live: d.live ?? [] }), setFailed(null)),
+      onError: (e) => setFailed(e.message),
+    },
+    [tick],
+  );
 
   const issues = data ? historyIssues(data.runs, data.live, filter) : [];
   const roles = data ? historyRoles(data.runs) : [];

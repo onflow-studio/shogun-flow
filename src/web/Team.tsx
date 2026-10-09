@@ -3,6 +3,7 @@ import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type Tea
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
+import { usePoll } from "./poll.ts";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
 import { docs } from "./help.ts";
 import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
@@ -260,19 +261,17 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
   const [feedShown, setFeedShown] = useState(readFeedShown);
   const live = !!team?.feed.some((f) => f.run.ended_at === null);
 
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      get<TeamData>(scoped("/team", project))
-        .then((d) => alive && (setTeam(d), setFailed(null)))
-        .catch((e: Error) => alive && setFailed(e.message));
-    void load();
-    const timer = live && feedShown ? setInterval(load, 5000) : null;
-    return () => {
-      alive = false;
-      if (timer) clearInterval(timer);
-    };
-  }, [project, tick, live, feedShown]);
+  // Every 5 s while a run is live and the feed shows, one read at a time; a failed one backs off.
+  usePoll(
+    project,
+    (signal) => get<TeamData>(scoped("/team", project), signal),
+    {
+      every: () => (live && feedShown ? 5000 : null),
+      onValue: (d) => (setTeam(d), setFailed(null)),
+      onError: (e) => setFailed(e.message),
+    },
+    [tick, live, feedShown],
+  );
 
   const toggle = () => {
     writeFeedShown(!feedShown);

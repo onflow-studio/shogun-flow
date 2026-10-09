@@ -305,11 +305,21 @@ export function projectIndex(project: string): number {
   return h;
 }
 
-export async function get<T>(path: string): Promise<T> {
-  const r = await fetch(path);
-  const body = (await r.json()) as T & { error?: string };
-  if (!r.ok) throw new Error(body.error ?? r.statusText);
-  return body;
+/** A read of the API. One the daemon leaves hanging (it is going away) gives up after `ms`, so it never holds the page; `signal` cancels it. */
+export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): Promise<T> {
+  const c = new AbortController();
+  const late = setTimeout(() => c.abort(new Error("the daemon did not answer in time")), ms);
+  const cancel = () => (clearTimeout(late), c.abort(signal?.reason));
+  signal?.addEventListener("abort", cancel);
+  try {
+    const r = await fetch(path, { signal: c.signal });
+    const body = (await r.json()) as T & { error?: string };
+    if (!r.ok) throw new Error(body.error ?? r.statusText);
+    return body;
+  } finally {
+    clearTimeout(late);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
