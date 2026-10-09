@@ -193,6 +193,12 @@ export class ClaudeAgent implements Agent {
     return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s*\([^)\n]*\b\d+[smh]\b/m.test(screen);
   }
 
+  /** Claude Code's footer counts what runs in the background after a turn: `1 shell, 1 monitor still running`. */
+  background(screen: string): string | null {
+    const m = [...screen.matchAll(/(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) still running/gi)].at(-1);
+    return m ? m[1]! : null;
+  }
+
   cancelKeys(): string[] {
     return ["Escape"];
   }

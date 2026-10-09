@@ -373,6 +373,57 @@ describe("a run", () => {
     expect(status(run.id)).toBe("working");
   });
 
+  it("waits on its own background work after a turn, with no idle card, and asks after the ceiling", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      sessions.screen = "────\n❯ \n────\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor still running\n";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "The soak test runs in the background; I will check on it when it ends." });
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "waiting on its background job · 1 shell, 1 monitor" });
+      for (const later of [70_000, 200_000, 3_600_000]) {
+        vi.setSystemTime(Date.now() + later);
+        await runs.monitor();
+        expect(db.openCards()).toEqual([]);
+        expect(status(run.id)).toBe("working");
+      }
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await runs.monitor();
+      expect(db.openCards()).toMatchObject([{ kind: "idle", question: "waiting on its background job for 2 h: 1 shell, 1 monitor" }]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes back to the turn's idle clock once its background work ends", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PostToolUse", { tool_name: "TodoWrite", tool_input: { todos: [{ content: "soak test", status: "in_progress" }] } });
+    sessions.screen = "❯ \n  1 shell still running\n";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Waiting for the soak test." });
+    expect(db.getRun(run.id)!.stage).toBe("waiting on its background job · 1 shell");
+    sessions.screen = "────\n❯ \n────\n";
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: "0/1 · soak test" });
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("raises the idle card as before when a turn ends with no background work", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      sessions.screen = "────\n❯ \n────\n";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "I am not sure what to do next." });
+      expect(status(run.id)).toBe("idle");
+      vi.setSystemTime(Date.now() + 70_000);
+      await runs.monitor();
+      expect(db.openCards()).toMatchObject([{ kind: "idle", question: "I am not sure what to do next." }]);
+      expect(db.getRun(run.id)!.stage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives runs a grace window after the machine slept, and writes the sleep down once", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
