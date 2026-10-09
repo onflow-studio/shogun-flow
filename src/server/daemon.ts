@@ -20,6 +20,7 @@ import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
+import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
@@ -210,6 +211,22 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     db.addEvent(project, null, "shogun", "project.serve", `serving ${project} from ${repo}`);
   }
 
+  /** The served projects in the order of the list, which the owner sets on the board. */
+  const ordered = () => {
+    const list = home().projects;
+    return [...served.values()].sort((a, b) => list.indexOf(a.repo) - list.indexOf(b.repo));
+  };
+
+  /** Gives each served project without a hue the one it asks for when free, or the next free one, and keeps it on the list. */
+  function keepHues(): void {
+    const config = home();
+    const missing = ordered().filter((p) => config.hues[p.repo] === undefined);
+    if (!missing.length) return;
+    for (const p of missing) config.hues[p.repo] = freeHue(config.projects.flatMap((r) => (config.hues[r] === undefined ? [] : [config.hues[r]])), slugHash(p.project));
+    config.hues = Object.fromEntries(Object.entries(config.hues).filter(([r]) => config.projects.includes(r)));
+    saveHome(config, homeFiles.home);
+  }
+
   /** Serves the repositories on the list that are not served yet, and lets go of those taken off it. Runs keep going in tmux either way. */
   async function reload(): Promise<void> {
     const list = home().projects;
@@ -224,6 +241,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         problems = [...problems.filter((p) => p.repo !== repo), { repo, error: (e as Error).message }];
       }
     }
+    keepHues();
   }
 
   /** Serves a project again from its config: a new tracker, code host and agent. Its sessions go on in tmux. */
@@ -319,7 +337,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     token,
     woke: () => woke,
     sessions,
-    projects: () => [...served.values()],
+    projects: ordered,
     problems: () => problems,
     mode,
     setMode: (project, next) => db.setSetting(`${project}:mode`, next),
@@ -352,7 +370,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
 
   return {
     url: `http://127.0.0.1:${port}`,
-    projects: [...served.values()].map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
+    projects: ordered().map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
     problems,
     stop: async () => {
       for (const t of timers) clearInterval(t);

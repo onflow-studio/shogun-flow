@@ -31,8 +31,10 @@ export const HomeConfigSchema = z.object({
   maxAgents: z.number().int().min(1).max(50).default(3),
   /** The board's port; the next free one is taken when it is in use. */
   port: z.number().int().min(1024).max(65535).default(4700),
-  /** The repositories the daemon serves, by path. */
+  /** The repositories the daemon serves, by path, in the order the board shows them. */
   projects: z.array(z.string().min(1)).default([]),
+  /** Each repository's hue, by path: picked once when it is first served (`hues.ts`), never by its place in the list. */
+  hues: z.record(z.string(), z.number().int().min(0)).default({}),
 });
 
 export type HomeConfig = z.infer<typeof HomeConfigSchema>;
@@ -72,8 +74,20 @@ export function removeProject(repo: string, home = homeDir()): boolean {
   const path = resolve(repo);
   if (!config.projects.includes(path)) return false;
   config.projects = config.projects.filter((p) => p !== path);
+  delete config.hues[path];
   saveHome(config, home);
   return true;
+}
+
+/**
+ * The list with the given repositories in the given order, in the places they held between them; a repository
+ * on the list but not in `order` (one that could not be served) keeps its place. Null when `order` names one
+ * not on the list, or one twice.
+ */
+export function reorderProjects(list: string[], order: string[]): string[] | null {
+  if (new Set(order).size !== order.length || order.some((r) => !list.includes(r))) return null;
+  const next = [...order];
+  return list.map((r) => (order.includes(r) ? next.shift()! : r));
 }
 
 /** A daemon file's port, pid and token (an older daemon's file has none), when its process is alive. */
