@@ -12,7 +12,7 @@ import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts"
 import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
 import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
-import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
+import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
@@ -58,10 +58,7 @@ how may agents act? there is no default: this is yours to choose.
 you can change this later in the board's settings.
 `;
 
-/** The version in the package's own package.json. */
-export function version(): string {
-  return (JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as { version: string }).version;
-}
+export const version = packageVersion;
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);

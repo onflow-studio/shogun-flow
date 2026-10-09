@@ -17,8 +17,14 @@ export const KIND_NAMES: Record<ActivityKind, string> = {
   merges: "merges",
 };
 
-/** The kind "everything" leaves out: the daemon's own plumbing, shown only under its chip. */
-export const HIDDEN_KIND = "daemon" satisfies ActivityKind;
+/**
+ * The daemon's events an owner wants to see on day 30: the machine slept, the service installed or removed, a new
+ * version started, a sweep. They show under "everything" and under daemon alike.
+ */
+export const DAEMON_SHOWN = ["machine.slept", "service.installed", "service.removed", "version.started", "sweep"];
+
+/** What "everything" leaves out: the daemon's own plumbing, shown only under its chip. */
+export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] as string[] };
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
@@ -26,7 +32,7 @@ export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
-  daemon: { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] },
+  daemon: { types: [...PLUMBING.types, ...DAEMON_SHOWN], prefixes: PLUMBING.prefixes },
   merges: { types: ["pr.merged"], prefixes: [] },
 };
 
@@ -51,6 +57,9 @@ const TYPE_NAMES: Record<string, string> = {
 };
 
 export const typeName = (type: string): string => TYPE_NAMES[type] ?? type;
+
+/** A search for a number (`#125`, `125`): an issue's or a pull request's, matched whole, never `#1250`. */
+export const searchedNumber = (q: string): string | null => /^#?(\d+)$/.exec(q.trim())?.[1] ?? null;
 
 export const isKind = (x: unknown): x is ActivityKind => typeof x === "string" && (x === "merges" || (ACTIVITY_KINDS as readonly string[]).includes(x));
 
@@ -81,4 +90,19 @@ export function summaryOf(e: { type: string; summary: string; role: string | nul
   strip(repo, "");
   strip(home, "~");
   return e.type === "status" && e.role ? `${e.role}: ${s}` : s;
+}
+
+/** The local day an event happened, to draw a line between days. */
+export const dayKey = (ts: number): string => new Date(ts).toDateString();
+
+/** A day's line: `today`, `yesterday`, or `Mon 12 Oct` (with its year when not this year's). */
+export function dayLabel(ts: number, now: number): string {
+  const day = new Date(ts);
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const back = Math.round((midnight(new Date(now)) - midnight(day)) / 86_400_000);
+  if (back === 0) return "today";
+  if (back === 1) return "yesterday";
+  const weekday = day.toLocaleDateString("en-GB", { weekday: "short" });
+  const date = day.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(day.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
+  return `${weekday} ${date}`;
 }
