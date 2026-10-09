@@ -157,7 +157,8 @@ describe("the frame", () => {
   });
 
   it("keeps setup's moving light on the tokens", () => {
-    const light = css.match(/\.flow-bar\s*\{\s*background-image:([^;]+);/)?.[1] ?? "";
+    const light = css.match(/\.flow-bar[^{]*\{\s*background-image:([^;]+);/)?.[1];
+    expect(light).toContain("var(--color-stage-planning)");
     expect(light).not.toMatch(/#[0-9a-f]{3,6}/i);
   });
 });

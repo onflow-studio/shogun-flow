@@ -3,7 +3,8 @@ import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, 
 import { IssuesPanel } from "./Issues.tsx";
 import { type PlanningRow, planningView } from "./queue.ts";
 import { Panel } from "./Settings.tsx";
-import { Button, Orb } from "./ui.tsx";
+import { stageHue } from "./hues.ts";
+import { Button, LitOrb, Orb } from "./ui.tsx";
 
 type As = "ready" | "plan" | "off";
 
@@ -108,17 +109,17 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
   );
 }
 
-/** One issue: its mark, ref, title, why it waits, and what can be done with it. */
+/** One issue: its mark (the waiting hue, or the planner's orb while it plans), ref, title, why it waits (in `--warning` when held), and what can be done with it. */
 function Row({ row: r, children }: { row: PlanningRow; children: React.ReactNode }) {
   const needs = r.kind === "needs";
   return (
     <li className="flex min-h-9 items-center gap-3 border-b border-border px-6 py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5">
-      {r.kind === "run" ? <Orb state="composing" label="planning" /> : <span className="dot" style={{ background: needs ? "var(--color-signal)" : r.why.startsWith("waits for") ? "var(--color-warning)" : "var(--color-dim)" }} />}
+      {r.kind === "run" ? <LitOrb state="composing" hue={stageHue("planning")} label="planning" /> : <span className="dot" style={{ background: needs ? "var(--color-signal)" : stageHue("waiting") }} />}
       <span className="verbatim w-12 flex-none text-12 text-muted">{issueRef(r.issue)}</span>
       <a href={r.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline max-md:basis-[calc(100%-6rem)]" title={r.title}>
         {r.title}
       </a>
-      <span className={`verbatim max-w-[40%] flex-none truncate text-12 max-md:ml-8 max-md:max-w-none max-md:basis-[calc(100%-2rem)] ${needs ? "text-signal" : "text-dim"}`} title={r.why}>
+      <span className={`verbatim max-w-[40%] flex-none truncate text-12 max-md:ml-8 max-md:max-w-none max-md:basis-[calc(100%-2rem)] ${needs ? "text-signal" : r.held ? "text-warning" : "text-dim"}`} title={r.why}>
         {r.why}
       </span>
       <span className="flex flex-none items-center gap-2 max-md:ml-8">{children}</span>
