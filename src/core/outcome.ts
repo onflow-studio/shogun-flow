@@ -76,6 +76,25 @@ export function firstLine(text: string, max = 200): string {
 
 /** The menu at the bottom of a screen, when the session is held on one: a numbered list
  * (`❯ 1. Yes`, Codex's `› 1. Yes`), or an unnumbered one whose cursor is on its first item (`❯ No, exit`). */
+/**
+ * A message's end for a card: the whole message when it fits in `max`, else its last paragraphs that do (or its last
+ * lines, when even the last paragraph is longer), so that what is kept starts where a paragraph or a line does.
+ */
+export function messageTail(text: string, max = 1500): string {
+  if (text.length <= max) return text;
+  for (const sep of ["\n\n", "\n"]) {
+    const parts = text.split(sep);
+    let kept = "";
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const next = kept ? `${parts[i]}${sep}${kept}` : parts[i]!;
+      if (next.length > max) break;
+      kept = next;
+    }
+    if (kept.trim()) return `…\n\n${kept.trim()}`;
+  }
+  return `…${text.slice(-max)}`;
+}
+
 export function screenChoices(screen: string): Choice[] {
   const lines = screen.split("\n").map((l) => l.replace(/[│|]/g, " ").trimEnd());
   // A full-screen dialog sits at the top of a tall pane: the blank rows under it are not the screen's end.
