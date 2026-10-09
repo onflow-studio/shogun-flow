@@ -795,6 +795,19 @@ textarea {
   animation: afterglow-merged 1200ms var(--ease-snap);
 }
 
+/* The count of what needs you breathes in the signal colour, softly: a light, not a blink. */
+.pulse-signal {
+  animation: pulse-signal 6s var(--ease-snap) infinite alternate;
+}
+@keyframes pulse-signal {
+  from {
+    text-shadow: 0 0 0 transparent;
+  }
+  to {
+    text-shadow: 0 0 12px color-mix(in srgb, var(--color-signal) 55%, transparent);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
