@@ -297,7 +297,7 @@ code.tick {
   font-weight: 500;
 }
 
-/* ---- the rail with more than one project: what spans them on top, then one group per project ---- */
+/* ---- the rail with more than one project: what spans them on top, the selector, then its pages ---- */
 .rail-top {
   flex: none;
   padding: 4px 0;
@@ -307,47 +307,91 @@ code.tick {
     var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
-.rail-group + .rail-group {
-  border-top: 1px solid var(--color-border);
+/* The project selector: the square, the short name and its line; folded, the square alone. */
+.selector-box {
+  position: relative;
+  flex: none;
+  padding: 8px;
+  border-bottom: 1px solid var(--color-border);
 }
-.rail-head {
+.selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 8px;
+  text-align: left;
+  text-transform: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 80ms;
+}
+.selector:hover,
+.selector[aria-expanded="true"] {
+  background: var(--color-raised);
+}
+.selector-square {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.selector-menu {
+  top: calc(100% - 4px);
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  max-height: min(480px, 70vh);
+}
+.selector-filter {
+  margin: 0 8px 4px;
+  height: 32px;
+  padding: 0 8px;
+  font: inherit;
   font-size: 13px;
-  /* A long press lifts the group: no callout or text selection on the way. */
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+}
+.selector-filter:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+.menu a.selector-option {
+  font-size: 13px;
+  gap: 8px;
   -webkit-touch-callout: none;
   user-select: none;
 }
-/* A group being moved: lifted on the raised surface, with the drop line in the light above where it lands. */
-.rail-group {
-  position: relative;
+.menu a.selector-option[aria-current="true"] {
+  background: var(--color-accent-dim);
 }
-.rail-group[data-moving] {
-  background: var(--color-raised);
+.menu a.selector-option:focus-visible {
+  outline: none;
+  background: var(--color-top);
   box-shadow: inset 2px 0 0 var(--color-accent);
 }
-.rail-group[data-moving]::before {
+/* A project being moved: lifted on the top surface, with the drop line in the light above where it lands. */
+.menu a.selector-option[data-moving] {
+  position: relative;
+  background: var(--color-top);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.selector-option[data-moving]::before {
   content: "";
   position: absolute;
   inset: -1px 0 auto 0;
   height: 2px;
   background: linear-gradient(90deg, var(--color-accent), var(--color-info));
-  z-index: 1;
 }
 [data-rail-moving],
 [data-rail-moving] * {
   cursor: grabbing !important;
   user-select: none;
-}
-.rail-chevron {
-  width: 10px;
-  height: 10px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  transition: transform 80ms cubic-bezier(0.2, 0, 0, 1);
-}
-.rail-head[aria-expanded="true"] .rail-chevron {
-  transform: rotate(90deg);
 }
 .rail-dot {
   width: 6px;
@@ -366,30 +410,16 @@ code.tick {
 .rail-orb > * {
   transform: scale(0.7);
 }
-.rail-initial {
-  width: 18px;
-  flex: none;
-  text-align: center;
-  font-size: 15px;
-  font-weight: 500;
-}
-.rail-sub {
-  height: 32px;
-  padding-left: 30px;
-  font-size: 13px;
-}
-.rail-sub svg {
-  width: 16px;
-  height: 16px;
-}
 @media (max-width: 1100px) {
   .rail {
     width: 48px;
   }
-}
-@media (max-width: 1100px) {
-  .rail-sub {
-    padding-left: 15px;
+  .selector-box {
+    padding: 8px 4px;
+  }
+  .selector {
+    justify-content: center;
+    padding: 4px;
   }
   /* Folded to icons: the count sits on the icon's corner. */
   .rail-count {
@@ -399,14 +429,28 @@ code.tick {
     font-size: 11px;
   }
 }
-[data-rail-icons] .rail-sub {
-  padding-left: 15px;
+[data-rail-icons] .selector-box {
+  padding: 8px 4px;
+}
+[data-rail-icons] .selector {
+  justify-content: center;
+  padding: 4px;
 }
 [data-rail-icons] .rail-count {
   position: absolute;
   top: 2px;
   right: 4px;
   font-size: 11px;
+}
+/* On a phone the list spans the screen under the selector. */
+@media (max-width: 640px) {
+  .selector-menu {
+    position: fixed;
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
 }
 /* The rail's edge, dragged to resize it: the hairline, brighter under the pointer, the accent while held. */
 .rail-edge {
@@ -448,12 +492,6 @@ code.tick {
   cursor: col-resize !important;
   user-select: none;
 }
-@media (pointer: coarse) {
-  .rail-sub {
-    height: 44px;
-  }
-}
-
 /* ---- projects: the inbox's filter and the header's switcher ---- */
 .chip {
   display: inline-flex;

@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   pack:
-    runs-on: ubuntu-latest
+    runs-on: onflow
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -62,11 +62,18 @@ jobs:
   # README's line on a clean runner, from the file the release carries.
   clean-install:
     needs: pack
+    name: clean-install (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        # macOS on the org's own runner (this Mac): GitHub bills macOS minutes at 10x.
+        # Ubuntu stays on GitHub: a machine that is not the owner's.
+        include:
+          - os: ubuntu
+            runner: ubuntu-latest
+          - os: macos
+            runner: onflow
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +91,7 @@ jobs:
   release:
     needs: [pack, clean-install]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: onflow
     timeout-minutes: 10
     permissions:
       contents: write
@@ -106,7 +113,7 @@ jobs:
   from-release:
     needs: release
     if: ${{ !github.event.repository.private }}
-    runs-on: ubuntu-latest
+    runs-on: onflow
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

@@ -1,39 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, openCurrent, parseOpen, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, restoreOpen, stepWidth, toggleOpen } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
 
-describe("the rail's project groups", () => {
-  it("name a project by its repository, keeping the owner where two share a name", () => {
+describe("the rail's project selector", () => {
+  it("names a project by its repository, keeping the owner where two share a name", () => {
     const names = railNames(["acme/widgets", "acme/gadgets", "example/Widgets"]);
     expect([...names.values()]).toEqual(["acme/widgets", "gadgets", "example/Widgets"]);
   });
 
-  it("open and close on their own", () => {
-    let open = toggleOpen([], "acme/widgets");
-    open = toggleOpen(open, "acme/gadgets");
-    expect(open).toEqual(["acme/widgets", "acme/gadgets"]);
-    expect(toggleOpen(open, "acme/widgets")).toEqual(["acme/gadgets"]);
+  it("keeps the page when switching, or opens Home where the page is not a project's, or Setup while it is set up", () => {
+    expect(switchTarget("acme/tools", "merge", null, true)).toBe("#/p/acme/tools/merge");
+    expect(switchTarget("acme/tools", "development", "r42", true)).toBe("#/p/acme/tools/development");
+    expect(switchTarget("acme/tools", "settings", "agent", true)).toBe("#/p/acme/tools/settings/agent");
+    expect(switchTarget("acme/tools", "activity", "prs", true)).toBe("#/p/acme/tools/activity/prs");
+    expect(switchTarget("acme/tools", "overview", null, true)).toBe("#/p/acme/tools/home");
+    expect(switchTarget("acme/tools", "inbox", null, true)).toBe("#/p/acme/tools/home");
+    expect(switchTarget("acme/tools", "setup", "step-2", true)).toBe("#/p/acme/tools/home");
+    expect(switchTarget("acme/tools", "merge", null, false)).toBe("#/p/acme/tools/setup");
+    expect(switchTarget("acme/tools", "settings", "phone", false)).toBe("#/p/acme/tools/settings/phone");
   });
 
-  it("open the project being looked at and leave the others as they were", () => {
-    expect(openCurrent([], "acme/widgets")).toEqual(["acme/widgets"]);
-    expect(openCurrent(["acme/gadgets"], "acme/gadgets")).toEqual(["acme/gadgets"]);
-    expect(openCurrent(["acme/gadgets"], null)).toEqual(["acme/gadgets"]);
+  it("steps to the previous and next project, going round at the ends", () => {
+    const list = ["acme/widgets", "acme/gadgets", "acme/tools"];
+    expect(stepProject(list, "acme/widgets", 1)).toBe("acme/gadgets");
+    expect(stepProject(list, "acme/widgets", -1)).toBe("acme/tools");
+    expect(stepProject(list, "acme/tools", 1)).toBe("acme/widgets");
+    expect(stepProject(list, null, 1)).toBe("acme/widgets");
+    expect(stepProject([], "acme/widgets", 1)).toBeNull();
   });
 
-  it("open another project's group when it is navigated to, keeping the groups the owner opened", () => {
-    // The rail appears again after a switch: what was kept, plus the project now looked at.
-    expect(restoreOpen(["acme/widgets"], "acme/gadgets")).toEqual(["acme/widgets", "acme/gadgets"]);
-    expect(restoreOpen(["acme/widgets", "acme/gadgets"], "acme/gadgets")).toEqual(["acme/widgets", "acme/gadgets"]);
-    expect(restoreOpen([], "acme/gadgets")).toEqual(["acme/gadgets"]);
-    expect(restoreOpen(null, "acme/widgets")).toEqual(["acme/widgets"]);
-    expect(restoreOpen(["acme/widgets"], null)).toEqual(["acme/widgets"]);
+  it("says how the project is in a small line", () => {
+    expect(selectorLine({ mode: "live", started: true, runs: 2 })).toBe("live · 2 working");
+    expect(selectorLine({ mode: "live", started: true, runs: 0 })).toBe("live");
+    expect(selectorLine({ mode: "dry", started: true, runs: 0 })).toBe("off");
+    expect(selectorLine({ mode: "dry", started: false, runs: 0 })).toBe("setting up");
+    expect(selectorLine(null)).toBe("");
   });
 
-  it("read back what was kept, and nothing from anything else", () => {
-    expect(parseOpen(JSON.stringify(["acme/widgets", "acme/gadgets"]))).toEqual(["acme/widgets", "acme/gadgets"]);
-    expect(parseOpen("not json")).toEqual([]);
-    expect(parseOpen('{"acme/widgets":true}')).toEqual([]);
-    expect(parseOpen('["acme/widgets", 3]')).toEqual(["acme/widgets"]);
+  it("filters by every word typed, in the owner's order", () => {
+    const list = ["acme/widgets", "acme/gadgets", "example/tools"];
+    expect(filterProjects(list, "")).toEqual(list);
+    expect(filterProjects(list, "GAD")).toEqual(["acme/gadgets"]);
+    expect(filterProjects(list, "acme ts")).toEqual(["acme/widgets", "acme/gadgets"]);
+    expect(filterProjects(list, "nothing")).toEqual([]);
   });
 });
 

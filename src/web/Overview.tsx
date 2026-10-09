@@ -1,15 +1,18 @@
-import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
+import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type StageSummary, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
-import { Headline, HeldLine, MergedWindow, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
+import { countColor, Headline, HeldLine, MergedWindow, NextRow, RecentRow, StagePane, StoppedRow } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
-import { loadBar } from "./hues.ts";
+import { loadBar, STAGE_ORB } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Ago, Empty, HUES, ProjectName, Section } from "./ui.tsx";
+import { Ago, Empty, HUES, Orb, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const used = (u: Usage) => u.input + u.output + u.cacheRead + u.cacheWrite > 0;
+const status = (row: ProjectRow) => (!row.started ? "setting up" : row.mode === "live" ? "live" : "off");
+/** The page a project's stage opens: merged its merges on Activity, the others the stage's own page. */
+const stageLink = (key: StageSummary["key"], project: string | null) => (key === "merged" ? activityLink(project, "merges") : project ? link(STAGES[key].page, project) : undefined);
 
 function perPr(row: ProjectRow): string {
   const { merged, touches } = row.touches;
@@ -35,7 +38,64 @@ function Pane({ label, value, hint, means, warn, ratio }: { label: string; value
   );
 }
 
-/** A project: its figures, its own small strip (a stage opens the project's page for it), and what needs the owner there. The row opens its home. */
+/**
+ * The projects × stages grid: the all-projects strip on top, as on Home, and under each of its columns every project's
+ * count, in the owner's order; a cell opens that project's page for the stage. On a phone it scrolls sideways with
+ * the names pinned.
+ */
+export function StageGrid({ stages, projects, inInbox }: { stages: StageSummary[]; projects: ProjectRow[]; inInbox(project: string): number }) {
+  const columns = `minmax(9rem, 12rem) repeat(${stages.length}, minmax(7.5rem, 1fr)) 7rem`;
+  const pinned = "sticky left-0 z-10 bg-surface";
+  return (
+    <div className="overflow-x-auto border-b border-border" data-grid>
+      <div className="grid min-w-min gap-px bg-border" style={{ gridTemplateColumns: columns }}>
+        <div className={`${pinned} flex items-end px-page py-3 text-12 text-muted`}>all projects</div>
+        {stages.map((s) => (
+          <StagePane key={s.key} s={s} href={stageLink(s.key, null)} />
+        ))}
+        <div className="bg-surface" />
+        {projects.map((row) => {
+          const cards = inInbox(row.project);
+          return (
+            <div key={row.project} className="contents" data-grid-row={row.project}>
+              <a href={link("/home", row.project)} className={`${pinned} flex min-w-0 items-center px-page py-1.5 no-underline hover:bg-raised`}>
+                <ProjectName project={row.project} className="text-12 text-text" />
+              </a>
+              {stages.map(({ key }) => (
+                <GridCell key={key} s={row.pipeline.stages.find((x) => x.key === key)} stage={key} href={stageLink(key, row.project)!} />
+              ))}
+              <span className="flex items-center justify-end gap-2 bg-surface px-page py-1.5 text-12" title={cards ? `${plural(cards, "card", "cards")} in the inbox` : undefined}>
+                {cards > 0 && <span className="dot glow-signal" aria-label={`${plural(cards, "card", "cards")} in the inbox`} style={{ background: "var(--color-signal)" }} data-inbox />}
+                <span className={status(row) === "live" ? "text-accent" : "text-warning"}>{status(row)}</span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A project's count in one stage: in the stage's hue with its role's orb while it moves, `--warning` when held, a dim dot at zero. */
+function GridCell({ s, stage, href }: { s: StageSummary | undefined; stage: StageSummary["key"]; href: string }) {
+  const orb = s?.state === "moving" ? STAGE_ORB[stage] : undefined;
+  const line = s?.detail.replaceAll("`", "").replaceAll("\n", ", ");
+  return (
+    <a href={href} className="flex items-center gap-2 bg-surface px-page py-1.5 text-12 no-underline hover:bg-raised" title={line ? `${STAGES[stage].name}: ${line}` : STAGES[stage].name} data-cell={stage} data-state={s?.state ?? "empty"}>
+      {s?.count ? (
+        <span className="font-medium" style={{ color: countColor(s) }}>{s.count}</span>
+      ) : (
+        <>
+          <span className="text-dim" aria-hidden="true">·</span>
+          <span className="sr-only">0</span>
+        </>
+      )}
+      {orb && <Orb state={orb} label={`${STAGES[stage].name}: at work`} />}
+    </a>
+  );
+}
+
+/** A project: its figures and what needs the owner there; its stages are its row in the grid above. The row opens its home. */
 function Row({ row }: { row: ProjectRow }) {
   const live = row.mode === "live";
   const home = link("/home", row.project);
@@ -64,10 +124,7 @@ function Row({ row }: { row: ProjectRow }) {
         <span className={`w-28 flex-none text-right text-12 max-md:w-auto text-muted`} title={`your touches per merged pull request, last ${row.touches.days} days: ${plural(row.touches.merged, "merged pull request", "merged pull requests")}, ${plural(row.touches.touches, "touch", "touches")}. ${TOUCH}`}>
           {perPr(row)} per pr
         </span>
-        <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "off"}</span>
-      </div>
-      <div className="px-page pb-2">
-        <Strip small stages={row.pipeline.stages} href={(key) => (key === "merged" ? activityLink(row.project, "merges") : link(STAGES[key].page, row.project))} />
+        <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{status(row)}</span>
       </div>
       {first && (
         <a href={link(first.page, row.project)} className="flex items-center gap-3 px-page pb-2 text-12 no-underline">
@@ -108,7 +165,7 @@ export function Overview({ data }: { data: Data }) {
             <div className="mt-1 truncate text-12 text-muted">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
           </div>
         </div>
-        <Strip stages={pipeline.stages} href={(key) => (key === "merged" ? activityLink(null, "merges") : undefined)} />
+        <StageGrid stages={pipeline.stages} projects={data.projects} inInbox={(p) => cards.filter((c) => c.project === p).length} />
       </Section>
 
       {stopped.length > 0 && (
