@@ -1,4 +1,4 @@
-import { type CSSProperties, type DOMAttributes, type KeyboardEvent as KeyEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
 import { Activity, activityLink } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
@@ -7,7 +7,7 @@ import { Done } from "./Done.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
-import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard, useNow } from "./api.ts";
+import { get, issueRef, link, type Overview as OverviewData, post, type Role, scoped, useBoard, useNow } from "./api.ts";
 import { Help } from "./Help.tsx";
 import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { Home } from "./Home.tsx";
@@ -16,12 +16,13 @@ import { Inbox, inboxStopped, lastMerged } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
-import { applyWidth, DRAG_PX, dragWidth, dropIndex, LONG_PRESS_MS, moveBy, movedText, moveTo, openCurrent, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railNames, railPx, readOpen, readWidth, restoreOpen, stepWidth, toggleOpen, writeOpen, writeWidth } from "./rail.ts";
+import { ProjectSelector } from "./ProjectSelector.tsx";
+import { applyWidth, dragWidth, PROJECT_PAGES, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railPx, readWidth, stepWidth, writeWidth } from "./rail.ts";
 import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
-import { Button, Empty, HUES, Ninja, Orb, ProjectName, Ticks, typing } from "./ui.tsx";
+import { Button, Empty, Ninja, Orb, ProjectName, Ticks, typing } from "./ui.tsx";
 
 const ICONS: Record<View, string> = {
   overview: "M3 4h14v3H3zM3 8.5h14v3H3zM3 13h14v3H3z",
@@ -94,6 +95,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
+  /** Moves each time `g j` asks the project selector to open. */
+  const [picking, setPicking] = useState(0);
   /** The help open (at a section, from a page's "how this works"), or closed. */
   const [help, setHelp] = useState<boolean | HelpSection>(false);
   const onError = useCallback((e: string) => setError(e), []);
@@ -129,22 +132,30 @@ export function App() {
     [reload],
   );
 
+  // `g` then a letter: the `g` arms it (after the page had its say), the next key is taken before any page sees it.
   useEffect(() => {
+    let armed = false;
     const onKey = (e: KeyboardEvent) => {
-      if (typing(e) || e.key !== "g") return;
-      const next = (n: KeyboardEvent) => {
-        const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
-        if (hit && !typing(n)) {
-          location.hash = hit.view === "overview" ? "#/" : (hit.view === "inbox" || hit.view === "activity") && !parseRoute(location.hash).project ? `#/${hit.view}` : link(`/${hit.view}`);
-          n.preventDefault();
-          n.stopPropagation();
-        }
-        window.removeEventListener("keydown", next, true);
-      };
-      window.addEventListener("keydown", next, true);
+      if (!typing(e) && e.key === "g") armed = true;
+    };
+    const next = (n: KeyboardEvent) => {
+      if (!armed) return;
+      armed = false;
+      if (typing(n)) return;
+      const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
+      if (n.key === "j") setPicking((x) => x + 1);
+      // The Inbox is every project's; Activity is the project's from one of its pages, else every project's.
+      else if (hit) location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" || (hit.view === "activity" && !parseRoute(location.hash).project) ? `#/${hit.view}` : link(`/${hit.view}`);
+      else return;
+      n.preventDefault();
+      n.stopPropagation();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", next, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", next, true);
+    };
   }, []);
 
   // `?` opens the help on every page and Esc closes it; while it is open, no other shortcut acts behind it.
@@ -259,12 +270,6 @@ export function App() {
           <span className="max-md:hidden">shogun-flow</span>
         </a>
         <span className="text-dim" aria-hidden="true">/</span>
-        {many && (
-          <>
-            <Switcher projects={projects} current={across || adding || missing ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
-            <span className="text-dim" aria-hidden="true">/</span>
-          </>
-        )}
         <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
         {across || settingUp || adding || missing ? null : (
@@ -308,7 +313,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
+          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
         ) : (
           <nav className="rail flex flex-none flex-col">
             {(settingUp || (adding && !state.started)) && (
@@ -349,7 +354,7 @@ export function App() {
             {view === "overview" && overview && <Overview data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "home" && <Home state={state} tick={tick} />}
-            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.project || r.project === route.project) : state.runs} merged={lastMerged(many ? overview : null, many ? route.project : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route.project) : undefined} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route.project) : undefined} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
@@ -495,226 +500,46 @@ function AddLink({ adding }: { adding: boolean }) {
 }
 
 /**
- * The rail with more than one project: Overview and every project's Inbox on top, then one group per
- * project (its name, off or live, what needs you, the agents at work) with its pages below it, and
- * adding a repository at the foot. Groups open and close from their row and stay as the owner left
- * them in this browser; the project being looked at opens when it is navigated to. A group's row drags
- * the group up or down (a mouse once it moves, a finger or the icon-only rail after a long press), or
- * Alt+arrows move it; the daemon keeps the order for every page and browser.
+ * The rail with more than one project: Overview, every project's Inbox and Activity on top, then the
+ * project selector, then that project's pages (no inbox of its own: the main one, filtered, is its).
+ * A project being set up has Setup and Settings.
  */
-function ProjectsRail({ projects, overview, current, view, setup, adding, onReorder }: { projects: string[]; overview: OverviewData | null; current: string | null; view: View; setup: boolean; adding: boolean; onReorder(order: string[]): void }) {
-  const [open, setOpen] = useState<string[]>(() => restoreOpen(readOpen(), current));
-  const seen = useRef(current);
-  useEffect(() => {
-    if (current === seen.current) return;
-    seen.current = current;
-    setOpen((o) => openCurrent(o, current));
-  }, [current]);
-  useEffect(() => {
-    writeOpen(open);
-  }, [open]);
-  const cards = overview?.cards ?? [];
-  const all = cards.length;
-  const names = railNames(projects);
-
-  // ---- moving a group ----
-  const list = useRef<HTMLDivElement>(null);
-  /** The order while a group is dragged: the groups move to it as the pointer goes. */
-  const [drag, setDrag] = useState<{ project: string; order: string[] } | null>(null);
-  const press = useRef<{ project: string; el: HTMLElement; id: number; mouse: boolean; y: number; timer: number; on: boolean; order: string[] } | null>(null);
-  /** A drag just ended on a row: the click that follows is not a toggle. */
-  const dragged = useRef(false);
-  const [said, setSaid] = useState("");
-  const refocus = useRef<string | null>(null);
-  const shown = drag?.order ?? projects;
-
-  const lift = () => {
-    const p = press.current;
-    if (!p || p.on) return;
-    clearTimeout(p.timer);
-    p.on = true;
-    try {
-      p.el.setPointerCapture(p.id);
-    } catch {}
-    p.order = projects;
-    setDrag({ project: p.project, order: projects });
-  };
-  const drop = (keep: boolean) => {
-    const p = press.current;
-    press.current = null;
-    if (!p) return;
-    clearTimeout(p.timer);
-    if (!p.on) return;
-    dragged.current = true;
-    setDrag(null);
-    if (keep && p.order.join("\n") !== projects.join("\n")) {
-      onReorder(p.order);
-      setSaid(movedText(names.get(p.project) ?? p.project, p.order, p.project));
-    }
-  };
-  // While a group is lifted, a finger moves it rather than scrolling the rail, and Escape puts it back.
-  useEffect(() => {
-    if (!drag) return;
-    const still = (e: TouchEvent) => e.preventDefault();
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && drop(false);
-    document.addEventListener("touchmove", still, { passive: false });
-    window.addEventListener("keydown", esc);
-    document.documentElement.setAttribute("data-rail-moving", "");
-    return () => {
-      document.removeEventListener("touchmove", still);
-      window.removeEventListener("keydown", esc);
-      document.documentElement.removeAttribute("data-rail-moving");
-    };
-  }, [!!drag]);
-  const handlers = (project: string) => ({
-    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
-      dragged.current = false;
-      if (e.button !== 0 || press.current) return;
-      const mouse = e.pointerType === "mouse";
-      press.current = { project, el: e.currentTarget, id: e.pointerId, mouse, y: e.clientY, on: false, order: projects, timer: window.setTimeout(lift, LONG_PRESS_MS) };
-    },
-    onPointerMove: (e: PointerEvent<HTMLButtonElement>) => {
-      const p = press.current;
-      if (!p || p.id !== e.pointerId) return;
-      if (!p.on) {
-        const far = Math.abs(e.clientY - p.y);
-        if (p.mouse && far > DRAG_PX) lift();
-        // A finger that moves before the long press is scrolling the rail.
-        else if (!p.mouse && far > 8) drop(false);
-        return;
-      }
-      const groups = [...(list.current?.querySelectorAll<HTMLElement>("[data-group]") ?? [])].filter((g) => g.dataset.group !== p.project);
-      const order = moveTo(p.order, p.project, dropIndex(e.clientY, groups.map((g) => g.getBoundingClientRect())));
-      if (order.join("\n") === p.order.join("\n")) return;
-      p.order = order;
-      setDrag({ project: p.project, order });
-    },
-    onPointerUp: () => drop(true),
-    onPointerCancel: () => drop(false),
-    onContextMenu: (e: { preventDefault(): void }) => {
-      if (press.current) e.preventDefault();
-    },
-    onKeyDown: (e: KeyEvent<HTMLButtonElement>) => {
-      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-      e.preventDefault();
-      const order = moveBy(projects, project, e.key === "ArrowUp" ? -1 : 1);
-      if (!order) return setSaid(`${names.get(project) ?? project} is ${e.key === "ArrowUp" ? "first" : "last"} already`);
-      refocus.current = project;
-      onReorder(order);
-      setSaid(movedText(names.get(project) ?? project, order, project));
-    },
-  });
-  // A group moved by the keyboard keeps the focus on its row.
-  useLayoutEffect(() => {
-    const p = refocus.current;
-    if (!p) return;
-    refocus.current = null;
-    const row = list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(p)}"] .rail-head`);
-    if (row && document.activeElement !== row) row.focus();
-  }, [projects]);
-
+function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, onReorder }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; onReorder(order: string[]): void }) {
+  const all = overview?.cards.length ?? 0;
+  const row = overview?.projects.find((r) => r.project === project) ?? null;
+  const started = row?.started ?? true;
+  const working = row?.runs ?? 0;
+  const pages = started ? PROJECT_PAGES : (["setup", "settings"] as View[]);
+  const page = here ? (setup ? "setup" : view) : null;
   return (
-    <nav className="rail flex flex-none flex-col" aria-label="projects">
+    <nav className="rail flex flex-none flex-col" aria-label="menu">
       <div className="rail-top">
         <a href="#/" className="rail-row no-underline" aria-current={view === "overview" ? "page" : undefined} title="Overview">
           <Icon view="overview" />
           <span className="flex-1 folded:hidden">Overview</span>
         </a>
-        <a href="#/inbox" className="rail-row no-underline" aria-current={view === "inbox" && !current && !adding ? "page" : undefined} title="Inbox: every project">
+        <a href="#/inbox" className="rail-row no-underline" aria-current={view === "inbox" ? "page" : undefined} title="Inbox: every project">
           <Icon view="inbox" />
           <span className="flex-1 folded:hidden">Inbox</span>
           {all > 0 && <span className="rail-count text-12 font-medium text-signal">{all}</span>}
         </a>
-        <a href={activityLink(null)} className="rail-row no-underline" aria-current={view === "activity" && !current && !adding ? "page" : undefined} title="Activity: every project">
+        <a href={activityLink(null)} className="rail-row no-underline" aria-current={view === "activity" && !here ? "page" : undefined} title="Activity: every project">
           <Icon view="activity" />
           <span className="flex-1 folded:hidden">Activity</span>
         </a>
       </div>
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto">
-        {shown.map((p) => (
-          <ProjectGroup
-            key={p}
-            project={p}
-            name={names.get(p) ?? p}
-            row={overview?.projects.find((r) => r.project === p) ?? null}
-            needs={cards.filter((c) => c.project === p).length}
-            open={open.includes(p)}
-            onToggle={() => {
-              if (dragged.current) dragged.current = false;
-              else setOpen((o) => toggleOpen(o, p));
-            }}
-            page={current === p ? (setup ? "setup" : view) : null}
-            moving={drag?.project === p}
-            move={handlers(p)}
-          />
-        ))}
-      </div>
-      <p className="sr-only" aria-live="polite">
-        {said}
-      </p>
-      <AddLink adding={adding} />
-      <RailEdge />
-    </nav>
-  );
-}
-
-/** What moves a group: its row's pointer and keyboard handlers. */
-type GroupMove = Partial<Pick<DOMAttributes<HTMLButtonElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onContextMenu" | "onKeyDown">>;
-
-export function ProjectGroup({ project, name, row, needs, open, onToggle, page, moving = false, move = {} }: { project: string; name: string; row: ProjectRow | null; needs: number; open: boolean; onToggle(): void; page: View | null; moving?: boolean; move?: GroupMove }) {
-  const id = `rail-${project.replace(/[^a-z0-9]/gi, "-")}`;
-  const started = row?.started ?? true;
-  const live = row?.mode === "live" && started;
-  const state = !row ? null : !started ? "setting up" : live ? "live" : "off";
-  const working = row?.runs ?? 0;
-  const pages: Array<{ view: View; label: string }> = started ? [...VIEWS, { view: "settings", label: "Settings" }] : [{ view: "setup", label: "Setup" }, { view: "settings", label: "Settings" }];
-  return (
-    <div className="rail-group" data-group={project} data-moving={moving || undefined}>
-      <button
-        type="button"
-        className={`rail-row rail-head ${page ? "text-text" : "text-muted"}`}
-        aria-expanded={open}
-        aria-controls={id}
-        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-        title={`${project}${state ? `: ${state}` : ""}${needs ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}${working ? `, ${working} working` : ""}. Drag, or Alt+arrows, to move it`}
-        onClick={onToggle}
-        {...move}
-      >
-        <svg viewBox="0 0 10 10" className="rail-chevron folded:hidden" aria-hidden="true">
-          <path d="M3 2l3 3-3 3" />
-        </svg>
-        <span className="rail-initial hidden folded:inline-block" style={{ color: HUES[projectIndex(project) % HUES.length] }} aria-hidden="true">
-          {name.charAt(0)}
-        </span>
-        <ProjectName project={project} name={name} className="flex-1 folded:hidden" />
-        {state && <span className={`rail-dot folded:hidden ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
-        {needs > 0 && (
-          <span className="rail-count text-12 font-medium text-signal">
-            {needs}
-            <span className="sr-only"> {needs === 1 ? "needs" : "need"} you</span>
-          </span>
-        )}
-        {working > 0 && (
-          <span className="flex flex-none items-center gap-1 text-12 text-muted folded:hidden">
-            <span className="rail-orb" aria-hidden="true">
-              <Orb state="working" />
-            </span>
-            {working}
-            <span className="sr-only"> working</span>
-          </span>
-        )}
-      </button>
-      <div id={id} hidden={!open}>
+      <ProjectSelector projects={projects} rows={overview?.projects ?? []} current={project} view={view} id={id} picking={picking} onReorder={onReorder} />
+      <div className="min-h-0 flex-1 overflow-y-auto" aria-label={`${project}: pages`} role="group">
         {pages.map((v) => (
-          <a key={v.view} href={v.view === "setup" ? link("/setup", project) : link(`/${v.view}`, project)} className="rail-row rail-sub no-underline" aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
-            <Icon view={v.view} />
-            <span className="flex-1 folded:hidden">{v.label}</span>
-            {v.view === "inbox" && needs > 0 && <span className="text-12 font-medium text-signal folded:hidden">{needs}</span>}
-            {v.view === "development" && working > 0 && <span className="text-12 text-muted folded:hidden">{working}</span>}
+          <a key={v} href={link(`/${v}`, project)} className="rail-row no-underline" aria-current={page === v ? "page" : undefined} title={`${project}: ${VIEW_NAMES[v]}`}>
+            <Icon view={v} />
+            <span className="flex-1 folded:hidden">{VIEW_NAMES[v]}</span>
+            {v === "development" && working > 0 && <span className="text-12 text-muted folded:hidden">{working}</span>}
           </a>
         ))}
       </div>
-    </div>
+      <RailEdge />
+    </nav>
   );
 }
 
@@ -723,7 +548,7 @@ const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", i
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 
-/** Where you are, after the project: the view, then what is open in it. The last one is not a link. */
+/** Where you are: the view, then what is open in it. The last one is not a link. */
 function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>; hue?: string }) {
   return (
     <nav className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb">
@@ -745,59 +570,6 @@ function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>
         );
       })}
     </nav>
-  );
-}
-
-/** The header's project switcher: every project with what needs you in it, and the overview. */
-function Switcher({ projects, current, needs }: { projects: string[]; current: string | null; needs(project: string): number }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: Event) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", close);
-    window.addEventListener("hashchange", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", close);
-      window.removeEventListener("hashchange", close);
-    };
-  }, [open]);
-  return (
-    <div ref={ref} className="relative min-w-0">
-      <button type="button" className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[2px] px-2 text-muted hover:bg-raised" aria-label={`switch project: ${current ?? "all projects"}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {current ? (
-          <>
-            <ProjectName project={current} className="max-md:hidden" />
-            <ProjectName project={current} name={current.split("/").pop()} className="md:hidden" />
-          </>
-        ) : (
-          <span className="truncate">all projects</span>
-        )}
-        <svg viewBox="0 0 10 10" className="size-2.5 flex-none" aria-hidden="true">
-          <path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
-      </button>
-      {open && (
-        <div className="menu" role="menu">
-          <a href="#/" role="menuitem" aria-current={current ? undefined : "page"}>
-            <span className="flex-1 text-muted">all projects</span>
-          </a>
-          {projects.map((p) => (
-            <a key={p} href={link("/home", p)} role="menuitem" aria-current={current === p ? "page" : undefined}>
-              <ProjectName project={p} className="flex-1" />
-              {needs(p) > 0 && <span className="text-12 font-medium text-signal">{needs(p)}</span>}
-            </a>
-          ))}
-          <a href="#/add" role="menuitem" className="mt-1 border-t border-border">
-            <span className="flex-1 text-muted">+ add a repository</span>
-          </a>
-        </div>
-      )}
-    </div>
   );
 }
 

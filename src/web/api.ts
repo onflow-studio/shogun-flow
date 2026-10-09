@@ -319,8 +319,9 @@ export function scoped(path: string, project = current): string {
   return `/api/p/${encodeURIComponent(project ?? "")}${path}`;
 }
 
-/** A page of the board: under `#/p/<project>` once there is more than one project. */
+/** A page of the board: under `#/p/<project>` once there is more than one project; the Inbox is every project's, filtered to one. */
 export function link(path: string, project = current): string {
+  if (path === "/inbox") return names.length > 1 && project ? `#/inbox?project=${project}` : "#/inbox";
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }
 

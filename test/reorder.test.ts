@@ -26,7 +26,7 @@ for (const key of Object.getOwnPropertyNames(win)) {
 }
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe("the order of the project groups", () => {
+describe("the order of the projects", () => {
   it("moves a group to a place, or one up or down, and says where it went", () => {
     const list = ["acme/widgets", "acme/gadgets", "acme/tools"];
     expect(moveTo(list, "acme/tools", 0)).toEqual(["acme/tools", "acme/widgets", "acme/gadgets"]);
@@ -112,7 +112,10 @@ describe("reordering on the board", () => {
     vi.stubGlobal(
       "EventSource",
       class {
-        addEventListener() {}
+        // As the daemon does: a change on connecting, which reads the board.
+        addEventListener(type: string, fn: () => void) {
+          if (type === "changed") setTimeout(fn, 0);
+        }
         close() {}
         onerror = null;
         onopen = null;
@@ -138,51 +141,105 @@ describe("reordering on the board", () => {
     await post({ projects: ["acme/widgets", "acme/gadgets", "acme/tools"] });
   });
 
-  it("moves a group with Alt+arrows, keeps its hue and its focus, and says where it went", async () => {
-    const settle = async () => {
-      for (let i = 0; i < 8; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-    };
-    location.hash = "#/p/acme/gadgets/home";
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+  };
+  const key = async (k: string, init: KeyboardEventInit = {}, target: EventTarget = document.body) => act(async () => void target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, ...init })));
+  const mount = async (hash: string) => {
+    location.hash = hash;
     const el = document.createElement("div");
     document.body.append(el);
     const root = createRoot(el);
     await act(async () => root.render(h(App)));
-    await settle();
-    await settle();
-    const rail = () => [...el.querySelectorAll<HTMLElement>("nav[aria-label=projects] [data-group]")].map((g) => g.dataset.group);
-    const head = (p: string) => el.querySelector<HTMLButtonElement>(`[data-group="${p}"] .rail-head`)!;
-    const square = (p: string) => (head(p).querySelector(".inline-block.size-2") as HTMLElement).style.background;
-    expect(rail()).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
-    const hue = square("acme/widgets");
-    head("acme/widgets").focus();
-    await act(async () => void head("acme/widgets").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true })));
-    await settle();
-    expect(rail()).toEqual(["acme/gadgets", "acme/widgets", "acme/tools"]);
-    expect(loadHome(home).projects).toEqual([served[1]!.repo, served[0]!.repo, served[2]!.repo]);
-    expect(el.querySelector("nav[aria-label=projects] [aria-live]")!.textContent).toBe("moved widgets to 2 of 3");
-    expect(document.activeElement).toBe(head("acme/widgets"));
-    expect(square("acme/widgets")).toBe(hue);
-    // The switcher follows the rail.
-    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click());
-    expect([...el.querySelectorAll('[role="menu"] .verbatim')].map((x) => x.textContent)).toEqual(["acme/gadgets", "acme/widgets", "acme/tools"]);
-    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click());
+    for (let i = 0; i < 4; i++) await settle();
+    return { el, done: () => act(() => root.unmount()) };
+  };
 
-    // A drag by the mouse: the group lifts once the pointer moves, the groups move under it, and the drop is kept.
+  it("shows the general items, the selector and one set of pages, and keeps the page when switching", async () => {
+    const { el, done } = await mount("#/p/acme/gadgets/merge");
+    const nav = el.querySelector("nav[aria-label=menu]")!;
+    const rows = [...nav.querySelectorAll<HTMLAnchorElement>("a.rail-row")].map((a) => a.textContent);
+    expect(rows).toEqual(["Overview", "Inbox", "Activity", "Home", "Planning", "Development", "Merge", "Done", "History", "Activity", "Team", "Settings"]);
+    expect(nav.querySelector("[data-group]")).toBeNull();
+    expect(el.querySelector("header [aria-haspopup]")).toBeNull();
+    expect(nav.querySelector("button.selector")!.textContent).toContain("gadgets");
+    expect(nav.querySelector("a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/p/acme/gadgets/merge");
+
+    // `]` and `[` step through the projects on the same page, going round.
+    await key("]");
+    await settle();
+    expect(location.hash).toBe("#/p/acme/tools/merge");
+    await key("]");
+    await settle();
+    expect(location.hash).toBe("#/p/acme/widgets/merge");
+    await key("[");
+    await settle();
+    expect(location.hash).toBe("#/p/acme/tools/merge");
+
+    // `g j` opens the list with its filter focused.
+    await key("g");
+    await key("j");
+    await settle();
+    const filter = el.querySelector<HTMLInputElement>("input[aria-label='filter projects']")!;
+    expect(document.activeElement).toBe(filter);
+    expect([...el.querySelectorAll("a.selector-option")].map((a) => a.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
+    expect(el.querySelector("a.selector-option[aria-current=true]")!.getAttribute("data-project")).toBe("acme/tools");
+    // the arrows move between the filter and the list; Enter in the filter picks the first project shown (filtering itself: rail.test.ts).
+    await key("ArrowDown", {}, filter);
+    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/widgets");
+    await key("ArrowUp", {}, document.activeElement!);
+    expect(document.activeElement).toBe(filter);
+    await key("Enter", {}, filter);
+    await settle();
+    expect(location.hash).toBe("#/p/acme/widgets/merge");
+    expect(el.querySelector("[role=dialog]")).toBeNull();
+    done();
+  });
+
+  it("sends a project's old inbox address to the main Inbox filtered to it", async () => {
+    const { el, done } = await mount("#/p/acme/gadgets/home");
+    location.hash = "#/p/acme/gadgets/inbox";
+    await settle();
+    expect(location.hash).toBe("#/inbox?project=acme/gadgets");
+    expect(el.querySelector("nav[aria-label=menu] a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/inbox");
+    expect(el.querySelector("nav[aria-label='filter by project'] [aria-current=page]")!.getAttribute("href")).toBe("#/inbox?project=acme/gadgets");
+    done();
+  });
+
+  it("moves a project in the selector's list with Alt+arrows or a drag, keeps its hue and its focus, and says where it went", async () => {
+    // The selector is there on the pages across projects too.
+    const { el, done } = await mount("#/inbox");
+    await act(async () => el.querySelector<HTMLButtonElement>("button.selector")!.click());
+    const list = () => [...el.querySelectorAll<HTMLElement>("a.selector-option")].map((o) => o.dataset.project);
+    const option = (p: string) => el.querySelector<HTMLAnchorElement>(`a.selector-option[data-project="${p}"]`)!;
+    const square = (p: string) => (option(p).querySelector(".inline-block.size-2") as HTMLElement).style.background;
+    expect(list()).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
+    const hue = square("acme/widgets");
+    option("acme/widgets").focus();
+    await key("ArrowDown", { altKey: true }, option("acme/widgets"));
+    await settle();
+    expect(list()).toEqual(["acme/gadgets", "acme/widgets", "acme/tools"]);
+    expect(loadHome(home).projects).toEqual([served[1]!.repo, served[0]!.repo, served[2]!.repo]);
+    expect(el.querySelector("nav[aria-label=menu] [aria-live]")!.textContent).toBe("moved widgets to 2 of 3");
+    expect(document.activeElement).toBe(option("acme/widgets"));
+    expect(square("acme/widgets")).toBe(hue);
+
+    // A drag by the mouse: the project lifts once the pointer moves, the others move under it, and the drop is kept.
     const pointer = (type: string, y: number) => new PointerEvent(type, { pointerId: 1, pointerType: "mouse", button: 0, clientY: y, bubbles: true });
-    const tools = head("acme/tools");
+    const tools = option("acme/tools");
     await act(async () => void tools.dispatchEvent(pointer("pointerdown", 100)));
     await act(async () => void tools.dispatchEvent(pointer("pointermove", 90)));
     await act(async () => void tools.dispatchEvent(pointer("pointermove", -10)));
-    expect(el.querySelector("[data-moving]")?.getAttribute("data-group")).toBe("acme/tools");
-    expect(rail()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
+    expect(el.querySelector("[data-moving]")?.getAttribute("data-project")).toBe("acme/tools");
+    expect(list()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
     await act(async () => void tools.dispatchEvent(pointer("pointerup", -10)));
+    // The click that ends a drag does not pick the project.
     await act(async () => tools.click());
     await settle();
+    expect(location.hash).toBe("#/inbox");
     expect(el.querySelector("[data-moving]")).toBeNull();
-    expect(rail()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
+    expect(list()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
     expect(loadHome(home).projects).toEqual([served[2]!.repo, served[1]!.repo, served[0]!.repo]);
-    // The click that ends a drag does not open or close the group.
-    expect(tools.getAttribute("aria-expanded")).toBe("false");
-    act(() => root.unmount());
+    done();
   });
 });
