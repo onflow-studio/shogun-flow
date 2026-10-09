@@ -408,6 +408,52 @@ describe("a run", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("ends the background wait when the agent is at work again with no prompt, so its line and clocks are its own", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "PostToolUse", { tool_name: "TodoWrite", tool_input: { todos: [{ content: "soak test", status: "in_progress" }] } });
+      sessions.screen = "❯ \n  1 shell, 1 monitor still running\n";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "Waiting for the soak test." });
+      expect(db.getRun(run.id)!.stage).toBe("waiting on its background job · 1 shell, 1 monitor");
+      // The monitor fires and the agent works on its own: a tool call, no prompt.
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await runs.onHook(run.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "tail soak.log" } });
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "0/1 · soak test" });
+      // Still busy while the footer counts the shell: the monitor leaves its line alone.
+      sessions.screen = "✻ Reading… (esc to interrupt · 12s)\n❯ \n  1 shell still running\n";
+      vi.setSystemTime(Date.now() + 70_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "0/1 · soak test" });
+      // A later turn end starts a new wait, with its own ceiling: no card where the first wait's would have run out.
+      sessions.screen = "❯ \n  1 shell still running\n";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "Still waiting." });
+      vi.setSystemTime(Date.now() + 3_600_000 + 60_000);
+      await runs.monitor();
+      expect(db.openCards()).toEqual([]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "waiting on its background job · 1 shell" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends the background wait when the screen shows the agent busy again", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    sessions.screen = "❯ \n  1 monitor still running\n";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Watching the deploy." });
+    expect(db.getRun(run.id)!.stage).toBe("waiting on its background job · 1 monitor");
+    sessions.screen = "✻ Reading… (esc to interrupt · 3s)\n❯ \n  1 monitor still running\n";
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: null });
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("reads only the footer for background work, never the agent's own words", () => {
+    const agent = new ClaudeAgent();
+    expect(agent.background("● The 2 soak tests still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on\n")).toBeNull();
+    expect(agent.background("● Done.\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor still running\n")).toBe("1 shell, 1 monitor");
+  });
+
   it("raises the idle card as before when a turn ends with no background work", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

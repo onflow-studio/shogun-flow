@@ -559,6 +559,8 @@ export class RunManager {
         break;
 
       case "tool":
+        // A tool call means the agent is at work again, whatever still runs behind it.
+        this.endBackground(run);
         // A permission card opens after its tool's own signal, so the next tool means it was answered.
         if (this.closeCards(run, ["permission"], "answered", "(answered in the terminal)") && run.status === "waiting") this.setStatus(run, "working");
         this.lastTool.set(run.id, s.summary);
@@ -641,7 +643,11 @@ export class RunManager {
     if (!seen) this.event(run, "agent", "background", `${ON_BACKGROUND}: ${what}`);
     this.background.set(run.id, { what, since: seen?.since ?? Date.now(), stage: seen ? seen.stage : run.stage });
     this.idleSince.delete(run.id);
-    this.setStatus(run, "working", { stage: `${ON_BACKGROUND} · ${what}` });
+    const stage = `${ON_BACKGROUND} · ${what}`;
+    // Told to the board only when the line changes, not on every monitor pass.
+    const current = this.d.db.getRun(run.id);
+    if (current?.status === "working" && current.stage === stage) return;
+    this.setStatus(run, "working", { stage });
   }
 
   /** The background wait is over: the line it replaced comes back. */
@@ -666,7 +672,11 @@ export class RunManager {
     const screen = await this.d.sessions.capture(run.session, 40);
     const agent = this.agentOf(run.agent);
     const what = agent.background?.(screen) ?? null;
-    if (what && now - seen.since >= BACKGROUND_CEILING_MS) {
+    if (agent.busy(screen)) {
+      // At work again (a turn the finished work started, with no prompt heard): its own clocks apply.
+      this.endBackground(run);
+      this.d.db.updateRun(run.id, { last_event_at: now });
+    } else if (what && now - seen.since >= BACKGROUND_CEILING_MS) {
       this.endBackground(run);
       this.setStatus(run, "idle");
       await this.openCard(run, "idle", `${ON_BACKGROUND} for ${span(now - seen.since)}: ${what}`, { detail: screenExcerpt(screen) });
@@ -1512,8 +1522,11 @@ export class RunManager {
           const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));
           if (error) {
             await this.stoppedOnApiError(run, error, screenExcerpt(screen));
-          } else if (this.agentOf(run.agent).background?.(screen)) {
-            this.waitOnBackground(run, this.agentOf(run.agent).background!(screen)!);
+            continue;
+          }
+          const what = this.agentOf(run.agent).background?.(screen);
+          if (what) {
+            this.waitOnBackground(run, what);
           } else {
             this.setStatus(run, "idle");
             await this.openCard(run, "idle", WAITING_FOR_INPUT, { detail: screenExcerpt(screen) });

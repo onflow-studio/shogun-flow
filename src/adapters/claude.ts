@@ -193,9 +193,15 @@ export class ClaudeAgent implements Agent {
     return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s*\([^)\n]*\b\d+[smh]\b/m.test(screen);
   }
 
-  /** Claude Code's footer counts what runs in the background after a turn: `1 shell, 1 monitor still running`. */
+  /**
+   * Claude Code's footer counts what runs in the background after a turn: `1 shell, 1 monitor still running`.
+   * Only the footer is read, below the input box's `❯`, so the agent's own words never count.
+   */
   background(screen: string): string | null {
-    const m = [...screen.matchAll(/(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) still running/gi)].at(-1);
+    const lines = screen.split("\n");
+    const input = lines.findLastIndex((l) => /^\s*[│|]?\s*❯/.test(l));
+    const footer = (input >= 0 ? lines.slice(input + 1) : lines.filter((l) => l.trim()).slice(-2)).join("\n");
+    const m = footer.match(/(?:^|·)\s*(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) still running\s*$/im);
     return m ? m[1]! : null;
   }
 
