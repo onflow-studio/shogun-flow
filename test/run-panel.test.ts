@@ -52,8 +52,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(r: Run, base: string): Promise<HTMLElement> {
-  const detail: RunDetail = { run: r, events: [], cards: [], screen: "x".repeat(200), attach: "tmux attach -t s1" };
+async function open(r: Run, base: string, events: RunDetail["events"] = []): Promise<HTMLElement> {
+  const detail: RunDetail = { run: r, events, cards: [], screen: "x".repeat(200), attach: "tmux attach -t s1" };
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(detail), { headers: { "content-type": "application/json" } })));
   const el = document.createElement("div");
   document.body.append(el);
@@ -84,6 +84,27 @@ describe("a run's page", () => {
     expect(summary.querySelectorAll("li")).toHaveLength(2);
     expect(summary.textContent).not.toContain("**");
     expect([...el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("stop");
+  });
+
+  it("gives a finished run's summary the panel and folds its events under a header", async () => {
+    const events = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, ts: NOW, project: "acme/widgets", run_id: "r1", actor: "builder", type: "tool", summary: `step ${i}` })) as unknown as RunDetail["events"];
+    const el = await open(run({ status: "done", ended_at: NOW, last_message: "READY PR 7\n\n" + "a line\n\n".repeat(80) }), "history", events);
+    const summary = el.querySelector(".md")!;
+    expect(summary.className).not.toMatch(/max-h/);
+    expect(summary.parentElement!.className).toContain("flex-1");
+    const toggle = [...el.querySelectorAll("button")].find((b) => b.textContent!.includes("10 events"))!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(el.textContent).not.toContain("step 0");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(el.textContent).toContain("step 9");
+  });
+
+  it("shows a finished run's events when it left no summary", async () => {
+    const events = [{ id: 1, ts: NOW, project: "acme/widgets", run_id: "r1", actor: "daemon", type: "run.end", summary: "ended" }] as unknown as RunDetail["events"];
+    const el = await open(run({ status: "failed", ended_at: NOW }), "history", events);
+    expect([...el.querySelectorAll("button")].find((b) => b.textContent!.includes("1 event"))!.getAttribute("aria-expanded")).toBe("true");
+    expect(el.textContent).toContain("ended");
   });
 });
 
