@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { span, WAKE_GRACE_MS } from "./clock.ts";
 import type { Db } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
@@ -203,6 +204,8 @@ export class RunManager {
   private transcripts = new Map<string, string>();
   /** Whether the first monitor pass, the one after a start of the daemon, has run. */
   private caughtUp = false;
+  /** When the machine last woke from a sleep: live runs get a grace window from then before any quiet card. */
+  private wokeAt = 0;
 
   constructor(private d: RunDeps) {}
 
@@ -1214,6 +1217,17 @@ export class RunManager {
   // ---- the monitor ----
 
   /**
+   * The machine slept: every run mid-turn looks quiet now, though it only waited for the machine.
+   * Written down once, the quiet clocks wait out a grace window, and pull requests are read again at once.
+   */
+  woke(now: number, sleptMs: number): void {
+    this.wokeAt = now;
+    this.followedAt = 0;
+    this.d.db.addEvent(this.d.project, null, "daemon", "machine.slept", `the machine slept ${span(sleptMs)}`);
+    this.d.changed();
+  }
+
+  /**
    * A handed-over pull request is followed until it is merged or closed; then the code host is not
    * asked again. `group` is every run that handed it over, oldest first: the last one speaks for it.
    */
@@ -1310,6 +1324,8 @@ export class RunManager {
     for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     const first = !this.caughtUp;
     this.caughtUp = true;
+    // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
+    const waking = now - this.wokeAt < WAKE_GRACE_MS;
     for (const listed of this.d.db.liveRuns(this.d.project)) {
       if (this.launching.has(listed.id)) continue;
       // What the run said while the daemon was away comes before any judgement of it.
@@ -1345,6 +1361,8 @@ export class RunManager {
         await this.verify(run, run.pr);
       } else if (run.status === "idle" && !open.length && this.apiErrors.get(run.id)?.carriedOn === false) {
         await this.carryOn(run);
+      } else if (waking) {
+        continue;
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
         const text = run.last_message ?? "";
         await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: text.slice(-1500) || null });

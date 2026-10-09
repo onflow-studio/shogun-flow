@@ -24,6 +24,12 @@ describe("the heartbeat's words", () => {
     expect(heartbeatText({ startedAt: NOW - 5_000, lookedAt: null, nextAt: null }, NOW)).toBe("not looked yet · up 5 s");
     expect(heartbeatText({ startedAt: NOW - 90_000 }, NOW)).toBe("up 1 min");
   });
+
+  it("says the machine slept, briefly after a wake, instead of a look hours old", () => {
+    const beat = { startedAt: NOW - 2 * 86_400_000, lookedAt: NOW - 6 * 3_600_000, nextAt: NOW - 6 * 3_600_000 + 60_000, woke: { at: NOW - 10_000, ms: 6 * 3_600_000 } };
+    expect(heartbeatText(beat, NOW)).toBe("slept 6 h · looking now · up 2 d");
+    expect(heartbeatText({ ...beat, lookedAt: NOW + 170_000, nextAt: NOW + 230_000 }, NOW + 180_000)).toBe("looked 10 s ago · next in 50 s · up 2 d");
+  });
 });
 
 describe("the daemon's heartbeat", () => {
@@ -75,10 +81,10 @@ describe("the daemon's heartbeat", () => {
   it("names when it started, when it last looked and when it looks next", async () => {
     const { app, headers, path } = api();
     const before = (await (await app.request(`${path}/state`, { headers })).json()) as { heartbeat: unknown };
-    expect(before.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: null, nextAt: null });
+    expect(before.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: null, nextAt: null, woke: null });
     await app.request(`${path}/dispatch`, { method: "POST", headers, body: "{}" });
     const after = (await (await app.request(`${path}/state`, { headers })).json()) as { heartbeat: unknown };
-    expect(after.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: NOW, nextAt: NOW + 60_000 });
+    expect(after.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: NOW, nextAt: NOW + 60_000, woke: null });
   });
 
   it("looks now when asked, and writes it down", async () => {
