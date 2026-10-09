@@ -32,12 +32,12 @@ export function goShortcuts(many: boolean): Shortcut[] {
 export const INBOX_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move" },
   { keys: "a b c", does: "answer" },
-  { keys: "enter", does: "show runs" },
+  { keys: "enter", does: "open run" },
 ];
 
 export const HISTORY_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move" },
-  { keys: "enter", does: "open run" },
+  { keys: "enter", does: "show runs" },
 ];
 
 /** The keys that work on some pages only, each saying where. */

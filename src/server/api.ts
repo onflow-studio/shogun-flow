@@ -367,7 +367,6 @@ export function makeApi(d: ApiDeps): Hono {
     });
   });
 
-  /** Every run of the project that ended (done, failed, stopped), newest first, with its touches; and the live ones, for the issues still at work. */
   /** History, a page of issues at a time: `?q=` a search by number or title, `?before=` the `next` of the page above, `?limit=` up to 200. */
   app.get("/api/p/:project/history", (c) => {
     const limit = Number(c.req.query("limit"));
