@@ -5,6 +5,7 @@
 import type { Check } from "./checks.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./core/db.ts";
+import { issueRef } from "./core/outcome.ts";
 import type { Issue } from "./core/types.ts";
 
 /** One section, as the board's `SetupSection`. */
@@ -25,6 +26,8 @@ export interface SetupView {
   sections: SetupSection[];
   /** What must be done before Start: every section that is not optional and not done. */
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
+  /** The committed config turns auto-merge on and this machine has not: the setup page asks whether to turn it on here too. */
+  sharedAutoMerge: boolean;
   /** What starting now would do, from the latest dry run. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
@@ -41,6 +44,10 @@ export interface SetupInput {
   /** Whether Linear's key can be read; `error` when the secret store refused. Unused for GitHub. */
   linearKey: { set: boolean; error: string | null };
   started: boolean;
+  /** How agents may act, as chosen on this machine (`permissionsHere`); null until it is. */
+  permissions: Permissions | null;
+  /** Whether auto-merge is on on this machine (`autoMergeHere`). */
+  autoMerge: boolean;
 }
 
 /**
@@ -52,6 +59,47 @@ export function isStarted(db: Db, project: string): boolean {
   if (set === "yes") return true;
   if (set === "no") return false;
   return db.everLive(project);
+}
+
+type Permissions = NonNullable<Config["agent"]["permissions"]>;
+
+/**
+ * How agents may act on this machine. The committed config is shared with whoever clones the
+ * repository, so its answer is only a suggestion until it is chosen here (`<project>:permissions`).
+ * A project that went live here before this was asked per machine keeps what its config says.
+ */
+export function permissionsHere(db: Db, project: string, config: Config): Permissions | null {
+  const set = db.setting(`${project}:permissions`);
+  if (set === "auto" || set === "ask") return set;
+  return db.everLive(project) ? (config.agent.permissions ?? null) : null;
+}
+
+/**
+ * Whether the daemon merges on its own on this machine: the config says so, and it was turned on,
+ * or confirmed, here (`<project>:merge.auto`). As with permissions, a project that went live here
+ * before this was asked per machine keeps what its config says.
+ */
+export function autoMergeHere(db: Db, project: string, config: Config): boolean {
+  if (!config.merge.auto) return false;
+  const set = db.setting(`${project}:merge.auto`);
+  return set ? set === "on" : db.everLive(project);
+}
+
+/** The config as this machine acts on it: how agents may act and auto-merge, as chosen here. */
+export function configHere(db: Db, project: string, config: Config): Config {
+  const permissions = permissionsHere(db, project, config);
+  return { ...config, agent: { ...config.agent, permissions: permissions ?? undefined }, merge: { ...config.merge, auto: autoMergeHere(db, project, config) } };
+}
+
+/**
+ * Another daemon working the project, in words, or null: an issue the tracker marks as worked on
+ * (`working`, the ids) that no run of this machine ever took. One machine should run a repository.
+ */
+export function otherDaemon(project: string, working: string[], db: Db, label: string): string | null {
+  const theirs = working.filter((id) => !db.issueRuns(project, id).length);
+  if (!theirs.length) return null;
+  const refs = theirs.slice(0, 3).map(issueRef).join(", ") + (theirs.length > 3 ? ` and ${theirs.length - 3} more` : "");
+  return `another shogun-flow is working ${project}: ${refs} ${theirs.length === 1 ? "carries" : "carry"} ${label} and no run on this machine took ${theirs.length === 1 ? "it" : "them"}. one machine should run a repository: stop the other daemon, or take ${label} off when it is left over`;
 }
 
 const and = (items: string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
@@ -92,12 +140,14 @@ export function setupView(i: SetupInput): SetupView {
     else section("tracker", "done", `issues come from linear: an issue in ${tracker.team} ${ready} joins the queue`);
   }
 
-  const permissions = config.agent.permissions;
-  if (permissions) {
+  // Asked on every machine: the committed config's answer is a suggestion, never this machine's choice.
+  const prompts = (p: Permissions) => `prompts ${p === "auto" ? "off" : "on"}`;
+  if (i.permissions) {
     const name = AGENT_NAMES[config.agent.kind] ?? config.agent.kind;
     const model = config.agent.model ? ` on ${config.agent.model}` : "";
-    section("agent", "done", `${name}${model}, prompts ${permissions === "auto" ? "off" : "on"}`);
-  } else section("agent", "todo", "choose how agents may act");
+    section("agent", "done", `${name}${model}, ${prompts(i.permissions)}`);
+  } else if (config.agent.permissions) section("agent", "todo", `the shared config says ${prompts(config.agent.permissions)}: choose how agents may act on this machine`);
+  else section("agent", "todo", "choose how agents may act");
 
   // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
   // An issue kept out by a skip label, or one that already has a run, is not queued.
@@ -127,5 +177,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, preview };
 }

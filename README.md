@@ -115,12 +115,20 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 ## How agents may act
 
-You choose during setup, and can change it in the board's settings.
+You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
 - **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
 The board listens on `127.0.0.1` only.
+
+## Working with others
+
+The pull requests, comments and labels come from whoever's `gh` is logged in on the machine running the daemon: run it as the account you want them to come from.
+
+One machine should run a repository. Two daemons on one repository would start runs on the same issues and answer each other's labels. With GitHub Issues, going live (Start on the setup page, or turning a project on) is refused while an open issue carries `shogun:working` that no run on this machine took: another daemon is working it. Stop the other daemon, or take the label off an issue where it was left over.
+
+What `shogun.config.json` shares, once committed: the tracker and its labels, the agent and its model, the roles turned on or off, the caps per repository, the phone's server, and the merge method. What stays on each machine, in `~/.shogun/`: the inbox and its answers, the secrets, HR's chat, the activity and the runs, the off or live mode, and two choices the config only suggests: how agents may act, and whether auto-merge is on. A teammate who clones a repository set up for prompts off and auto-merge gets neither until they choose them on their machine.
 
 ## Configuration
 
@@ -228,7 +236,7 @@ The topic is a secret (anyone who knows it can read the messages), so it is neve
 
 ### Auto-merge
 
-Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it on in the board's settings) and Shogun Flow merges a pull request itself, with `merge.method` (`squash`, `merge` or `rebase`), once all of this holds:
+Off by default, and setup does not ask. It is honoured only on a machine where it was turned on, or confirmed: a committed `merge.auto: true` on a fresh machine stays off there until the setup page's "turn it on here" or the switch in settings. Set `merge.auto` to `true` (or turn it on in the board's settings) and Shogun Flow merges a pull request itself, with `merge.method` (`squash`, `merge` or `rebase`), once all of this holds:
 
 - it comes from a run (its branch starts with `shogun/`);
 - the reviewer ended on `REVIEW OK`, so `roles.review` must be on;

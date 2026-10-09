@@ -61,6 +61,8 @@ export interface Tracker {
   merged(issue: string, pr: number, note: string): Promise<void>;
   /** The owner reverted the issue's merged pull request: the issue is open again, off both queues, with the note as a comment. */
   reopen(issue: string, note: string): Promise<void>;
+  /** Open issues marked as worked on by an agent, by id: a daemon going live reads them to find another daemon on the project. Left out, it cannot tell. */
+  working?(): Promise<string[]>;
 }
 
 /** Where the code and its pull requests live. */

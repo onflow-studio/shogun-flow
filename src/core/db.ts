@@ -69,6 +69,10 @@ export class Db {
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
   }
 
+  close(): void {
+    this.db.close();
+  }
+
   // ---- runs ----
 
   insertRun(run: Run): void {
