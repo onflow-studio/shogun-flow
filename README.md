@@ -253,6 +253,21 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `after-merge` | on a pull request once it is merged, within a day | |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
+The prompt may use placeholders, filled when a run starts. One that does not exist stays as written, and one the role's trigger leaves empty is empty. A role's page on Team lists the placeholders its prompt uses and warns about both.
+
+| Placeholder | Holds | Filled at |
+| --- | --- | --- |
+| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place, not a schedule |
+| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place, not a schedule |
+| `{{title}}` | the issue's title; on a schedule, the role's title | everywhere |
+| `{{body}}` | the issue's description, `(no description)` when empty; on a schedule, the role's description | everywhere |
+| `{{url}}` | the issue's address in the tracker | every place, not a schedule |
+| `{{repo}}` | the repository's slug: `acme/widgets` | everywhere |
+| `{{branch}}` | the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule | everywhere |
+| `{{base}}` | the base branch pull requests go to: `main` | everywhere |
+| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back) | `after-build`, `red`, `after-merge` |
+| `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
+
 `plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.

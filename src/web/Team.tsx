@@ -120,12 +120,13 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
 }
 
 /** A role's setup: what it is, when and on what it runs, its version and where it comes from, and its prompt. */
-function RoleSetup({ role }: { role: RoleCard }) {
+export function RoleSetup({ role }: { role: RoleCard }) {
   const rows: Array<[string, ReactNode]> = [
     ["when", role.when],
     ["on", role.on],
     ["agent", role.agent],
     ["model", role.model ?? "the agent's default"],
+    ["uses", role.placeholders.length ? role.placeholders.map((p) => `{{${p}}}`).join(" ") : "no placeholders"],
     ["version", role.version],
     ["from", role.source === "built-in" ? "built in" : "this repository's .shogun/roles/"],
     [
@@ -151,6 +152,18 @@ function RoleSetup({ role }: { role: RoleCard }) {
       {role.description && <p className="verbatim mt-1 max-w-[80ch] text-muted">{role.description}</p>}
       {role.error && <p className="verbatim mt-2 max-w-[80ch] text-danger">refused, it never runs: {role.error}</p>}
       {role.off && <p className="mt-2 text-warning">turned off in this project (settings, roles)</p>}
+      {role.placeholderWarnings.length > 0 && (
+        <ul className="verbatim mt-2 max-w-[80ch] text-warning" aria-label="placeholders">
+          {role.placeholderWarnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+          <li>
+            <a href={docs("roles")} target="_blank" rel="noreferrer" className="text-muted">
+              what each placeholder holds
+            </a>
+          </li>
+        </ul>
+      )}
       <dl className="mt-3 max-w-[80ch]">
         {rows.map(([k, v]) => (
           <div key={k} className="flex gap-3 border-b border-border py-1.5">

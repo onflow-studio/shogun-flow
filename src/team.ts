@@ -3,7 +3,7 @@
 // roles, the config and the database and hands them in.
 import type { Config } from "./config.ts";
 import { type Ending, endingOf } from "./core/outcome.ts";
-import { isOn, type Place, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
+import { isOn, type Place, placeholdersIn, placeholderWarnings, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
 import type { EventRow, RoleStats, Run } from "./core/types.ts";
 
 export const TEAM_GROUPS = ["planning", "building", "after-merge", "scheduled", "never"] as const;
@@ -26,6 +26,9 @@ export interface RoleCard {
   source: Role["source"];
   version: string;
   prompt: string;
+  /** The placeholders its prompt uses, and what is wrong with them: one that does not exist, or one its trigger leaves empty. */
+  placeholders: string[];
+  placeholderWarnings: string[];
   agent: string;
   /** The role's own model, else the configuration's, else what its latest run reported; null when none says. */
   model: string | null;
@@ -91,6 +94,8 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
       source: r.source,
       version: r.version,
       prompt: r.prompt,
+      placeholders: placeholdersIn(r.prompt),
+      placeholderWarnings: placeholderWarnings(r.prompt, r.trigger),
       agent: r.agent ?? config.agent.kind,
       model: r.model ?? config.agent.model ?? s?.model ?? null,
       live: s?.live ?? 0,

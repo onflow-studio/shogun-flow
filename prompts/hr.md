@@ -14,7 +14,7 @@ model: (optional) the model, as the agent names it
 agent: (optional) claude or codex; the project's agent when left out
 ---
 
-The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}} and {{pr}}.
+The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}}, {{pr}} and {{ask}}.
 ```
 
 `on:` says when the role runs, a place in the pipeline or a schedule:

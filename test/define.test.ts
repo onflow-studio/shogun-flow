@@ -13,7 +13,7 @@ import { Card } from "../src/web/Team.tsx";
 
 const role = (over: Partial<RoleCard> = {}): RoleCard => ({
   name: "ci-fixer", title: "CI fixer", description: "", index: 2, when: "when checks turn red", on: "red", off: false, error: null, source: "built-in",
-  version: "v1", prompt: "", agent: "claude", model: null, live: 0, runs: 4, finished: 4, success: 0.75, touchesPerRun: 0.5, ...over,
+  version: "v1", prompt: "", placeholders: [], placeholderWarnings: [], agent: "claude", model: null, live: 0, runs: 4, finished: 4, success: 0.75, touchesPerRun: 0.5, ...over,
 });
 
 const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
