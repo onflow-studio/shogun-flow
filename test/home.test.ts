@@ -70,7 +70,7 @@ describe("home's headline", () => {
   });
 
   it("reads the empty state for a project with no work", () => {
-    expect(view()).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: [], stopped: [], recent: [], next: { line: "nothing ready: label an issue `ready`", items: [] } });
+    expect(view()).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: [], stopped: [], held: [], recent: [], next: { line: "nothing ready: label an issue `ready`", items: [] } });
   });
 });
 
@@ -89,10 +89,10 @@ describe("needs you", () => {
 
 describe("stopped", () => {
   it("names why a ready issue cannot start, and says when it only waits for a place", () => {
-    const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "labelled blocked" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "conflicts with a run" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
     const v = view({ plan }, { lastChange: NOW - 45 * MIN });
     expect(v.stopped.map((x) => [x.issue, x.reason, x.quiet, x.page])).toEqual([
-      ["3", "labelled blocked", false, "/planning"],
+      ["3", "conflicts with a run", false, "/planning"],
       ["4", "only waits for a place: the cap of 2 is reached", true, "/planning"],
     ]);
     expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
@@ -157,13 +157,26 @@ describe("stopped", () => {
     expect(attentionView({ mode: "live", pipeline: off, cards: [], live: [], free: 0, lastChange: NOW, redSince: new Map(), canPlan: true, now: NOW }).stopped[0]!.fix).toEqual({ ids: ["331"], plan: false });
   });
 
+  it("holds what the owner chose quietly: a project still in setup, a skip label, never stopped", () => {
+    const plan = { start: [issue("6")], planning: [], waiting: [{ issue: issue("5"), reason: "labelled human task" }, { issue: issue("7"), reason: "labelled blocked" }] };
+    const v = view({ plan, mode: "dry" }, { lastChange: NOW - 2 * HOUR });
+    expect(v.stopped).toEqual([]);
+    expect(v.headline).toBe("Nothing needs you, nothing has stopped.");
+    expect(v.held.map((x) => [x.issue, x.reason, x.page])).toEqual([
+      ["6", "off until the project is live", "/planning"],
+      ["5", "labelled human task", "/planning"],
+      ["7", "labelled blocked", "/planning"],
+    ]);
+    const live = view({ plan: { ...plan, start: [] } }, { free: 1, lastChange: NOW - 2 * HOUR });
+    expect(live.stopped).toEqual([]);
+    expect(projectPipeline({ ...live, stages: [] })).toMatchObject({ stopped: 0, held: 2 });
+  });
+
   it("finds a place idle for 30 minutes while issues wait", () => {
-    const plan = { start: [], planning: [], waiting: [{ issue: issue("5"), reason: "labelled blocked" }] };
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("5"), reason: "conflicts with a run" }] };
     expect(view({ plan }, { free: 1, lastChange: NOW - 20 * MIN }).stopped.map((x) => x.kind)).toEqual(["issue"]);
     const idle = view({ plan }, { free: 1, lastChange: NOW - 45 * MIN }).stopped.find((x) => x.kind === "place")!;
     expect(idle).toMatchObject({ title: "1 place idle for 45 min", reason: "1 issue waits, but none of the waiting issues can start", page: "/planning" });
-    const paused = view({ plan: { start: [issue("6")], planning: [], waiting: [] }, mode: "dry" }, { lastChange: NOW - 2 * HOUR }).stopped.find((x) => x.kind === "place")!;
-    expect(paused).toMatchObject({ title: "every place idle for 2 hours", reason: "1 issue waits, but the project is paused: nothing starts until it is live" });
   });
 
   it("moves a pull request red for hours from needs you to stopped", () => {
@@ -215,7 +228,7 @@ describe("recent and next", () => {
 
   it("puts every project's recent together on the overview, each with its project", () => {
     const at = (pr: number, ago: number) => ({ kind: "merged" as const, issue: `${pr}`, title: "t", pr, run: null, at: NOW - ago, page: "/done" });
-    const base = { needs: 0, stopped: 0, first: null, stoppedItems: [], stages: [], next: { line: "", items: [] } };
+    const base = { needs: 0, stopped: 0, held: 0, first: null, stoppedItems: [], stages: [], next: { line: "", items: [] } };
     const all = combinePipelines([
       { ...base, project: "acme/widgets", recent: [at(1, 1), at(2, 5), at(3, 7)] },
       { ...base, project: "acme/gadgets", recent: [at(4, 2), at(5, 3), at(6, 9)] },
@@ -290,7 +303,7 @@ describe("GET /api/p/:project/home", () => {
 
 describe("the overview's pipeline across projects", () => {
   const st = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = `${key} ${count}`): StageSummary => ({ key, count, detail, state });
-  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, first: null, stoppedItems: [], stages, next: { line: "", items: [] }, recent: [] });
+  const row = (needs: number, stopped: number, stages: StageSummary[]): ProjectPipeline => ({ needs, stopped, held: 0, first: null, stoppedItems: [], stages, next: { line: "", items: [] }, recent: [] });
 
   it("sums needs, stopped and every stage by its key, in the strip's order", () => {
     const widgets = row(2, 1, [st("waiting", 3, "held"), st("planning", 1), st("building", 2), st("reviewing", 0), st("ready", 1), st("merged", 4)]);
@@ -316,7 +329,7 @@ describe("the overview's pipeline across projects", () => {
     const all = combinePipelines([row(0, 0, [st("waiting", 0), st("building", 0)])]);
     expect(all.stages.map((s) => s.key)).toEqual(["waiting", "building"]);
     expect(all.headline).toBe("Nothing needs you, nothing has stopped.");
-    expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, stages: [], recent: [] });
+    expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, held: 0, stages: [], recent: [] });
   });
 
   it("names merged's window once: the projects' own when they share it, else the week", () => {

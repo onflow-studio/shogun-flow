@@ -114,4 +114,25 @@ describe("the inbox, live", () => {
     expect(enter.defaultPrevented).toBe(false);
     act(() => root.unmount());
   });
+
+  it("opens a sample card from the empty inbox, marked as an example, that sends nothing", async () => {
+    const fetch = vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetch);
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el as unknown as Element);
+    await act(async () => {
+      root.render(h(Inbox, { cards: [], projects: ["acme/widgets"], filter: null, runs: [], merged: null, dry: false, stopped: null, roleIndex: () => 0, onError: () => {} }));
+    });
+    await act(async () => (el.querySelector("[data-sample-open]") as unknown as HTMLButtonElement).click());
+    const sample = el.querySelector("[data-sample-card]")!;
+    expect(sample.textContent).toContain("example");
+    expect(sample.textContent).toContain("needs you");
+    await act(async () => ([...sample.querySelectorAll("button")].find((b) => b.textContent?.includes("appearance")) as unknown as HTMLButtonElement).click());
+    expect(el.querySelector("[role=status]")?.textContent).toContain("nothing was sent");
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => ([...sample.querySelectorAll("button")].find((b) => b.textContent === "close the example") as unknown as HTMLButtonElement).click());
+    expect(el.querySelector("[data-inbox-empty]")).not.toBeNull();
+    act(() => root.unmount());
+  });
 });
