@@ -328,7 +328,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   const reload = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     let alive = true;
-    const load = async () => {
+    const once = async () => {
       try {
         const list = await get<{ build: string | null; projects: Array<{ project: string }> }>("/api/projects");
         // The first build seen is this page's own; vite's dev server is never the built board.
@@ -353,6 +353,22 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       } catch {
         if (alive) setOffline(true);
       }
+    };
+    // A burst of changes reads the board once more after the read in flight, never once per change.
+    let running: Promise<void> | null = null;
+    let again = false;
+    const load = (): Promise<void> => {
+      if (running) {
+        again = true;
+        return running;
+      }
+      running = (async () => {
+        do {
+          again = false;
+          await once();
+        } while (again && alive);
+      })().finally(() => (running = null));
+      return running;
     };
     reload.current = load;
     // The machine's figures move without an event: the overview is asked again every 30 s.
