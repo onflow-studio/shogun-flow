@@ -8,11 +8,13 @@ const MOVED: Record<string, View> = { issues: "planning", runs: "development", r
 
 export interface Route {
   project: string | null;
-  /** Null for an unknown page or none: the board's first page. */
+  /** Null for none: the board's first page. */
   view: View | null;
   id: string | null;
-  /** The address to show instead, when the page moved; null otherwise. */
+  /** The address to show instead, when the page moved or is unknown; null otherwise. */
   moved: string | null;
+  /** A page asked for that the board has none of: the route goes to Home (or the board's first page) and says so. */
+  unknown: string | null;
 }
 
 export function parseRoute(hash: string): Route {
@@ -24,10 +26,23 @@ export function parseRoute(hash: string): Route {
   const to = MOVED[name ?? ""];
   if (to) {
     const rest = [to, ...(id ? [id] : [])].map(encodeURIComponent).join("/");
-    return { project, view: to, id, moved: project ? `#/p/${project}/${rest}` : `#/${rest}` };
+    return { project, view: to, id, moved: project ? `#/p/${project}/${rest}` : `#/${rest}`, unknown: null };
   }
-  const view = (VIEW_KEYS as readonly string[]).includes(name ?? "") ? (name as View) : null;
-  return { project, view, id, moved: null };
+  if (name && !(VIEW_KEYS as readonly string[]).includes(name)) {
+    // Never another page in its place without a word: a project's own goes to its Home, the board's to its first page.
+    return { project, view: project ? "home" : null, id: null, moved: project ? `#/p/${project}/home` : "#/", unknown: name };
+  }
+  return { project, view: (name as View | undefined) || null, id, moved: null, unknown: null };
+}
+
+/** The project an address names when the board serves no such project; null when it names none or a served one. */
+export function missingProject(route: Route, projects: readonly string[]): string | null {
+  return route.project && projects.length > 0 && !projects.includes(route.project) ? route.project : null;
+}
+
+/** The one line an unknown page leaves on the page it went to. */
+export function unknownNotice(route: Route): string | null {
+  return route.unknown ? `no page \`${route.unknown}\`; here is ${route.project ? "Home" : "the board's first page"}` : null;
 }
 
 /** Each stage's name on Home's strip, and the page that shows it. */
