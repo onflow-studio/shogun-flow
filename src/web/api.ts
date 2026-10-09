@@ -5,6 +5,7 @@ import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role as CoreRole } from "../core/roles.ts";
 import type { MergeItem } from "../core/runs.ts";
+import type { Heartbeat } from "./heartbeat.ts";
 import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, EventRow, FinishedRun, HrMessage, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
@@ -58,6 +59,8 @@ export interface State {
   cards: BoardCard[];
   /** False until the project is started from its setup page: the board shows setup instead of home. */
   started: boolean;
+  /** When the daemon last looked at the tracker, when it looks next, and when it started. */
+  heartbeat: Heartbeat;
 }
 
 /** One project's row on the overview. */
@@ -78,6 +81,8 @@ export interface ProjectRow {
 }
 
 export interface Overview {
+  /** When the daemon started. */
+  startedAt: number;
   maxAgents: number;
   live: number;
   machine: (Machine & { limits: MachineLimits }) | null;
@@ -382,13 +387,22 @@ export function useBoard(wanted: string | null): { state: State | null; overview
           .then((o) => alive && setOverview(o))
           .catch(() => {});
     }, 30_000);
-    const source = new EventSource("/api/events");
-    source.addEventListener("changed", () => void load());
-    source.onerror = () => setOffline(true);
-    source.onopen = () => setOffline(false);
+    // The browser retries a dropped stream on its own, but gives up on one the daemon refused: open it again then.
+    let source: EventSource;
+    const listen = () => {
+      source = new EventSource("/api/events");
+      source.addEventListener("changed", () => void load());
+      source.onerror = () => setOffline(true);
+      source.onopen = () => setOffline(false);
+    };
+    listen();
+    const retry = setInterval(() => {
+      if (source.readyState === EventSource.CLOSED) listen();
+    }, 5_000);
     return () => {
       alive = false;
       clearInterval(timer);
+      clearInterval(retry);
       source.close();
     };
   }, []);
