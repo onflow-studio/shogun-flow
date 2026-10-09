@@ -23,6 +23,8 @@ export interface EnvFileView {
   names: string[];
   /** Names the file sets that sessions never take from it. */
   ignored: string[];
+  /** Names the file sets that would give gh or git a login inside the sandbox (`LOGINS`): never passed to a session either. */
+  logins: string[];
   error: string | null;
 }
 
@@ -34,11 +36,17 @@ export function envFilePath(path: string, repo: string, home = homedir()): strin
 }
 
 /** Reads the file as a session would; throws, with what to do, when it cannot be used. */
-export function checkEnvFile(path: string, repo: string): { file: string; names: string[]; ignored: string[] } {
+export function checkEnvFile(path: string, repo: string): { file: string; names: string[]; ignored: string[]; logins: string[] } {
   const file = envFilePath(path, repo);
   checkOutside(file, repo);
-  const { vars, ignored } = readEnvFile(file, RESERVED);
-  return { file, names: Object.keys(vars), ignored };
+  const { vars, ignored, logins } = readEnvFile(file, RESERVED);
+  return { file, names: Object.keys(vars), ignored, logins };
+}
+
+/** The warning for login variables in the file, or null: setup's checks, doctor, Settings and the run's events say it. */
+export function loginWarning(logins: string[]): string | null {
+  if (!logins.length) return null;
+  return `${logins.join(", ")} in the environment file would give agents your GitHub login inside the sandbox; ${logins.length === 1 ? "it's" : "they're"} not passed to sessions`;
 }
 
 /** Refuses a file inside the repository, where a commit could take it along. */
@@ -47,11 +55,14 @@ function checkOutside(file: string, repo: string): void {
   if (!rel.startsWith("..") && !isAbsolute(rel)) throw new Error(`${file} is inside the repository: move it out (to ~/.config, say), then point agent.envFile at it`);
 }
 
-/** What a launch needs of the file: where it is, and the command that prints it for the session. Throws when it cannot be used. */
-export function envFileLaunch(path: string | null, repo: string, node = shq(process.execPath)): { path: string; command: string } | null {
+/**
+ * What a launch needs of the file: where it is, the command that prints it for the session, and the
+ * login variables that command drops (`LOGINS`). Throws when it cannot be used.
+ */
+export function envFileLaunch(path: string | null, repo: string, node = shq(process.execPath)): { path: string; command: string; logins: string[] } | null {
   if (!path) return null;
-  const { file } = checkEnvFile(path, repo);
-  return { path: file, command: `${node} ${[ENV_BIN, file, ...RESERVED].map(shq).join(" ")}` };
+  const { file, logins } = checkEnvFile(path, repo);
+  return { path: file, command: `${node} ${[ENV_BIN, file, ...RESERVED].map(shq).join(" ")}`, logins };
 }
 
 export function envFileView(path: string | null, repo: string): EnvFileView | null {
@@ -59,7 +70,7 @@ export function envFileView(path: string | null, repo: string): EnvFileView | nu
   try {
     return { path, ...checkEnvFile(path, repo), error: null };
   } catch (e) {
-    return { path, file: envFilePath(path, repo), names: [], ignored: [], error: (e as Error).message };
+    return { path, file: envFilePath(path, repo), names: [], ignored: [], logins: [], error: (e as Error).message };
   }
 }
 

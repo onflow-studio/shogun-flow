@@ -4,7 +4,7 @@ import { exec, type ExecResult } from "./adapters/exec.ts";
 import type { LinearTracker } from "./adapters/linear.ts";
 import { makeTracker } from "./adapters/trackers.ts";
 import type { Config } from "./config.ts";
-import { envFileView } from "./envfile.ts";
+import { envFileView, loginWarning } from "./envfile.ts";
 import type { Agent } from "./core/types.ts";
 import { secretStore, type Secrets } from "./secrets.ts";
 
@@ -79,7 +79,14 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
   const env = config && envFileView(config.agent.envFile, root ?? cwd);
   if (env) {
     const ignored = env.ignored.length ? ` · ignored: ${env.ignored.join(", ")}` : "";
-    checks.push(env.error ? { name: "environment file", ok: false, detail: env.error, fix: "fix the file, or clear agent.envFile in shogun.config.json" } : { name: "environment file", ok: true, detail: `${env.file} · ${env.names.length ? env.names.join(", ") : "no variables"}${ignored}` });
+    const logins = loginWarning(env.logins);
+    checks.push(
+      env.error
+        ? { name: "environment file", ok: false, detail: env.error, fix: "fix the file, or clear agent.envFile in shogun.config.json" }
+        : logins
+          ? { name: "environment file", ok: true, warn: true, detail: logins, fix: `take ${env.logins.join(", ")} out of ${env.file}: sessions run gh and git without a login on purpose` }
+          : { name: "environment file", ok: true, detail: `${env.file} · ${env.names.length ? env.names.join(", ") : "no variables"}${ignored}` },
+    );
   }
 
   const tmux = await run("tmux", ["-V"]);
