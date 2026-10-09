@@ -15,7 +15,12 @@ export function homePaths(home = homeDir()) {
     home,
     config: join(home, "config.json"),
     db: join(home, "shogun.db"),
+    /** The running daemon's port, pid and token, mode 600; no session reads it. */
     daemon: join(home, "daemon.json"),
+    /** The running daemon's port alone: what a session's hook forwarder reads. */
+    port: join(home, "port.json"),
+    /** The daemon's token, made once, mode 600 (`token.ts`). */
+    token: join(home, "token"),
     /** Secrets set on the board, mode 600 (`secrets.ts`). */
     secrets: join(home, "secrets.json"),
   };
@@ -71,11 +76,11 @@ export function removeProject(repo: string, home = homeDir()): boolean {
   return true;
 }
 
-/** A daemon file's port and pid, when its process is alive. */
-export function aliveDaemon(file: string): { port: number; pid: number } | null {
+/** A daemon file's port, pid and token (an older daemon's file has none), when its process is alive. */
+export function aliveDaemon(file: string): { port: number; pid: number; token?: string } | null {
   if (!existsSync(file)) return null;
   try {
-    const d = JSON.parse(readFileSync(file, "utf8")) as { port: number; pid: number };
+    const d = JSON.parse(readFileSync(file, "utf8")) as { port: number; pid: number; token?: string };
     process.kill(d.pid, 0);
     return d;
   } catch {

@@ -2049,11 +2049,11 @@ describe("roles on a trigger", () => {
 describe("a restart of the daemon", () => {
   const HOOK = join(import.meta.dirname, "..", "bin", "shogun-hook.mjs");
   const runDir = (id: string) => join(deps.dataDir, "runs", id);
-  /** Runs the hook forwarder as a session would, with a daemon file that points at a port nobody listens on. */
+  /** Runs the hook forwarder as a session would, with a port file that points at a port nobody listens on. */
   const forward = (id: string, event: string, payload: Record<string, unknown>) => {
-    const daemon = join(deps.dataDir, "daemon.json");
-    writeFileSync(daemon, JSON.stringify({ port: 9 }));
-    execFileSync(process.execPath, [HOOK, event], { input: JSON.stringify(payload), env: { ...process.env, SHOGUN_RUN_ID: id, SHOGUN_DAEMON_FILE: daemon, SHOGUN_RUN_DIR: runDir(id) } });
+    const portFile = join(deps.dataDir, "port.json");
+    writeFileSync(portFile, JSON.stringify({ port: 9 }));
+    execFileSync(process.execPath, [HOOK, event], { input: JSON.stringify(payload), env: { ...process.env, SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: portFile, SHOGUN_RUN_DIR: runDir(id) } });
   };
   /** A transcript whose last assistant message is this. */
   const transcript = (id: string, text: string) => {

@@ -322,6 +322,11 @@ export function projectIndex(project: string): number {
   return h;
 }
 
+/** The daemon's token, which the page it serves carries; the daemon refuses a request without it. */
+export function token(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="shogun-token"]')?.content ?? "";
+}
+
 /** A read of the API. One the daemon leaves hanging (it is going away) gives up after `ms`, so it never holds the page; `signal` cancels it. */
 export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): Promise<T> {
   const c = new AbortController();
@@ -329,7 +334,7 @@ export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): P
   const cancel = () => (clearTimeout(late), c.abort(signal?.reason));
   signal?.addEventListener("abort", cancel);
   try {
-    const r = await fetch(path, { signal: c.signal });
+    const r = await fetch(path, { signal: c.signal, headers: { "x-shogun-token": token() } });
     const body = (await r.json()) as T & { error?: string };
     if (!r.ok) throw new Error(body.error ?? r.statusText);
     return body;
@@ -340,7 +345,7 @@ export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): P
 }
 
 export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
-  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-shogun-token": token() }, body: JSON.stringify(body) });
   const out = (await r.json().catch(() => ({}))) as T & { error?: string; fields?: Record<string, string> };
   if (!r.ok) throw new ApiError(out.error ?? r.statusText, out.fields);
   return out;
@@ -419,7 +424,8 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     // The browser retries a dropped stream on its own, but gives up on one the daemon refused: open it again then.
     let source: EventSource;
     const listen = () => {
-      source = new EventSource("/api/events");
+      // An EventSource sends no header: the token goes in the query.
+      source = new EventSource(`/api/events?token=${encodeURIComponent(token())}`);
       source.addEventListener("changed", () => void load());
       source.onerror = () => setOffline(true);
       source.onopen = () => setOffline(false);

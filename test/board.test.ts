@@ -14,6 +14,7 @@ function board() {
   writeFileSync(join(web, "index.html"), `<script src="/assets/index-aaaa.js"></script>`);
   writeFileSync(join(web, "assets", "index-aaaa.js"), "console.log(1)");
   const app = makeApi({
+    token: "test-token",
     db: new Db(join(dir, "shogun.db")),
     sessions: {} as Sessions,
     projects: () => [],
@@ -32,7 +33,7 @@ function board() {
     listeners: new Set(),
     webDir: web,
   });
-  const get = (path: string) => app.request(path, { headers: { host: "127.0.0.1:4700" } });
+  const get = (path: string) => app.request(path, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
   return { web, get };
 }
 

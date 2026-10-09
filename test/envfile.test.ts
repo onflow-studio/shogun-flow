@@ -184,6 +184,7 @@ function board() {
   };
   let changes = 0;
   const app = makeApi({
+    token: "test-token",
     db,
     sessions: { capture: async () => "", attachCommand: () => "" } as unknown as Sessions,
     projects: () => [served],
@@ -202,7 +203,7 @@ function board() {
     changed: () => void changes++,
     listeners: new Set(),
   });
-  const headers = { host: "127.0.0.1:4700", "content-type": "application/json" };
+  const headers = { host: "127.0.0.1:4700", "x-shogun-token": "test-token", "content-type": "application/json" };
   const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
   const env = async (change: EnvChange) => {
     const r = await app.request(`${p}/env`, { method: "POST", headers, body: JSON.stringify(change) });

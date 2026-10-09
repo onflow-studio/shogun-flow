@@ -178,6 +178,7 @@ describe("the API", () => {
     }
     const sessions = { capture: async () => "", attachCommand: (s: string) => `attach ${s}` } as unknown as Sessions;
     const app = makeApi({
+      token: "test-token",
       db,
       sessions,
       projects: () => projects,
@@ -195,7 +196,7 @@ describe("the API", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const host = { host: "127.0.0.1:4700" };
+    const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const get = (path: string) => app.request(path, { headers: host });
     const post = (path: string, body: unknown = {}) => app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) });
     const p = (name: string) => `/api/p/${encodeURIComponent(name)}`;

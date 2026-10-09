@@ -35,6 +35,7 @@ import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, set
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
+import { runSecret, same, TOKEN_HEADER } from "../token.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -58,6 +59,8 @@ export interface Served {
 
 export interface ApiDeps {
   db: Db;
+  /** The daemon's token: every request to the API carries it, or its run's secret on that run's hooks. */
+  token: string;
   sessions: Sessions;
   projects(): Served[];
   /** Repositories on the list that could not be served, and why. */
@@ -108,10 +111,13 @@ export function makeApi(d: ApiDeps): Hono {
   const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
-  // daemon: local Host only (DNS rebinding), same origin, JSON bodies only (no form posts).
+  // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (a
+  // session's hooks carry their run's secret instead, good for that run only), same origin, JSON
+  // bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
     if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
+    if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET") {
       const origin = c.req.header("origin");
       if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
@@ -119,6 +125,14 @@ export function makeApi(d: ApiDeps): Hono {
     }
     await next();
   });
+  /** The token, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). The live updates may carry it in the query: an EventSource sends no header. */
+  function allowed(c: Context): boolean {
+    const given = c.req.header(TOKEN_HEADER) ?? (c.req.path === "/api/events" ? c.req.query("token") : undefined);
+    if (same(given, d.token)) return true;
+    const [, kind, id] = c.req.path.match(/^\/api\/(hooks|hr)\/([^/]+)\/./) ?? [];
+    if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
+    return same(given, runSecret(d.token, id));
+  }
   // Secrets once more, on their own: a local Host, whatever comes before.
   app.use("/api/secrets/*", async (c, next) => {
     if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ error: NOT_ALLOWED }, 403);
@@ -970,10 +984,18 @@ export function makeApi(d: ApiDeps): Hono {
     // The page is asked for again each time, so a new build shows on a plain reload; the files it
     // names carry their content's hash, so they never change and are kept for good.
     const hashed = target.startsWith(join(webDir, "assets") + sep);
+    // The page carries the token, read by the board only: another site's page cannot read this one.
+    if (target === join(webDir, "index.html")) return c.html(withToken(readFileSync(target, "utf8"), d.token), 200, { "cache-control": "no-cache" });
     return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
   return app;
+}
+
+/** The board's page with the daemon's token in a meta tag, which `web/api.ts` sends on every request. */
+export function withToken(html: string, token: string): string {
+  const meta = `<meta name="shogun-token" content="${token}" />`;
+  return html.includes("</head>") ? html.replace("</head>", `${meta}</head>`) : `${meta}${html}`;
 }
 
 /** The built board's id: the hash of its `index.html`, read again when the file changes. Null before a build. */

@@ -113,6 +113,7 @@ describe("GET /api/service", () => {
     const { makeApi } = await import("../src/server/api.ts");
     const dir = mkdtempSync(join(tmpdir(), "shogun-service-api-"));
     const app = makeApi({
+      token: "test-token",
       db: new Db(":memory:"),
       sessions: {} as never,
       projects: () => [],
@@ -131,7 +132,7 @@ describe("GET /api/service", () => {
       listeners: new Set(),
       service: async () => ({ kind: "launchd", file: "/x.plist", installed: true, loaded: true, log: "/h/.shogun/daemon.log" }),
     });
-    const res = await app.request("/api/service", { headers: { host: "127.0.0.1:4700" } });
+    const res = await app.request("/api/service", { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
     expect(await res.json()).toEqual({ service: { kept: true, line: expect.stringContaining("kept running by launchd") } });
   });
 });

@@ -27,11 +27,12 @@ function parseValue(text) {
 
 async function call(method, path, body) {
   const id = process.env.SHOGUN_RUN_ID;
-  if (!id || !process.env.SHOGUN_DAEMON_FILE) fail("this runs inside HR's session only");
-  const { port } = JSON.parse(readFileSync(process.env.SHOGUN_DAEMON_FILE, "utf8"));
+  if (!id || !process.env.SHOGUN_PORT_FILE) fail("this runs inside HR's session only");
+  const { port } = JSON.parse(readFileSync(process.env.SHOGUN_PORT_FILE, "utf8"));
   const res = await fetch(`http://127.0.0.1:${port}/api/hr/${encodeURIComponent(id)}${path}`, {
     method,
-    headers: { "content-type": "application/json" },
+    // The session's own secret: the daemon takes it on this session's calls only.
+    headers: { "content-type": "application/json", "x-shogun-token": process.env.SHOGUN_HOOK_SECRET ?? "" },
     ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(60_000),
   });

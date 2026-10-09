@@ -127,7 +127,7 @@ function setup() {
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
     hrCommand: "node shogun-hr.mjs",
-    env: (id) => ({ SHOGUN_RUN_ID: id, SHOGUN_DAEMON_FILE: homePaths(home).daemon }),
+    env: (id) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homePaths(home).port }),
     unreadable: () => ["/secret/env-file"],
     changed: () => {},
   });
@@ -146,6 +146,7 @@ function setup() {
     hr,
   };
   const app = makeApi({
+    token: "test-token",
     db,
     sessions,
     projects: () => [project],
@@ -163,7 +164,7 @@ function setup() {
     changed: () => {},
     listeners: new Set(),
   });
-  const host = { host: "127.0.0.1:4700" };
+  const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
   const get = (path: string) => app.request(path, { headers: host });
   const post = (path: string, body: unknown = {}) => app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) });
   const p = `/api/p/${encodeURIComponent(P)}`;

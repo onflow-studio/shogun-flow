@@ -192,6 +192,7 @@ describe("the setup page through the API", () => {
       plan: null,
     };
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: {} as Sessions,
       projects: () => [project],
@@ -209,7 +210,7 @@ describe("the setup page through the API", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const host = { host: "127.0.0.1:4700" };
+    const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const answers: string[] = [];
     const answer = async (r: Response) => {
       const text = await r.text();

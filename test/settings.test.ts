@@ -138,6 +138,7 @@ describe("settings through the API", () => {
     db.insertRun({ id: "aaaa0001", project: "acme/widgets", issue: "7", title: "issue 7", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: Date.now(), ended_at: null, last_event_at: Date.now(), cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null });
     db.openCard({ project: "acme/widgets", run_id: "aaaa0001", kind: "ask", question: "which port?" });
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: { capture: async () => "", attachCommand: () => "" } as unknown as Sessions,
       projects: () => [project],
@@ -156,7 +157,7 @@ describe("settings through the API", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const host = { host: "127.0.0.1:4700" };
+    const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const get = (path: string, headers: Record<string, string> = host) => app.request(path, { headers });
     const post = (path: string, body: unknown = {}, headers: Record<string, string> = host) => app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;

@@ -103,9 +103,9 @@ export class ClaudeAgent implements Agent {
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });
-    // The secret store sits next to the daemon file; no session reads it, or the project's environment file, with its own tools.
-    const home = req.env.SHOGUN_DAEMON_FILE ? dirname(req.env.SHOGUN_DAEMON_FILE) : null;
-    const unreadable = [...(home ? [join(home, "secrets.json")] : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
+    // The secret store and the daemon's token sit next to the port file; no session reads them, or the project's environment file, with its own tools.
+    const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
+    const unreadable = [...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []), ...(req.envFile ? [req.envFile.path] : []), ...(req.unreadable ?? [])];
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...unreadable.map((f) => `Read(/${f})`)];
     const settings = {
       ...(deny.length ? { permissions: { deny } } : {}),

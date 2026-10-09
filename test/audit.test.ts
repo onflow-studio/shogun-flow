@@ -149,6 +149,7 @@ describe("the issues audit through the API", () => {
       plan: null,
     };
     const app = makeApi({
+      token: "test-token",
       db,
       sessions: {} as Sessions,
       projects: () => [project],
@@ -166,7 +167,7 @@ describe("the issues audit through the API", () => {
       changed: () => void dispatched.changed++,
       listeners: new Set(),
     });
-    const host = { host: "127.0.0.1:4700" };
+    const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const answer = async (r: Response) => ({ status: r.status, body: (await r.json()) as IssueAudit & { error?: string } });
     const get = async (path: string) => answer(await app.request(path, { headers: host }));
     const post = async (path: string, body: unknown = {}) => answer(await app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) }));
