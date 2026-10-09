@@ -116,6 +116,14 @@ const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your clic
 export const AUTO_MERGE_TOLD = "autoMerge.told";
 
 /**
+ * The paths that make up the agents' own setup: their roles and settings, their instructions, and
+ * the workflows that run the checks. A pull request that changes one is never merged on its own.
+ */
+export function agentSetupFiles(files: string[]): string[] {
+  return files.filter((f) => /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json" || /(^|\/)(CLAUDE|AGENTS)\.md$/.test(f));
+}
+
+/**
  * Why a pull request the reviewer passed is left to the owner; null when it may be merged.
  * `reviewed` is the commit the reviewer read. One the code host cannot yet say merges cleanly is
  * tried: the code host refuses the merge if it does not.
@@ -125,6 +133,9 @@ export function keptForOwner(pr: PrState, reviewed: string | null): string | nul
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return "it changed after the review";
   if (pr.held) return "it carries the hold label";
+  if (!pr.files) return "the files it changes are not known";
+  const setup = agentSetupFiles(pr.files);
+  if (setup.length) return `it changes the agents' own setup: ${setup.slice(0, 5).join(", ")}${setup.length > 5 ? ", …" : ""}`;
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return "it conflicts with its base branch";
   return null;
