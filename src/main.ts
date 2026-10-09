@@ -146,7 +146,7 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
   const running = runningDaemon();
   if (running) {
     const url = `http://127.0.0.1:${running.port}`;
-    await reloadDaemon(running.port);
+    await reloadDaemon(running);
     console.log(`\nshogun-flow is already running: ${url}`);
     if (open) openBrowser(url);
     return;
@@ -204,7 +204,7 @@ async function enlist(repo: string): Promise<void> {
   if (addProject(repo)) {
     console.log(`added ${repo} to the list`);
     const running = runningDaemon();
-    if (running && !(await reloadDaemon(running.port))) console.log("the running daemon did not answer: restart it with shogun-flow start");
+    if (running && !(await reloadDaemon(running))) console.log("the running daemon did not answer: restart it with shogun-flow start");
   }
 }
 
@@ -278,7 +278,7 @@ export async function main(args: string[]): Promise<void> {
     if (!removeProject(repo)) throw new Error(`${repo} is not on the list`);
     console.log(`took ${repo} off the list. runs already going on it keep going in tmux, unwatched; add it again to watch them.`);
     const running = runningDaemon();
-    if (running) await reloadDaemon(running.port);
+    if (running) await reloadDaemon(running);
     return;
   }
   if (command === "list") {

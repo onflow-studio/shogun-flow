@@ -16,10 +16,11 @@ if (run && event) {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     body = Buffer.concat(chunks).toString("utf8") || "{}";
-    const { port } = JSON.parse(readFileSync(process.env.SHOGUN_DAEMON_FILE, "utf8"));
+    const { port } = JSON.parse(readFileSync(process.env.SHOGUN_PORT_FILE, "utf8"));
     const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${run}/${event}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-shogun-signal": id },
+      // The run's own secret: the daemon takes it on this run's hooks only.
+      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": process.env.SHOGUN_HOOK_SECRET ?? "" },
       body,
       signal: AbortSignal.timeout(2000),
     });

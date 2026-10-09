@@ -194,6 +194,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** Ended runs that did not hand their pull request over (stopped, changes, review), on a pull request no run saw merged or closed. */
+  unsettledRuns(project?: string): Run[] {
+    return (this.db.prepare("SELECT * FROM runs r WHERE outcome IS NOT 'ready' AND ended_at IS NOT NULL AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.project = r.project AND s.pr = r.pr AND (s.merged_at IS NOT NULL OR s.pr_closed_at IS NOT NULL)) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
+  }
+
   /** The revert pull request opened for a merged one and not closed; null when there is none. */
   revertOf(project: string, pr: number): number | null {
     const r = this.db.prepare("SELECT pr FROM runs WHERE project = ? AND reverts = ? AND pr_closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(project, pr) as { pr: number } | undefined;

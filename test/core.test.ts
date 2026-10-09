@@ -343,13 +343,14 @@ describe("adapters and config", () => {
     expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
   });
 
-  it("keeps a Claude Code session from opening the secret store with its own tools", () => {
-    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_DAEMON_FILE: "/home/sam/.shogun/daemon.json" }, hookCommand: (e) => e, guardCommand: "guard" });
-    expect(JSON.parse(launch.files["settings.json"]!).permissions.deny).toContain("Read(//home/sam/.shogun/secrets.json)");
+  it("keeps a Claude Code session from opening the secret store and the daemon's token with its own tools", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
+    const denied: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
+    for (const f of ["secrets.json", "daemon.json", "token"]) expect(denied).toContain(`Read(//home/sam/.shogun/${f})`);
   });
 
   it("closes credentials, shell profiles and the run's own settings to a Claude Code session's file tools", () => {
-    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_DAEMON_FILE: "/srv/shogun/daemon.json" }, hookCommand: (e) => e, guardCommand: "guard" });
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
     const deny: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
     const closed = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**", "//srv/shogun/**"];
     for (const path of closed) for (const tool of ["Read", "Edit", "Write"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);

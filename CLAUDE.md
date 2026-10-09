@@ -6,7 +6,7 @@ Status: phase 1 is built (one repository, GitHub Issues, Claude Code, worktrees,
 
 ## Shape
 
-One npm package, run as `npx shogun-flow` inside a git repository. One daemon per machine (Hono + SQLite) serves every repository on the user's list, the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. The daemon's state lives in `~/.shogun/` (or `$SHOGUN_HOME`): `daemon.json`, `shogun.db`, and `config.json` (the list of projects, the machine's `maxAgents`, the port). A repository's own state (worktrees, run directories, roles) lives in its `.shogun/`; its `.gitignore` keeps everything in it local except `roles/`.
+One npm package, run as `npx shogun-flow` inside a git repository. One daemon per machine (Hono + SQLite) serves every repository on the user's list, the board and its API on 127.0.0.1. Agent sessions live in tmux, so restarting the daemon never kills a run. The daemon's state lives in `~/.shogun/` (or `$SHOGUN_HOME`): `daemon.json` (port, pid, token; mode 600), `port.json` (the port alone, for the hook forwarder), `token`, `shogun.db`, and `config.json` (the list of projects, the machine's `maxAgents`, the port). A repository's own state (worktrees, run directories, roles) lives in its `.shogun/`; its `.gitignore` keeps everything in it local except `roles/`.
 
 The core owns what is the same for everyone: the run lifecycle, the dispatcher, the inbox, the event log and the roles. Everything else sits behind these interfaces:
 
@@ -87,7 +87,7 @@ Setup asks which mode agents run in and explains the trade, on every machine: th
 
 ## Rules
 
-- Bind to 127.0.0.1 only, keep the same-origin and JSON-only guard on the API, and never add an endpoint that runs arbitrary commands.
+- Bind to 127.0.0.1 only, keep the guard on the API (the daemon's token on every request: the board's page carries it, the CLI reads it from `daemon.json`, a session gets only its run's secret, good on its own `/api/hooks/<run>/*` and HR's `/api/hr/<id>/*`; `src/token.ts`), same-origin and JSON-only, and never add an endpoint that runs arbitrary commands.
 - Everything that changes the world writes an event, so the activity feed is complete.
 - Prefer hook payloads and worktree state to reading the screen.
 - The inbox is the only place the owner answers anything, but for HR's questions: they belong to the chat on the Team page.
