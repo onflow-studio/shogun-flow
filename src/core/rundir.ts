@@ -70,3 +70,26 @@ export function closeRunDirs(dataDir: string, live: (id: string) => boolean): { 
   }
   return { closed, scripts };
 }
+
+/** A run's own temp folder: `<root>/shogun-<run>`, `/tmp` the root without one. */
+export function runTmp(id: string, root = "/tmp"): string {
+  return join(root, `shogun-${id}`);
+}
+
+/**
+ * Makes a run's own temp folder, `<root>/shogun-<run>`, 700: the session's `TMPDIR`, and the one
+ * temp folder a command outside the sandbox may read a file from. One there already is kept only
+ * when it is a folder of this user's, not a link.
+ */
+export function makeRunTmp(id: string, root?: string): string {
+  const dir = runTmp(id, root);
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid())) throw new Error(`${dir} is not the run's own temp folder`);
+  }
+  chmodSync(dir, 0o700);
+  return dir;
+}

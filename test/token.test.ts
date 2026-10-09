@@ -117,6 +117,16 @@ describe("the daemon's token", () => {
     expect((await call("GET", "/api/projects", { cookie: `shogun_token_4700=${TOKEN}`, "sec-fetch-site": "same-origin" })).status).toBe(200);
   });
 
+  it("refuses a foreign origin on every method, token or not", async () => {
+    const { call } = api();
+    for (const origin of ["http://evil.example.com", "http://127.0.0.1:4701", "null"]) {
+      expect((await call("GET", "/api/projects", { [TOKEN_HEADER]: TOKEN, origin })).status, origin).toBe(403);
+      expect((await call("GET", "/api/projects", { cookie: `shogun_token_4700=${TOKEN}`, origin })).status, origin).toBe(403);
+      expect((await call("POST", "/api/projects/reload", { [TOKEN_HEADER]: TOKEN, origin })).status, origin).toBe(403);
+    }
+    expect((await call("GET", "/api/projects", { [TOKEN_HEADER]: TOKEN, origin: "http://127.0.0.1:4700" })).status).toBe(200);
+  });
+
   it("keeps the page out of every frame", async () => {
     const { call } = api();
     const page = await call("GET", "/");
