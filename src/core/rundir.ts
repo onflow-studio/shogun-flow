@@ -1,7 +1,7 @@
 // A run's folder is its own session's: 700, its launch script 700, every other file in it 600, and
 // the run's hook secret in a file of its own, which the hook forwarder reads, never in the launch
 // script or the session's environment.
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** The file in a run's folder that holds its hook secret. */
@@ -27,4 +27,46 @@ export function writeLaunch(runDir: string, launch: { files: Record<string, stri
   const script = join(runDir, "launch.sh");
   writePrivate(script, launch.script, 0o700);
   return script;
+}
+
+/** A launch script from before the secret had its own file: it carries the secret inline. */
+const INLINE_SECRET = /SHOGUN_HOOK_SECRET/;
+
+/**
+ * Closes the run folders made before they were private (`runs/` and `hr/` under the data folder):
+ * folders 700, files 600 (700 for one that runs), and a launch script that still carries its secret
+ * deleted, or, for a run still live, rewritten without it. Says what it changed.
+ */
+export function closeRunDirs(dataDir: string, live: (id: string) => boolean): { closed: number; scripts: number } {
+  let closed = 0;
+  let scripts = 0;
+  const close = (path: string): void => {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink()) return;
+    const mode = st.isDirectory() || st.mode & 0o100 ? 0o700 : 0o600;
+    if ((st.mode & 0o777) !== mode) {
+      chmodSync(path, mode);
+      closed++;
+    }
+    if (st.isDirectory()) for (const name of readdirSync(path)) close(join(path, name));
+  };
+  for (const kind of ["runs", "hr"]) {
+    const top = join(dataDir, kind);
+    if (!existsSync(top)) continue;
+    for (const id of readdirSync(top)) {
+      const script = join(top, id, "launch.sh");
+      try {
+        const text = readFileSync(script, "utf8");
+        if (INLINE_SECRET.test(text)) {
+          if (live(id)) writePrivate(script, text.split("\n").filter((line) => !INLINE_SECRET.test(line)).join("\n"), 0o700);
+          else rmSync(script, { force: true });
+          scripts++;
+        }
+      } catch {
+        // No launch script, or not a folder.
+      }
+    }
+    close(top);
+  }
+  return { closed, scripts };
 }

@@ -21,7 +21,7 @@ export const KIND_NAMES: Record<ActivityKind, string> = {
  * The daemon's events an owner wants to see on day 30: the machine slept, the service installed or removed, a new
  * version started, a sweep. They show under "everything" and under daemon alike.
  */
-export const DAEMON_SHOWN = ["machine.slept", "service.installed", "service.removed", "version.started", "sweep"];
+export const DAEMON_SHOWN = ["machine.slept", "service.installed", "service.removed", "version.started", "sweep", "runs.closed", "runs.close-failed"];
 
 /** What "everything" leaves out: the daemon's own plumbing, shown only under its chip. */
 export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] as string[] };
