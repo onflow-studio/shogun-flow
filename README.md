@@ -31,6 +31,23 @@ Sessions live in tmux, so closing the board or restarting the daemon never stops
 
 ## Start
 
+<!--
+Once shogun-flow is on npm, this replaces the clone and the link below:
+
+Inside the repository you want it to work on:
+
+```
+npx shogun-flow
+```
+
+Or install it once, and run `shogun-flow` from then on:
+
+```
+npm install -g shogun-flow
+shogun-flow
+```
+-->
+
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
