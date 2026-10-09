@@ -148,12 +148,12 @@ describe("the frame", () => {
     expect(renderToStaticMarkup(h(ProjectGroup, { ...props, row: { ...row, runs: 0 } }))).not.toContain("rail-orb");
   });
 
-  it("moves the light on the rail's current page, the live switch and the reload line", () => {
+  it("moves the light on the rail's current page, the live switch and the reload banner", () => {
     expect(css).toMatch(/\.flow-edge::before,\s*\.rail-row\[aria-current="page"\]::before\s*\{\s*inset: 0 auto 0 0;/);
     expect(css).not.toMatch(/\.rail-row\[aria-current="page"\]::before\s*\{[^}]*var\(--light\)/);
     const app = readFileSync(new URL("../src/web/App.tsx", import.meta.url), "utf8");
     expect(app).toContain('className={live ? "flow-bar" : undefined}');
-    expect(app).toContain('<span className="flow-text">a new version of the board is ready · reload</span>');
+    expect(app).toContain('<span className="flow-text font-medium">a new version of the board is ready</span>');
   });
 
   it("underlines the selected settings tab in its hue and lights a switch that is on", () => {
