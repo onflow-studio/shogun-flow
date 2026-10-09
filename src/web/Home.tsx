@@ -4,7 +4,7 @@ import { activityLink } from "./Activity.tsx";
 import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Button, Empty, Orb, ProjectName, Section } from "./ui.tsx";
+import { Button, Empty, Orb, ProjectName, Section, Ticks } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
 const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-muted)");
@@ -15,7 +15,7 @@ const Square = ({ s }: { s: StageSummary }) => <span aria-hidden="true" classNam
  * and the stopped count in `--warning`. The words are the server's. `href` opens what happened: the Activity page.
  */
 export function Headline({ text, needs, stopped, href }: { text: string; needs: number; stopped: number; href?: string }) {
-  const open = (body: ReactNode) => (href ? <a href={href} className="text-inherit no-underline hover:underline">{body}</a> : body);
+  const open = (body: ReactNode) => (href ? <a href={href} aria-label={text} className="text-inherit no-underline hover:underline">{body}</a> : body);
   if (!needs && !stopped) {
     return (
       <h1 className="px-3 pt-6 pb-5 text-20 font-semibold">
@@ -53,7 +53,7 @@ function NeedRow({ item, now }: { item: NeedItem; now: number }) {
       <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
       <span className="w-20 flex-none text-12 text-signal max-md:w-auto">{item.label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
-      <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5">{item.detail}</span>
+      <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5"><Ticks text={item.detail} /></span>
       <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{ago(item.at, now)} ago</span>
     </a>
   );
@@ -102,7 +102,7 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className={`flex min-w-0 flex-1 items-center gap-3 ${item.quiet ? "text-muted" : ""}`}>{name(item)}</span>
       <span className={`min-w-0 flex-[2] text-12 max-md:basis-full max-md:pl-5 text-muted`}>
-        {item.reason}
+        <Ticks text={item.reason} />
         {item.quiet && " · nothing to do"}
       </span>
     </>
@@ -150,7 +150,7 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
     <a href={link("/planning", project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-next={next.items.length}>
       <span className="dot" aria-hidden="true" style={next.items.length ? { background: stageHue("waiting") } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
-      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`}>{next.line}</span>
+      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`}><Ticks text={next.line} /></span>
       {refs && <span className="verbatim min-w-0 flex-[2] truncate text-12 text-muted" title={next.items.map((x) => `${issueRef(x.issue)} ${x.title}`).join("\n")}>{next.items.length === 1 ? `${refs} ${next.items[0]!.title}` : refs}</span>}
     </a>
   );
@@ -197,7 +197,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
         <span className="text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</span>
         {orb && <Orb state={orb} label={`${STAGES[s.key].name}: at work`} />}
       </div>
-      <div className="mt-1 text-12 break-words text-muted">{s.detail}</div>
+      <div className="mt-1 text-12 break-words text-muted"><Ticks text={s.detail} /></div>
     </>
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.
@@ -208,7 +208,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
     "--hue": hue,
     boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
   } as CSSProperties;
-  const props = { className, style, title: `${STAGES[s.key].name}: ${STAGE_MEANS[s.key]}. ${s.detail}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  const props = { className, style, title: `${STAGES[s.key].name}: ${STAGE_MEANS[s.key]}. ${s.detail.replaceAll("`", "")}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
   return href ? (
     <a href={href} {...props} className={`${className} hover:bg-raised`}>
       {body}

@@ -134,7 +134,9 @@ textarea {
 .md ol > li::marker {
   color: var(--color-muted);
 }
-.md code {
+/* Inline code: in markdown, and in the board's own lines (`Ticks`). */
+.md code,
+code.tick {
   font-size: 12px;
   color: var(--color-muted);
   background: var(--color-raised);

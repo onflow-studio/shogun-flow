@@ -131,6 +131,12 @@ export class Db {
   }
 
   /** Whether the project ever went live, from its events. */
+  /** When the project started: its first event or run, null before either. */
+  since(project: string): number | null {
+    const r = this.db.prepare("SELECT MIN(ts) AS ts FROM (SELECT MIN(ts) AS ts FROM events WHERE project = ? UNION ALL SELECT MIN(started_at) FROM runs WHERE project = ?)").get(project, project) as { ts: number | null };
+    return r.ts ?? null;
+  }
+
   everLive(project: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM events WHERE project = ? AND type = 'mode' AND summary = 'went live' LIMIT 1").get(project);
   }

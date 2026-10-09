@@ -31,6 +31,9 @@ export interface DoneView {
   auto: { day: number; week: number };
   touches: TouchStats[];
   tokens: TokenStats[];
+  /** When the project started (its first event or run), and the daemon's clock: a window longer than the project's life says so. */
+  since: number | null;
+  now: number;
   pullRequests: MergedPr[];
 }
 
