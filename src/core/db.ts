@@ -133,6 +133,7 @@ export class Db {
     }
     const cut = o.before?.match(/^(\d+):(.+)$/);
     if (cut) {
+      // Ties break on the issue as text, on purpose: it matches `ORDER BY issue DESC`, so paging never skips or repeats.
       having.push("(at < ? OR (at = ? AND issue < ?))");
       args.push(Number(cut[1]), Number(cut[1]), cut[2]!);
     }

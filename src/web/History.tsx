@@ -17,6 +17,15 @@ export interface HistoryPage {
   next: string | null;
 }
 
+/**
+ * The older pages to keep when the first page is read again: they were chained from the first page's
+ * `next`, so when that moves (a new issue on top pushes one down) the chain would skip the issue pushed
+ * off the first page. Then they're dropped and "older" reads them again.
+ */
+export function olderAfterRefresh(before: HistoryPage | null, after: HistoryPage, older: HistoryPage[]): HistoryPage[] {
+  return older.length && before?.next !== after.next ? [] : older;
+}
+
 /** The pages read so far as one list of runs; an issue on a newer page is left out of the older pages, so it is never shown twice. */
 export function joinPages(first: HistoryPage, older: HistoryPage[]): { runs: FinishedRun[]; live: Run[] } {
   const runs = [...first.runs];
@@ -174,9 +183,13 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
 
   // Read again when the board changes, one read at a time; a failed one backs off. An answer like the last keeps the rows as drawn.
   const seen = useRef("");
+  const firstNow = useRef<HistoryPage | null>(null);
   const key = `${project}|${search}`;
+  const keyNow = useRef(key);
+  keyNow.current = key;
   useEffect(() => {
     seen.current = "";
+    firstNow.current = null;
     setFirst(null);
     setOlder([]);
   }, [key]);
@@ -191,7 +204,10 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
         const text = JSON.stringify(d);
         if (text === seen.current) return;
         seen.current = text;
-        setFirst({ runs: d.runs!, live: d.live ?? [], more: !!d.more, next: d.next ?? null });
+        const page = { runs: d.runs!, live: d.live ?? [], more: !!d.more, next: d.next ?? null };
+        setOlder((older) => olderAfterRefresh(firstNow.current, page, older));
+        firstNow.current = page;
+        setFirst(page);
       },
       onError: (e) => setFailed(e.message),
     },
@@ -211,9 +227,6 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
       .catch((e: Error) => onError(e.message))
       .finally(() => setLoading(false));
   };
-  const keyNow = useRef(key);
-  keyNow.current = key;
-
   // The pages as one: an issue the first page holds now is left out of the older pages that held it before.
   const data = useMemo(() => (first ? joinPages(first, older) : null), [first, older]);
 

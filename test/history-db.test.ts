@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
-import { joinPages } from "../src/web/History.tsx";
+import { joinPages, olderAfterRefresh } from "../src/web/History.tsx";
 
 const P = "acme/widgets";
 const base: Run = {
@@ -59,6 +59,17 @@ describe("history at scale", () => {
     const r = (id: string, issue: string) => ({ ...base, id, issue, touches: 0 });
     const joined = joinPages({ runs: [r("a", "2")], live: [], more: true, next: "x" }, [{ runs: [r("b", "2"), r("c", "1")], live: [], more: false, next: null }]);
     expect(joined.runs.map((x) => x.id)).toEqual(["a", "c"]);
+  });
+
+  it("drops the older pages when a new issue on top moves the first page's end, so none falls between", () => {
+    const r = (id: string, issue: string) => ({ ...base, id, issue, touches: 0 });
+    const first = { runs: [r("a1", "51"), r("a50", "2")], live: [], more: true, next: "2" };
+    const older = [{ runs: [r("a51", "1")], live: [], more: false, next: null }];
+    // A new issue (52) finishes: the first page now ends one issue earlier, and issue 2 is on neither page.
+    const moved = { runs: [r("n", "52"), r("a1", "51")], live: [], more: true, next: "51" };
+    expect(olderAfterRefresh(first, moved, older)).toEqual([]);
+    expect(olderAfterRefresh(first, { ...first }, older)).toBe(older);
+    expect(olderAfterRefresh(null, moved, [])).toEqual([]);
   });
 });
 
