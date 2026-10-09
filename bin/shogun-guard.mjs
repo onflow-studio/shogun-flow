@@ -13,9 +13,9 @@ import { fileURLToPath } from "node:url";
  */
 export const REFUSED = {
   merge: "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
-  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
+  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)",
   labels: "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
-  gh: "gh commands that change the repository or read credentials: repo create, delete or edit, workflow run, pr edit --base, pr close of another run's pull request, pr create in another repository; gh api calls that change or delete (PUT, PATCH, DELETE), that write to merges, reviews, refs, releases, dispatches, labels or branch protection, or that send graphql from a file",
+  gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
@@ -25,6 +25,19 @@ export const REFUSED = {
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
+
+/**
+ * What gh may do, in plain words: the help screen and the README list these rows, word for word (a
+ * test keeps the three the same). gh runs outside the sandbox, so the guard is its only boundary:
+ * everything not here is refused (`GH_MAY_RUN`, `apiRefusal`).
+ */
+export const GH_MAY = [
+  "gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
+  "gh issue view, list, status, comment, create, and edit (no labels)",
+  "gh run view, list, watch, and rerun of a run on the run's own branch",
+  "gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version",
+  "gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only",
+];
 
 const RULES = [
   [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision", "merge"],
@@ -62,8 +75,16 @@ export const LABELS = ["ready", "shogun:plan", "shogun:working", "shogun:review"
 
 /** gh api's options that take their value as the next word. */
 const API_VALUED = new Set(["-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview", "--hostname"]);
-/** The REST endpoints a gh api call may not write to: merges, reviews, refs, releases, dispatches, labels, branch protection. */
-const WRITE_CLOSED = /(^|\/)(merges?|pulls\/[^/]+\/reviews|git\/refs|releases|dispatches|labels|protection)(\/|\?|$)/;
+/** The REST endpoints a gh api call may write to (POST), each in a repository it names: comments, reviews that only comment, sub-issues, blocked-by. */
+const API_WRITES = [
+  /^repos\/([^/]+)\/([^/]+)\/issues\/\d+\/comments$/,
+  /^repos\/([^/]+)\/([^/]+)\/pulls\/\d+\/comments(\/\d+\/replies)?$/,
+  /^repos\/([^/]+)\/([^/]+)\/pulls\/\d+\/reviews$/,
+  /^repos\/([^/]+)\/([^/]+)\/issues\/\d+\/sub_issues$/,
+  /^repos\/([^/]+)\/([^/]+)\/issues\/\d+\/dependencies\/blocked_by$/,
+];
+/** The graphql mutations a gh api call may send. */
+const API_MUTATIONS = new Set(["addComment", "addSubIssue", "addBlockedBy"]);
 
 /** A flag's values in a command's words: `--flag v`, `--flag=v`, and `-xv` for a short one. */
 function flagValues(args, flags) {
@@ -97,20 +118,101 @@ function withoutGhGlobals(command) {
   return command.replace(/\bgh((?:\s+(?:-R\s*\S+|--repo(?:=|\s+)\S+|--hostname(?:=|\s+)\S+))+)(?=\s)/g, "gh");
 }
 
+/** The gh commands a run may run, by group: the verbs each allows, or null for the group whatever follows (`GH_MAY` says the same in words). */
+const GH_MAY_RUN = {
+  pr: new Set(["create", "view", "list", "status", "checks", "diff", "comment", "edit", "ready", "review", "close"]),
+  issue: new Set(["view", "list", "status", "comment", "create", "edit"]),
+  run: new Set(["view", "list", "watch", "rerun"]),
+  auth: new Set(["status"]),
+  repo: new Set(["view"]),
+  label: new Set(["list"]),
+  search: null,
+  status: null,
+  browse: null,
+  help: null,
+  version: null,
+  api: null,
+};
+/** Programs that run the command after them, which may be gh. */
+const RUNNERS = new Set(["xargs", "npx", "bunx", "timeout", "watch", "find", "parallel", "stdbuf", "caffeinate", "flock", "ionice"]);
+/** gh's own commands, so that `gh` with one after it in any program's words is read as gh. */
+const GH_COMMANDS = new Set(["agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "co", "codespace", "completion", "config", "copilot", "extension", "gist", "gpg-key", "issue", "label", "org", "pr", "preview", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "workflow"]);
+
 /**
- * Why a `gh` command is refused by what it means, or null: shogun-flow's own labels, writes through
- * gh api to what the daemon owns, another run's pull request, another repository.
+ * gh's arguments when a command's words run gh, or null: gh itself past variables and wrappers, what
+ * eval runs, gh after a runner such as xargs or find -exec, and gh followed by one of its commands
+ * anywhere else in the words, as a runner the guard does not know may run it.
  */
-function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
-  const i = words.indexOf("gh");
-  if (i < 0) return null;
+function ghArgs(words) {
+  const { name, args } = program(words);
+  if (name === "gh") return args;
+  if (name === "eval") {
+    for (const line of commands(args.join(" "))) {
+      const gh = ghArgs(line);
+      if (gh) return gh;
+    }
+    return null;
+  }
+  for (let at = args.indexOf("gh"); at >= 0; at = args.indexOf("gh", at + 1)) {
+    const rest = args.slice(at + 1);
+    if (RUNNERS.has(name) || GH_COMMANDS.has(rest.find((w) => !w.startsWith("-")) ?? "")) return rest;
+  }
+  return null;
+}
+
+/** Whether the repository a gh api endpoint names is the run's own: gh's `{owner}/{repo}`, the project, or any when the project is not known. */
+function ownRepository(owner, repo, project) {
+  if (owner === "{owner}" && repo === "{repo}") return true;
+  return !project || `${owner}/${repo}`.toLowerCase() === project.toLowerCase();
+}
+
+/** Why a gh api call is refused, or null: reads anywhere, writes only to the endpoints and mutations a run needs. */
+function apiRefusal(rest, project, live) {
+  const endpoint = (positionals(rest, API_VALUED)[0] ?? "").replace(/^\/+/, "").replace(/\?.*$/, "");
+  const fields = flagValues(rest, ["-f", "--raw-field", "-F", "--field"]);
+  const input = flagValues(rest, ["--input"]).length > 0;
+  if (endpoint === "graphql") {
+    if (input || fields.some((f) => /^query=@/.test(f))) return "graphql sent from a file is refused: the guard cannot read it";
+    const query = fields.filter((f) => f.startsWith("query=")).map((f) => f.slice(6)).join("\n");
+    // A query the shell fills in (`"$(cat q.graphql)"`, `"$Q"`, backticks) is one the guard cannot read; graphql's own `$id` in single quotes is not.
+    if (/[$`]/.test(query) && (live.substitution || live.backtick || live.variable)) return "a graphql query the shell fills in is refused: the guard cannot read it; write it out in single quotes";
+    if (!/\bmutation\b/.test(query)) return null;
+    // Every field called with arguments, past the operation's name: the mutations, and any field they read with arguments.
+    const called = [...query.replace(/\bmutation\s+\w+/g, "mutation").matchAll(/(\w+)\s*\(/g)].map((m) => m[1]);
+    const other = called.find((c) => c !== "mutation" && !API_MUTATIONS.has(c));
+    return other ? `the graphql mutation ${other} isn't one a run needs: ${[...API_MUTATIONS].join(", ")} only` : null;
+  }
+  const method = (flagValues(rest, ["-X", "--method"]).at(-1) ?? (fields.length || input ? "POST" : "GET")).toUpperCase();
+  if (method === "GET" || method === "HEAD") return null;
+  const write = method === "POST" ? API_WRITES.map((re) => endpoint.match(re)).find(Boolean) : undefined;
+  if (!write) return "that gh api call writes where a run has no business: it writes comments, reviews that only comment, sub-issues and blocked-by only";
+  if (!ownRepository(write[1], write[2], project)) return "a gh api call that writes to another repository is refused";
+  if (endpoint.endsWith("/reviews") && (input || !fields.includes("event=COMMENT") || fields.some((f) => f.startsWith("event=") && f !== "event=COMMENT"))) return "a review through gh api only comments (-f event=COMMENT): approving is the owner's decision";
+  return null;
+}
+
+const BRACES = "braces bash would expand ({a,b}, {a..b}) in a gh or git command that runs outside the sandbox are refused: write each word out, or quote the braces";
+const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
+
+/**
+ * Why a `gh` command is refused, or null. gh goes by an allowlist (`GH_MAY_RUN`), and within it:
+ * shogun-flow's own labels, a pull request's base, another run's pull request, another repository,
+ * a workflow run on another branch. `runBranch`: the branch a workflow run ran on, by its id.
+ * `live`: the line's expansions the shell fills in (`liveExpansions`).
+ */
+/** The pr and issue verbs that write to the repository. */
+const GH_WRITES = new Set(["create", "comment", "edit", "close", "reopen", "ready", "review"]);
+
+function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranch, live = {} } = {}) {
+  const gh = ghArgs(words);
+  if (!gh) return null;
   // gh takes its global flags before the group too (`gh -R acme/widgets pr edit …`): skip them, keeping the repository.
-  let j = i + 1;
+  let j = 0;
   let globalRepo;
-  while (j < words.length && words[j]?.startsWith("-")) {
-    const w = words[j];
+  while (j < gh.length && gh[j]?.startsWith("-")) {
+    const w = gh[j];
     if (GH_GLOBAL_VALUED.has(w)) {
-      if (w === "-R" || w === "--repo") globalRepo = words[j + 1];
+      if (w === "-R" || w === "--repo") globalRepo = gh[j + 1];
       j += 2;
     } else {
       const m = w.match(/^(?:--repo=|-R)(.+)$/);
@@ -118,14 +220,40 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
       j += 1;
     }
   }
-  const [group, verb] = [words[j], words[j + 1]];
-  const args = words.slice(j + 2);
+  // The allowlist cannot read a word bash rewrites, unless the whole line is sandboxed.
+  if (!live.substitution && live.brace) return BRACES;
+  if (!live.substitution && live.glob) return WILDCARDS;
+  const group = gh[j];
+  if (group === undefined) return null;
+  if (!Object.hasOwn(GH_MAY_RUN, group)) return `that gh command isn't one a run needs: gh ${group} is refused`;
+  if (group === "api") return apiRefusal(gh.slice(j + 1), project, live);
+  const verbs = GH_MAY_RUN[group];
+  const verb = verbs ? positionals(gh.slice(j + 1), GH_GLOBAL_VALUED)[0] : undefined;
+  if (verb !== undefined && !verbs.has(verb)) return `that gh command isn't one a run needs: gh ${group} ${verb} is refused`;
+  const args = verb === undefined ? gh.slice(j + 1) : gh.slice(gh.indexOf(verb, j + 1) + 1);
+  if (group === "browse" && args.includes("--")) return "gh browse with -- is refused";
+  // gh auth status may say who is logged in, never print the token.
+  if (group === "auth" && args.some((a) => a === "--show-token" || a.startsWith("--show-token=") || /^-[a-zA-Z]*t[a-zA-Z]*$/.test(a))) return "reading gh's login is refused: gh auth status without --show-token";
+  // Every write gh makes stays in the run's own repository.
+  if ((group === "pr" || group === "issue") && GH_WRITES.has(verb) && !(group === "pr" && verb === "create")) {
+    const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
+    if (repo !== undefined && repo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return `gh ${group} ${verb} in another repository is refused`;
+  }
   if ((group === "pr" || group === "issue") && (verb === "edit" || verb === "create")) {
     const named = flagValues(args, ["--add-label", "--remove-label", "--label", "-l"]).flatMap((v) => v.split(",")).map((l) => l.trim());
     const own = named.find((l) => labels.some((x) => x.toLowerCase() === l.toLowerCase()));
     if (own) return `the ${own} label is shogun-flow's: the daemon sets and takes it off`;
   }
-  if (group === "pr" && verb === "edit" && flagValues(args, ["--base", "-B"]).length) return "changing a pull request's base is refused";
+  if (group === "pr" && verb === "edit") {
+    if (flagValues(args, ["--base", "-B"]).length) return "changing a pull request's base is refused";
+    const other = args.find((a) => a.startsWith("-") && !/^(-t|--title|-b|--body|-F|--body-file|-R|--repo)(=|$)/.test(a));
+    if (other) return `gh pr edit changes the title and body only: ${other.split("=")[0]} is refused`;
+  }
+  if (group === "issue" && verb === "edit" && flagValues(args, ["--add-label", "--remove-label"]).length) return "gh issue edit changes no labels: they are the owner's";
+  if (group === "pr" && verb === "review") {
+    const other = args.find((a) => a.startsWith("-") && !/^(-c|--comment|-b|--body|-F|--body-file|-R|--repo)(=|$)/.test(a));
+    if (other || !args.some((a) => a === "-c" || a === "--comment")) return "gh pr review only comments (--comment): approving or requesting changes is the owner's";
+  }
   if (group === "pr" && verb === "close") {
     const target = positionals(args, new Set(["-c", "--comment", "-R", "--repo"]))[0];
     if (target && target !== branch) return "closing another run's pull request is refused; gh pr close with no number closes your own";
@@ -134,14 +262,11 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "" } = {}) {
     const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
     if (repo !== undefined && repo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return "opening a pull request in another repository is refused";
   }
-  if (group === "api") {
-    const rest = words.slice(j + 1);
-    const endpoint = (positionals(rest, API_VALUED)[0] ?? "").replace(/^\/+/, "");
-    const fields = flagValues(rest, ["-f", "--raw-field", "-F", "--field"]);
-    const input = flagValues(rest, ["--input"]).length > 0;
-    if (endpoint === "graphql" && (input || fields.some((f) => /^query=@/.test(f)))) return "graphql sent from a file is refused: the guard cannot read it";
-    const method = (flagValues(rest, ["-X", "--method"]).at(-1) ?? (fields.length || input ? "POST" : "GET")).toUpperCase();
-    if (method !== "GET" && method !== "HEAD" && WRITE_CLOSED.test(endpoint)) return "that gh api call writes to what shogun-flow or the owner decides";
+  if (group === "run" && verb === "rerun") {
+    const id = positionals(args, new Set(["-j", "--job", "-R", "--repo"]))[0];
+    if (!id || !/^\d+$/.test(id)) return "gh run rerun names the run, by its number";
+    const ran = branch ? runBranch?.(id) : undefined;
+    if (!branch || ran !== branch) return `gh run rerun reruns a run on this run's branch only${ran ? `; run ${id} ran on ${ran}` : ""}`;
   }
   return null;
 }
@@ -436,12 +561,18 @@ export function readings(command) {
 
 /** git's own options that take their value as the next word, before the subcommand. */
 const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+/** Whether a word is a long option git reads as `name`: git takes any unique prefix of one (`--tag` for `--tags`). */
+function longOption(word, name) {
+  const opt = word.split("=")[0];
+  return opt.length > 2 && name.startsWith(opt);
+}
+
 /** git push's options that take their value as the next word. */
 const PUSH_VALUED = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
 
 /**
  * Why a `git push` is refused, or null. With the run's own branch known, a push names that branch,
- * `HEAD` or nothing; it never names the base branch, deletes a branch or pushes several.
+ * `HEAD` or nothing; it never names the base branch, deletes a branch, pushes several or pushes tags.
  */
 function pushRefusal(words, baseBranch, branch) {
   let i = words.indexOf("git");
@@ -457,11 +588,13 @@ function pushRefusal(words, baseBranch, branch) {
   const positional = [];
   for (let k = 0; k < args.length; k++) {
     const a = args[k];
-    if (/^(--all|--mirror|--delete|--prune|--branches)$/.test(a) || /^-[a-zA-Z]*d/.test(a)) return "that push deletes or reaches other branches; push your own branch only";
+    if (["--all", "--mirror", "--delete", "--prune", "--branches"].some((o) => longOption(a, o)) || /^-[a-zA-Z]*d/.test(a)) return "that push deletes or reaches other branches; push your own branch only";
+    if (longOption(a, "--tags") || longOption(a, "--follow-tags")) return "pushing tags is refused: a tag can start a release; push your own branch only";
     if (PUSH_VALUED.has(a)) k++;
     else if (!a.startsWith("-")) positional.push(a);
   }
   for (const spec of positional.slice(1)) {
+    if (spec === "tag" || spec.includes("refs/tags/")) return "pushing tags is refused: a tag can start a release; push your own branch only";
     if (spec.startsWith("+")) return "force-pushing is refused; use --force-with-lease on your own branch";
     const parts = spec.split(":");
     if (parts.length > 1 && parts[0] === "") return "deleting a branch by pushing is refused";
@@ -480,8 +613,6 @@ function pushRefusal(words, baseBranch, branch) {
  * outside it. What they could run, read or reach there is refused here, whatever the line.
  */
 const GIT_OUTSIDE = new Set(["push", "fetch", "pull", "ls-remote", "commit"]);
-/** gh's commands that only reach GitHub; the rest (alias, extension, config, codespace, gist, …) may run a program or touch files. */
-const GH_OUTSIDE = new Set(["api", "pr", "issue", "run", "workflow", "repo", "label", "search", "release", "status", "cache", "project", "ruleset", "auth", "help", "version"]);
 /** Words before a program that leave it the program. */
 const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "nice"]);
 
@@ -590,13 +721,10 @@ function gitOutsideRefusal(args, { cwd, remotes }) {
   return null;
 }
 
-/** Why a gh command, which runs outside the sandbox, is refused, or null. */
+/** Why a gh command, which runs outside the sandbox, is refused, or null; which commands it may run at all is `ghRefusal`'s. */
 function ghOutsideRefusal(args, { cwd }) {
   const [top, sub] = positionals(args, GH_GLOBAL_VALUED);
   if (top === undefined) return null;
-  if (!GH_OUTSIDE.has(top)) return `gh ${top} is refused: it could run a program or reach files outside the sandbox`;
-  if (top === "auth" && sub !== "status") return "gh auth is refused, but gh auth status";
-  if ((top === "repo" && sub === "clone") || (["release", "run"].includes(top) && ["download", "upload"].includes(sub)) || args.some((a) => a === "--clone" || a === "--clone=true")) return "that gh command writes or reads files outside the sandbox";
   if (args.some((a) => /^--hostname(=|$)/.test(a)) || (top === "api" && sub?.includes("://"))) return "gh reaches github.com only";
   const files = top === "api" ? [...optionValues(args, ["--input"], []), ...optionValues(args, ["--field"], ["F"]).flatMap((f) => (f.includes("=@") ? [f.slice(f.indexOf("=@") + 2)] : []))] : optionValues(args, ["--body-file", "--recover", "--notes-file"], ["F"]);
   return files.some((f) => !plainFile(f, cwd)) ? "gh reads that file outside the sandbox: use a file in the worktree or the temp folder" : null;
@@ -627,8 +755,8 @@ function outsideRefusal(command, options) {
   if (live.substitution) return null;
   if (live.backtick) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
   if (live.variable) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
-  if (live.brace) return "braces bash would expand ({a,b}, {a..b}) in a gh or git command that runs outside the sandbox are refused: write each word out, or quote the braces";
-  if (live.glob) return "wildcards bash would expand (*, ?, […]) in a gh or git command that runs outside the sandbox are refused: write the word out, or quote it";
+  if (live.brace) return BRACES;
+  if (live.glob) return WILDCARDS;
   return null;
 }
 
@@ -695,9 +823,10 @@ export function signingRefusal(command) {
  * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
  * command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
  * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
- * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`).
+ * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
+ * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false } = {}) {
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = {}) {
   // Every rule reads the command's words as bash reads them; the text as written is read too.
   const texts = readings(command);
   const lines = commands(command);
@@ -710,8 +839,9 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
   if (port && texts.some((t) => new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(t))) return "reaching shogun-flow itself is refused";
   if (readOnly && texts.some((t) => /\bgit\b[^|;&]*\spush\b/.test(t))) return "this session only reads: pushing is refused";
   if (madeUpProgram(command)) return "a program name bash would make up from braces or wildcards is refused: write it out";
+  const live = liveExpansions(command);
   for (const words of lines) {
-    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
+    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words);
     if (why) return why;
   }
   return outsideRefusal(command, { cwd, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
@@ -769,6 +899,17 @@ function remotesOf(worktree) {
   } catch {
     return undefined;
   }
+}
+
+/** The branch a workflow run ran on, asked of gh in the run's own repository; undefined when it cannot be read. */
+function runBranchOf(worktree, project) {
+  return (id) => {
+    try {
+      return execFileSync("gh", ["run", "view", id, "--json", "headBranch", "--jq", ".headBranch", ...(project ? ["-R", project] : [])], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  };
 }
 
 /** Whether git, run in `cwd`, signs commits: `commit.gpgsign` true in any of its config files. */
@@ -847,7 +988,7 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing }) ?? daemonRefusal(text, daemon) ?? named(read));
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
