@@ -185,7 +185,7 @@ You choose during setup on each machine, and can change it in the board's settin
   - gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own
   - gh issue view, list, status, comment, create, and edit (no labels)
   - gh run view, list, watch, and rerun of a run on the run's own branch
-  - gh auth status, repo view, label list, search, status, browse (no --), help and version
+  - gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version
   - gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only
 
   The guard is a second layer, for what a sandbox cannot tell apart (which branch a push goes to, which gh call merges). The boundary is the agent's own sandbox, below. This is the mode Shogun Flow is built for.

@@ -184,7 +184,7 @@ export const GH_MAY: string[] = [
   "gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
   "gh issue view, list, status, comment, create, and edit (no labels)",
   "gh run view, list, watch, and rerun of a run on the run's own branch",
-  "gh auth status, repo view, label list, search, status, browse (no --), help and version",
+  "gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version",
   "gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only",
 ];
 

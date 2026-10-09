@@ -35,7 +35,7 @@ export const GH_MAY = [
   "gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
   "gh issue view, list, status, comment, create, and edit (no labels)",
   "gh run view, list, watch, and rerun of a run on the run's own branch",
-  "gh auth status, repo view, label list, search, status, browse (no --), help and version",
+  "gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version",
   "gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only",
 ];
 
@@ -200,6 +200,9 @@ const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git comm
  * a workflow run on another branch. `runBranch`: the branch a workflow run ran on, by its id.
  * `live`: the line's expansions the shell fills in (`liveExpansions`).
  */
+/** The pr and issue verbs that write to the repository. */
+const GH_WRITES = new Set(["create", "comment", "edit", "close", "reopen", "ready", "review"]);
+
 function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranch, live = {} } = {}) {
   const gh = ghArgs(words);
   if (!gh) return null;
@@ -229,6 +232,13 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranc
   if (verb !== undefined && !verbs.has(verb)) return `that gh command isn't one a run needs: gh ${group} ${verb} is refused`;
   const args = verb === undefined ? gh.slice(j + 1) : gh.slice(gh.indexOf(verb, j + 1) + 1);
   if (group === "browse" && args.includes("--")) return "gh browse with -- is refused";
+  // gh auth status may say who is logged in, never print the token.
+  if (group === "auth" && args.some((a) => a === "--show-token" || a.startsWith("--show-token=") || /^-[a-zA-Z]*t[a-zA-Z]*$/.test(a))) return "reading gh's login is refused: gh auth status without --show-token";
+  // Every write gh makes stays in the run's own repository.
+  if ((group === "pr" || group === "issue") && GH_WRITES.has(verb) && !(group === "pr" && verb === "create")) {
+    const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
+    if (repo !== undefined && repo.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") !== project) return `gh ${group} ${verb} in another repository is refused`;
+  }
   if ((group === "pr" || group === "issue") && (verb === "edit" || verb === "create")) {
     const named = flagValues(args, ["--add-label", "--remove-label", "--label", "-l"]).flatMap((v) => v.split(",")).map((l) => l.trim());
     const own = named.find((l) => labels.some((x) => x.toLowerCase() === l.toLowerCase()));
