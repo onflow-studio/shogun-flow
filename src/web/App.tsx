@@ -80,6 +80,8 @@ function useRoute(): Route {
 export function App() {
   const route = useRoute();
   const { state, overview, projects, offline, empty, outdated, tick, reload } = useBoard(route.project);
+  // "later" hides the reload banner until the page loads again.
+  const [later, setLater] = useState(false);
   const many = projects.length > 1;
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
@@ -375,14 +377,10 @@ export function App() {
         )}
         {error && <span className="verbatim truncate text-danger">{error}</span>}
         {notice && !error && <span className="verbatim truncate text-warning"><Ticks text={notice} /></span>}
-        {outdated && (
-          <button type="button" className="text-accent hover:underline" onClick={() => location.reload()}>
-            <span className="flow-text">a new version of the board is ready · reload</span>
-          </button>
-        )}
         <span className="flex-1" />
         {helpButton}
       </footer>
+      {outdated && !later && <ReloadBanner onLater={() => setLater(true)} />}
       {helpOverlay}
     </div>
   );
@@ -680,6 +678,23 @@ function Switcher({ projects, current, needs }: { projects: string[]; current: s
           </a>
         </div>
       )}
+    </div>
+  );
+}
+
+/** A new build is served: a floating banner at the top, centred, until the owner reloads or puts it off. */
+function ReloadBanner({ onLater }: { onLater: () => void }) {
+  return (
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-14 z-40 flex justify-center px-4">
+      <div className="flow-border pointer-events-auto flex items-center gap-4 rounded-[4px] bg-top px-4 py-2.5 text-13 shadow-[0_12px_40px_-12px_rgb(0_225_255/0.45)]">
+        <span className="flow-text font-medium">a new version of the board is ready</span>
+        <Button variant="primary" onClick={() => location.reload()}>
+          reload
+        </Button>
+        <button type="button" className="text-12 text-muted hover:text-text" onClick={onLater}>
+          later
+        </button>
+      </div>
     </div>
   );
 }
