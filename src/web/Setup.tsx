@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { IssuesPanel } from "./Issues.tsx";
 import { type Head, Panel, type SectionControls, Settings, TAB_HUES } from "./Settings.tsx";
-import { Button, HUES, Orb } from "./ui.tsx";
+import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
 
@@ -212,6 +212,11 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                     ))}
                   </span>
                 ) : null}
+                {s.warnings?.map((w) => (
+                  <span key={w} className="mt-2 block text-warning">
+                    <Links text={w} />
+                  </span>
+                ))}
               </>
             ),
           }

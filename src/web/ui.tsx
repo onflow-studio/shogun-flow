@@ -189,6 +189,24 @@ export function Ticks({ text }: { text: string }) {
   return <>{parts.map((part, i) => (i % 2 ? <code key={i} className="tick">{part}</code> : part))}</>;
 }
 
+/** A line with https links in it: each one a link that opens in a new tab. */
+export function Links({ text }: { text: string }) {
+  const parts = text.split(/(https:\/\/\S+)/);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 ? (
+          <a key={i} href={part} target="_blank" rel="noreferrer" className="text-accent underline">
+            {part}
+          </a>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
 /** A node as given, but a string has its `inline code` rendered as code. */
 const ticked = (node: ReactNode) => (typeof node === "string" ? <Ticks text={node} /> : node);
 
