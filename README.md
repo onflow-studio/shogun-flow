@@ -24,10 +24,15 @@ Sessions live in tmux, so closing the board or restarting the daemon never stops
 
 ## What you need
 
+macOS or Linux (WSL on Windows).
+
 - Node 22.13 or newer, `git`, `tmux`
+- [pnpm](https://pnpm.io), while shogun-flow runs from source (`npm install -g pnpm`, then `pnpm setup` once and open a new terminal, so `pnpm link --global` has a folder on your `PATH`)
 - [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). There is no token to create: Shogun Flow acts as whoever `gh` is logged in as.
 - [Claude Code](https://claude.com/claude-code), logged in, or OpenAI's [Codex CLI](https://github.com/openai/codex), logged in (see [Agents](#agents))
 - A repository on GitHub with issues turned on
+
+On a Mac with [Homebrew](https://brew.sh): `brew install node git tmux gh pnpm`, then `pnpm setup` and a new terminal.
 
 ## Start
 
@@ -53,7 +58,7 @@ git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
 ```
 
-Then, inside the repository you want it to work on:
+Then, inside the repository you want it to work on (not the shogun-flow clone):
 
 ```
 shogun-flow
@@ -74,6 +79,38 @@ Until then the repository is off: a dry run that shows what it would start and s
 Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
 Everything else (issues from Linear and its key, the labels that keep an issue from starting, the agent, roles, phone notifications, caps, the base branch, how often it looks for work, and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. Settings says when `shogun.config.json` or a role file in `.shogun/roles/` differs from what is committed, so you can commit it to share it. `shogun-flow doctor` runs the checks again at any time.
+
+## Upgrade
+
+Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
+
+```
+git pull && pnpm install && pnpm build
+```
+
+Then restart the daemon so it runs the new build:
+
+```
+shogun-flow stop && shogun-flow start
+```
+
+If the daemon is kept running (`shogun-flow install`), run `shogun-flow install` again instead: it hands over to the new build, and picks up a path to shogun-flow or Node that moved. Runs in tmux carry on throughout and are watched again once the daemon is back. The database brings itself up to date on start, so there is nothing to migrate by hand. A board left open in the browser says a new version is ready and offers to reload.
+
+## Remove
+
+```
+shogun-flow uninstall        # stop keeping the daemon running, and stop it
+shogun-flow remove <path>    # take a repository off the list
+shogun-flow stop             # stop the daemon, if it still runs from a terminal
+```
+
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from npm: `npm uninstall -g shogun-flow`).
+
+What stays behind, and how to remove it:
+
+- In each repository, `shogun.config.json` and `.shogun/` (worktrees, run folders, roles): `rm -rf .shogun && git worktree prune` (and `git rm -r .shogun/roles` if you committed roles), then `git rm shogun.config.json` if it was committed, or `rm shogun.config.json`. Branches named `shogun/...` stay too: `git branch -D` the ones you no longer want.
+- On GitHub, the labels it created: `gh label delete shogun:plan --yes`, and likewise `shogun:working`, `shogun:review` and `shogun:hold` (or the names you set), and `ready` if nothing else uses it.
+- On this machine, `~/.shogun/` (or `$SHOGUN_HOME`): the database, the list of projects, the secrets you set on the board and the daemon's log. `rm -rf ~/.shogun` removes them.
 
 ## Several repositories
 
@@ -115,12 +152,20 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 ## How agents may act
 
-You choose during setup, and can change it in the board's settings.
+You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
 - **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
 The board listens on `127.0.0.1` only.
+
+## Working with others
+
+The pull requests, comments and labels come from whoever's `gh` is logged in on the machine running the daemon: run it as the account you want them to come from.
+
+One machine should run a repository. Two daemons on one repository would start runs on the same issues and answer each other's labels. With GitHub Issues, going live (Start on the setup page, or turning a project on) is refused while an open issue carries `shogun:working` that no run on this machine took: another daemon is working it. Stop the other daemon, or take the label off an issue where it was left over.
+
+What `shogun.config.json` shares, once committed: the tracker and its labels, the agent and its model, the roles turned on or off, the caps per repository, the phone's server, and the merge method. What stays on each machine, in `~/.shogun/`: the inbox and its answers, the secrets, HR's chat, the activity and the runs, the off or live mode, and two choices the config only suggests: how agents may act, and whether auto-merge is on. A teammate who clones a repository set up for prompts off and auto-merge gets neither until they choose them on their machine.
 
 ## Configuration
 
@@ -177,7 +222,7 @@ How agents may act, on Codex:
 
 What Codex does not report, so it works differently from Claude Code:
 
-- Questions with choices: Codex has no tool that asks you one outside its plan mode. A question ends the turn and comes to you as a card with the agent's message; you answer by text.
+- Questions with choices: Codex has no tool that asks you one outside its plan mode. The roles' `{{ask}}` tells each agent how to ask: Claude Code with its question tool, Codex by ending its turn on the question and lettered options (`A)`, `B)`). Shogun Flow turns such a turn into a card with those choices and types your pick back (`B) /healthz`). A question asked any other way comes to you as a card with the agent's message; you answer by text. The setup page's agent step and `shogun-flow doctor` say these differences when the agent is Codex.
 - Progress: there is no hook for its plan, so a Codex run shows no stage.
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
@@ -214,6 +259,21 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `after-merge` | on a pull request once it is merged, within a day | |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
+The prompt may use placeholders, filled when a run starts. One that does not exist stays as written, and one the role's trigger leaves empty is empty. A role's page on Team lists the placeholders its prompt uses and warns about both.
+
+| Placeholder | Holds | Filled at |
+| --- | --- | --- |
+| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place, not a schedule |
+| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place, not a schedule |
+| `{{title}}` | the issue's title; on a schedule, the role's title | everywhere |
+| `{{body}}` | the issue's description, `(no description)` when empty; on a schedule, the role's description | everywhere |
+| `{{url}}` | the issue's address in the tracker | every place, not a schedule |
+| `{{repo}}` | the repository's slug: `acme/widgets` | everywhere |
+| `{{branch}}` | the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule | everywhere |
+| `{{base}}` | the base branch pull requests go to: `main` | everywhere |
+| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back) | `after-build`, `red`, `after-merge` |
+| `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
+
 `plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
@@ -234,7 +294,7 @@ The topic is a secret (anyone who knows it can read the messages), so it is neve
 
 ### Auto-merge
 
-Off by default, and setup does not ask. Set `merge.auto` to `true` (or turn it on in the board's settings) and Shogun Flow merges a pull request itself, with `merge.method` (`squash`, `merge` or `rebase`), once all of this holds:
+Off by default, and setup does not ask. It is honoured only on a machine where it was turned on, or confirmed: a committed `merge.auto: true` on a fresh machine stays off there until the setup page's "turn it on here" or the switch in settings. Set `merge.auto` to `true` (or turn it on in the board's settings) and Shogun Flow merges a pull request itself, with `merge.method` (`squash`, `merge` or `rebase`), once all of this holds:
 
 - it comes from a run (its branch starts with `shogun/`);
 - the reviewer ended on `REVIEW OK`, so `roles.review` must be on;
@@ -268,7 +328,7 @@ Press `?` on any page (or the `?` in the status bar) for the shortcuts, what eac
 - **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.
 - **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, and each issue where it ended up (merged, with you, blocked, failed, stopped, at work) with its runs under it. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
-- **Activity**: everything shogun-flow did to the repository, newest first: runs, pull requests and merges, cards and answers, settings and HR, labels, each with who did it, paths relative to the repository; a row with a run opens it. The daemon's own housekeeping (serving, spools, cleanup) stays under its `daemon` chip. Filter by kind or search. With several projects, the rail's Activity spans them all.
+- **Activity**: everything shogun-flow did to the repository, newest first: runs, pull requests and merges, cards and answers, settings and HR, labels, each with who did it, paths relative to the repository; a row with a run opens it. The daemon's events you want (the machine slept, the login service installed or removed, a new version started, the daily sweep) show with the rest; its own housekeeping (serving, spools, cleanup) stays under its `daemon` chip. A line separates the days (today, yesterday, `Mon 12 Oct`). Filter by kind or search; a number (`#125`) finds its issue's and its pull request's events. With several projects, the rail's Activity spans them all.
 - **Team**: you on top and the roles below, grouped by where they run, each with when it runs, what is live, its runs, success rate, agent and model, and touches per run; open a role for its setup and prompt. Beside it, what the agents are doing: what each live or recent run said, its tool calls summed up ("edited 4 files, ran the tests"), its questions and its pull requests, newest first, filtered by role. At the right, always open, **HR**: tell it how the team should change ("add a security reviewer after the builder", "run the planner every hour", "use a cheaper model for the ci-fixer"). HR is a session of the project's agent on the repository; it asks in the chat when it needs to, writes role files in `.shogun/roles/` and settings through the same checks as Settings, and leaves the files uncommitted. It only reads otherwise, runs no command but its own `shogun-hr`, and sees secrets and the environment file's variables by name only. Every change it makes is an event. Its panel shows how long it has been idle; **end** lets its session go, and it ends on its own after an hour idle. The conversation stays, and your next message starts a new session told what was said.
 - **Settings**: the whole setup, one tab per section (a dot marks a tab with unsaved changes), the secrets (write-only), a check of the Linear setup, a test message to your phone, and what Shogun Flow needs.
 

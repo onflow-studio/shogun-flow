@@ -21,9 +21,10 @@ import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
-import { isStarted } from "../setup.ts";
+import { serviceEnv, serviceFile } from "../service.ts";
+import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -64,6 +65,25 @@ export async function reloadDaemon(port: number): Promise<boolean> {
     return r.ok;
   } catch {
     return false;
+  }
+}
+
+/**
+ * What changed on this machine since the daemon last started, written to every project served: a new version
+ * (`version.started`), the service installed or removed. The last ones seen are settings, so each is said once.
+ */
+export function noteStart(db: Db, projects: string[], now: { version: string; service: boolean }): void {
+  const was = db.setting("daemon:version");
+  if (was !== now.version) {
+    for (const p of projects) db.addEvent(p, null, "shogun", "version.started", `shogun-flow ${now.version} started${was ? `, was ${was}` : ""}`);
+    db.setSetting("daemon:version", now.version);
+  }
+  const service = now.service ? "installed" : "removed";
+  const before = db.setting("daemon:service");
+  // No service before and none now says nothing.
+  if (before !== service && (before !== null || now.service)) {
+    for (const p of projects) db.addEvent(p, null, "shogun", `service.${service}`, now.service ? "shogun-flow starts at login now" : "shogun-flow no longer starts at login");
+    db.setSetting("daemon:service", service);
   }
 }
 
@@ -153,7 +173,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         sessions,
         notifiers: [phone],
         roles,
-        settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, off: rolesOff(config), merge: config.merge }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) } }),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
@@ -268,6 +288,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   }
 
   await reload();
+  const file = serviceFile(serviceEnv());
+  noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
 
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now());
   const timers = [

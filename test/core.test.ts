@@ -8,7 +8,7 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, findPr, screenChoices } from "../src/core/outcome.ts";
+import { branchFor, classifyMessage, classifyReview, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -156,6 +156,19 @@ describe("screen and names", () => {
   it("reads an unnumbered menu, such as the folder trust dialog", () => {
     const screen = [" Accessing workspace:", " /home/sam/acme/widgets/.shogun/worktrees/issue-1", " Claude Code'll be able to read, edit, and execute files here.", " Security guide", " ❯ No, exit", "   Yes, I trust this folder", " Enter to confirm · Esc to cancel", ...Array<string>(33).fill("")].join("\n");
     expect(screenChoices(screen).map((c) => c.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+  });
+
+  it("reads a question asked in text, with its lettered options", () => {
+    const message = ["I read the router and the tests.", "", "**Which path should the health check answer on?**", "", "A) /health (Recommended)", "B) /healthz", "C) both"].join("\n");
+    expect(textQuestion(message)).toEqual({ question: "Which path should the health check answer on?", options: [{ label: "/health (Recommended)" }, { label: "/healthz" }, { label: "both" }] });
+    expect(textQuestion("Which one?\n- (A) keep it\n- (B) drop it")?.options.map((o) => o.label)).toEqual(["keep it", "drop it"]);
+  });
+
+  it("takes no message for a question unless it ends on options lettered from A", () => {
+    expect(textQuestion("Done. Tests pass.")).toBeNull();
+    expect(textQuestion("Which one?\nA) only one")).toBeNull();
+    expect(textQuestion("Which one?\nB) this\nC) that")).toBeNull();
+    expect(textQuestion("Which one?\nA) this\nB) that\n\nI will wait.")).toBeNull();
   });
 
   it("does not take the empty input box for a menu", () => {

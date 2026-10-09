@@ -9,9 +9,9 @@ import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, type Plan, type Review } from "./outcome.ts";
-import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type Role } from "./roles.ts";
-import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, type Plan, type Review } from "./outcome.ts";
+import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -316,7 +316,8 @@ export class RunManager {
 
     const settings = this.d.settings();
     const promptFile = join(runDir, "prompt.txt");
-    const prompt = fillPrompt(role.prompt, { number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" });
+    const vars: Record<PlaceholderName, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
+    const prompt = fillPrompt(role.prompt, vars);
     writeFileSync(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
     const run: Run = {
@@ -549,18 +550,9 @@ export class RunManager {
         if (["idle", "waiting", "starting"].includes(run.status)) this.setStatus(run, "working");
         break;
 
-      case "ask": {
-        const q = s.questions.length === 1 && !s.questions[0]!.multiSelect ? s.questions[0]! : null;
-        const question = s.questions.map((x) => x.question).join(" / ") || "the agent asks a question";
-        const recommended = q ? q.options.findIndex((o) => /\(recommended\)/i.test(o.label)) : -1;
-        this.setStatus(run, "waiting");
-        await this.openCard(run, "ask", question, {
-          detail: q ? null : s.questions.map((x) => `${x.question}\n${x.options.map((o) => `  - ${o.label}`).join("\n")}`).join("\n\n"),
-          choices: q?.options ?? [],
-          recommended: recommended >= 0 ? recommended : null,
-        });
+      case "ask":
+        await this.asked(run, s.questions);
         break;
-      }
 
       case "ask-answered":
         this.closeCards(run, ["ask", "permission"], "answered", "(answered in the terminal)");
@@ -610,6 +602,19 @@ export class RunManager {
     }
   }
 
+  /** The agent asks the owner: an ask card, its choices when it is one question that takes one answer. */
+  private async asked(run: Run, questions: AskQuestion[]): Promise<void> {
+    const q = questions.length === 1 && !questions[0]!.multiSelect ? questions[0]! : null;
+    const question = questions.map((x) => x.question).join(" / ") || "the agent asks a question";
+    const recommended = q ? q.options.findIndex((o) => /\(recommended\)/i.test(o.label)) : -1;
+    this.setStatus(run, "waiting");
+    await this.openCard(run, "ask", question, {
+      detail: q ? null : questions.map((x) => `${x.question}\n${x.options.map((o) => `  - ${o.label}`).join("\n")}`).join("\n\n"),
+      choices: q?.options ?? [],
+      recommended: recommended >= 0 ? recommended : null,
+    });
+  }
+
   private async onTurnEnd(run: Run, message: string): Promise<void> {
     this.d.db.updateRun(run.id, { last_message: message.slice(-4000) });
     run.last_message = message.slice(-4000);
@@ -619,6 +624,8 @@ export class RunManager {
     const plan = place === "plan" ? classifyPlan(message) : null;
     const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
+    // An agent without a question tool asks by ending its turn on the question and lettered options.
+    const asks = !review && !plan && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
     const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
@@ -633,6 +640,8 @@ export class RunManager {
       await this.openCard(run, "blocked", outcome.reason, { detail: message.slice(-1500) });
     } else if (apiError) {
       await this.stoppedOnApiError(run, apiError, message.slice(-1500));
+    } else if (asks) {
+      await this.asked(run, [asks]);
     } else if (reports && place === "after-build") {
       await this.reviewed(run, null);
     } else if (reports) {
@@ -1193,11 +1202,16 @@ export class RunManager {
       await this.d.sessions.sendText(run.session, "Try again: fix what is failing, then end with READY PR <number>.");
       return this.setStatus(run, "working");
     }
-    const onScreen = card.kind === "ask" || card.kind === "permission" || card.kind === "screen";
-    if (a.option !== undefined && onScreen) {
-      await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).selectKeys(a.option));
+    const agent = this.agentOf(run.agent);
+    // A question asked in text is answered in text: the chosen option's letter and label.
+    const typed = card.kind === "ask" && agent.asksInText;
+    const onScreen = !typed && (card.kind === "ask" || card.kind === "permission" || card.kind === "screen");
+    if (a.option !== undefined && typed) {
+      await this.d.sessions.sendText(run.session, `${String.fromCharCode(65 + a.option)}) ${label}`);
+    } else if (a.option !== undefined && onScreen) {
+      await this.d.sessions.sendKeys(run.session, agent.selectKeys(a.option));
     } else if (a.text) {
-      if (onScreen) await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).cancelKeys());
+      if (onScreen) await this.d.sessions.sendKeys(run.session, agent.cancelKeys());
       await this.d.sessions.sendText(run.session, a.text);
     } else if (onScreen) {
       return;

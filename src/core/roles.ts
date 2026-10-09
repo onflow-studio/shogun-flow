@@ -143,6 +143,49 @@ export function readsOnly(role: Role | undefined, name: string): boolean {
   return !place || !WRITING_PLACES.includes(place);
 }
 
+/** Where a placeholder may be filled: a place in the pipeline, or `every` for a role on a schedule. */
+export type FilledAt = Place | "every";
+
+const ALL: readonly FilledAt[] = [...PLACES, "every"];
+const ON_AN_ISSUE: readonly FilledAt[] = PLACES;
+const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge"];
+
+/**
+ * The placeholders a role's prompt may use, what each holds and where it is filled: the one list
+ * the run manager fills, the README's table and the Team page's check are read against.
+ */
+export const PLACEHOLDERS = [
+  { name: "issue", holds: "the issue as shown: `#42`, `ENG-123`", filled: ON_AN_ISSUE },
+  { name: "number", holds: "the issue's id in the tracker: `42`, `ENG-123`", filled: ON_AN_ISSUE },
+  { name: "title", holds: "the issue's title; on a schedule, the role's title", filled: ALL },
+  { name: "body", holds: "the issue's description, `(no description)` when empty; on a schedule, the role's description", filled: ALL },
+  { name: "url", holds: "the issue's address in the tracker", filled: ON_AN_ISSUE },
+  { name: "repo", holds: "the repository's slug: `acme/widgets`", filled: ALL },
+  { name: "branch", holds: "the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule", filled: ALL },
+  { name: "base", holds: "the base branch pull requests go to: `main`", filled: ALL },
+  { name: "pr", holds: "the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back)", filled: ON_A_PR },
+  { name: "ask", holds: "how the role's agent asks the owner a question, one clause", filled: ALL },
+] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
+
+export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
+
+/** The placeholders a prompt uses, each once, in the order they first appear. */
+export function placeholdersIn(prompt: string): string[] {
+  return [...new Set([...prompt.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]!))];
+}
+
+/** What is wrong with a role's placeholders: one that does not exist, or one its trigger leaves empty. */
+export function placeholderWarnings(prompt: string, trigger: Trigger | null): string[] {
+  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" ? "every" : trigger.place;
+  const where = at === "every" ? "on a schedule" : `at ${at}`;
+  return placeholdersIn(prompt).flatMap((name) => {
+    const known = PLACEHOLDERS.find((p) => p.name === name);
+    if (!known) return [`{{${name}}} is not a placeholder: it stays as written`];
+    if (at && !(known.filled as readonly FilledAt[]).includes(at)) return [`{{${name}}} is empty ${where}`];
+    return [];
+  });
+}
+
 /** Fills `{{name}}` placeholders; an unknown one is left as written. */
 export function fillPrompt(prompt: string, vars: Record<string, string | number>): string {
   return prompt.replace(/\{\{(\w+)\}\}/g, (whole, key: string) => (key in vars ? String(vars[key]) : whole));

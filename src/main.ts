@@ -4,14 +4,15 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { agentsInUse } from "./adapters/agents.ts";
+import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
+import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
 import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
-import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
+import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
@@ -57,10 +58,7 @@ how may agents act? there is no default: this is yours to choose.
 you can change this later in the board's settings.
 `;
 
-/** The version in the package's own package.json. */
-export function version(): string {
-  return (JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as { version: string }).version;
-}
+export const version = packageVersion;
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -115,15 +113,26 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   if (wanted !== undefined && wanted !== "auto" && wanted !== "ask") throw new Error("--permissions takes auto or ask");
   const before = JSON.stringify(config);
   if (wanted) config.agent.permissions = wanted;
-  if (!config.agent.permissions) config.agent.permissions = await askPermissions();
+  // Asked here only when the file has no answer; with one, the board's setup page asks this machine.
+  const chosen = wanted ?? (config.agent.permissions ? undefined : (config.agent.permissions = await askPermissions()));
 
   ensureDataDir(repo);
   if (!exists || JSON.stringify(config) !== before) {
     saveConfig(repo, config);
     console.log(`\n${exists ? "updated" : "wrote"} shogun.config.json (commit it to share this setup)`);
   }
-  const made = [...(await makeTracker(repo, config).setup()), ...(await makeCodeHost(repo, config).setup())];
+  const codeHost = makeCodeHost(repo, config);
+  const made = [...(await makeTracker(repo, config).setup()), ...(await codeHost.setup())];
   if (made.length) console.log(`created ${made.length === 1 ? "the label" : "the labels"} ${made.join(", ")}`);
+  // The answer given here is this machine's choice, as on the setup page.
+  if (chosen) {
+    const db = new Db(homePaths().db);
+    try {
+      db.setSetting(`${(await codeHost.repoInfo()).slug}:permissions`, chosen);
+    } finally {
+      db.close();
+    }
+  }
   return config;
 }
 
@@ -230,6 +239,13 @@ export async function main(args: string[]): Promise<void> {
     console.log("");
     printChecks(checks);
     console.log("");
+    for (const kind of await agentKinds(process.cwd())) {
+      const differences = agentDifferences(kind);
+      if (!differences.length) continue;
+      console.log(`  ${kind} works differently from claude code:`);
+      for (const d of differences) console.log(`    - ${d}`);
+      console.log("");
+    }
     process.exitCode = checks.every((c) => c.ok) ? 0 : 1;
     return;
   }

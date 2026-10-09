@@ -14,3 +14,8 @@ export function makeAgents(): Record<AgentKind, Agent> {
 export function agentsInUse(kind: string, roles: Array<{ agent: string | null }>): string[] {
   return [...new Set([kind, ...roles.map((r) => r.agent).filter((a): a is string => !!a)])];
 }
+
+/** How an agent works differently from Claude Code, said up front where it is chosen; none for an agent nobody knows. */
+export function agentDifferences(kind: string): string[] {
+  return (makeAgents() as Record<string, Agent>)[kind]?.differences ?? [];
+}

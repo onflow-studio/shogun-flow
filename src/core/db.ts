@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type ActivityKind, type ActivityRow, HIDDEN_KIND, KIND_TYPES } from "../activity.ts";
+import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
 import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
 
 const SCHEMA = `
@@ -69,6 +69,10 @@ export class Db {
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
     for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
+  }
+
+  close(): void {
+    this.db.close();
   }
 
   // ---- runs ----
@@ -300,8 +304,8 @@ export class Db {
 
   /**
    * The Activity page: the events of these projects, newest first, each with its run's issue, title and role.
-   * `kind` keeps one kind (see `activity.ts`), and without one every kind but the daemon's; `q` keeps the rows whose summary, type, actor, role, issue or title
-   * holds it; `before` (an event id) reads on past the rows already shown. One more row than `limit` says there are more.
+   * `kind` keeps one kind (see `activity.ts`), and without one everything but the daemon's plumbing; `q` keeps the rows whose summary, type, actor, role, issue or title
+   * holds it, and a number (`#125`) keeps its issue's and its pull request's rows; `before` (an event id) reads on past the rows already shown. One more row than `limit` says there are more.
    */
   activity(projects: string[], o: { kind?: ActivityKind | null; q?: string | null; before?: number | null; limit?: number } = {}): { events: ActivityRow[]; more: boolean } {
     if (!projects.length) return { events: [], more: false };
@@ -313,11 +317,17 @@ export class Db {
       args.push(...types, ...prefixes.map((x) => `${x}%`));
       return `(e.type IN (${types.map(() => "?").join(",")})${prefixes.map(() => " OR e.type LIKE ?").join("")})`;
     };
-    if (!o.kind) where.push(`NOT ${of(KIND_TYPES[HIDDEN_KIND])}`);
+    if (!o.kind) where.push(`NOT ${of(PLUMBING)}`);
     else if (o.kind === "runs") where.push(`NOT (${Object.values(KIND_TYPES).map(of).join(" OR ")})`);
     else where.push(of(KIND_TYPES[o.kind]));
     const q = o.q?.trim().toLowerCase();
-    if (q) {
+    const n = q ? searchedNumber(q) : null;
+    if (n) {
+      // A number is an issue's or a pull request's, whole: its run's, or named in the summary (#125, issue-125, /pull/125).
+      const named = ["#", "issue-", "/pull/"].flatMap((p) => [`*${p}${n}`, `*${p}${n}[^0-9]*`]);
+      where.push(`(r.issue = ? OR r.pr = ?${named.map(() => " OR e.summary GLOB ?").join("")})`);
+      args.push(n, Number(n), ...named);
+    } else if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       where.push(`(${["e.summary", "e.type", "e.actor", "r.role", "r.title", "'#' || r.issue"].map((c) => `LOWER(${c}) LIKE ? ESCAPE '\\'`).join(" OR ")})`);
       args.push(...Array(6).fill(like));

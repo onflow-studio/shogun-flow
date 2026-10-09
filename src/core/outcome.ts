@@ -1,6 +1,6 @@
 // What a run's final message and screen say. The final message is the primary signal; the
 // screen is read only for what an agent cannot report itself (a dialog it is held on).
-import type { Choice, Run } from "./types.ts";
+import type { AskQuestion, Choice, Run } from "./types.ts";
 
 export type Outcome = { kind: "ready"; pr: number } | { kind: "blocked"; reason: string } | { kind: "none" };
 
@@ -100,6 +100,50 @@ function menuChoices(lines: string[]): Choice[] {
     return choices.length >= 2 ? choices : [];
   }
   return [];
+}
+
+/** An option on a line of its own: `A) label`, `(B) label`, `- C. label`, `**A)** label`. */
+const LETTERED = /^(?:[-*]\s+)?\**(?:\(([A-Z])\)|([A-Z])[).:])\**\s+(\S.*)$/i;
+
+/**
+ * The question a turn ended on, asked in text (Codex's way to ask): the question, then two or more
+ * options on lines of their own, lettered `A)`, `B)`… in order. Null when the message does not end so.
+ */
+export function textQuestion(text: string): AskQuestion | null {
+  const lines = text.trimEnd().split("\n");
+  const options: string[] = [];
+  let i = lines.length - 1;
+  for (; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (!line) {
+      if (options.length) continue;
+      break;
+    }
+    const m = line.match(LETTERED);
+    if (!m) break;
+    options.unshift(m[3]!.replace(/\*\*/g, "").trim());
+    const letter = (m[1] ?? m[2])!.toUpperCase();
+    if (letter === "A") {
+      i--;
+      break;
+    }
+  }
+  if (options.length < 2) return null;
+  // The letters must run A, B, C… from the first option on: anything else is not a question with choices.
+  const letters = lines.slice(i + 1).map((l) => l.trim().match(LETTERED)).filter((m) => m !== null).map((m) => (m[1] ?? m[2])!.toUpperCase());
+  if (letters.some((l, n) => l !== String.fromCharCode(65 + n))) return null;
+  // The question is the paragraph just above the options.
+  const above: string[] = [];
+  for (; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (!line) {
+      if (above.length) break;
+      continue;
+    }
+    above.unshift(line);
+  }
+  const question = above.join(" ").replace(/\*\*/g, "").trim() || "the agent asks a question";
+  return { question, options: options.map((label) => ({ label })) };
 }
 
 /** The lines of a screen worth showing on a card. */
