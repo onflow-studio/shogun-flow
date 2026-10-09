@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
@@ -28,11 +29,11 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
       .catch(() => {});
   }, [state]);
 
-  const act = async (id: string, as: As) => {
+  const act = async (id: string, as: As, ids = [id]) => {
     setBusy(`${id}:${as}`);
     setError(null);
     try {
-      setAudit(await post<IssueAudit>(scoped("/issues/mark"), { [as]: [id] }));
+      setAudit(await post<IssueAudit>(scoped("/issues/mark"), { [as]: ids }));
       setRefresh((n) => n + 1);
     } catch (e) {
       setError((e as Error).message);
@@ -60,15 +61,7 @@ export function Planning({ state, onError }: { state: State; onError(e: string):
           <ul>
             {view.waiting.map((r) => (
               <Row key={r.issue} row={r}>
-                {r.stuck && <StuckFix ids={r.stuck} plan={canPlan} onDone={() => setRefresh((n) => n + 1)} />}
-                {canPlan && (
-                  <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
-                    {busy === `${r.issue}:plan` ? "moving…" : "plan first"}
-                  </Button>
-                )}
-                <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
-                  {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
-                </Button>
+                <WaitingActions row={r} canPlan={canPlan} busy={busy} act={act} onDone={() => setRefresh((n) => n + 1)} />
               </Row>
             ))}
           </ul>
@@ -127,5 +120,108 @@ function Row({ row: r, children }: { row: PlanningRow; children: React.ReactNode
       </span>
       <span className="flex flex-none items-center gap-2 max-md:ml-8">{children}</span>
     </li>
+  );
+}
+
+/** What a waiting row offers: a stuck one its one fix, queueing what it waits for, with the rest under `more`; any other, planning it first or taking it off the queue. */
+export function WaitingActions({ row: r, canPlan, busy, act, onDone }: { row: PlanningRow; canPlan: boolean; busy: string | null; act(id: string, as: As, ids?: string[]): Promise<void>; onDone(): void }) {
+  return r.stuck ? (
+    <>
+      <StuckFix ids={r.stuck} plan={false} onDone={onDone} />
+      <More
+        label={`more for ${issueRef(r.issue)}`}
+        disabled={!!busy}
+        moving={!!busy?.startsWith(`${r.issue}:`)}
+        items={stuckMore(r, canPlan).map((m) => ({ key: m.key, text: m.text, run: () => act(r.issue, m.as, m.ids) }))}
+      />
+    </>
+  ) : (
+    <>
+      {canPlan && (
+        <Button disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
+          {busy === `${r.issue}:plan` ? "moving…" : "plan first"}
+        </Button>
+      )}
+      <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
+        {busy === `${r.issue}:off` ? "taking off…" : "off the queue"}
+      </Button>
+    </>
+  );
+}
+
+/** What a stuck row keeps under `more`, each naming the issue it acts on: planning what it waits for first, planning it first, taking it off the queue. */
+export function stuckMore(r: PlanningRow, canPlan: boolean): Array<{ key: string; text: string; as: As; ids?: string[] }> {
+  const stuck = r.stuck ?? [];
+  return [
+    ...(canPlan
+      ? [
+          { key: "plan-stuck", text: `plan ${stuck.map(issueRef).join(", ")} first`, as: "plan" as As, ids: stuck },
+          { key: "plan", text: `plan ${issueRef(r.issue)} first`, as: "plan" as As },
+        ]
+      : []),
+    { key: "off", text: `take ${issueRef(r.issue)} off the queue`, as: "off" as As },
+  ];
+}
+
+/** Where a menu opens next to its button, in viewport coordinates: below it, or above it when there is less room below than the menu needs and more above. Right edges aligned. */
+export function menuPlace(button: { top: number; bottom: number; right: number }, view: { width: number; height: number }, items: number): CSSProperties {
+  const right = view.width - button.right;
+  const below = view.height - button.bottom;
+  return below < 4 + items * 44 + 10 && button.top > below ? { right, bottom: view.height - button.top + 4 } : { right, top: button.bottom + 4 };
+}
+
+/** The actions a row keeps out of the way: a `more` button opening a menu, each item naming the issue it acts on. The menu is drawn on the page's body, under the button or above it when there is no room below, so a panel that clips its rows never cuts it off. */
+function More({ label, disabled, moving, items }: { label: string; disabled: boolean; moving: boolean; items: Array<{ key: string; text: string; run(): Promise<void> }> }) {
+  const [at, setAt] = useState<CSSProperties | null>(null);
+  const button = useRef<HTMLSpanElement>(null);
+  const menu = useRef<HTMLSpanElement>(null);
+  const open = at !== null;
+  useEffect(() => {
+    if (!open) return;
+    const inside = (t: EventTarget | null) => !!t && (button.current?.contains(t as Node) || menu.current?.contains(t as Node));
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !inside(e.target)) setAt(null);
+    };
+    const away = () => setAt(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", close);
+    window.addEventListener("scroll", away, true);
+    window.addEventListener("resize", away);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", close);
+      window.removeEventListener("scroll", away, true);
+      window.removeEventListener("resize", away);
+    };
+  }, [open]);
+  const toggle = () => {
+    if (open || !button.current) return setAt(null);
+    setAt(menuPlace(button.current.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, items.length));
+  };
+  return (
+    <span ref={button}>
+      <Button variant="ghost" disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+        {moving ? "moving…" : "more"}
+      </Button>
+      {at &&
+        createPortal(
+          <span ref={menu} className="menu menu-float" role="menu" style={at}>
+            {items.map((i) => (
+              <button
+                key={i.key}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAt(null);
+                  void i.run();
+                }}
+              >
+                {i.text}
+              </button>
+            ))}
+          </span>,
+          document.body,
+        )}
+    </span>
   );
 }

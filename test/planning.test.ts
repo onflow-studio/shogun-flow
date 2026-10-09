@@ -1,6 +1,10 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AuditIssue, IssueAudit } from "../src/web/api.ts";
 import type { PipelineItem, PipelineView } from "../src/pipeline.ts";
+import { issueCounts, skipReason } from "../src/web/Issues.tsx";
+import { menuPlace, stuckMore, WaitingActions } from "../src/web/Planning.tsx";
 import { planningView } from "../src/web/queue.ts";
 
 const issue = (id: string, state: AuditIssue["state"], waits: string | null = null): AuditIssue => ({ id, title: `issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, labels: [], state, waits, flags: [] });
@@ -70,5 +74,45 @@ describe("planning page holds", () => {
       ["4", false],
       ["5", false],
     ]);
+  });
+});
+
+describe("planning page counts and rows", () => {
+  const issues = [issue("1", "open"), issue("2", "open", "waits for #1"), { ...issue("3", "skipped"), labels: ["Blocked"] }, { ...issue("4", "open"), flags: ["no-done-when" as const] }, issue("5", "ready"), issue("6", "working")];
+
+  it("counts once, for the chips and the tabs alike, from the issues the panel lists", () => {
+    const below = issueCounts(issues, true);
+    expect(below.listed.map((i) => i.id)).toEqual(["1", "2", "3", "4"]);
+    expect(below.filters).toEqual(["all", "open", "skipped", "waiting", "flagged"]);
+    expect(below.counts).toMatchObject({ all: 4, open: 3, skipped: 1, waiting: 1, flagged: 1 });
+    expect(issueCounts(issues, false).counts).toMatchObject({ all: 6, open: 3, queued: 1, skipped: 1 });
+  });
+
+  it("says why a skipped issue is kept out", () => {
+    expect(skipReason(issues[2]!, ["blocked"])).toBe("labelled Blocked");
+    expect(skipReason(issues[0]!, ["blocked"])).toBeNull();
+  });
+
+  it("gives a stuck row one fix, and names the issue of each action under more", () => {
+    const stuck = { issue: "204", title: "issue 204", url: "", kind: "queued" as const, run: null, why: "stuck: waits for #331, which isn't queued", held: true, stuck: ["331"] };
+    const html = renderToStaticMarkup(h(WaitingActions, { row: stuck, canPlan: true, busy: null, act: async () => {}, onDone: () => {} }));
+    expect(html).toContain("queue #331");
+    expect(html).toContain('aria-label="more for #204"');
+    expect(html).not.toContain("plan first");
+    expect(html).not.toContain("off the queue");
+    const plain = renderToStaticMarkup(h(WaitingActions, { row: { ...stuck, stuck: undefined }, canPlan: true, busy: null, act: async () => {}, onDone: () => {} }));
+    expect(plain).toContain("plan first");
+    expect(stuckMore(stuck, true).map((m) => [m.text, m.as, m.ids])).toEqual([
+      ["plan #331 first", "plan", ["331"]],
+      ["plan #204 first", "plan", undefined],
+      ["take #204 off the queue", "off", undefined],
+    ]);
+    expect(stuckMore(stuck, false).map((m) => m.text)).toEqual(["take #204 off the queue"]);
+  });
+
+  it("opens the more menu above its button when the room below is too short", () => {
+    const view = { width: 1000, height: 800 };
+    expect(menuPlace({ top: 100, bottom: 132, right: 900 }, view, 3)).toEqual({ right: 100, top: 136 });
+    expect(menuPlace({ top: 760, bottom: 792, right: 900 }, view, 3)).toEqual({ right: 100, bottom: 44 });
   });
 });
