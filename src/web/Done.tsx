@@ -2,7 +2,6 @@ import { type ReactNode, useEffect, useState } from "react";
 import { get, issueRef, link, scoped, tokens, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { stageHue } from "./hues.ts";
-import { docs } from "./help.ts";
 import { RevertButton } from "./Revert.tsx";
 import { Ago, Empty, Section } from "./ui.tsx";
 import { windows } from "../windows.ts";
@@ -83,7 +82,7 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
       <span className="w-20 flex-none text-right text-11 text-muted max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
         {item.auto ? "auto-merge" : ""}
       </span>
-      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden" title="merged">
+      <span className="w-20 flex-none whitespace-nowrap text-right text-11 text-muted max-md:hidden" title="merged">
         <Ago ts={item.merged_at} now={now} /> ago
       </span>
       {item.reverts ? (
@@ -142,7 +141,7 @@ export function Done({ project, tick, onError }: { project: string; tick: number
         {prs.length ? (
           prs.map((item) => <MergedRow key={`${item.pr}`} item={item} onError={onError} />)
         ) : (
-          <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." docs={docs("the-board")} />
+          <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." docs="the-board" />
         )}
       </Section>
     </div>

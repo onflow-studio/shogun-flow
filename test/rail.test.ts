@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openCurrent, parseOpen, railNames, restoreOpen, toggleOpen } from "../src/web/rail.ts";
+import { dragWidth, openCurrent, parseOpen, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, restoreOpen, stepWidth, toggleOpen } from "../src/web/rail.ts";
 
 describe("the rail's project groups", () => {
   it("name a project by its repository, keeping the owner where two share a name", () => {
@@ -34,5 +34,39 @@ describe("the rail's project groups", () => {
     expect(parseOpen("not json")).toEqual([]);
     expect(parseOpen('{"acme/widgets":true}')).toEqual([]);
     expect(parseOpen('["acme/widgets", 3]')).toEqual(["acme/widgets"]);
+  });
+});
+
+describe("the rail's width", () => {
+  it("holds between the bounds and folds to icons below the snap", () => {
+    expect(dragWidth(240)).toBe(240);
+    expect(dragWidth(500)).toBe(RAIL_MAX);
+    expect(dragWidth(140)).toBe(RAIL_MIN);
+    expect(dragWidth(119)).toBe("icons");
+    expect(dragWidth(120)).toBe(RAIL_MIN);
+    expect(dragWidth(Number.NaN)).toBe(RAIL_DEFAULT);
+  });
+
+  it("comes out of the icons when dragged from them", () => {
+    expect(dragWidth(railPx("icons") + 100)).toBe(RAIL_MIN);
+    expect(dragWidth(railPx("icons") + 40)).toBe("icons");
+  });
+
+  it("moves a step on an arrow key, folding past the narrowest", () => {
+    expect(stepWidth(200, 1)).toBe(216);
+    expect(stepWidth(200, -1)).toBe(184);
+    expect(stepWidth(RAIL_MAX, 1)).toBe(RAIL_MAX);
+    expect(stepWidth(RAIL_MIN, -1)).toBe("icons");
+    expect(stepWidth("icons", -1)).toBe("icons");
+    expect(stepWidth("icons", 1)).toBe(RAIL_MIN);
+  });
+
+  it("reads back what was kept, and the default for anything else", () => {
+    expect(parseWidth("240")).toBe(240);
+    expect(parseWidth("icons")).toBe("icons");
+    expect(parseWidth(null)).toBe(RAIL_DEFAULT);
+    expect(parseWidth("")).toBe(RAIL_DEFAULT);
+    expect(parseWidth("9000")).toBe(RAIL_DEFAULT);
+    expect(parseWidth("wide")).toBe(RAIL_DEFAULT);
   });
 });

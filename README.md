@@ -314,7 +314,7 @@ A merge that was wrong has a way back: `revert` on a row of Done, or on the merg
 
 ## The board
 
-Press `?` on any page (or the `?` in the status bar) for the shortcuts, what each label does, the cards and how to answer them, the outcomes, what the guard refuses and what only you decide. Esc closes it.
+Press `?` on any page (or the `?` in the status bar) for how it works, the pages, the shortcuts, what each label does, the cards and how to answer them, the outcomes, the roles, what the guard refuses, what only you decide and several repositories. Esc closes it. A page's `how this works` opens it at the matching section, with a link to the README section beside it, so it reads offline and on a private fork too.
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
 - **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), and the stages, each a link to its page. Below them, recent: the last five pull requests merged or handed over, each linking to Done or its run; and next: what the next pass would start, or why nothing would (`nothing ready: label an issue \`ready\``), linking to Planning. The overview shows recent across projects and next for each.

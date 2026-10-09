@@ -4,7 +4,6 @@ import { StuckFix } from "./Home.tsx";
 import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
-import { docs } from "./help.ts";
 import { Ago, Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
@@ -89,7 +88,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs="what-it-does" />}
         </Section>
 
         <Section
@@ -137,7 +136,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
               </div>
             ))
           ) : (
-            <Empty title="the queue is empty" hint={<QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />
+            <Empty title="the queue is empty" hint={<QueueHint readyLabel={state.settings.readyLabel} />} docs="what-it-does" />
           )}
         </Section>
       </div>

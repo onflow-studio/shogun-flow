@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { envFileLines, shq } from "./exec.ts";
+import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -132,7 +132,7 @@ export class ClaudeAgent implements Agent {
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${SESSION_MARKERS.join(" ")}`,
-      `cd ${shq(req.workdir)}`,
+      ...workdirLines(req.workdir),
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");

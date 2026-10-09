@@ -317,4 +317,30 @@ describe("the overview's pipeline across projects", () => {
     expect(all.headline).toBe("Nothing needs you, nothing has stopped.");
     expect(combinePipelines([])).toEqual({ headline: "Nothing needs you, nothing has stopped.", needs: 0, stopped: 0, stages: [], recent: [] });
   });
+
+  it("names merged's window once: the projects' own when they share it, else the week", () => {
+    const merged = (window: string) => ({ ...st("merged", 2), window });
+    const young = row(0, 0, [merged("since the project started, 4 days")]);
+    expect(combinePipelines([young, young]).stages[0]).toMatchObject({ count: 4, window: "since the project started, 4 days" });
+    expect(combinePipelines([young, row(0, 0, [merged("this week")])]).stages[0]).toMatchObject({ window: "this week" });
+    expect(combinePipelines([row(0, 0, [st("building", 1)])]).stages[0]).not.toHaveProperty("window");
+  });
+});
+
+describe("addresses that open no page of their own", () => {
+  it("sends a run's id on Done, Merge or Planning to History, which shows it or says it is not a run", () => {
+    for (const page of ["done", "merge", "planning"]) {
+      expect(parseRoute(`#/p/acme/widgets/${page}/abc123`)).toMatchObject({ project: "acme/widgets", view: "history", id: "abc123", moved: "#/p/acme/widgets/history/abc123" });
+    }
+    expect(parseRoute("#/p/acme/widgets/planning/not-queued")).toMatchObject({ view: "planning", id: "not-queued", moved: null });
+    expect(parseRoute("#/p/acme/widgets/done")).toMatchObject({ view: "done", id: null, moved: null });
+  });
+
+  it("lands an unknown settings tab on Tracker once: the address it goes to moves nowhere", () => {
+    const route = parseRoute("#/p/acme/widgets/settings/needs");
+    expect(route).toMatchObject({ view: "settings", id: "tracker", moved: "#/p/acme/widgets/settings/tracker" });
+    expect(parseRoute(route.moved!).moved).toBeNull();
+    expect(parseRoute("#/p/acme/widgets/settings/checks")).toMatchObject({ id: "checks", moved: null });
+    expect(parseRoute("#/p/acme/widgets/settings")).toMatchObject({ id: null, moved: null });
+  });
 });
