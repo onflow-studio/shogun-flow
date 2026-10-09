@@ -1288,6 +1288,38 @@ describe("a finished run", () => {
     expect(db.getRun(run.id)!.cleaned_at).toBeTypeOf("number");
   });
 
+  it("has its folder swept after the days kept, its row and the merges, reverts and settings staying", async () => {
+    const DAY = 86_400_000;
+    const old = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(old.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const recent = await runs.start({ ...ISSUE, id: "8", title: "Add a version endpoint" }, "dispatcher");
+    await runs.onHook(recent.id, "Stop", { last_assistant_message: "READY PR 42" });
+    db.addEvent("acme/widgets", old.id, "owner", "pr.merged", "pull request #41 merged");
+    db.addEvent("acme/widgets", old.id, "owner", "pr.revert", "pull request #41 reverted in #43");
+    db.addEvent("acme/widgets", null, "owner", "settings", "dispatch.maxAgents=2");
+    db.addEvent("acme/widgets", old.id, "owner", "answer", "ask: use the existing store");
+    db.addEvent("other/repo", null, "shogun", "project.serve", "serving other/repo");
+    // Seen from 200 days on: the first run ended 40 days ago, the second 2 days ago, every event is older than 180 days.
+    const now = Date.now() + 200 * DAY;
+    db.updateRun(old.id, { ended_at: now - 40 * DAY });
+    db.updateRun(recent.id, { ended_at: now - 2 * DAY });
+    const swept = new RunManager({ ...deps, keepRunsDays: () => 30 });
+    swept.sweep(now);
+    expect(existsSync(join(deps.dataDir, "runs", old.id))).toBe(false);
+    expect(existsSync(join(deps.dataDir, "runs", recent.id, "prompt.txt"))).toBe(true);
+    expect(db.getRun(old.id)).toMatchObject({ status: "done", pr: 41 });
+    const left = db.events(100, "acme/widgets");
+    expect(left.map((e) => e.type).sort()).toEqual(["answer", "pr.merged", "pr.revert", "settings", "sweep"]);
+    expect(left.find((e) => e.type === "sweep")!.summary).toMatch(/^kept 30 days: removed 1 run folder, pruned \d+ events older than 180 days$/);
+    expect(db.events(100, "other/repo")).toHaveLength(1);
+  });
+
+  it("is swept by the monitor once a day", async () => {
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.events(100, "acme/widgets").filter((e) => e.type === "sweep").map((e) => e.summary)).toEqual(["kept 30 days: removed 0 run folders"]);
+  });
+
   it("keeps the worktree a retry works in", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     sessions.alive.set(run.session, { dead: true, exitStatus: 1 });

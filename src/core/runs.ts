@@ -4,10 +4,11 @@
 // waits for the owner goes to a ci-fixer. Which role runs at each step is the one whose trigger
 // names that place; a role on a schedule runs on the project as a whole.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
-import type { Db } from "./db.ts";
+import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
@@ -53,7 +54,16 @@ export interface RunDeps {
   cleanupDelayMs?: number;
   /** How often a handed-over pull request is asked about until it is merged or closed. */
   followEveryMs?: number;
+  /** How many days a finished run's folder is kept (`dispatch.keepRunsDays`); 30 without it. */
+  keepRunsDays?(): number;
 }
+
+/** The sweep of old run folders and events runs once in this long. */
+const SWEEP_EVERY_MS = 86_400_000;
+/** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
+export const KEEP_EVENTS_DAYS = 180;
+/** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
+const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUCH_TYPES], prefixes: [...KIND_TYPES.settings.prefixes, "pr.revert"] };
 
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
 export const SCHEDULED = "schedule-";
@@ -1180,6 +1190,31 @@ export class RunManager {
     return this.d.cleanupDelayMs ?? 60_000;
   }
 
+  /**
+   * Keeps the disk tidy, once a day: the folders of runs that ended more than `keepRunsDays` ago go
+   * (their rows stay, so History, Done and the numbers keep their past), and events older than
+   * `KEEP_EVENTS_DAYS`, but merges, reverts and settings changes. One event says what went.
+   */
+  sweep(now = Date.now()): void {
+    const days = this.d.keepRunsDays?.() ?? 30;
+    let folders = 0;
+    for (const run of this.d.db.endedBefore(this.d.project, now - days * 86_400_000)) {
+      const dir = join(this.d.dataDir, "runs", run.id);
+      if (!existsSync(dir)) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        folders++;
+      } catch {
+        // Left for the next sweep.
+      }
+    }
+    const events = this.d.db.pruneEvents(this.d.project, now - KEEP_EVENTS_DAYS * 86_400_000, KEPT_EVENTS);
+    const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}`);
+    // Written once the work is done: a sweep that failed is tried again on the next pass.
+    this.d.db.setSetting(`${this.d.project}:swept`, String(now));
+  }
+
   /** Kills a finished run's session and drops its workspace, unless a newer run on the issue works in it. */
   private async tidy(run: Run): Promise<void> {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
@@ -1531,6 +1566,13 @@ export class RunManager {
     const sessions = await this.d.sessions.list();
     const now = Date.now();
     if (!this.followedAt) this.closeSettledReports();
+    if (now - Number(this.d.db.setting(`${this.d.project}:swept`) ?? 0) >= SWEEP_EVERY_MS) {
+      try {
+        this.sweep(now);
+      } catch (e) {
+        this.d.db.addEvent(this.d.project, null, "shogun", "sweep.failed", `the sweep failed: ${(e as Error).message}`);
+      }
+    }
     for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     const first = !this.caughtUp;
     this.caughtUp = true;

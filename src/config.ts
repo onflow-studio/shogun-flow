@@ -60,6 +60,8 @@ export const ConfigSchema = z.object({
       maxLoadPerCore: z.number().positive().default(MACHINE_LIMITS.maxLoadPerCore),
       /** New starts are held while free memory, as a share of the total, is below this. */
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
+      /** How many days a finished run's folder in `.shogun/runs/` is kept; the daily sweep removes older ones. Its row in the database stays. */
+      keepRunsDays: z.number().int().min(1).max(3650).default(30),
     })
     .prefault({}),
   roles: z
