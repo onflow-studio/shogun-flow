@@ -1,4 +1,6 @@
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { isKind, KIND_NAMES } from "../activity.ts";
+import { Activity, activityLink } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
 import { Done } from "./Done.tsx";
@@ -27,6 +29,8 @@ const ICONS: Record<View, string> = {
   merge: "M6 3v14M14 11v6M6 6c0 4 8 1 8 5",
   done: "M4 10.5l4 4 8-9",
   history: "M4 10a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 7v3l2 2",
+  // A pulse: things happening.
+  activity: "M2 10h4l2-5 4 10 2-5h4",
   // The owner on top, the roles below.
   team: "M8 3h4v4H8zM10 7v3M4 10h12M4 10v3M10 10v3M16 10v3M2.5 13h3v3h-3zM8.5 13h3v3h-3zM14.5 13h3v3h-3z",
   settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
@@ -47,6 +51,7 @@ const VIEWS: Array<{ view: View; label: string; key: string }> = [
   { view: "merge", label: "Merge", key: "m" },
   { view: "done", label: "Done", key: "n" },
   { view: "history", label: "History", key: "y" },
+  { view: "activity", label: "Activity", key: "v" },
   { view: "team", label: "Team", key: "t" },
 ];
 
@@ -76,7 +81,7 @@ export function App() {
   // One project has no overview; a project's page names it, the overview and the whole inbox do not.
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
   const id = route.id;
-  const across = many && !route.project && (view === "overview" || view === "inbox");
+  const across = many && !route.project && (view === "overview" || view === "inbox" || view === "activity");
   // An address naming a project the board does not serve shows that, never another project's pages.
   const missing = missingProject(route, projects);
   const lost = unknownNotice(route);
@@ -123,7 +128,7 @@ export function App() {
       const next = (n: KeyboardEvent) => {
         const hit = [...VIEWS, { view: "settings" as View, key: "s" }, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
         if (hit && !typing(n)) {
-          location.hash = hit.view === "overview" ? "#/" : hit.view === "inbox" && !parseRoute(location.hash).project ? "#/inbox" : link(`/${hit.view}`);
+          location.hash = hit.view === "overview" ? "#/" : (hit.view === "inbox" || hit.view === "activity") && !parseRoute(location.hash).project ? `#/${hit.view}` : link(`/${hit.view}`);
           n.preventDefault();
           n.stopPropagation();
         }
@@ -203,8 +208,8 @@ export function App() {
   const wouldStart = state.plan?.start.length ?? 0;
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
   const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
-    { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
-    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
+    { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : (view === "inbox" || view === "activity") && across ? `#/${view}` : link(`/${view}`) } : {}) },
+    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
   // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
@@ -311,6 +316,7 @@ export function App() {
             {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? route.project : null} working={across ? (overview?.live ?? 0) : state.runs.length} dry={!across && !live} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "planning" && <Planning state={state} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
             {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} />}
@@ -341,7 +347,7 @@ export function App() {
         )}
         <span className="flex-1" />
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
-          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g t team · g s settings</span>
+          {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g v activity · g t team · g s settings</span>
       </footer>
     </div>
   );
@@ -416,6 +422,10 @@ function ProjectsRail({ projects, overview, current, view, setup, adding }: { pr
           <span className="flex-1 max-[1100px]:hidden">Inbox</span>
           {all > 0 && <span className="rail-count text-12 font-medium text-signal">{all}</span>}
         </a>
+        <a href={activityLink(null)} className="rail-row no-underline" aria-current={view === "activity" && !current && !adding ? "page" : undefined} title="Activity: every project">
+          <Icon view="activity" />
+          <span className="flex-1 max-[1100px]:hidden">Activity</span>
+        </a>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {projects.map((p) => (
@@ -485,7 +495,7 @@ export function ProjectGroup({ project, name, row, needs, open, onToggle, page }
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", team: "Team", settings: "Settings", setup: "Setup", add: "Repository" };
+const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

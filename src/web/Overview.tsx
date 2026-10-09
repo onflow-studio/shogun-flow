@@ -1,5 +1,6 @@
 import { ago, issueRef, link, projectIndex, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
+import { activityLink } from "./Activity.tsx";
 import { Headline, StoppedRow, Strip } from "./Home.tsx";
 import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
@@ -66,7 +67,7 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
         <span className={`w-20 flex-none text-right text-12 max-md:ml-auto ${live && row.started ? "text-accent" : "text-warning"}`}>{!row.started ? "setting up" : live ? "live" : "off"}</span>
       </div>
       <div className="px-3 pb-2">
-        <Strip small stages={row.pipeline.stages} href={(key) => link(STAGES[key].page, row.project)} />
+        <Strip small stages={row.pipeline.stages} href={(key) => (key === "merged" ? activityLink(row.project, "merges") : link(STAGES[key].page, row.project))} />
       </div>
       {first && (
         <a href={link(first.page, row.project)} className="flex items-center gap-3 px-3 pb-2 text-12 no-underline">
@@ -89,7 +90,7 @@ export function Overview({ data }: { data: Data }) {
 
   return (
     <div className="mx-auto max-w-[960px]">
-      <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} />
+      <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
 
       <Section title="all projects">
         <div className="flex gap-px border-b border-border bg-border max-md:flex-wrap">
@@ -104,7 +105,7 @@ export function Overview({ data }: { data: Data }) {
             <div className="mt-1 truncate text-12 text-dim">{pipeline.stopped ? "each listed below, with why" : "everything started is moving"}</div>
           </div>
         </div>
-        <Strip stages={pipeline.stages} />
+        <Strip stages={pipeline.stages} href={(key) => (key === "merged" ? activityLink(null, "merges") : undefined)} />
       </Section>
 
       {stopped.length > 0 && (

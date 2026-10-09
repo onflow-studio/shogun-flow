@@ -240,6 +240,19 @@ describe("the API", () => {
     expect((await get(`${p("acme/nothing")}/state`)).status).toBe(404);
   });
 
+  it("answers the Activity page for a project and across the projects it serves, by kind and search", async () => {
+    const { db, get, p } = setup();
+    db.addEvent("acme/widgets", null, "owner", "mode", "went live");
+    db.addEvent("acme/old", null, "owner", "mode", "went live");
+    type Page = { events: Array<{ project: string; type: string; issue: string | null }>; more: boolean };
+    const read = async (path: string) => (await (await get(path)).json()) as Page;
+    expect((await read(`${p("acme/widgets")}/activity?kind=settings`)).events.map((e) => [e.project, e.type])).toEqual([["acme/widgets", "mode"]]);
+    expect((await read(`${p("acme/widgets")}/activity?kind=runs`)).events.map((e) => [e.type, e.issue])).toEqual([["run.start", "7"]]);
+    expect((await read("/api/activity?kind=settings")).events.map((e) => e.project)).toEqual(["acme/widgets"]);
+    expect((await read("/api/activity?q=gadgets")).events.map((e) => e.project)).toEqual(["acme/gadgets"]);
+    expect((await read("/api/activity?kind=nonsense")).events).toHaveLength(3);
+  });
+
   it("acts on a card or a run only through its own project", async () => {
     const { db, answered, post, p } = setup();
     const [widgets, gadgets] = [db.openCards(undefined, "acme/widgets")[0]!, db.openCards(undefined, "acme/gadgets")[0]!];
