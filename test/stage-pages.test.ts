@@ -82,7 +82,7 @@ describe("development", () => {
 });
 
 describe("merge", () => {
-  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, files: 2, at: NOW, ...over });
+  const item = (over: Partial<MergeItem> = {}): MergeItem => ({ issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: "r1", role: "builder", pr: 12, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, doing: null, queued: false, files: 2, at: NOW, ...over });
   const row = (over: Partial<MergeItem> = {}) => renderToStaticMarkup(h(PrRow, { item: item(over), method: "squash", holdLabel: "hold", now: NOW, reviewerIndex: 1, onMerged: noop, onError: noop }));
 
   it("shows the checks as pills in their colour, a pending one moving", () => {

@@ -206,6 +206,12 @@ function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFa
     if (pr.files !== null) facts.push(<Pill key="files" hue="var(--color-muted)">{`${pr.files} ${pr.files === 1 ? "file" : "files"} changed`}</Pill>);
     facts.push(pr.mergeable === false ? <Pill key="conflicts" hue="var(--color-warning)">conflicts</Pill> : pr.mergeable ? <Pill key="conflicts" hue="var(--color-accent)">no conflicts</Pill> : <Pill key="conflicts" hue="var(--color-muted)">conflicts unknown</Pill>);
     if (pr.held) facts.push(<Pill key="label" hue="var(--color-warning)">{`label ${merge.holdLabel}`}</Pill>);
+    if (pr.doing)
+      facts.push(
+        <Pill key="doing" hue="var(--color-info)" moving>
+          <span className="verbatim">{pr.doing}</span>
+        </Pill>,
+      );
   }
   if (item.hold) facts.push(<Pill key="hold" hue="var(--color-warning)" title={item.hold}>
         <span className="verbatim">{`held: ${item.hold.replace(/^it /, "")}`}</span>
@@ -294,6 +300,10 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
           (refused ? (
             <Button disabled title={`cannot merge: ${refused}`}>
               merge
+            </Button>
+          ) : merge?.item.queued ? (
+            <Button disabled title={merge.item.doing ?? undefined}>
+              queued
             </Button>
           ) : mergeArmed ? (
             <>
@@ -619,7 +629,7 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopp
         window.open(url, "_blank", "noopener,noreferrer");
       } else if (e.key === "m" && item.verb === "MERGE") {
         const merge = mergeOf(item);
-        if (!merge || merge.item.refused || !card.run?.pr) return;
+        if (!merge || merge.item.refused || merge.item.queued || !card.run?.pr) return;
         if (!mergeArmed) setMergeArmed(true);
         else {
           setMergeArmed(false);

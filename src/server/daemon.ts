@@ -188,6 +188,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
         mayStart: (): boolean => !dispatching && mode(project) === "live" && holds(self) < config.dispatch.maxAgents && holdsAll() < home().maxAgents && heldReason(gauge.last(), limits(self)) === null,
+        live: (): boolean => mode(project) === "live",
         hookCommand,
         guardCommand,
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,

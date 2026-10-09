@@ -42,6 +42,8 @@ export interface RunDeps {
    * the cap, or while the machine is held. Asked before each start.
    */
   mayStart(): boolean;
+  /** Whether the project is live, not a dry run, whatever the cap: a pull request waiting for the owner is kept up to date only then. True without it. */
+  live?(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
@@ -111,8 +113,24 @@ const REVIEWED = "reviewed, nothing must change";
 const FIX_CONFLICT = "fix.conflict";
 /** The event on a ci-fixer run started on a reviewed pull request whose checks failed once it was updated with its base. */
 const FIX_UPDATE = "fix.update";
-/** The setting, per project and pull request (`<project>:merge.owner:<pr>`), that keeps the owner's merge of one being updated with its base: the head it was updated from. */
+/**
+ * The setting, per project and pull request (`<project>:merge.owner:<pr>`), that keeps the owner's
+ * merge of one that is not up to date and green yet: the head its branch is being updated from,
+ * `UPDATED` once that update is made, empty while it waits for checks or for a ci-fixer.
+ */
 const OWNER_MERGE = "merge.owner:";
+/** The owner's merge waits on a branch already updated with its base. */
+const UPDATED = "updated";
+/** What the owner's merge of a pull request not up to date and green yet does. */
+const QUEUED = "it merges as soon as it's up to date and green";
+/** The setting (`<project>:keep.up:<pr>`) on a pull request waiting for the owner whose branch is being updated with its base: the head it was updated from. */
+const KEEP_UP = "keep.up:";
+/** The setting (`<project>:keep.fix:<pr>`): the head a ci-fixer was given to resolve a conflict on a pull request waiting for the owner, so it is not given the same again. */
+const KEEP_FIX = "keep.fix:";
+/** The setting (`<project>:keep.read:<pr>`) on a pull request waiting for the owner that an update touched: its readers start once there is a free place. */
+const KEEP_READ = "keep.read:";
+/** Why the code host cannot merge a pull request that conflicts with its base. */
+const CONFLICTS = "it conflicts with its base branch";
 
 /** The role a revert pull request is kept under: the owner's, never an agent's, and never merged on its own. */
 export const REVERT_ROLE = "revert";
@@ -141,7 +159,7 @@ export function keptForOwner(pr: PrState, reviewed: string | null): string | nul
   const setup = agentSetupFiles(pr.files);
   if (setup.length) return `it changes the agents' own setup: ${setup.slice(0, 5).join(", ")}${setup.length > 5 ? ", …" : ""}`;
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
-  if (pr.mergeable === false) return "it conflicts with its base branch";
+  if (pr.mergeable === false) return CONFLICTS;
   return null;
 }
 
@@ -154,7 +172,7 @@ export function keptForOwner(pr: PrState, reviewed: string | null): string | nul
 export function mergeRefused(pr: PrState): string | null {
   if (pr.state !== "open") return `it is ${pr.state}`;
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
-  if (pr.mergeable === false) return "it conflicts with its base branch";
+  if (pr.mergeable === false) return CONFLICTS;
   return null;
 }
 
@@ -179,8 +197,12 @@ export interface MergeItem {
   reverts: number | null;
   /** What auto-merge does with it, in a line. */
   auto: string;
-  /** Why the merge button cannot merge it; null when it can. */
+  /** Why the merge button cannot merge it; null when it can, at once or once it is up to date and green. */
   refused: string | null;
+  /** What shogun-flow is doing with it meanwhile (`updating to main`, `conflict: the ci-fixer is at work`); null when nothing. */
+  doing: string | null;
+  /** The owner pressed merge: it merges as soon as it is up to date and green. */
+  queued: boolean;
   /** How many files it changes; null when the code host did not say. */
   files: number | null;
   /** When it was handed over. */
@@ -1007,14 +1029,26 @@ export class RunManager {
         if (before && this.d.db.latestEvent(before.id, ["merge.reread", FIX_CONFLICT, FIX_UPDATE])) out.push(item(r, null, "reread"));
       }
     }
-    // The owner's merges of pull requests being updated with the base: each merges once its checks pass on the update.
+    // The owner's merges waiting to be up to date and green: each merges once its checks pass.
     const handed = this.handedOver();
-    for (const pr of this.ownerMerges().keys()) {
+    const busy = new Set(out.map((x) => x.pr));
+    for (const [pr, from] of this.ownerMerges()) {
       const r = handed.get(pr)?.at(-1);
-      if (r && !inLine.has(pr)) {
-        updated.add(pr);
+      if (r && !inLine.has(pr) && !busy.has(pr)) {
+        if (from) updated.add(pr);
         out.push(item(r, null, "checks"));
       }
+    }
+    // Pull requests waiting for the owner, their branches being updated with the base.
+    const prefix = `${this.d.project}:${KEEP_UP}`;
+    for (const { key } of this.d.db.settingsLike(prefix)) {
+      const pr = Number(key.slice(prefix.length));
+      const r = handed.get(pr)?.at(-1);
+      if (r && !inLine.has(pr) && !busy.has(pr)) out.push(item(r, null, "updating"));
+    }
+    for (const pr of this.rereads()) {
+      const r = handed.get(pr)?.at(-1);
+      if (r && !inLine.has(pr) && !busy.has(pr)) out.push(item(r, null, "reread"));
     }
     const words: Record<LineState, (x: LineItem) => string> = {
       merging: () => "merging",
@@ -1219,6 +1253,11 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
+    // Handed over again (a conflict resolved, an update read again): the owner keeps one card for it.
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report" && c.run_id !== run.id && this.d.db.getRun(c.run_id)?.pr === pr)) {
+      this.d.db.closeCard(card.id, "answered", "handed over again");
+      this.event(run, "shogun", "card.closed", `report: pull request #${pr} handed over again`);
+    }
     await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
     this.cleanup(run);
   }
@@ -1393,8 +1432,10 @@ export class RunManager {
   /** Every pull request handed to the owner and neither merged nor closed, oldest first, each as the code host has it now. */
   async mergeQueue(): Promise<MergeItem[]> {
     const groups = this.handedOver();
-    const working = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.pr).filter((pr) => pr != null));
-    const updating = this.ownerMerges();
+    // A builder at work on it holds the button; a ci-fixer or a reader only holds the merge until it is done.
+    const working = new Set(this.d.db.liveRuns(this.d.project).filter((r) => !this.waitsOn(r)).map((r) => r.pr).filter((pr) => pr != null));
+    const queued = this.ownerMerges();
+    const doing = new Map(this.mergeLineView().map((x) => [x.pr, x.text]));
     const { merge } = this.d.settings();
     return Promise.all(
       [...groups.values()].map(async (group) => {
@@ -1403,8 +1444,12 @@ export class RunManager {
         const review = this.placeOfRun(run) === "after-build" ? this.verdict(run.pr!) : { verdict: "none" as const, reason: null };
         const kept = pr && review.verdict === "ok" ? keptForOwner(pr, run.head) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
-        const refused = working.has(run.pr!) ? "a run is working on it" : updating.has(run.pr!) ? `updating to ${this.d.baseBranch} · checks running` : !pr ? "the code host did not answer" : mergeRefused(pr);
-        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
+        const why = pr && mergeRefused(pr);
+        // What is not up to date or green yet is queued by the click, not refused.
+        const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : why === CONFLICTS || why === "its checks are pending" ? null : why;
+        const isQueued = queued.has(run.pr!);
+        const now = doing.get(run.pr!) ?? null;
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
       }),
     );
   }
@@ -1412,28 +1457,39 @@ export class RunManager {
   /**
    * The owner pressed merge: the daemon merges the pull request through the code host when it is
    * green and has no conflicts, and closes its runs' cards as an auto-merge does. One behind its base
-   * is updated with it first and merges once its checks pass on the update (`updating`), from the
-   * monitor's pass. Throws with the reason when it does neither.
+   * is updated with it first (`updating`); one whose checks still run, that conflicts (a ci-fixer
+   * resolves it at once) or that a ci-fixer or a reader is at work on waits (`queued`): both merge
+   * as soon as they are up to date and green, from the monitor's pass. Throws with the reason when
+   * it does none of these.
    */
-  async mergeByOwner(pr: number): Promise<"merged" | "updating"> {
+  async mergeByOwner(pr: number): Promise<"merged" | "updating" | "queued"> {
     const group = this.handedOver().get(pr);
     if (!group) throw new Error(`pull request #${pr} is not waiting for you`);
     const run = group.at(-1)!;
-    if (this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr)) throw new Error(`pull request #${pr} was not merged: a run is working on it`);
-    if (this.ownerMerges().has(pr)) return "updating";
+    const working = this.d.db.liveRuns(this.d.project).filter((r) => r.pr === pr);
+    if (working.some((r) => !this.waitsOn(r))) throw new Error(`pull request #${pr} was not merged: a run is working on it`);
+    if (this.ownerMerges().has(pr)) return "queued";
+    if (this.rereads().has(pr)) return this.queueForOwner(run, "it is read again first");
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     if (!state) throw new Error(`pull request #${pr} was not merged: the code host did not answer`);
     const refused = mergeRefused(state);
-    if (refused) {
+    const pending = state.state === "open" && state.checks === "pending";
+    const conflict = refused === CONFLICTS || (pending && state.mergeable === false);
+    if (refused && !pending && !conflict) {
       this.event(run, "owner", "merge.refused", `pull request #${pr} was not merged: ${refused}`);
       throw new Error(`pull request #${pr} was not merged: ${refused}`);
     }
-    const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
-    if (behind === null) throw new Error(`pull request #${pr} was not merged: it could not be told whether it is up to date with ${this.d.baseBranch}`);
-    if (behind) {
-      await this.updateForOwner(run, pr, state.head, "owner");
-      return "updating";
+    const base = this.d.baseBranch;
+    if (working.length || conflict || pending) {
+      if (conflict && !working.length && !(await this.resolveForOwner(run, state))) {
+        this.event(run, "owner", "merge.refused", `pull request #${pr} was not merged: ${CONFLICTS}, and no ci-fixer can resolve it now`);
+        throw new Error(`pull request #${pr} was not merged: ${CONFLICTS}, and no ci-fixer can resolve it now`);
+      }
+      return this.queueForOwner(run, working.length ? "a run is working on it" : conflict ? `it conflicts with ${base}: the ci-fixer is at work` : "its checks are running");
     }
+    const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
+    if (behind === null) throw new Error(`pull request #${pr} was not merged: it could not be told whether it is up to date with ${base}`);
+    if (behind) return this.updateForOwner(run, state, "owner");
     const { method } = this.d.settings().merge;
     try {
       await this.d.codeHost.merge(pr, method, state.head);
@@ -1446,34 +1502,57 @@ export class RunManager {
     return "merged";
   }
 
-  /** The owner's merges waiting on an update with the base: the head each was updated from, by pull request. */
+  /** A run the owner's merge waits for rather than refuses: a ci-fixer, or a role reading the pull request. */
+  private waitsOn(run: Run): boolean {
+    const place = this.placeOfRun(run);
+    return place === "red" || place === "after-build";
+  }
+
+  /** The owner's merges waiting to be up to date and green: what each waits on (see `OWNER_MERGE`), by pull request. */
   private ownerMerges(): Map<number, string> {
     const prefix = `${this.d.project}:${OWNER_MERGE}`;
     return new Map(this.d.db.settingsLike(prefix).map((s) => [Number(s.key.slice(prefix.length)), s.value]));
   }
 
-  /** Brings the base into a pull request the owner asked to merge, which merges once its checks pass on the update; throws with the reason when the code host refuses. */
-  private async updateForOwner(run: Run, pr: number, head: string, by: string): Promise<void> {
+  /** The owner's merge waits, without an update in flight, for green or for the run at work on it. */
+  private queueForOwner(run: Run, why: string): "queued" {
+    this.d.db.setSetting(`${this.d.project}:${OWNER_MERGE}${run.pr}`, "");
+    this.event(run, "owner", "merge.queued", `pull request #${run.pr} waits to merge: ${why}; ${QUEUED}`);
+    this.d.changed();
+    return "queued";
+  }
+
+  /**
+   * Brings the base into a pull request the owner asked to merge, which merges once its checks pass
+   * on the update; one that conflicts goes to a ci-fixer and waits for it. Throws with the reason when
+   * the code host refuses otherwise.
+   */
+  private async updateForOwner(run: Run, state: PrState, by: string): Promise<"updating" | "queued"> {
+    const pr = state.number;
     const base = this.d.baseBranch;
     const key = `${this.d.project}:${OWNER_MERGE}${pr}`;
     try {
-      await this.d.codeHost.updateBranch(pr, head);
+      await this.d.codeHost.updateBranch(pr, state.head);
     } catch (e) {
-      const reason = /conflict/i.test((e as Error).message) ? "it conflicts with its base branch" : (e as Error).message;
+      const conflict = /conflict/i.test((e as Error).message);
+      if (conflict && (await this.resolveForOwner(run, { ...state, mergeable: false }))) return this.queueForOwner(run, `it conflicts with ${base}: the ci-fixer is at work`);
+      const reason = conflict ? CONFLICTS : (e as Error).message;
       this.d.db.deleteSetting(key);
       this.event(run, by, "merge.failed", `pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
       this.d.changed();
       throw new Error(`pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
     }
-    this.d.db.setSetting(key, head);
+    this.d.db.setSetting(key, state.head);
     this.event(run, by, "merge.update", `pull request #${pr} is behind ${base}: its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
     this.d.changed();
+    return "updating";
   }
 
   /**
-   * The owner's merges of pull requests being updated with their base, one at a time: each merges
-   * once its checks pass on the update, is updated again when the base moved meanwhile, and goes to
-   * a ci-fixer when they fail, as a red pull request does, never merged.
+   * The owner's merges of pull requests not up to date and green yet, one at a time: each waits for
+   * the ci-fixer or the reader at work on it, is updated when its base moved, goes to a ci-fixer when
+   * it conflicts, and merges once its checks pass. One whose checks fail goes to a ci-fixer, as a red
+   * pull request does, and is not merged; one a builder takes up again is not either.
    */
   private async ownerUpdates(): Promise<void> {
     const handed = this.handedOver();
@@ -1486,35 +1565,58 @@ export class RunManager {
         continue;
       }
       const run = group.at(-1)!;
-      if (this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr)) {
+      const working = this.d.db.liveRuns(this.d.project).filter((r) => r.pr === pr);
+      if (working.some((r) => !this.waitsOn(r))) {
         this.d.db.deleteSetting(key);
-        this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: a run took it up while its checks ran on the update`);
+        this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: a ${working.find((r) => !this.waitsOn(r))!.role} took it up while it waited`);
         this.d.changed();
         continue;
       }
+      if (working.length || this.rereads().has(pr)) continue;
       const state = await this.d.codeHost.pr(pr).catch(() => null);
-      // The code host makes the merge commit a moment after it is asked, and its checks take their time.
-      if (!state || (state.state === "open" && (state.head === from || state.checks === "pending"))) continue;
-      this.d.db.deleteSetting(key);
-      this.d.changed();
-      if (state.state !== "open") continue;
-      if (state.checks === "red" || state.mergeable === false) {
-        this.event(run, "shogun", "merge.red", `pull request #${pr} was not merged: ${state.mergeable === false ? `it conflicts with ${base}` : `its checks fail once updated with ${base}`}; it goes to the ci-fixer`);
+      if (!state) continue;
+      if (state.state !== "open") {
+        this.d.db.deleteSetting(key);
+        this.d.changed();
+        continue;
+      }
+      // The code host makes the merge commit a moment after it is asked.
+      if (from && from !== UPDATED) {
+        if (state.head === from) continue;
+        this.d.db.setSetting(key, UPDATED);
+      }
+      const updated = from !== "";
+      if (state.mergeable === false) {
+        if (await this.resolveForOwner(run, state)) continue;
+        this.d.db.deleteSetting(key);
+        this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: it conflicts with ${base}, and no ci-fixer resolves it`);
+        this.d.changed();
+        await this.mend(run, state);
+        continue;
+      }
+      if (state.checks === "pending") continue;
+      if (state.checks === "red") {
+        this.d.db.deleteSetting(key);
+        this.event(run, "shogun", "merge.red", `pull request #${pr} was not merged: its checks fail${updated ? ` once updated with ${base}` : ""}; it goes to the ci-fixer`);
+        this.d.changed();
         await this.mend(run, state);
         continue;
       }
       const refused = mergeRefused(state);
       if (refused) {
+        this.d.db.deleteSetting(key);
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${refused}`);
+        this.d.changed();
         continue;
       }
       const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
+      // The base moved again: updated again. Or it could not be told: asked again on the next pass.
       if (behind !== false) {
-        // The base moved again, or it could not be told: updated again, or asked again on the next pass.
-        if (behind === null) this.d.db.setSetting(key, from);
-        else await this.updateForOwner(run, pr, state.head, "shogun").catch(() => {});
+        if (behind) await this.updateForOwner(run, state, "shogun").catch(() => {});
         continue;
       }
+      this.d.db.deleteSetting(key);
+      this.d.changed();
       const { method } = this.d.settings().merge;
       try {
         await this.d.codeHost.merge(pr, method, state.head);
@@ -1522,7 +1624,7 @@ export class RunManager {
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${(e as Error).message}`);
         continue;
       }
-      await this.mergedByOwner(group, pr, method, `, once its checks passed on the update with ${base}`);
+      await this.mergedByOwner(group, pr, method, updated ? `, once its checks passed on the update with ${base}` : ", once it was up to date and green");
     }
   }
 
@@ -1644,14 +1746,138 @@ export class RunManager {
       if (!handed) return;
       this.noteChecks(run, pr);
       // A revert is the owner's: no ci-fixer pushes to it.
-      return run.reverts ? undefined : this.mend(run, pr);
+      if (run.reverts || (await this.keepUp(run, pr))) return;
+      return this.mend(run, pr);
     }
+    for (const kept of [KEEP_UP, KEEP_FIX, KEEP_READ]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
     if (pr.state === "merged") this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
     else this.event(run, "code-host", "pr.closed", `pull request #${pr.number} closed without merging`);
     for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
+  }
+
+  /**
+   * A pull request waiting for the owner is kept up to date as one in the merge line is: behind its
+   * base, its branch is updated with it (a merge, no force-push), and an update that changed a file
+   * of its diff is read again when a reviewer passed it; one that conflicts goes to a ci-fixer at
+   * once. Only in a live project, and not while a run or the owner's own merge is at it. True when
+   * it is being taken care of.
+   */
+  private async keepUp(run: Run, state: PrState): Promise<boolean> {
+    const pr = state.number;
+    if (!(this.d.live?.() ?? true) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr || r.issue === run.issue)) return false;
+    if (this.rereads().has(pr)) return this.reread(run, pr);
+    if (this.ownerMerges().has(pr)) return false;
+    const base = this.d.baseBranch;
+    const key = `${this.d.project}:${KEEP_UP}${pr}`;
+    const from = this.d.db.setting(key);
+    if (from) {
+      // The code host makes the merge commit a moment after it is asked.
+      if (state.head === from) return true;
+      this.d.db.deleteSetting(key);
+      this.d.changed();
+      if (state.mergeable !== false && this.verdict(pr).verdict === "ok" && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length) {
+        const touched = await this.d.codeHost.touched(pr, from, state.head).catch(() => null);
+        if (touched === null || touched.length) {
+          const what = touched === null ? "it could not be told which files it changed" : `it changes ${touched.slice(0, 5).join(", ")}${touched.length > 5 ? ", …" : ""}, which the pull request changes too`;
+          this.event(run, "shogun", "merge.reread", `pull request #${pr} waits for the owner and was updated with ${base}, and ${what}: it is read again`);
+          this.d.db.setSetting(`${this.d.project}:${KEEP_READ}${pr}`, state.head);
+          return this.reread(run, pr);
+        }
+      }
+      if (state.mergeable !== false) this.event(run, "shogun", "merge.updated", `pull request #${pr} was updated with ${base}${this.verdict(pr).verdict === "ok" ? "; no file it changes moved, so the review still holds" : ""}`);
+    }
+    if (state.mergeable === false) return this.resolveForOwner(run, state);
+    if (state.checks === "pending") return true;
+    if (state.checks === "red") return false;
+    const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
+    if (!behind) return false;
+    try {
+      await this.d.codeHost.updateBranch(pr, state.head);
+    } catch (e) {
+      const why = (e as Error).message;
+      if (/conflict/i.test(why)) return this.resolveForOwner(run, { ...state, mergeable: false });
+      const summary = `pull request #${pr} waits for the owner and is behind ${base}; updating its branch failed: ${why}`;
+      if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) this.event(run, "shogun", "merge.failed", summary);
+      return false;
+    }
+    this.d.db.setSetting(key, state.head);
+    this.event(run, "shogun", "merge.update", `pull request #${pr} waits for the owner and is behind ${base}: its branch is updated with ${base}, a merge, no force-push`);
+    this.d.changed();
+    return true;
+  }
+
+  /** Pull requests waiting for the owner whose readers wait for a free place (see `KEEP_READ`). */
+  private rereads(): Set<number> {
+    const prefix = `${this.d.project}:${KEEP_READ}`;
+    return new Set(this.d.db.settingsLike(prefix).map((s) => Number(s.key.slice(prefix.length))));
+  }
+
+  /**
+   * The after-build roles read again a pull request waiting for the owner that an update touched,
+   * under the cap and the machine's guard like any run: without a free place it waits, marked, and
+   * the next pass tries again. True while it is read again or waits to be.
+   */
+  private async reread(run: Run, pr: number): Promise<boolean> {
+    const key = `${this.d.project}:${KEEP_READ}${pr}`;
+    const roles = rolesAt(this.d.roles(), "after-build", this.d.settings().off);
+    if (!roles.length) {
+      this.d.db.deleteSetting(key);
+      this.d.changed();
+      return false;
+    }
+    if (!this.d.mayStart()) {
+      const summary = `pull request #${pr} is read again once a place is free`;
+      if (this.d.db.latestEvent(run.id, ["merge.reread.place"])?.summary !== summary) this.event(run, "shogun", "merge.reread.place", summary);
+      return true;
+    }
+    this.d.db.deleteSetting(key);
+    const issue = await this.issueOf(run);
+    for (const role of roles) {
+      try {
+        const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr });
+        this.event(run, "shogun", "review.start", `pull request #${pr} goes to ${role.name} (updated with ${this.d.baseBranch}) · run ${reader.id}`);
+      } catch (e) {
+        this.event(run, "shogun", "review.skipped", `${role.name} did not start: ${(e as Error).message}`);
+      }
+    }
+    this.d.changed();
+    return true;
+  }
+
+  /**
+   * A pull request waiting for the owner conflicts with its base: a ci-fixer resolves it at once,
+   * whatever the cap, as one in the merge line does, and a reviewer reads what it pushed. One a
+   * ci-fixer was already given at this head is not given again (`mend` tells the owner), nor is one
+   * in a dry run. False when it was not given to one.
+   */
+  private async resolveForOwner(run: Run, state: PrState): Promise<boolean> {
+    const pr = state.number;
+    const fixerRole = this.roleAt("red");
+    const key = `${this.d.project}:${KEEP_FIX}${pr}`;
+    if (!fixerRole || run.reverts || !(this.d.live?.() ?? true) || this.d.db.setting(key) === state.head) return false;
+    if (this.fixing.has(pr) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue)) return true;
+    const base = this.d.baseBranch;
+    this.fixing.add(pr);
+    try {
+      const note = `Pull request #${pr} waits for the owner, but it no longer merges cleanly with ${base}: another pull request merged first. Merge origin/${base} into the branch and resolve the conflicts so that both sides keep working, push, wait for green, then end with READY PR ${pr}. A reviewer reads it again. If a conflict cannot be resolved without the owner, end with BLOCKED: and what you could not resolve.`;
+      const fixer = await this.launch(await this.issueOf(run), fixerRole.name, "shogun", { branch: run.branch, pr, note });
+      this.d.db.setSetting(key, state.head);
+      this.event(fixer, "shogun", FIX_CONFLICT, `pull request #${pr} waits for the owner and conflicts with ${base}: resolve it, then a reviewer reads it again`);
+      this.event(run, "shogun", "merge.conflict", `pull request #${pr} waits for the owner and conflicts with ${base}: ${fixerRole.name} resolves it · run ${fixer.id}`);
+    } catch (e) {
+      // Told once: not tried again at this head, and `mend` says nothing more today.
+      this.d.db.setSetting(key, state.head);
+      const why = `pull request #${pr} no longer merges cleanly with ${base}, and no ${fixerRole.name} started: ${(e as Error).message}`;
+      this.event(run, "shogun", "fix.skipped", why);
+      await this.openCard(run, "blocked", why, { detail: state.url });
+    } finally {
+      this.fixing.delete(pr);
+    }
+    this.d.changed();
+    return true;
   }
 
   /** When a handed-over pull request's checks turn red or back, so Home can tell one red for hours. */
