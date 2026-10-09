@@ -146,6 +146,11 @@ export function textQuestion(text: string): AskQuestion | null {
   return { question, options: options.map((label) => ({ label })) };
 }
 
+/** A screen asking whether to trust a folder: Claude Code's and Codex's first-run question about where they were started. */
+export function trustPrompt(screen: string): boolean {
+  return /\b(do you trust|trust (the files in )?this (folder|directory)|trust the contents of this|i trust this folder|one you trust)\b/i.test(screen);
+}
+
 /** The lines of a screen worth showing on a card. */
 export function screenExcerpt(screen: string, lines = 18): string {
   return screen

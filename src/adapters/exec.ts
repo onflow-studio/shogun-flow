@@ -33,3 +33,11 @@ export function envFileLines(req: { envFile?: { command: string } }): string[] {
   if (!req.envFile) return [];
   return [`__shogun_env="$(${req.envFile.command})" || exit 1`, 'eval "$__shogun_env"', "unset __shogun_env"];
 }
+
+/**
+ * The lines that take a launch script into its worktree: from here on any failure ends the script,
+ * and a worktree that is gone ends it before the agent starts, never in the directory it was left in.
+ */
+export function workdirLines(workdir: string): string[] {
+  return ["set -e", `cd ${shq(workdir)} || { echo "shogun-flow: its worktree is missing: "${shq(workdir)} >&2; exit 1; }`];
+}
