@@ -1469,6 +1469,13 @@ export class RunManager {
     return byPr;
   }
 
+  /** The pull requests of ended runs that were not handed over, by pull request, leaving out the handed-over ones. */
+  private offBoard(handed: Map<number, Run[]>): Map<number, Run[]> {
+    const byPr = new Map<number, Run[]>();
+    for (const run of this.d.db.unsettledRuns(this.d.project)) if (!handed.has(run.pr!)) byPr.set(run.pr!, [...(byPr.get(run.pr!) ?? []), run]);
+    return byPr;
+  }
+
   // ---- the monitor ----
 
   /**
@@ -1485,12 +1492,14 @@ export class RunManager {
   /**
    * A handed-over pull request is followed until it is merged or closed; then the code host is not
    * asked again. `group` is every run that handed it over, oldest first: the last one speaks for it.
+   * One that was not handed over (its run stopped, say) is only watched for a merge or a close off the board.
    */
-  private async follow(group: Run[]): Promise<void> {
+  private async follow(group: Run[], handed = true): Promise<void> {
     const run = group.at(-1)!;
     const pr = await this.d.codeHost.pr(run.pr!).catch(() => null);
     if (!pr) return;
     if (pr.state === "open") {
+      if (!handed) return;
       this.noteChecks(run, pr);
       // A revert is the owner's: no ci-fixer pushes to it.
       return run.reverts ? undefined : this.mend(run, pr);
@@ -1663,7 +1672,9 @@ export class RunManager {
     }
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
-      for (const group of this.handedOver().values()) await this.follow(group);
+      const handed = this.handedOver();
+      for (const group of handed.values()) await this.follow(group);
+      for (const group of this.offBoard(handed).values()) await this.follow(group, false);
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
