@@ -46,6 +46,11 @@ export interface Daemon {
   stop(): Promise<void>;
 }
 
+/** shogun-flow's own labels, for the guard (`SHOGUN_LABELS`): no command a session runs adds or takes one off. */
+export function guardLabels(t: { readyLabel: string; planLabel: string; workingLabel: string; reviewLabel: string; holdLabel: string }): string {
+  return [t.readyLabel, t.planLabel, t.workingLabel, t.reviewLabel, t.holdLabel].join(",");
+}
+
 /** The daemon already serving this machine, when its process is alive. */
 export function runningDaemon(home?: string): { port: number; pid: number; token?: string } | null {
   return aliveDaemon(homePaths(home).daemon);
@@ -150,7 +155,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
     // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
-    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project });
+    const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
     const hookSecret = (id: string) => runSecret(token, id);
     const self: Served & { wasHolding: boolean; dispatchedAt: number } = {
       project,
