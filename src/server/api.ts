@@ -10,7 +10,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
-import { auditIssues, type IssueAudit } from "../audit.ts";
+import { auditIssues, type IssueAudit, newIssue } from "../audit.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import type { Phone } from "../adapters/ntfy.ts";
@@ -179,7 +179,7 @@ export function makeApi(d: ApiDeps): Hono {
       // Linear's ready state is not a label: what the tracker calls ready says which issues are in it.
       const [issues, ready] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([])]);
       // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
-      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear" });
+      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear", newIssue: newIssue(t, p.project) });
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
     made.catch(() => auditCache.delete(p.project));

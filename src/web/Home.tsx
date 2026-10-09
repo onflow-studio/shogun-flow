@@ -3,6 +3,7 @@ import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type Nee
 import { activityLink } from "./Activity.tsx";
 import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
+import { FirstIssue } from "./Issues.tsx";
 import { STAGES } from "./route.ts";
 import { Button, Empty, Orb, ProjectName, Section, Ticks } from "./ui.tsx";
 
@@ -261,6 +262,11 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       </Section>
       <Section title="next">
         <NextRow next={view.next} />
+        {!view.next.items.length && !view.stages.some((s) => (s.key === "waiting" || s.key === "planning") && s.count > 0) && (
+          <div className="px-4 pb-3 pl-9 text-12 text-muted">
+            <FirstIssue />
+          </div>
+        )}
       </Section>
     </div>
   );

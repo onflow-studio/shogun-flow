@@ -24,7 +24,7 @@ function preview(view: SetupView, readyLabel: string): React.ReactNode {
   if (!builds.length && !plans.length)
     return (
       <>
-        nothing is ready yet: label an issue <span className="verbatim text-text">{readyLabel}</span> and it starts
+        nothing is ready yet: label an issue <span className="verbatim text-text">{readyLabel}</span> and it starts, or <a href={link(`/setup/step-${STEPS.indexOf("issues") + 1}`)}>pick one in your issues →</a>
       </>
     );
   const what = builds.length ? `picks up ${refs(builds)}${plans.length ? ` and plans ${refs(plans)}` : ""}` : `plans ${refs(plans)}`;

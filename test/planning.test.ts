@@ -3,12 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AuditIssue, IssueAudit } from "../src/web/api.ts";
 import type { PipelineItem, PipelineView } from "../src/pipeline.ts";
-import { issueCounts, skipReason } from "../src/web/Issues.tsx";
+import { issueCounts, NOT_QUEUED, QueueOne, skipReason } from "../src/web/Issues.tsx";
+import { newIssue } from "../src/audit.ts";
 import { menuPlace, stuckMore, WaitingActions } from "../src/web/Planning.tsx";
 import { planningView } from "../src/web/queue.ts";
 
 const issue = (id: string, state: AuditIssue["state"], waits: string | null = null): AuditIssue => ({ id, title: `issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, labels: [], state, waits, flags: [] });
-const audit = (issues: AuditIssue[]): IssueAudit => ({ counts: { open: issues.length, ready: 0, plan: 0, working: 0, review: 0, skipped: 0, waiting: 0 }, findings: [], issues, skipLabels: [], canPlan: true });
+const audit = (issues: AuditIssue[]): IssueAudit => ({ counts: { open: issues.length, ready: 0, plan: 0, working: 0, review: 0, skipped: 0, waiting: 0 }, findings: [], issues, skipLabels: [], canPlan: true, newIssue: { url: "https://github.com/acme/widgets/issues/new", where: "github" } });
 const item = (issue: string, over: Partial<PipelineItem> = {}): PipelineItem => ({ issue, title: `issue ${issue}`, url: "", run: null, role: null, pr: null, held: null, at: null, ...over });
 const pipeline = (waiting: PipelineItem[], planning: PipelineItem[] | null): PipelineView => ({
   stages: [
@@ -114,5 +115,30 @@ describe("planning page counts and rows", () => {
     const view = { width: 1000, height: 800 };
     expect(menuPlace({ top: 100, bottom: 132, right: 900 }, view, 3)).toEqual({ right: 100, top: 136 });
     expect(menuPlace({ top: 760, bottom: 792, right: 900 }, view, 3)).toEqual({ right: 100, bottom: 44 });
+  });
+});
+
+describe("the way to a first ready issue", () => {
+  const to = { url: "https://github.com/acme/widgets/issues/new", where: "github" as const };
+
+  it("links an empty state to the not-queued list, before and after the issues are read", () => {
+    for (const a of [null, { issues: [issue("7", "open")], newIssue: to }]) {
+      const html = renderToStaticMarkup(h(QueueOne, { audit: a }));
+      expect(html).toContain(`href="#${NOT_QUEUED}"`);
+      expect(html).toContain("or pick one here");
+    }
+  });
+
+  it("with no open issue, links to the tracker's new-issue page and asks for a done when", () => {
+    const html = renderToStaticMarkup(h(QueueOne, { audit: { issues: [], newIssue: to } }));
+    expect(html).toContain('href="https://github.com/acme/widgets/issues/new"');
+    expect(html).toContain("write one on github");
+    expect(html).toContain("done when");
+    expect(html).not.toContain(NOT_QUEUED);
+  });
+
+  it("names linear's new-issue page for a linear tracker", () => {
+    expect(newIssue({ kind: "linear", team: "ENG" }, "acme/widgets")).toEqual({ url: "https://linear.new?team=ENG", where: "linear" });
+    expect(newIssue({ kind: "github" }, "acme/widgets")).toEqual(to);
   });
 });

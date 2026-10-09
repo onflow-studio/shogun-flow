@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Phone } from "../src/adapters/ntfy.ts";
-import { auditIssues, issueFlags, type IssueAudit } from "../src/audit.ts";
+import { auditIssues, issueFlags, type IssueAudit, newIssue } from "../src/audit.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
@@ -16,7 +16,7 @@ const tmp = () => mkdtempSync(join(tmpdir(), "shogun-audit-"));
 const DONE = "Add a health endpoint.\n\n## Done when\n\n- GET /health answers ok";
 const issue = (id: string, labels: string[] = [], body = DONE, over: Partial<Issue> = {}): Issue => ({ id, title: `issue ${id}`, body, url: `https://github.com/acme/widgets/issues/${id}`, labels, ...over });
 const TRACKER = ConfigSchema.parse({}).tracker;
-const audit = (issues: Issue[], over: { skipLabels?: string[]; live?: string[]; ready?: string[] } = {}) => auditIssues({ tracker: { ...TRACKER, skipLabels: over.skipLabels ?? [] }, issues, live: over.live ?? [], ready: over.ready });
+const audit = (issues: Issue[], over: { skipLabels?: string[]; live?: string[]; ready?: string[] } = {}) => auditIssues({ tracker: { ...TRACKER, skipLabels: over.skipLabels ?? [] }, issues, live: over.live ?? [], ready: over.ready, newIssue: newIssue({ kind: "github" }, "acme/widgets") });
 
 describe("an issue's flags", () => {
   it("finds when it is done in a heading, a bold line, a plain line or a checklist, in English or Spanish", () => {
@@ -259,7 +259,7 @@ describe("the issues audit through the API", () => {
 describe("an audit of issues the planner cannot work on", () => {
   it("says how to fix them without planning", () => {
     const body = "Make it faster.";
-    const a = auditIssues({ tracker: { readyLabel: "ready", planLabel: "shogun:plan", workingLabel: "shogun:working", reviewLabel: "shogun:review", skipLabels: [] }, issues: [{ id: "ENG-1", title: "Speed", body, url: "https://example.com/ENG-1", labels: [] }], live: [], canPlan: false });
+    const a = auditIssues({ tracker: { readyLabel: "ready", planLabel: "shogun:plan", workingLabel: "shogun:working", reviewLabel: "shogun:review", skipLabels: [] }, issues: [{ id: "ENG-1", title: "Speed", body, url: "https://example.com/ENG-1", labels: [] }], live: [], canPlan: false, newIssue: newIssue({ kind: "linear", team: "ENG" }, "acme/widgets") });
     expect(a.canPlan).toBe(false);
     expect(a.findings.find((f) => f.kind === "no-done-when")?.detail).toBe("1 issue says nothing about when it is done: write a done when into it before queuing it");
   });

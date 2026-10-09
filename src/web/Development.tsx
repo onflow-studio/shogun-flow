@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ago, issueRef, link, post, type Run, scoped, type State, useNow } from "./api.ts";
+import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { docs } from "./help.ts";
@@ -57,6 +58,15 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
   );
 }
 
+/** An empty state's way to a first ready issue: the label, or one click on Planning (or the new-issue page when there is no open issue). */
+function QueueHint({ readyLabel }: { readyLabel: string }) {
+  return (
+    <>
+      <Ticks text={`label an issue \`${readyLabel}\` to queue it,`} /> <FirstIssue />
+    </>
+  );
+}
+
 /** The live runs (building, reviewing, fixing CI) and the queue that feeds them. A finished run lives on History. */
 export function Development({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
   const now = useNow();
@@ -72,7 +82,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : `label an issue \`${state.settings.readyLabel}\` to start one`} docs={docs("what-it-does")} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />}
         </Section>
 
         <Section
@@ -119,7 +129,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
               </div>
             ))
           ) : (
-            <Empty title="the queue is empty" hint={`label an issue \`${state.settings.readyLabel}\` on github and it shows up here`} docs={docs("what-it-does")} />
+            <Empty title="the queue is empty" hint={<QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />
           )}
         </Section>
       </div>

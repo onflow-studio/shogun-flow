@@ -95,9 +95,9 @@ export function StatusDot({ status }: { status: Run["status"] }) {
   return <span className="dot" role="img" aria-label={d.label} title={d.label} style={d.ring ? { boxShadow: `inset 0 0 0 1px ${d.color}` } : { background: d.color }} />;
 }
 
-export function Section({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
+export function Section({ id, title, right, children }: { id?: string; title: string; right?: ReactNode; children: ReactNode }) {
   return (
-    <section className="mb-6">
+    <section id={id} className="mb-6 scroll-mt-2">
       <div className="flex h-8 items-center justify-between border-b border-border px-3">
         <span className="label-caps">{title}</span>
         {right}
