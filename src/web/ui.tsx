@@ -1,6 +1,6 @@
 import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
-import { projectIndex, type Run } from "./api.ts";
+import { ago, elapsed, projectIndex, type Run, useNow } from "./api.ts";
 
 /** Role identity is a hue, in the order roles are defined (DESIGN.md). */
 export const HUES = ["#39FF9E", "#EDE95C", "#C792EA", "#A6E22E", "#F5A97F", "#FF9CC2", "#D8C8A0", "#A9B8C2"];
@@ -206,4 +206,16 @@ export function Empty({ title, hint, orb, docs }: { title: string; hint?: ReactN
 export function typing(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) || e.metaKey || e.ctrlKey || e.altKey;
+}
+
+/** How long ago `ts` was, moving on its own: every second for its first minute, every 30 s after, so the page around it never re-renders for it. `now` fixes the clock (tests, a page that already has one); the hook still runs, since hooks cannot be conditional, but a 30 s tick of a span is nothing. */
+export function Ago({ ts, now }: { ts: number; now?: number }) {
+  useNow(now === undefined && Date.now() - ts < 60_000 ? 1000 : 30_000);
+  return <>{ago(ts, now)}</>;
+}
+
+/** How long something has run, to the second, moving on its own. */
+export function Elapsed({ since }: { since: number }) {
+  useNow();
+  return <>{elapsed(Date.now() - since)}</>;
 }

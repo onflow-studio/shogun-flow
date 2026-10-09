@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
-import { ago, get, issueRef, link, scoped, useNow } from "./api.ts";
+import { get, issueRef, link, scoped } from "./api.ts";
 import { docs } from "./help.ts";
-import { Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
+import { Ago, Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
 
 /** Where the page lives: a project's, or every project's (`project` null). `kind` is the filter in the address. */
 export const activityLink = (project: string | null, kind: ActivityKind | null = null): string => {
@@ -22,7 +22,6 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const now = useNow(30_000);
   const filters = `${project ?? ""}|${kind ?? ""}|${search}`;
   const shown = useRef(filters);
 
@@ -115,7 +114,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
       ) : (
         <div role="list" aria-label="activity">
           {rows.map((e) => (
-            <ActivityLine key={e.id} e={e} now={now} across={!project} roleIndex={roleIndex} />
+            <ActivityLine key={e.id} e={e} across={!project} roleIndex={roleIndex} />
           ))}
           {more && (
             <div className="flex justify-center p-3">
@@ -131,12 +130,12 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
 }
 
 /** A run's event row, as on its page, with who did it and its run's issue; a row with a run opens the run. */
-function ActivityLine({ e, now, across, roleIndex }: { e: ActivityRow; now: number; across: boolean; roleIndex?(role: string): number }) {
+function ActivityLine({ e, across, roleIndex }: { e: ActivityRow; across: boolean; roleIndex?(role: string): number }) {
   const agent = e.actor === "agent" && e.role;
   const cells = (
     <>
       <span className="w-12 flex-none text-right text-11 text-muted" title={new Date(e.ts).toLocaleString()}>
-        {ago(e.ts, now)}
+        <Ago ts={e.ts} />
       </span>
       {across && <ProjectName project={e.project} name={e.project.split("/").pop()} className="w-28 flex-none text-muted" />}
       <span className={`flex w-24 flex-none items-center gap-2 truncate ${e.actor === "owner" ? "text-text" : "text-muted"}`} data-who={who(e)}>

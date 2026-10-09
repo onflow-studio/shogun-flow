@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ago, issueRef, link, post, scoped, type BoardCard, useNow } from "./api.ts";
+import { issueRef, link, post, scoped, type BoardCard } from "./api.ts";
 import { runPage } from "./history.ts";
 import { docs } from "./help.ts";
-import { Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
+import { Ago, Button, Empty, ProjectName, RoleSquare, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
 
@@ -13,7 +13,6 @@ function prUrl(card: BoardCard): string | null {
 export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean; named: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const now = useNow(10_000);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "nearest" });
@@ -48,7 +47,7 @@ export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, na
             {issueRef(card.run.issue)} {card.run.title}
           </a>
         )}
-        <span className="ml-auto flex-none text-11 text-muted">{ago(card.ts, now)}</span>
+        <span className="ml-auto flex-none text-11 text-muted"><Ago ts={card.ts} /></span>
       </div>
 
       <div className="verbatim mt-2 text-15 font-medium text-text">{card.question}</div>

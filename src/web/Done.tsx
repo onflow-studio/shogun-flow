@@ -1,10 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { ago, get, issueRef, link, scoped, tokens, useNow, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
+import { get, issueRef, link, scoped, tokens, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { stageHue } from "./hues.ts";
 import { docs } from "./help.ts";
 import { RevertButton } from "./Revert.tsx";
-import { Empty, Section } from "./ui.tsx";
+import { Ago, Empty, Section } from "./ui.tsx";
 import { windows } from "../windows.ts";
 
 /** How long a merge stays fresh: a row that merged within it glows merged green as it appears. */
@@ -57,11 +57,11 @@ function tokenTile(s: TokenStats, label: string) {
 }
 
 /** A merged pull request; with `onError`, the revert action too (a revert itself and one already reverted have none). */
-export function MergedRow({ item, now, onError }: { item: MergedPr; now: number; onError?(e: string): void }) {
+export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number; onError?(e: string): void }) {
   const prUrl = /\/issues\/\d+$/.test(item.url) ? item.url.replace(/\/issues\/\d+$/, `/pull/${item.pr}`) : null;
   const used = item.input + item.output;
   return (
-    <div className={`row cursor-default max-md:flex-wrap ${now - item.merged_at < AFTERGLOW_MS ? "afterglow-merged" : ""}`}>
+    <div className={`row cursor-default max-md:flex-wrap ${(now ?? Date.now()) - item.merged_at < AFTERGLOW_MS ? "afterglow-merged" : ""}`}>
       <span className="dot" aria-hidden="true" style={{ background: stageHue("merged") }} />
       <span className="min-w-12 flex-none text-muted">{issueRef(item.issue)}</span>
       <a className="verbatim min-w-0 flex-1 truncate no-underline" href={link(`/history/${item.run_id}`)}>
@@ -84,7 +84,7 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now: number;
         {item.auto ? "auto-merge" : ""}
       </span>
       <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden" title="merged">
-        {ago(item.merged_at, now)} ago
+        <Ago ts={item.merged_at} now={now} /> ago
       </span>
       {item.reverts ? (
         <span className="flex-none text-11 text-warning">{`revert of #${item.reverts}`}</span>
@@ -99,7 +99,6 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now: number;
 
 /** What got merged: the counts and the numbers per merged pull request on top, the merged pull requests below. */
 export function Done({ project, tick, onError }: { project: string; tick: number; onError(e: string): void }) {
-  const now = useNow(30_000);
   const [view, setView] = useState<DoneView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -141,7 +140,7 @@ export function Done({ project, tick, onError }: { project: string; tick: number
       </Section>
       <Section title={prs.length ? `merged pull requests · ${prs.length}` : "merged pull requests"}>
         {prs.length ? (
-          prs.map((item) => <MergedRow key={`${item.pr}`} item={item} now={now} onError={onError} />)
+          prs.map((item) => <MergedRow key={`${item.pr}`} item={item} onError={onError} />)
         ) : (
           <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." docs={docs("the-board")} />
         )}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AttentionView, CombinedPipeline, NeedItem, NextView, ProjectPipeline, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
@@ -459,12 +459,42 @@ export function tokens(n: number): string {
   return `${v < 100 ? Number(v.toFixed(1)) : Math.round(v)}${unit}`;
 }
 
-/** A clock that re-renders every `ms`, so elapsed times move. */
+interface Clock {
+  now: number;
+  subs: Set<() => void>;
+  timer?: ReturnType<typeof setInterval>;
+  subscribe(on: () => void): () => void;
+}
+const clocks = new Map<number, Clock>();
+
+/** One timer per pace, shared by every component on it, and stopped when the last one goes. */
+function clockOf(ms: number): Clock {
+  let c = clocks.get(ms);
+  if (c) return c;
+  const clock: Clock = {
+    now: Date.now(),
+    subs: new Set(),
+    subscribe(on) {
+      if (!clock.subs.size) {
+        clock.now = Date.now();
+        clock.timer = setInterval(() => {
+          clock.now = Date.now();
+          for (const s of clock.subs) s();
+        }, ms);
+      }
+      clock.subs.add(on);
+      return () => {
+        clock.subs.delete(on);
+        if (!clock.subs.size) clearInterval(clock.timer);
+      };
+    },
+  };
+  clocks.set(ms, clock);
+  return clock;
+}
+
+/** A clock that re-renders every `ms`, so elapsed times move. Keep it in the small component that shows the time, never a page's. */
 export function useNow(ms = 1000): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return now;
+  const c = clockOf(ms);
+  return useSyncExternalStore(c.subscribe, () => c.now, () => c.now);
 }

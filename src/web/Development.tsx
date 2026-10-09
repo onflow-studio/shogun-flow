@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { ago, get, issueRef, link, type PipelineView, post, type Run, scoped, type State, useNow } from "./api.ts";
+import { get, issueRef, link, type PipelineView, post, type Run, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
 import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { docs } from "./help.ts";
-import { Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
+import { Ago, Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
-export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now: number; onError(e: string): void }) {
+export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now?: number; onError(e: string): void }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const href = link(`/development/${run.id}`);
   const stop = () => {
@@ -34,7 +34,7 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
         {run.role}
       </span>
       <span className="w-16 flex-none text-right text-11 text-muted" title="running for">
-        {ago(run.started_at, now)}
+        <Ago ts={run.started_at} now={now} />
       </span>
       {confirmStop ? (
         <>
@@ -70,7 +70,6 @@ function QueueHint({ readyLabel }: { readyLabel: string }) {
 
 /** The live runs (building, reviewing, fixing CI) and the queue that feeds them. A finished run lives on History. */
 export function Development({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
-  const now = useNow();
   const plan = state.plan;
   const dry = state.mode === "dry";
   const { machine } = state;
@@ -90,7 +89,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
         <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
-          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />}
+          {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs={docs("what-it-does")} />}
         </Section>
 
         <Section

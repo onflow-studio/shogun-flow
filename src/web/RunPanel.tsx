@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { ago, elapsed, get, issueRef, link, post, type RunDetail, scoped, tokens, useNow } from "./api.ts";
+import { memo, useEffect, useRef, useState } from "react";
+import { get, issueRef, link, post, type RunDetail, scoped, tokens } from "./api.ts";
 import { outcomeChip, runPage } from "./history.ts";
 import { usePoll } from "./poll.ts";
 import { Markdown } from "./Markdown.tsx";
 import { RevertButton } from "./Revert.tsx";
-import { Button, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
+import { Ago, Button, Elapsed, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
 const KEYS: Array<[string, string]> = [
   ["enter", "Enter"],
@@ -38,7 +38,6 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   const screen = useRef<HTMLPreElement>(null);
   const pinned = useRef(true);
   const [width, setWidth] = useState(0);
-  const now = useNow();
   const live = detail ? detail.run.ended_at === null : false;
 
   // Hooks say what happened; the screen itself moves between them, so it is read every 2 s while the run is live, one read at a time.
@@ -113,10 +112,12 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
           <span className="text-dim" aria-hidden="true">·</span>
           {live ? (
             <span className="tabular-nums" title="running for">
-              {elapsed(now - run.started_at)}
+              <Elapsed since={run.started_at} />
             </span>
           ) : (
-            <span>{`ended ${ago(run.ended_at!, now)} ago`}</span>
+            <span>
+              ended <Ago ts={run.ended_at!} /> ago
+            </span>
           )}
           {live && (
             <>
@@ -213,7 +214,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               </Button>
             ))}
           </div>
-          <Events events={detail.events} now={now} className="max-h-40 min-h-0 overflow-auto border-t border-border" />
+          <Events events={detail.events} className="max-h-40 min-h-0 overflow-auto border-t border-border" />
         </>
       ) : (
         <>
@@ -226,7 +227,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
             <button type="button" className="flex-none cursor-pointer px-3 py-2 text-left text-12 text-muted hover:text-text" aria-expanded={eventsOpen} aria-controls={`events-${run.id}`} onClick={() => setEventsShown(!eventsOpen)}>
               {eventsOpen ? "▾" : "▸"} {detail.events.length} {detail.events.length === 1 ? "event" : "events"}
             </button>
-            {eventsOpen && <Events id={`events-${run.id}`} events={detail.events} now={now} className={`${run.last_message ? "max-h-[40vh]" : "flex-1"} min-h-0 overflow-auto`} />}
+            {eventsOpen && <Events id={`events-${run.id}`} events={detail.events} className={`${run.last_message ? "max-h-[40vh]" : "flex-1"} min-h-0 overflow-auto`} />}
           </div>
         </>
       )}
@@ -234,19 +235,26 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   );
 }
 
-function Events({ id, events, now, className }: { id?: string; events: RunDetail["events"]; now: number; className: string }) {
-  return (
-    <div id={id} className={className}>
-      {events.map((e) => (
-        <div key={e.id} className="flex gap-3 px-3 py-1 text-12">
-          <span className="w-10 flex-none text-right text-11 text-muted">{ago(e.ts, now)}</span>
-          <span className="w-20 flex-none truncate text-muted">{e.actor}</span>
-          <span className="w-24 flex-none truncate text-muted">{e.type}</span>
-          <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
-            {e.summary}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
+/** The run's events: drawn again only when one is added, not on every read of a run that has not moved. */
+const Events = memo(
+  function Events({ id, events, className }: { id?: string; events: RunDetail["events"]; className: string }) {
+    return (
+      <div id={id} className={className}>
+        {events.map((e) => (
+          <div key={e.id} className="flex gap-3 px-3 py-1 text-12">
+            <span className="w-10 flex-none text-right text-11 text-muted">
+              <Ago ts={e.ts} />
+            </span>
+            <span className="w-20 flex-none truncate text-muted">{e.actor}</span>
+            <span className="w-24 flex-none truncate text-muted">{e.type}</span>
+            <span className="verbatim min-w-0 flex-1 truncate text-muted" title={e.summary}>
+              {e.summary}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  },
+  // A run's events are only ever appended, never edited, so the count and the last id say whether the list changed.
+  (a, b) => a.id === b.id && a.className === b.className && a.events.length === b.events.length && a.events.at(-1)?.id === b.events.at(-1)?.id,
+);

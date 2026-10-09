@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { ago, type FinishedRun, get, issueRef, link, type Run, scoped, tokens, useNow } from "./api.ts";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { type FinishedRun, get, issueRef, link, type Run, scoped, tokens } from "./api.ts";
 import { historyIssues, historyRoles, type HistoryRun, type IssueFilter, type IssueHistory, ISSUE_STATES, type IssueState, outcomeChip, outcomeWhy, runPage, stateHue } from "./history.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { usePoll } from "./poll.ts";
 import { docs } from "./help.ts";
-import { Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
+import { Ago, Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
+
+const DRAW = 25;
 
 const touchText = (n: number) => `${n} ${n === 1 ? "touch" : "touches"}`;
 
@@ -16,7 +18,7 @@ const tokensTitle = (r: Pick<Run, "tokens_in" | "tokens_out" | "tokens_cache_rea
   `tokens in and out (${TOKENS}): ${tokens(r.tokens_in)} in · ${tokens(r.tokens_out)} out · cache ${tokens(r.tokens_cache_read)} read · ${tokens(r.tokens_cache_write)} written`;
 
 /** One run under its issue: its role, how it ended (or that it is at work), why, and its numbers. */
-export function EndedRow({ run, open, compact, roleIndex, now }: { run: HistoryRun; open: boolean; compact: boolean; roleIndex: number; now: number }) {
+export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, now }: { run: HistoryRun; open: boolean; compact: boolean; roleIndex: number; now?: number }) {
   const used = run.tokens_in + run.tokens_out;
   const live = run.ended_at === null;
   const chip = live ? { label: "at work", color: stateHue("at work") } : outcomeChip(run);
@@ -43,13 +45,22 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: HistoryR
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-muted">{live ? `since ${ago(run.started_at, now)}` : `${ago(run.ended_at!, now)} ago`}</span>
+      <span className="w-16 flex-none text-right text-11 text-muted">{live ? (
+          <>
+            since <Ago ts={run.started_at} now={now} />
+          </>
+        ) : (
+          <>
+            <Ago ts={run.ended_at!} now={now} /> ago
+          </>
+        )}
+      </span>
     </a>
   );
-}
+});
 
 /** An issue's line: where it ended up, its pull request and when, its runs' touches and tokens added up. */
-export function IssueRow({ item, focused, compact = false, now, onFocus }: { item: IssueHistory; focused: boolean; compact?: boolean; now: number; onFocus(): void }) {
+export const IssueRow = memo(function IssueRow({ item, index, focused, compact = false, now, onFocus }: { item: IssueHistory; index: number; focused: boolean; compact?: boolean; now?: number; onFocus(index: number): void }) {
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "nearest" });
@@ -58,7 +69,7 @@ export function IssueRow({ item, focused, compact = false, now, onFocus }: { ite
   const used = item.runs.reduce((n, r) => n + r.tokens_in + r.tokens_out, 0);
   const last = item.runs.at(-1)!;
   return (
-    <a ref={ref} href={link(`/${runPage(last)}/${last.id}`)} onClick={onFocus} className={`row focusable no-underline ${focused ? "focused" : ""}`} data-issue={item.issue} title={compact ? numbersTitle(touches, used) : undefined}>
+    <a ref={ref} href={link(`/${runPage(last)}/${last.id}`)} onClick={() => onFocus(index)} className={`row focusable no-underline ${focused ? "focused" : ""}`} data-issue={item.issue} title={compact ? numbersTitle(touches, used) : undefined}>
       <span className="w-5 flex-none" />
       <span className="min-w-12 flex-none">{issueRef(item.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate">{item.title}</span>
@@ -74,10 +85,12 @@ export function IssueRow({ item, focused, compact = false, now, onFocus }: { ite
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{item.pr ? `pr ${item.pr}` : ""}</span>
-      <span className="w-16 flex-none text-right text-11 text-muted">{`${ago(item.at, now)} ago`}</span>
+      <span className="w-16 flex-none text-right text-11 text-muted">
+        <Ago ts={item.at} now={now} /> ago
+      </span>
     </a>
   );
-}
+});
 
 /** The columns' names over the rows, each with what it counts on hover; the widths are the rows'. With a run open beside the list, one line: issue · state · pr · when, the numbers in each row's tooltip. */
 export function EndedHeader({ compact }: { compact: boolean }) {
@@ -98,7 +111,6 @@ export function EndedHeader({ compact }: { compact: boolean }) {
 
 /** Every issue a run ended on, newest first: where it ended up, its runs under it. A live run lives on Development. */
 export function History({ project, openId, tick, role, roleIndex, onError }: { project: string; openId: string | null; tick: number; role: string | null; roleIndex(role: string): number; onError(e: string): void }) {
-  const now = useNow();
   const [data, setData] = useState<{ runs: FinishedRun[]; live: Run[] } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [filter, setFilter] = useState<IssueFilter>({ role, state: null });
@@ -108,33 +120,59 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
     if (role) setFilter((f) => ({ ...f, role }));
   }, [role]);
 
-  // Read again when the board changes, one read at a time; a failed one backs off.
+  // Read again when the board changes, one read at a time; a failed one backs off. An answer like the last keeps the rows as drawn.
+  const seen = useRef("");
   usePoll(
     project,
     (signal) => get<{ runs: FinishedRun[]; live?: Run[] }>(scoped("/history", project), signal),
     {
       every: () => null,
       ok: (d) => Array.isArray(d?.runs),
-      onValue: (d) => (setData({ runs: d.runs, live: d.live ?? [] }), setFailed(null)),
+      onValue: (d) => {
+        setFailed(null);
+        const text = JSON.stringify(d);
+        if (text === seen.current) return;
+        seen.current = text;
+        setData({ runs: d.runs, live: d.live ?? [] });
+      },
       onError: (e) => setFailed(e.message),
     },
     [tick],
   );
 
-  const issues = data ? historyIssues(data.runs, data.live, filter) : [];
-  const roles = data ? historyRoles(data.runs) : [];
-  if (filter.role && !roles.includes(filter.role)) roles.push(filter.role);
+  const issues = useMemo(() => (data ? historyIssues(data.runs, data.live, filter) : []), [data, filter]);
+  const roles = useMemo(() => {
+    const all = data ? historyRoles(data.runs) : [];
+    return filter.role && !all.includes(filter.role) ? [...all, filter.role] : all;
+  }, [data, filter.role]);
   const at = Math.min(focus, Math.max(0, issues.length - 1));
 
-  // A run opened from a link focuses its issue.
+  // Drawn a screenful at a time, each in its own task, so a long history never holds the main thread in one go.
+  const [drawn, setDrawn] = useState(DRAW);
+  useEffect(() => setDrawn(DRAW), [project, filter]);
   useEffect(() => {
-    if (!openId) return;
-    const i = issues.findIndex((it) => it.runs.some((r) => r.id === openId));
-    if (i >= 0) setFocus(i);
-  }, [openId, data]);
+    if (drawn >= issues.length) return;
+    const t = setTimeout(() => setDrawn((n) => n + DRAW), 0);
+    return () => clearTimeout(t);
+  }, [drawn, issues.length]);
+  const shown = useMemo(() => issues.slice(0, Math.max(drawn, at + 1)), [issues, drawn, at]);
 
+  // A run opened from a link focuses its issue, once: a later read of the board leaves j and k where they took it.
+  const focusedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openId || focusedFor.current === openId) return;
+    const i = issues.findIndex((it) => it.runs.some((r) => r.id === openId));
+    if (i < 0) return;
+    focusedFor.current = openId;
+    setFocus(i);
+  }, [openId, issues]);
+
+  // One listener for the page's life, reading the list and the focus as they are at the key press.
+  const keys = useRef({ issues, at });
+  keys.current = { issues, at };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const { issues, at } = keys.current;
       if (typing(e) || !issues.length) return;
       if (e.key === "j" || e.key === "ArrowDown") setFocus(Math.min(issues.length - 1, at + 1));
       else if (e.key === "k" || e.key === "ArrowUp") setFocus(Math.max(0, at - 1));
@@ -146,7 +184,7 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [issues, at]);
+  }, []);
 
   return (
     <div className="flex h-full min-h-0">
@@ -181,11 +219,11 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
           ) : issues.length ? (
             <>
               <EndedHeader compact={!!openId} />
-              {issues.map((it, i) => (
+              {shown.map((it, i) => (
                 <div key={it.issue} className="border-b border-border" data-issue-group={it.issue}>
-                  <IssueRow item={it} focused={i === at} compact={!!openId} now={now} onFocus={() => setFocus(i)} />
+                  <IssueRow item={it} index={i} focused={i === at} compact={!!openId} onFocus={setFocus} />
                   {it.runs.map((r) => (
-                    <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />
+                    <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} />
                   ))}
                 </div>
               ))}

@@ -1,4 +1,4 @@
-import { ago, issueRef, link, projectIndex, tokens, useNow, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
+import { issueRef, link, projectIndex, tokens, type Overview as Data, type ProjectRow, type Usage } from "./api.ts";
 import type { CSSProperties } from "react";
 import { activityLink } from "./Activity.tsx";
 import { Headline, NextRow, RecentRow, StoppedRow, Strip } from "./Home.tsx";
@@ -6,7 +6,7 @@ import { TOKENS, TOUCH } from "./define.ts";
 import { loadBar } from "./hues.ts";
 import { STAGES } from "./route.ts";
 import { docs } from "./help.ts";
-import { Empty, HUES, ProjectName, Section } from "./ui.tsx";
+import { Ago, Empty, HUES, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -37,7 +37,7 @@ function Pane({ label, value, hint, means, warn, ratio }: { label: string; value
 }
 
 /** A project: its figures, its own small strip (a stage opens the project's page for it), and what needs the owner there. The row opens its home. */
-function Row({ row, now }: { row: ProjectRow; now: number }) {
+function Row({ row }: { row: ProjectRow }) {
   const live = row.mode === "live";
   const home = link("/home", row.project);
   const { needs, stopped, first } = row.pipeline;
@@ -76,7 +76,7 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
           <span className="w-16 flex-none text-signal">{first.label}</span>
           {first.issue && <span className="flex-none text-muted">{issueRef(first.issue)}</span>}
           <span className="verbatim min-w-0 flex-1 truncate text-text">{first.detail}</span>
-          <span className="flex-none text-11 text-muted">{needs > 1 ? `and ${needs - 1} more · ` : ""}{ago(first.at, now)} ago</span>
+          <span className="flex-none text-11 text-muted">{needs > 1 ? `and ${needs - 1} more · ` : ""}<Ago ts={first.at} /> ago</span>
         </a>
       )}
     </div>
@@ -84,7 +84,6 @@ function Row({ row, now }: { row: ProjectRow; now: number }) {
 }
 
 export function Overview({ data }: { data: Data }) {
-  const now = useNow(10_000);
   const { cards, machine, pipeline } = data;
   const capFull = data.live >= data.maxAgents;
   const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
@@ -112,13 +111,13 @@ export function Overview({ data }: { data: Data }) {
       {stopped.length > 0 && (
         <Section title="stopped" right={<span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{stopped.length}</span>}>
           {stopped.map(({ project, item }, i) => (
-            <StoppedRow key={i} item={item} project={project} now={now} />
+            <StoppedRow key={i} item={item} project={project} />
           ))}
         </Section>
       )}
 
       <Section title="recent">
-        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} now={now} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
       </Section>
 
       {data.projects.length > 0 && (
@@ -130,7 +129,7 @@ export function Overview({ data }: { data: Data }) {
       )}
 
       <Section title="projects" right={<span className="text-11 text-muted max-md:hidden" title={TOUCH}>touches per merged pull request, last 30 days</span>}>
-        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} now={now} />) : <Empty title="no project is served" docs={docs("several-repositories")} />}
+        {data.projects.length ? data.projects.map((row) => <Row key={row.project} row={row} />) : <Empty title="no project is served" docs={docs("several-repositories")} />}
         {data.problems.map((p) => (
           <div key={p.repo} className="row cursor-default text-12">
             <span className="verbatim min-w-0 flex-1 truncate text-muted">{p.repo}</span>

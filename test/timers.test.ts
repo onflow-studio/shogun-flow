@@ -3,7 +3,8 @@ import { act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Run } from "../src/core/types.ts";
-import { type RunDetail, useBoard } from "../src/web/api.ts";
+import { type RunDetail, useBoard, useNow } from "../src/web/api.ts";
+import { History } from "../src/web/History.tsx";
 import { RunPanel } from "../src/web/RunPanel.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -151,5 +152,64 @@ describe("the board's stream", () => {
     unmount();
     expect(source.closed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("the clock", () => {
+  it("is one timer however many components show a time, and none once they go", async () => {
+    vi.useFakeTimers();
+    const Time = () => h("span", null, String(useNow()));
+    await mount(h("div", null, ...Array.from({ length: 50 }, (_, i) => h(Time, { key: i }))));
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("history's keys", () => {
+  const ended = (id: string, issue: string, at: number) => ({ ...run, id, issue, title: `Issue ${issue}`, status: "done", outcome: "READY PR 1", ended_at: at, started_at: at - 1000, touches: 0 });
+  const runs = [ended("a", "1", 3000), ended("b", "2", 2000), ended("c", "3", 1000)];
+  const focused = () => document.querySelector("[data-issue].focused")?.getAttribute("data-issue");
+  const press = (key: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key })));
+
+  it("listens once for the page's life, and j and k keep working while the clock and the board move", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => json(path.endsWith("/history") ? { runs, live: [] } : detail)));
+    const added = vi.spyOn(window, "addEventListener");
+    const props = { project: "acme/widgets", openId: "c", role: null, roleIndex: () => 0, onError: () => {} };
+    await mount(h(History, { ...props, tick: 0 }));
+    await tick(0);
+    expect(focused()).toBe("3");
+    const keydowns = () => added.mock.calls.filter(([type]) => type === "keydown").length;
+    const before = keydowns();
+
+    await press("k");
+    await press("k");
+    expect(focused()).toBe("1");
+    await tick(30_000);
+    // A change on the board reads the history again; the focus stays where the keys took it.
+    await act(async () => root!.render(h(History, { ...props, tick: 1 })));
+    await tick(0);
+    expect(focused()).toBe("1");
+    await press("j");
+    expect(focused()).toBe("2");
+    expect(keydowns()).toBe(before);
+  });
+
+  it("draws a long history a screenful at a time, and j reaches past what is drawn", async () => {
+    vi.useFakeTimers();
+    const many = Array.from({ length: 60 }, (_, i) => ended(`r${i}`, String(i + 1), 100_000 - i));
+    vi.stubGlobal("fetch", vi.fn(async () => json({ runs: many, live: [] })));
+    await mount(h(History, { project: "acme/widgets", openId: null, tick: 0, role: null, roleIndex: () => 0, onError: () => {} }));
+    await act(async () => void (await vi.advanceTimersToNextTimerAsync()));
+    const drawn = () => document.querySelectorAll("[data-issue-group]").length;
+    expect(drawn()).toBeGreaterThan(0);
+    expect(drawn()).toBeLessThan(60);
+    for (let i = 0; i < 55; i++) await press("j");
+    expect(focused()).toBe("56");
+    await tick(0);
+    await tick(0);
+    await tick(0);
+    expect(drawn()).toBe(60);
   });
 });

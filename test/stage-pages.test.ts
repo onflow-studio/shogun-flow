@@ -171,7 +171,7 @@ describe("history", () => {
     const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW - 60_000 }), touches: 0 };
     const review = { ...run({ id: "r2", role: "reviewer", status: "done", pr: 12, outcome: "ok", ended_at: NOW, merged_at: NOW }), touches: 0 };
     const [item] = historyIssues([review, build], [], { role: null, state: null });
-    const html = renderToStaticMarkup(h(IssueRow, { item: item!, focused: true, now: NOW, onFocus: noop }));
+    const html = renderToStaticMarkup(h(IssueRow, { item: item!, index: 0, focused: true, now: NOW, onFocus: noop }));
     expect(html).toContain('data-state="merged"');
     expect(html).toContain("pr 12");
     expect(item!.runs).toHaveLength(2);
@@ -180,7 +180,7 @@ describe("history", () => {
   it("with a run open, hides the touches and tokens columns and keeps them in the row's tooltip", () => {
     const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW - 60_000, tokens_in: 1000, tokens_out: 500 }), touches: 2 };
     const [item] = historyIssues([build], [], { role: null, state: null });
-    const html = renderToStaticMarkup(h(IssueRow, { item: item!, focused: false, compact: true, now: NOW, onFocus: noop }));
+    const html = renderToStaticMarkup(h(IssueRow, { item: item!, index: 0, focused: false, compact: true, now: NOW, onFocus: noop }));
     expect(html).toContain('title="2 touches · 1.5k tokens in and out"');
     expect(html.match(/max-md:hidden hidden"/g)).toHaveLength(2);
   });
