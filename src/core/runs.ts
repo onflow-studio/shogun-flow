@@ -929,7 +929,7 @@ export class RunManager {
     const said = review?.kind ?? "report";
     if (this.d.db.liveRuns(this.d.project).some((r) => r.id !== run.id && r.pr === pr && this.placeOfRun(r) === "after-build")) {
       this.setStatus(run, "done", { outcome: said });
-      this.event(run, "shogun", "merge.reread.wait", `${run.role} said ${said}; pull request #${pr} waits for the other roles reading it`);
+      this.event(run, "shogun", "review.wait", `${run.role} said ${said}; pull request #${pr} waits for the other roles reading it`);
       this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
       return this.cleanup(run);
     }
