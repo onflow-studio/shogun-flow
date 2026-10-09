@@ -25,7 +25,7 @@ import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSett
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
-import type { Card, CodeHost, Sessions, Tracker } from "../core/types.ts";
+import { LIVE, type Card, type CodeHost, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
@@ -37,7 +37,7 @@ import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, set
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
-import { runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
+import { ENDED_GRACE_MS, runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -139,7 +139,14 @@ export function makeApi(d: ApiDeps): Hono {
     if (same(given, d.token)) return true;
     const [, kind, id] = c.req.path.match(/^\/api\/(hooks|hr)\/([^/]+)\/./) ?? [];
     if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
-    return same(given, runSecret(d.token, id));
+    return same(given, runSecret(d.token, id)) && !endedLongAgo(id);
+  }
+  /** Whether a run (or an HR session) ended longer ago than a last hook takes to arrive: its secret is no good any more. */
+  function endedLongAgo(id: string): boolean {
+    const before = Date.now() - ENDED_GRACE_MS;
+    if (id.startsWith(HR_PREFIX)) return d.projects().some((p) => p.hr?.endedBefore(id, before));
+    const run = db.getRun(id);
+    return !!run && !LIVE.includes(run.status) && (run.ended_at ?? 0) < before;
   }
   // Secrets once more, on their own: a local Host, whatever comes before.
   app.use("/api/secrets/*", async (c, next) => {

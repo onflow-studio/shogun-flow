@@ -218,6 +218,11 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     };
     served.set(repo, self);
     db.addEvent(project, null, "shogun", "project.serve", `serving ${project} from ${repo}`);
+    try {
+      self.runs.closeFolders();
+    } catch (e) {
+      db.addEvent(project, null, "shogun", "runs.close-failed", `could not make the run folders private: ${(e as Error).message}`);
+    }
   }
 
   /** The served projects in the order of the list, which the owner sets on the board. */
