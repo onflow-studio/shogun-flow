@@ -26,15 +26,16 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** A role's card: its hue on the top edge; while it has live runs, a moving border and a glow in that hue, and its orb. */
+/** A role's card: its hue on the top edge; while it has live runs, a moving border and a glow in that hue, and its orb.
+ * The moving border is the wrapper's, a 1px ring outside the card, since the opaque card would cover one drawn under it. */
 export function Card({ role, open }: { role: RoleCard; open: boolean }) {
   const state = roleState(role);
   const live = role.live > 0;
   return (
-    <div className={`rounded-[2px] ${live ? "flow-border glow" : ""}`} style={{ "--hue": roleHue(role.index) } as CSSProperties} data-live={live || undefined}>
+    <div className={`rounded-[2px] ${live ? "flow-border glow p-px" : ""}`} style={{ "--hue": roleHue(role.index) } as CSSProperties} data-live={live || undefined}>
       <a
         href={link(`/team/${encodeURIComponent(role.name)}`)}
-        className={`team-card team-card-hue focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${role.live ? "" : "opacity-55 hover:opacity-100"}`}
+        className={`team-card team-card-hue focusable block rounded-[2px] border border-border bg-surface px-3 py-2 no-underline transition-opacity duration-[80ms] hover:bg-raised ${open ? "focused" : ""} ${live ? "" : "opacity-55 hover:opacity-100"}`}
         aria-current={open ? "page" : undefined}
       >
         <span className="flex items-center gap-2">
@@ -43,8 +44,8 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
           {live && <Orb state={roleOrb(role.name)} label={`${role.title} at work`} />}
           <span className={`text-11 ${state.className}`}>{state.text}</span>
         </span>
-      <span className="mt-0.5 block text-12 text-muted">{role.when}</span>
-      {/* The three numbers sit on one line at the narrowest card the chart allows. */}
+        <span className="mt-0.5 block text-12 text-muted">{role.when}</span>
+        {/* The three numbers sit on one line at the narrowest card the chart allows. */}
         <dl className="mt-2 grid grid-cols-[repeat(3,auto)] justify-start gap-x-4 gap-y-1">
           <Stat label="runs" value={String(role.runs)} />
           <Stat label="success" value={percent(role.success)} />

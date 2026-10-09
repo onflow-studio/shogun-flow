@@ -31,7 +31,8 @@ describe("role cards", () => {
 
   it("glow and move in their hue with their own orb beside N live", () => {
     const html = renderToStaticMarkup(h(Card, { role: card({ live: 2 }), open: false }));
-    expect(html).toContain("flow-border glow");
+    // The ring sits outside the card (1px padding), so the opaque card never covers it.
+    expect(html).toMatch(/class="[^"]*flow-border glow p-px[^"]*"[^>]*><a /);
     expect(html).toContain("data-live");
     expect(html).toContain("2 live");
     expect(html).toContain("Reviewer at work");
