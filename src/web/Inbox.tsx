@@ -4,6 +4,7 @@ import { type BoardCard, get, issueRef, link, type MergeItem, type MergeQueue, t
 import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
 import { Markdown } from "./Markdown.tsx";
+import { usePoll } from "./poll.ts";
 import { CHECKS } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import { Ago, Button, DocsLink, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
@@ -53,24 +54,25 @@ export function lastMerged(overview: Pick<Overview, "pipeline"> | null, project:
 
 const factKey = (project: string, pr: number) => `${project}#${pr}`;
 
+/** How often the merge facts are read again while the inbox asks to merge: checks turn green, conflicts come and go. */
+const MERGE_FACTS_EVERY = 10_000;
+
 function useMergeFacts(items: InboxItem[]): MergeFacts {
   const [facts, setFacts] = useState<MergeFacts>(new Map());
-  const wanted = [...new Set(items.filter((i) => i.verb === "MERGE").map((i) => i.card.project))].sort();
-  // Read again whenever the merge items change: one read per project that has any.
-  const key = items.filter((i) => i.verb === "MERGE").map((i) => i.card.id).join(",");
-  useEffect(() => {
-    if (!wanted.length) return;
-    let gone = false;
-    void Promise.all(wanted.map((p) => get<MergeQueue>(scoped("/merge", p)).then((q) => [p, q] as const).catch(() => null))).then((all) => {
-      if (gone) return;
+  const merges = items.filter((i) => i.verb === "MERGE");
+  const wanted = [...new Set(merges.map((i) => i.card.project))].sort();
+  // A new poller when the projects change, a read at once when the merge items do, and every 10 s meanwhile.
+  usePoll(
+    wanted.join(","),
+    async (signal) => {
+      const all = await Promise.all(wanted.map((p) => get<MergeQueue>(scoped("/merge", p), signal).then((q) => [p, q] as const)));
       const next: MergeFacts = new Map();
-      for (const got of all) if (got) for (const item of got[1].pullRequests) next.set(factKey(got[0], item.pr), { item, method: got[1].method, holdLabel: got[1].holdLabel });
-      setFacts(next);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [key]);
+      for (const [p, q] of all) for (const item of q.pullRequests) next.set(factKey(p, item.pr), { item, method: q.method, holdLabel: q.holdLabel });
+      return next;
+    },
+    { every: () => (wanted.length ? MERGE_FACTS_EVERY : null), onValue: setFacts },
+    [merges.map((i) => i.card.id).join(",")],
+  );
   return facts;
 }
 
@@ -500,7 +502,11 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, roleI
       const { card } = item;
       if (e.key === "j" || e.key === "ArrowDown") select(at + 1);
       else if (e.key === "k" || e.key === "ArrowUp") select(at - 1);
-      else if (e.key === "Enter") setOpened(true);
+      else if (e.key === "Enter") {
+        // A focused button or link takes its own Enter.
+        if ((e.target as HTMLElement | null)?.closest?.("button, a, [role=button], select, summary")) return;
+        setOpened(true);
+      }
       else if (e.key === "Escape" && opened) setOpened(false);
       else if (e.key === "o") {
         const url = mergeOf(item)?.item.prUrl ?? item.prUrl;
