@@ -201,18 +201,18 @@ describe("the pipeline", () => {
     const v = pipelineView(input({ merged }));
     expect(ids(v, "merged")).toEqual(["19", "20"]);
     expect(v.merged).toEqual({ day: 1, week: 2, auto: 0 });
-    expect(stage(v, "merged")).toMatchObject({ state: "moving", detail: "1 today · 2 this week" });
+    expect(stage(v, "merged")).toMatchObject({ state: "moving", count: 2, window: "this week", detail: "1 today" });
     const own = pipelineView(input({ merged, autoMerged: [61] }));
     expect(own.merged).toEqual({ day: 1, week: 2, auto: 1 });
-    expect(stage(own, "merged").detail).toBe("1 today · 2 this week · 1 on their own");
+    expect(stage(own, "merged").detail).toBe("1 today\n1 on their own");
   });
 
   it("says a week longer than the project's life as the time since it started", () => {
     const merged = [run("19", { status: "done", outcome: "ready", pr: 60, merged_at: NOW - 2 * HOUR }), run("20", { status: "done", outcome: "ready", pr: 61, merged_at: NOW - 2 * 24 * HOUR })];
-    expect(stage(pipelineView(input({ merged, since: NOW - 3 * 24 * HOUR - HOUR })), "merged").detail).toBe("1 today · 2 since the project started, 3 days");
-    expect(stage(pipelineView(input({ merged: merged.slice(0, 1), since: NOW - 5 * HOUR })), "merged").detail).toBe("1 since the project started, 5 hours");
-    expect(stage(pipelineView(input({ since: NOW - 3 * 24 * HOUR })), "merged").detail).toBe("nothing since the project started");
-    expect(stage(pipelineView(input({ merged, since: NOW - 30 * 24 * HOUR })), "merged").detail).toBe("1 today · 2 this week");
+    expect(stage(pipelineView(input({ merged, since: NOW - 3 * 24 * HOUR - HOUR })), "merged")).toMatchObject({ count: 2, window: "since the project started, 3 days", detail: "1 today" });
+    expect(stage(pipelineView(input({ merged: merged.slice(0, 1), since: NOW - 5 * HOUR, autoMerged: [60] })), "merged")).toMatchObject({ count: 1, window: "since the project started, 5 hours", detail: "1 on their own" });
+    expect(stage(pipelineView(input({ since: NOW - 3 * 24 * HOUR })), "merged")).toMatchObject({ window: "since the project started, 3 days", detail: "nothing merged" });
+    expect(stage(pipelineView(input({ merged, since: NOW - 30 * 24 * HOUR })), "merged")).toMatchObject({ window: "this week", detail: "1 today" });
   });
 });
 

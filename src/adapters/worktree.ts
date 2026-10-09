@@ -1,6 +1,6 @@
 // One git worktree per issue, under the repository's `.shogun/worktrees/`, on the run's branch
 // from the base branch's tip on origin.
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Workspace } from "../core/types.ts";
 import { exec } from "./exec.ts";
@@ -29,7 +29,7 @@ export class WorktreeWorkspace implements Workspace {
    */
   async prepare(issue: string, branch: string, readOnly = false): Promise<string> {
     const dir = this.dirOf(issue, readOnly);
-    if (!readOnly && existsSync(join(dir, ".git"))) return dir;
+    if (!readOnly && existsSync(join(dir, ".git"))) return this.check(dir, branch);
     await this.git(["fetch", "--quiet", "origin"], 120_000);
     await this.git(["worktree", "prune"]);
     const has = async (ref: string) => (await this.git(["rev-parse", "--verify", "--quiet", ref])).code === 0;
@@ -46,6 +46,20 @@ export class WorktreeWorkspace implements Workspace {
         : ["worktree", "add", "--no-track", "-b", branch, dir, (await has(`refs/remotes/origin/${this.baseBranch}`)) ? `origin/${this.baseBranch}` : this.baseBranch];
     const r = await this.git(args, 120_000);
     if (r.code !== 0) throw new Error(`git worktree add: ${r.stderr.trim().slice(0, 300)}`);
+    return dir;
+  }
+
+  /** A checkout reused only when it is a worktree of this repository on the run's branch. */
+  private async check(dir: string, branch: string): Promise<string> {
+    const common = async (cwd: string) => {
+      const r = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd);
+      return r.code === 0 ? realpathSync(r.stdout.trim()) : null;
+    };
+    const at = relative(this.repo, dir) || ".";
+    const theirs = await common(dir);
+    if (!theirs || theirs !== (await common(this.repo))) throw new Error(`${at} is not a worktree of this repository`);
+    const on = (await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], dir)).stdout.trim();
+    if (on !== branch) throw new Error(`${at} is on ${on || "no branch"}, not ${branch}`);
     return dir;
   }
 

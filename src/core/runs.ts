@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, type Plan, type Review } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, firstLine, issueRef, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review } from "./outcome.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -75,6 +75,10 @@ const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is 
 const FIX_EVERY_MS = 86_400_000;
 /** How the outcome of a run whose session never started begins. */
 const NOT_STARTED = "the session did not start";
+/** Why a session is not started: it would start somewhere else. */
+const WORKTREE_MISSING = "its worktree is missing";
+/** A session asking whether to trust a folder is never answered: yes could hand the agent a folder outside its worktree. */
+const TRUST_STOP = "safety stop: the session asked whether to trust a folder, which shogun-flow never answers";
 /** A turn that ended without an outcome becomes a card once the session has stayed quiet this long. */
 const IDLE_CARD_MS = 60_000;
 /** A session that has reported nothing for this long is checked for a prompt on its screen. */
@@ -208,6 +212,20 @@ export class RunManager {
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
   private fixing = new Set<number>();
+  /** One lock per issue: a start and the cleanup of an ended run on the same issue never overlap. */
+  private issueLocks = new Map<string, Promise<unknown>>();
+
+  /** Runs `fn` once every earlier holder of the issue's lock is done. */
+  private async withIssue<T>(issue: string, fn: () => Promise<T>): Promise<T> {
+    const turn = (this.issueLocks.get(issue) ?? Promise.resolve()).then(fn);
+    const tail = turn.catch(() => {});
+    this.issueLocks.set(issue, tail);
+    try {
+      return await turn;
+    } finally {
+      if (this.issueLocks.get(issue) === tail) this.issueLocks.delete(issue);
+    }
+  }
   /** The pull request the merge line is merging now: one at a time. */
   private landing: number | null = null;
   /** Runs on a trigger being started (`role@pr`, `role` for a schedule), so two passes of the monitor never start two. */
@@ -301,20 +319,49 @@ export class RunManager {
     const readOnly = this.readOnly(roleName);
     // A role that reads an issue before it is built reads the base branch: there is no run branch yet.
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
+    // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    let workdir: string;
-    // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
-    let head: string | null = null;
+    const run = await this.withIssue(issue.id, async () => {
+      let workdir: string;
+      // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
+      let head: string | null = null;
+      try {
+        workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
+        if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
+      } finally {
+        this.preparing--;
+      }
+      return this.saveRun(id, issue, role, branch, workdir, head, after);
+    });
+    const { workdir } = run;
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}`);
+    // The issue is claimed once: a run that follows another works on what is already taken.
+    if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
     try {
-      workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
-      if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
-    } finally {
-      this.preparing--;
+      // Never a session anywhere else: an agent started outside its worktree could reach the whole home directory.
+      if (!existsSync(workdir)) throw new Error(WORKTREE_MISSING);
+      await this.d.sessions.start(run.session, workdir, this.launchScript(run, join(this.d.dataDir, "runs", id, "prompt.txt")));
+    } catch (e) {
+      this.launching.delete(id);
+      const reason = `${NOT_STARTED}: ${(e as Error).message}`;
+      // The run before it decides what happens to the pull request, so this one ends without a card.
+      if (after) {
+        this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
+        this.cleanup(run);
+      } else await this.fail(run, reason);
+      throw e;
     }
+    this.launching.delete(id);
+    this.d.changed();
+    return run;
+  }
+
+  /** Writes the run's prompt and saves it, starting. */
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string }): Run {
+    const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     mkdirSync(runDir, { recursive: true });
 
-    const settings = this.d.settings();
     const promptFile = join(runDir, "prompt.txt");
     const vars: Record<PlaceholderName, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
     const prompt = fillPrompt(role.prompt, vars);
@@ -355,23 +402,6 @@ export class RunManager {
     };
     db.insertRun(run);
     this.launching.add(id);
-    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${settings.permissions === "auto" ? "prompts off" : "prompts on"}`);
-    // The issue is claimed once: a run that follows another works on what is already taken.
-    if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
-    try {
-      await this.d.sessions.start(run.session, workdir, this.launchScript(run, promptFile));
-    } catch (e) {
-      this.launching.delete(id);
-      const reason = `${NOT_STARTED}: ${(e as Error).message}`;
-      // The run before it decides what happens to the pull request, so this one ends without a card.
-      if (after) {
-        this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
-        this.cleanup(run);
-      } else await this.fail(run, reason);
-      throw e;
-    }
-    this.launching.delete(id);
-    this.d.changed();
     return run;
   }
 
@@ -407,6 +437,23 @@ export class RunManager {
     return script;
   }
 
+  /**
+   * The run's checkout, made again from its branch when it is gone. A read-only one that is still
+   * there is kept as it is: made again, it would move to the branch's newest pushed commit.
+   */
+  private async ensureWorkdir(run: Run): Promise<Run> {
+    const readOnly = this.readOnly(run.role);
+    if (readOnly && existsSync(run.workdir)) return run;
+    const gone = !existsSync(run.workdir);
+    const workdir = await this.withIssue(run.issue, () => this.d.workspace.prepare(run.issue, run.branch, readOnly)).catch((e: Error) => {
+      throw new Error(`${WORKTREE_MISSING}: ${e.message}`);
+    });
+    if (gone) this.event(run, "shogun", "run.worktree", `made the worktree again from ${run.branch}`);
+    if (workdir === run.workdir) return run;
+    this.d.db.updateRun(run.id, { workdir });
+    return { ...run, workdir };
+  }
+
   /** The run's session died: a new one takes over in the same workspace, on the same branch. */
   private async resume(run: Run, why: string): Promise<void> {
     const runDir = join(this.d.dataDir, "runs", run.id);
@@ -421,10 +468,12 @@ export class RunManager {
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
     for (const m of [this.lastTool, this.idleSince, this.background]) m.delete(run.id);
     try {
+      run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
       writeFileSync(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
       const script = this.launchScript(run, promptFile, { sessionId });
       await this.d.sessions.kill(run.session);
+      if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
       await this.d.sessions.start(run.session, run.workdir, script);
     } catch (e) {
       return this.fail(run, `the session did not start again: ${(e as Error).message}`);
@@ -572,6 +621,7 @@ export class RunManager {
       case "permission": {
         if (db.openCards(run.id).some((c) => c.kind === "ask" || c.kind === "permission")) break;
         const screen = await this.d.sessions.capture(run.session, 40);
+        if (trustPrompt(screen)) return this.safetyStop(run, screen);
         this.setStatus(run, "waiting");
         await this.openCard(run, "permission", `allow: ${this.lastTool.get(run.id) ?? s.message}`, { detail: screenExcerpt(screen), choices: screenChoices(screen) });
         break;
@@ -1124,6 +1174,12 @@ export class RunManager {
     this.cleanup(run);
   }
 
+  /** A session held on a folder-trust prompt: it is ended, never answered, and the owner told why. */
+  private async safetyStop(run: Run, screen: string): Promise<void> {
+    await this.d.sessions.kill(run.session);
+    await this.fail(run, TRUST_STOP, `${run.workdir}\n\n${screenExcerpt(screen)}`);
+  }
+
   /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
     for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
@@ -1164,9 +1220,12 @@ export class RunManager {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
     const readOnly = this.readOnly(run.role);
-    const note = this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue && this.readOnly(r.role) === readOnly)
-      ? "kept the worktree: a newer run on the issue works in it"
-      : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`);
+    // Under the issue's lock, so a run being started on the issue is either live already or starts after.
+    const note = await this.withIssue(run.issue, async () =>
+      this.d.db.liveRuns(this.d.project).some((r) => r.workdir === run.workdir || (r.issue === run.issue && this.readOnly(r.role) === readOnly))
+        ? "kept the worktree: a newer run on the issue works in it"
+        : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`),
+    );
     this.event(run, "shogun", "cleanup", note);
   }
 
@@ -1570,7 +1629,9 @@ export class RunManager {
       } else if (!open.length && ((run.status === "starting" && now - run.started_at >= START_QUIET_MS) || (run.status === "working" && now - run.last_event_at >= WORK_QUIET_MS))) {
         const screen = await this.d.sessions.capture(run.session, 40);
         const choices = screenChoices(screen);
-        if (choices.length) {
+        if (trustPrompt(screen)) {
+          await this.safetyStop(run, screen);
+        } else if (choices.length) {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {

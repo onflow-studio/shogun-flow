@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,7 +89,14 @@ class FakeTracker implements Tracker, CodeHost {
 class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
-  prepare = async (n: string, branch: string, readOnly = false) => (readOnly && this.log.push(`prepare ${n} review ${branch}`), tmpdir());
+  /** Where its checkouts are made: one folder per issue, and one more for a read-only run, as worktrees are. */
+  root = mkdtempSync(join(tmpdir(), "shogun-worktrees-"));
+  dirOf = (n: string, readOnly = false) => join(this.root, `issue-${n}${readOnly ? "-review" : ""}`);
+  prepare = async (n: string, branch: string, readOnly = false) => {
+    if (readOnly) this.log.push(`prepare ${n} review ${branch}`);
+    mkdirSync(this.dirOf(n, readOnly), { recursive: true });
+    return this.dirOf(n, readOnly);
+  };
   /** The commit a checkout is at. */
   at: string | null = "1f3a9c0";
   head = async () => this.at;
@@ -662,6 +669,66 @@ describe("a start", () => {
     };
     await expect(runs.start(ISSUE, "dispatcher")).rejects.toThrow("no space left");
     expect(runs.startsInProgress()).toBe(0);
+  });
+
+  it("never lets an ended run's cleanup remove the worktree a new run on the issue is starting in", async () => {
+    const ended = await runs.start(ISSUE, "dispatcher");
+    let done!: () => void;
+    const prepared = new Promise<void>((r) => (done = r));
+    const prepare = workspace.prepare;
+    workspace.prepare = async (n, branch, readOnly) => (await prepared, prepare(n, branch, readOnly));
+    const stopping = runs.stop(ended.id);
+    const starting = runs.start(ISSUE, "dispatcher");
+    done();
+    const [, next] = await Promise.all([stopping, starting]);
+    expect(next.workdir).toBe(ended.workdir);
+    expect(workspace.log).not.toContain("release 7");
+    expect(db.runEvents(ended.id).find((e) => e.type === "cleanup")!.summary).toBe("kept the worktree: a newer run on the issue works in it");
+    expect(existsSync(next.workdir)).toBe(true);
+  });
+
+  it("fails a run whose worktree is missing and starts no agent", async () => {
+    workspace.prepare = async () => join(workspace.root, "gone");
+    await expect(runs.start(ISSUE, "dispatcher")).rejects.toThrow("its worktree is missing");
+    const [run] = db.issueRuns("acme/widgets", "7");
+    expect(run).toMatchObject({ status: "failed", outcome: "the session did not start: its worktree is missing" });
+    expect(sessions.alive.size).toBe(0);
+    expect(db.openCards()).toMatchObject([{ kind: "failed" }]);
+  });
+
+  it("makes a missing worktree again from its branch before a resume", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    rmSync(run.workdir, { recursive: true });
+    sessions.alive.delete(run.session);
+    await runs.monitor();
+    expect(existsSync(run.workdir)).toBe(true);
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 1, workdir: run.workdir });
+    expect(sessions.alive.has(run.session)).toBe(true);
+    expect(db.runEvents(run.id).find((e) => e.type === "run.worktree")!.summary).toBe("made the worktree again from shogun/7-add-a-health-endpoint");
+  });
+
+  it("fails a resume whose worktree cannot be made again, and starts no agent", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    rmSync(run.workdir, { recursive: true });
+    sessions.alive.delete(run.session);
+    workspace.prepare = async () => {
+      throw new Error("git worktree add: invalid reference");
+    };
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "failed", outcome: "the session did not start again: its worktree is missing: git worktree add: invalid reference" });
+    expect(sessions.alive.has(run.session)).toBe(false);
+  });
+
+  it("never answers a folder-trust prompt: a safety stop", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { started_at: Date.now() - 30_000 });
+    sessions.screen = "Do you trust the files in this folder?\n\n/home/alex\n\n❯ 1. Yes, proceed\n  2. No, exit\n";
+    await runs.monitor();
+    expect(status(run.id)).toBe("failed");
+    expect(db.getRun(run.id)!.outcome).toContain("safety stop");
+    expect(sessions.sent).toEqual([]);
+    expect(sessions.alive.has(run.session)).toBe(false);
+    expect(db.openCards()).toMatchObject([{ kind: "failed", question: expect.stringContaining("safety stop") }]);
   });
 });
 
@@ -1804,6 +1871,11 @@ describe("a revert", () => {
     expect(merges().at(-1)).toBe("merge 43 squash 1f3a9c0");
     expect(tracker.log.at(-1)).toBe("merge 43 squash 1f3a9c0");
     expect(db.runEvents(run.id).find((e) => e.type === "pr.merged")!.summary).toBe("revert of #41, pull request #43 merged (squash) by the owner, green, no conflicts");
+    // Once the revert is merged, Done still says #41 was reverted in #43, and a second revert is refused.
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(db.mergedPrs().find((p) => p.pr === 41)).toMatchObject({ reverted_by: 43 });
+    expect(db.mergedPrs().find((p) => p.pr === 43)).toMatchObject({ reverts: 41, reverted_by: null });
+    await expect(runs.revert(41)).rejects.toThrow("pull request #41 is already reverted in #43");
   });
 
   it("refuses a second revert, and one of a pull request not merged", async () => {

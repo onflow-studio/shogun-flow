@@ -119,7 +119,9 @@ describe("done", () => {
 
   it("offers a revert, and says when one is open or the row is a revert itself", () => {
     expect(renderToStaticMarkup(h(MergedRow, { item: pr(120_000), now: NOW, onError: noop }))).toContain(">revert<");
-    expect(renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), reverted_by: 43 }, now: NOW, onError: noop }))).toContain("reverted in #43");
+    const reverted = renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), reverted_by: 43 }, now: NOW, onError: noop }));
+    expect(reverted).toContain("reverted in #43");
+    expect(reverted).not.toContain(">revert<");
     const revert = renderToStaticMarkup(h(MergedRow, { item: { ...pr(120_000), reverts: 41 }, now: NOW, onError: noop }));
     expect(revert).toContain("revert of #41");
     expect(revert).not.toContain(">revert<");
@@ -181,7 +183,7 @@ describe("history", () => {
     const build = { ...run({ id: "r1", status: "done", pr: 12, outcome: "ready", ended_at: NOW - 60_000, tokens_in: 1000, tokens_out: 500 }), touches: 2 };
     const [item] = historyIssues([build], [], { role: null, state: null });
     const html = renderToStaticMarkup(h(IssueRow, { item: item!, index: 0, focused: false, compact: true, now: NOW, onFocus: noop }));
-    expect(html).toContain('title="2 touches · 1.5k tokens in and out"');
+    expect(html).toContain('2 touches · 1.5k tokens in and out"');
     expect(html.match(/max-md:hidden hidden"/g)).toHaveLength(2);
   });
 });

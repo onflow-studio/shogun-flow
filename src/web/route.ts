@@ -4,6 +4,9 @@
 export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
+/** Settings' tabs, in their order: `#/settings/<tab>`. */
+export const SETTINGS_TABS = ["tracker", "agent", "roles", "phone", "dispatch", "labels", "checks"] as const;
+
 /** Pages that moved: an old address lands on its new page. */
 const MOVED: Record<string, View> = { issues: "planning", runs: "development", roles: "team" };
 
@@ -33,11 +36,16 @@ function parsePath(hash: string): Route {
   const [name, rawId] = scoped ? parts.slice(3) : parts;
   const project = scoped ? `${parts[1]}/${parts[2]}` : null;
   const id = rawId || null;
+  const at = (view: View, id: string | null): string => {
+    const rest = [view, ...(id ? [id] : [])].map(encodeURIComponent).join("/");
+    return project ? `#/p/${project}/${rest}` : `#/${rest}`;
+  };
   const to = MOVED[name ?? ""];
-  if (to) {
-    const rest = [to, ...(id ? [id] : [])].map(encodeURIComponent).join("/");
-    return { project, view: to, id, moved: project ? `#/p/${project}/${rest}` : `#/${rest}`, unknown: null };
-  }
+  if (to) return { project, view: to, id, moved: at(to, id), unknown: null };
+  // Done, Merge and Planning (but its not-queued section) open no run of their own: a run's id there is History's to show, or to say is not a run.
+  if (id && (name === "done" || name === "merge" || (name === "planning" && id !== "not-queued"))) return { project, view: "history", id, moved: at("history", id), unknown: null };
+  // A settings tab there is none of lands on the first, once: the address is replaced without a hashchange, so nothing reads it again.
+  if (name === "settings" && id && !(SETTINGS_TABS as readonly string[]).includes(id)) return { project, view: "settings", id: "tracker", moved: at("settings", "tracker"), unknown: null };
   if (name && !(VIEW_KEYS as readonly string[]).includes(name)) {
     // Never another page in its place without a word: a project's own goes to its Home, the board's to its first page.
     return { project, view: project ? "home" : null, id: null, moved: project ? `#/p/${project}/home` : "#/", unknown: name };

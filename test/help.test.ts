@@ -3,10 +3,9 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Help } from "../src/web/Help.tsx";
-import { docs, helpShortcuts, statusShortcuts } from "../src/web/help.ts";
-import type { View } from "../src/web/route.ts";
+import { docs, type HelpSection, helpShortcuts } from "../src/web/help.ts";
+import { DocsLink } from "../src/web/ui.tsx";
 
-const VIEWS: View[] = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings", "setup", "add"];
 const noop = () => {};
 
 describe("help", () => {
@@ -14,21 +13,6 @@ describe("help", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
     expect(html).toContain("shogun-flow stop");
     expect(html).toMatch(/go on in tmux/);
-  });
-
-  it("lists every shortcut the status bar shows, on every page", () => {
-    for (const many of [false, true])
-      for (const view of VIEWS)
-        for (const needs of [0, 2]) {
-          const help = helpShortcuts(many).map((s) => s.keys);
-          for (const s of statusShortcuts(view, needs, many)) expect(help).toContain(s.keys);
-        }
-  });
-
-  it("shows the inbox's keys in the status bar only while the inbox has cards", () => {
-    expect(statusShortcuts("inbox", 2, false).map((s) => s.keys)).toContain("j k");
-    expect(statusShortcuts("inbox", 0, false).map((s) => s.keys)).not.toContain("j k");
-    expect(statusShortcuts("home", 2, false).map((s) => s.keys)).not.toContain("a b c");
   });
 
   it("names the overview's key only with more than one project", () => {
@@ -56,5 +40,22 @@ describe("help", () => {
       const heading = readme.split("\n").some((l) => /^#+ /.test(l) && l.replace(/^#+ /, "").toLowerCase().replace(/ /g, "-") === s);
       expect(heading, s).toBe(true);
     }
+  });
+
+  it("has a section for every page's \"how this works\", and opens at it marked", () => {
+    const sections: HelpSection[] = ["what-it-does", "the-board", "roles", "merging-from-the-board", "how-agents-may-act", "several-repositories"];
+    for (const at of sections) {
+      const html = renderToStaticMarkup(h(Help, { many: true, ready: "ready", hold: "hold", at, onClose: noop }));
+      expect(html).toContain(`data-help="${at}" data-at="true"`);
+      expect(html.match(/data-at=/g)).toHaveLength(1);
+      expect(html).toContain(`href="${docs(at)}"`);
+    }
+  });
+
+  it("opens the help on the board first, the README second", () => {
+    const html = renderToStaticMarkup(h(DocsLink, { section: "roles" }));
+    expect(html).toMatch(/<button[^>]*>how this works<\/button>/);
+    expect(html).toContain(`href="${docs("roles")}"`);
+    expect(html.indexOf("how this works")).toBeLessThan(html.indexOf("README"));
   });
 });
