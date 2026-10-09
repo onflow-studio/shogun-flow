@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ago, type FinishedRun, get, issueRef, link, scoped, tokens, useNow } from "./api.ts";
 import { historyRoles, historyRuns, type HistoryFilter, type Outcome, outcomeChip, OUTCOMES, outcomeWhy } from "./history.ts";
+import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { Empty, Pill, RoleSquare, RunMark, Section } from "./ui.tsx";
 
@@ -22,10 +23,10 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
         <RoleSquare index={roleIndex} />
         {!compact && run.role}
       </span>
-      <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title="times you stepped in">
+      <span className={`w-16 flex-none text-right text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`} title={TOUCH}>
         {run.touches ? `${run.touches} ${run.touches === 1 ? "touch" : "touches"}` : ""}
       </span>
-      <span className={`w-14 flex-none text-right text-12 text-dim max-md:hidden ${compact ? "hidden" : ""}`} title="tokens in and out">
+      <span className={`w-14 flex-none text-right text-12 text-dim max-md:hidden ${compact ? "hidden" : ""}`} title={`tokens in and out (${TOKENS}): ${tokens(run.tokens_in)} in · ${tokens(run.tokens_out)} out · cache ${tokens(run.tokens_cache_read)} read · ${tokens(run.tokens_cache_write)} written`}>
         {used ? tokens(used) : ""}
       </span>
       <span className="w-12 flex-none text-right text-12 text-muted">{run.pr ? `pr ${run.pr}` : ""}</span>
@@ -34,12 +35,34 @@ export function EndedRow({ run, open, compact, roleIndex, now }: { run: Finished
   );
 }
 
+/** The columns' names over the rows, each with what it counts on hover; the widths are `EndedRow`'s. */
+export function EndedHeader({ compact }: { compact: boolean }) {
+  const wide = `max-md:hidden ${compact ? "hidden" : ""}`;
+  return (
+    <div className="flex h-7 items-center gap-3 border-b border-border pr-3 pl-[14px] text-11 text-dim" data-history-header>
+      <span className="w-5 flex-none" />
+      <span className="min-w-12 flex-none">issue</span>
+      <span className="min-w-0 flex-1">title</span>
+      <span className="w-20 flex-none text-right" title="how the run ended: merged, ready (a pull request handed over), changes (a review asked for them), done, failed or stopped">outcome</span>
+      <span className={`w-24 flex-none ${wide}`}>role</span>
+      <span className={`w-16 flex-none text-right ${wide}`} title={TOUCH}>touches</span>
+      <span className={`w-14 flex-none text-right ${wide}`} title={`tokens in and out, without the cache. ${TOKENS}`}>tokens</span>
+      <span className="w-12 flex-none text-right" title="the pull request the run opened or worked on">pr</span>
+      <span className="w-16 flex-none text-right" title="when the run ended">ended</span>
+    </div>
+  );
+}
+
 /** Every finished, failed and stopped run, newest first, by role and by outcome. A live run lives on Development. */
-export function History({ project, openId, tick, roleIndex, onError }: { project: string; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+export function History({ project, openId, tick, role, roleIndex, onError }: { project: string; openId: string | null; tick: number; role: string | null; roleIndex(role: string): number; onError(e: string): void }) {
   const now = useNow();
   const [runs, setRuns] = useState<FinishedRun[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [filter, setFilter] = useState<HistoryFilter>({ role: null, outcome: null });
+  const [filter, setFilter] = useState<HistoryFilter>({ role, outcome: null });
+  // An address that names a role (Team's run count links here) filters by it.
+  useEffect(() => {
+    if (role) setFilter((f) => ({ ...f, role }));
+  }, [role]);
 
   useEffect(() => {
     let alive = true;
@@ -53,6 +76,7 @@ export function History({ project, openId, tick, roleIndex, onError }: { project
 
   const shown = runs ? historyRuns(runs, filter) : [];
   const roles = runs ? historyRoles(runs) : [];
+  if (filter.role && !roles.includes(filter.role)) roles.push(filter.role);
 
   return (
     <div className="flex h-full min-h-0">
@@ -85,7 +109,12 @@ export function History({ project, openId, tick, roleIndex, onError }: { project
           ) : !runs ? (
             <Empty title="loading" />
           ) : shown.length ? (
-            shown.map((r) => <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />)
+            <>
+              <EndedHeader compact={!!openId} />
+              {shown.map((r) => (
+                <EndedRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} now={now} />
+              ))}
+            </>
           ) : runs.length ? (
             <Empty title="no run matches" hint="pick another role or outcome" />
           ) : (

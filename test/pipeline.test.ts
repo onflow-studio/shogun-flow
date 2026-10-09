@@ -10,6 +10,7 @@ import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/
 import { pipelineView, type PipelineInput, type PipelineView } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
 import { historyRoles, historyRuns, runPage } from "../src/web/history.ts";
+import { queueRows } from "../src/web/queue.ts";
 import { missingProject, parseRoute, unknownNotice } from "../src/web/route.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 
@@ -91,10 +92,23 @@ describe("the pipeline", () => {
       ["1", null],
       ["2", "the cap of 2 is reached"],
       ["3", "waits for #1"],
-      ["4", "waits for its sub-issues (#5)"],
+      ["4", "stuck: waits for its sub-issues (#5), which isn't queued"],
       ["6", "held: load 3.1 per core (limit 2)"],
     ]);
     expect(waiting).toMatchObject({ count: 5, state: "moving", detail: "1 issue starting · 4 held" });
+  });
+
+  it("lists an issue being started in one place only, and says why one is held as the dispatcher does", () => {
+    const plan = { start: [issue("1"), issue("2")], planning: [], waiting: [{ issue: issue("3"), reason: "the cap of 3 is reached" }] };
+    const live = [run("1", { status: "starting" })];
+    const v = pipelineView(input({ plan, mode: "live", live }));
+    expect(ids(v, "waiting")).toEqual(["2", "3"]);
+    expect(ids(v, "building")).toEqual(["1"]);
+    expect(stage(v, "waiting").detail).toBe("1 issue starting · 1 held: the cap of 3 is reached");
+    expect(queueRows({ ...plan, planning: [] }, live, false).map((q) => [q.issue.id, q.reason])).toEqual([
+      ["2", "starting"],
+      ["3", "the cap of 3 is reached"],
+    ]);
   });
 
   it("holds the waiting stage when nothing in it can start, saying why", () => {
@@ -130,7 +144,7 @@ describe("the pipeline", () => {
       ["12", null],
       ["13", "waits for you: which table holds the widgets?"],
     ]);
-    expect(stage(v, "building")).toMatchObject({ state: "moving", detail: "1 builder at work · 1 held" });
+    expect(stage(v, "building")).toMatchObject({ state: "moving", detail: "1 builder at work · 1 held: waits for you: which table holds the widgets?" });
     expect(ids(v, "reviewing")).toEqual(["14", "15", "16"]);
     expect(stage(v, "reviewing")).toMatchObject({ count: 3, state: "moving", detail: "3 in review or checks" });
     const stuck = pipelineView(input({ live: [asking], cards: [card(asking, "permission", "run rm -rf build?")] }));
@@ -268,6 +282,8 @@ describe("the board's addresses", () => {
   it("reads every page of the new menu, and nothing for an unknown one", () => {
     for (const view of ["home", "inbox", "planning", "development", "merge", "done", "history", "team", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null, unknown: null });
     expect(parseRoute("#/history/r7")).toEqual({ project: null, view: "history", id: "r7", moved: null, unknown: null });
+    expect(parseRoute("#/p/acme/widgets/history?role=ci-fixer")).toEqual({ project: "acme/widgets", view: "history", id: null, moved: null, unknown: null, role: "ci-fixer" });
+    expect(parseRoute("#/team?role=builder")).not.toHaveProperty("role");
     expect(parseRoute("#/nowhere")).toEqual({ project: null, view: null, id: null, moved: "#/", unknown: "nowhere" });
     expect(parseRoute("")).toEqual({ project: null, view: null, id: null, moved: null, unknown: null });
   });

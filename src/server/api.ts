@@ -318,17 +318,18 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
 
-  /** What got merged: the counts, touches and tokens per merged pull request, and the merged pull requests, newest first. */
+  /** What got merged: the counts (and how many shogun-flow merged on its own), touches and tokens per merged pull request, and the merged pull requests, newest first. */
   app.get("/api/p/:project/done", (c) => {
     const p = served(c);
     const now = Date.now();
     return c.json({
       merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
+      auto: { day: db.autoMerged(1, now, p.project), week: db.autoMerged(7, now, p.project) },
       touches: [7, 30].map((days) => db.touchStats(days, now, p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, now, p.project)),
       pullRequests: db.mergedPrs(200, p.project),

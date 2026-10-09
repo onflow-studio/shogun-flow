@@ -1,6 +1,7 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { ago, type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView, useNow } from "./api.ts";
 import { endingHue, runPage } from "./history.ts";
+import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
 import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
 import { Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
@@ -17,11 +18,24 @@ function roleState(r: RoleCard): { text: string; className: string } {
   return r.live ? { text: `${r.live} live`, className: "text-accent" } : { text: "nothing live", className: "text-dim" };
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+/** History filtered by a role: where a role's run count leads. */
+export const roleHistory = (role: string) => link(`/history?role=${encodeURIComponent(role)}`);
+
+function Stat({ label, value, means, href }: { label: string; value: string; means: string; href?: string }) {
+  // The card is a link already, so the run count's own link is a click that goes there instead.
+  const go = href
+    ? (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        location.hash = href;
+      }
+    : undefined;
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" title={means}>
       <dt className="whitespace-nowrap text-11 text-dim">{label}</dt>
-      <dd className="verbatim truncate text-12 text-text">{value}</dd>
+      <dd className={`verbatim truncate text-12 text-text ${go ? "underline decoration-dim underline-offset-2 hover:decoration-text" : ""}`} onClick={go} data-href={href}>
+        {value}
+      </dd>
     </div>
   );
 }
@@ -47,9 +61,9 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
         <span className="mt-0.5 block text-12 text-muted">{role.when}</span>
         {/* The three numbers sit on one line at the narrowest card the chart allows. */}
         <dl className="mt-2 grid grid-cols-[repeat(3,auto)] justify-start gap-x-4 gap-y-1">
-          <Stat label="runs" value={String(role.runs)} />
-          <Stat label="success" value={percent(role.success)} />
-          <Stat label="touches/run" value={perRun(role.touchesPerRun)} />
+          <Stat label="runs" value={String(role.runs)} means={RUNS} href={roleHistory(role.name)} />
+          <Stat label="success" value={percent(role.success)} means={SUCCESS} />
+          <Stat label="touches/run" value={perRun(role.touchesPerRun)} means={`${TOUCHES_PER_RUN}. ${TOUCH}`} />
           <div className="col-span-3 min-w-0">
             <dt className="sr-only">agent and model</dt>
             <dd className="verbatim break-words text-11 text-muted">
@@ -105,14 +119,23 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
 
 /** A role's setup: what it is, when and on what it runs, its version and where it comes from, and its prompt. */
 function RoleSetup({ role }: { role: RoleCard }) {
-  const rows: Array<[string, string]> = [
+  const rows: Array<[string, ReactNode]> = [
     ["when", role.when],
     ["on", role.on],
     ["agent", role.agent],
     ["model", role.model ?? "the agent's default"],
     ["version", role.version],
     ["from", role.source === "built-in" ? "built in" : "this repository's .shogun/roles/"],
-    ["numbers", `${role.runs} ${role.runs === 1 ? "run" : "runs"} · ${percent(role.success)} success · ${perRun(role.touchesPerRun)} touches / run`],
+    [
+      "numbers",
+      <>
+        <a href={roleHistory(role.name)} title={RUNS}>{`${role.runs} ${role.runs === 1 ? "run" : "runs"}`}</a>
+        {" · "}
+        <span title={SUCCESS}>{percent(role.success)} success</span>
+        {" · "}
+        <span title={`${TOUCHES_PER_RUN}. ${TOUCH}`}>{perRun(role.touchesPerRun)} touches / run</span>
+      </>,
+    ],
   ];
   return (
     <div>

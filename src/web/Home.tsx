@@ -1,8 +1,9 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
-import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Empty, Orb, ProjectName, Section } from "./ui.tsx";
+import { Button, Empty, Orb, ProjectName, Section } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
 const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-dim)");
@@ -30,7 +31,11 @@ export function Headline({ text, needs, stopped }: { text: string; needs: number
     if (kind === "stopped") return <span key={i} className="text-warning" data-count="stopped">{part}</span>;
     return part;
   });
-  return <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text">{parts}</h1>;
+  return (
+    <h1 className="px-3 pt-6 pb-5 text-20 font-semibold text-text" title="needs you: open cards and pull requests handed over to you · stopped: what quietly stopped moving, with why">
+      {parts}
+    </h1>
+  );
 }
 
 const name = (x: { issue: string | null; title: string }) => (
@@ -52,10 +57,45 @@ function NeedRow({ item, now }: { item: NeedItem; now: number }) {
   );
 }
 
-/** Something that stopped, with its reason in full; on the overview, `project` names it and the row opens that project's page. */
-export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
+/**
+ * A stuck issue's fix in place: queue the issues it waits for, to build or to plan, through the tracker (an event each).
+ * `project` names the project on the overview; `onDone` follows the answer.
+ */
+export function StuckFix({ ids, plan, project, onDone }: { ids: string[]; plan: boolean; project?: string; onDone?(): void }) {
+  const [busy, setBusy] = useState<"ready" | "plan" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refs = ids.map(issueRef).join(", ");
+  const act = async (as: "ready" | "plan") => {
+    setBusy(as);
+    setError(null);
+    try {
+      await post(scoped("/issues/mark", project ?? undefined), { [as]: ids });
+      onDone?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
-    <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" style={item.quiet ? undefined : { boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--color-warning) 70%, transparent)" }}>
+    <span className="flex flex-none items-center gap-2" data-fix={ids.join(",")}>
+      <Button disabled={!!busy} onClick={() => void act("ready")} title={`queue ${refs} to build: it gets the ready label`}>
+        {busy === "ready" ? "queueing…" : `queue ${refs}`}
+      </Button>
+      {plan && (
+        <Button variant="ghost" disabled={!!busy} onClick={() => void act("plan")} title={`queue ${refs} to plan: a planner writes it up first`}>
+          {busy === "plan" ? "queueing…" : `plan ${refs}`}
+        </Button>
+      )}
+      {error && <span className="verbatim max-w-[32ch] truncate text-12 text-danger" title={error}>{error}</span>}
+    </span>
+  );
+}
+
+/** Something that stopped, with its reason in full; on the overview, `project` names it and the row opens that project's page. A stuck issue offers its fix beside it. */
+export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
+  const body = (
+    <>
       <span className="dot" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className={`flex min-w-0 flex-1 items-center gap-3 ${item.quiet ? "text-muted" : ""}`}>{name(item)}</span>
@@ -63,8 +103,26 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
         {item.reason}
         {item.quiet && " · nothing to do"}
       </span>
-      <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden">{item.since ? `${ago(item.since, now)} ago` : ""}</span>
-    </a>
+    </>
+  );
+  const style = item.quiet ? undefined : { boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--color-warning) 70%, transparent)" };
+  const since = <span className="w-16 flex-none text-right text-11 text-dim max-md:hidden">{item.since ? `${ago(item.since, now)} ago` : ""}</span>;
+  if (!item.fix) {
+    return (
+      <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" style={style}>
+        {body}
+        {since}
+      </a>
+    );
+  }
+  return (
+    <div className="row cursor-default gap-3 py-1.5 max-md:flex-wrap" style={style}>
+      <a href={link(item.page, project)} className="flex min-w-0 flex-[3] items-center gap-3 text-text no-underline max-md:flex-wrap">
+        {body}
+      </a>
+      <StuckFix ids={item.fix.ids} plan={item.fix.plan} project={project} />
+      {since}
+    </div>
   );
 }
 
@@ -120,7 +178,7 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
     "--hue": hue,
     boxShadow: moving ? undefined : `inset 0 2px 0 ${s.state === "empty" ? `color-mix(in srgb, ${hue} 25%, transparent)` : hue}`,
   } as CSSProperties;
-  const props = { className, style, title: s.detail, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
+  const props = { className, style, title: `${STAGES[s.key].name}: ${STAGE_MEANS[s.key]}. ${s.detail}`, "data-stage": s.key, onAnimationEnd: (e: AnimationEvent<HTMLElement>) => e.animationName === "afterglow-merged" && setGlow(false) };
   return href ? (
     <a href={href} {...props} className={`${className} hover:bg-raised`}>
       {body}
@@ -155,10 +213,10 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
       {!quiet && (
         <>
-          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal">{view.needs.length}</span> : undefined}>
+          <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
             {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">no card open and no pull request waiting for you</div>}
           </Section>
-          <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning">{view.stopped.length}</span> : undefined}>
+          <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>
             {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-dim">everything that was started is moving</div>}
           </Section>
         </>
