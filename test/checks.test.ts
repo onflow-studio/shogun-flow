@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { platformCheck, protectionCheck, runChecks } from "../src/checks.ts";
+import { platformCheck, protectionCheck, runChecks, signingCheck } from "../src/checks.ts";
 
 describe("platform", () => {
   it("passes on macOS and Linux", () => {
@@ -69,5 +69,24 @@ describe("branch protection", () => {
         detail: "branch protection isn't available for a private repository on this GitHub plan: the sandbox and the guard are the boundary; to add one, make the repository public or upgrade",
       });
     }
+  });
+});
+
+describe("commit signing", () => {
+  const fake = (config: Record<string, string>) => async (_cmd: string, args: string[]) => {
+    const value = config[args.at(-1) ?? ""];
+    return value === undefined ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: `${value}\n`, stderr: "" };
+  };
+
+  it("notes that runs keep the owner's signing and commit through git commit", async () => {
+    const check = await signingCheck("/repo", fake({ "commit.gpgsign": "true", "gpg.format": "ssh" }));
+    expect(check).toMatchObject({ name: "commit signing", ok: true, warn: true });
+    expect(check?.detail).toBe("commits are signed with ssh: runs keep it and commit through git commit, which runs outside the sandbox where the key is");
+    expect(check?.fix).toContain("git merge --no-commit");
+  });
+
+  it("says nothing when commits are not signed", async () => {
+    expect(await signingCheck("/repo", fake({}))).toBeNull();
+    expect(await signingCheck("/repo", fake({ "commit.gpgsign": "false" }))).toBeNull();
   });
 });

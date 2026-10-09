@@ -23,6 +23,7 @@ export const REFUSED = {
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
   outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
+  signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
 
 const RULES = [
@@ -400,6 +401,52 @@ export function liveExpansions(command) {
   return found;
 }
 
+/** What each git subcommand that commits says to do instead, with commit signing on. */
+const SIGNING_HINTS = {
+  merge: "run git merge --no-commit --no-ff <ref>, resolve any conflicts, then git commit --no-edit",
+  "cherry-pick": "run git cherry-pick --no-commit <commit>, resolve any conflicts, then git commit",
+  revert: "run git revert --no-commit <commit>, resolve any conflicts, then git commit",
+  rebase: "bring the base in with git merge --no-commit --no-ff origin/<base>, then git commit --no-edit",
+  am: "apply the patch with git apply --3way <patch>, then git commit",
+};
+/** The options with which each of them makes no commit. `n`: cherry-pick's and revert's short --no-commit, alone or with others (`-xn`). */
+const NO_COMMIT = {
+  merge: ["--no-commit", "--squash", "--ff-only", "--abort", "--quit"],
+  "cherry-pick": ["--no-commit", "--abort", "--quit"],
+  revert: ["--no-commit", "--abort", "--quit"],
+  rebase: ["--abort", "--quit", "--show-current-patch", "--edit-todo"],
+  am: ["--abort", "--quit", "--show-current-patch"],
+};
+
+/**
+ * Why a command is refused when commits are signed (`commit.gpgsign`), or null. Only `git commit`
+ * runs outside the sandbox, where the key and its agent are; git merge, cherry-pick, revert, rebase
+ * and am commit inside it and fail to sign, and so does git commit on a line Claude Code sandboxes
+ * whole. Each is answered with the way through git commit.
+ */
+export function signingRefusal(command) {
+  const lines = commands(command);
+  for (const words of lines) {
+    const { name, args } = program(words);
+    if (name !== "git") continue;
+    let i = 0;
+    for (; i < args.length && args[i].startsWith("-"); i++) if (GIT_VALUED.has(args[i])) i++;
+    const sub = args[i];
+    const rest = args.slice(i + 1);
+    if (sub === "commit") {
+      const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "");
+      if (lines.length > 1 || /[<>]/.test(unquoted) || liveExpansions(command).substitution) return "commits are signed, and git commit signs only on a line of its own, which runs outside the sandbox: run it alone, with the message in -m or in a file in the worktree or the temp folder (-F), never $(…) or a heredoc";
+      continue;
+    }
+    const hint = SIGNING_HINTS[sub];
+    if (!hint) continue;
+    const short = (sub === "cherry-pick" || sub === "revert") && rest.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
+    if (short || rest.some((a) => NO_COMMIT[sub].includes(a))) continue;
+    return `commits are signed, and git ${sub} commits inside the sandbox, where the key is closed: ${hint} on a line of its own, which runs outside the sandbox and signs`;
+  }
+  return null;
+}
+
 /**
  * Why a command is refused, or null when it may run. `baseBranch`: the branch nothing pushes to.
  * `readOnly`: a session that may not push at all. `envFile`: the project's environment file, which
@@ -408,9 +455,10 @@ export function liveExpansions(command) {
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
  * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
  * command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
- * repository than the run's own (`inRepository`).
+ * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
+ * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`).
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo } = {}) {
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false } = {}) {
   const plain = withoutGhGlobals(command);
   for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
   // GH_REPO points gh at another repository for every command after it.
@@ -424,7 +472,7 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
     if (why) return why;
   }
-  return outsideRefusal(command, { cwd, remotes, ownRepo });
+  return outsideRefusal(command, { cwd, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
 }
 
 /**
@@ -476,6 +524,15 @@ function remotesOf(worktree) {
     return execFileSync("git", ["remote"], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean);
   } catch {
     return undefined;
+  }
+}
+
+/** Whether git, run in `cwd`, signs commits: `commit.gpgsign` true in any of its config files. */
+export function signsCommits(cwd) {
+  try {
+    return execFileSync("git", ["config", "--bool", "--get", "commit.gpgsign"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).trim() === "true";
+  } catch {
+    return false;
   }
 }
 
@@ -543,7 +600,8 @@ if (direct) {
       const vcs = /\b(git|gh)\b/.test(text);
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo }) ?? daemonRefusal(text, daemon) ?? named(text));
+      const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(text) && signsCommits(worktree);
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing }) ?? daemonRefusal(text, daemon) ?? named(text));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.

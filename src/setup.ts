@@ -121,7 +121,7 @@ function tools(checks: Check[]): string[] {
   const out: string[] = [];
   for (const c of checks) {
     if (c.name === "git repository") out.push("git");
-    else if (c.name === "node" || c.name === "github repository" || c.name.endsWith(" login") || c.name.startsWith("linear") || c.name === "branch protection") continue;
+    else if (c.name === "node" || c.name === "github repository" || c.name.endsWith(" login") || c.name.startsWith("linear") || c.name === "branch protection" || c.name === "commit signing") continue;
     else out.push(c.name);
   }
   return out;

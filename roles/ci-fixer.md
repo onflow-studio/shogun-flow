@@ -20,10 +20,10 @@ You are in a git worktree of the repository, on the pull request's branch `{{bra
 
 1. Read the repository's own instructions first (CLAUDE.md, AGENTS.md, README, CONTRIBUTING) and follow its conventions.
 2. See what is wrong: `gh pr view {{pr}} --json mergeable,statusCheckRollup` and `gh pr checks {{pr}}`. Read the logs of what fails.
-3. Bring the branch to its tip on origin first: the owner may have pushed to it since it was handed over. `git fetch origin`, then `git merge --ff-only origin/{{branch}}`, or a plain `git merge origin/{{branch}}` if the two diverged.
-4. Bring it up to date with the base: `git merge origin/{{base}}`. Resolve conflicts so that both the pull request's change and what landed on `{{base}}` keep working.
+3. Bring the branch to its tip on origin first: the owner may have pushed to it since it was handed over. `git fetch origin`, then `git merge --ff-only origin/{{branch}}`, or, if the two diverged, `git merge --no-commit --no-ff origin/{{branch}}` and `git commit --no-edit`.
+4. Bring it up to date with the base: `git merge --no-commit --no-ff origin/{{base}}`, resolve conflicts so that both the pull request's change and what landed on `{{base}}` keep working, then `git commit --no-edit`.
 5. Fix what fails. Run what the repository uses to check itself (tests, type check, lint) before pushing.
-6. Commit and push the branch with a plain `git push`. If it is rejected, someone pushed in the meantime: fetch, merge `origin/{{branch}}` and push again. Then wait for the checks (`gh pr checks {{pr}} --watch`). If one fails, read why, fix it, push, and wait again.
+6. Commit and push the branch with a plain `git push`. If it is rejected, someone pushed in the meantime: fetch, merge `origin/{{branch}}` the same way and push again. Then wait for the checks (`gh pr checks {{pr}} --watch`). If one fails, read why, fix it, push, and wait again.
 
 ## Rules
 
@@ -31,6 +31,7 @@ You are in a git worktree of the repository, on the pull request's branch `{{bra
 - Never weaken a check to make it pass: no skipped or deleted tests, no loosened assertions, no disabled lint rules.
 - A check that also fails on `{{base}}` itself, for a reason this pull request did not cause, is not yours to fix here: end with `BLOCKED` and say so.
 - Never merge the pull request, never push to `{{base}}`, never rebase the branch, never force-push, with or without a lease. What is on origin is merged in, never replaced: a rejected push is answered by merging `origin/{{branch}}`.
+- Make every commit with `git commit`, on a line of its own: it is the one git command that runs outside the sandbox and signs, when the owner signs commits. Never let `git merge`, `cherry-pick`, `rebase`, `revert` or `am` make a commit themselves.
 - Never touch production data, secrets, credentials or infrastructure.
 - Decide ordinary things yourself. Ask only what the owner alone can answer: {{ask}}
 
