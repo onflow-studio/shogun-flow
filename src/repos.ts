@@ -1,4 +1,4 @@
-// Adding a repository from the board: who `gh` is logged in as and the repositories it can see,
+// Adding a repository from the board: who `gh` is logged in as and the search across the repositories it can see,
 // the clones already on this machine (found by reading `.git/config`, never through a shell), and
 // where a repository may be added from (inside the user's home directory only).
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -172,24 +172,121 @@ export async function githubOwners(gh: GhRun): Promise<GithubOwner[]> {
   return [{ login, kind: "user" }, ...[...new Set(names)].filter((n) => n !== login).map((n) => ({ login: n, kind: "org" as const }))];
 }
 
-interface GhRepo {
-  nameWithOwner: string;
+/** A repository as GitHub's REST API answers it. */
+interface RestRepo {
+  full_name: string;
   description: string | null;
-  isPrivate: boolean;
-  isArchived: boolean;
-  hasIssuesEnabled: boolean;
-  pushedAt: string | null;
+  private: boolean;
+  archived: boolean;
+  has_issues: boolean;
+  pushed_at: string | null;
 }
 
-/** An owner's repositories as gh sees them, most recently pushed first, without `local` and `served`. */
-export async function githubRepos(gh: GhRun, owner: string): Promise<Array<Omit<RepoChoice, "local" | "served">>> {
-  if (!OWNER.test(owner)) throw new Error("owner: a GitHub login has letters, digits and dashes only, and starts with a letter or a digit");
-  const r = await gh(["repo", "list", owner, "--limit", "200", "--json", "nameWithOwner,description,isPrivate,isArchived,hasIssuesEnabled,pushedAt"]);
-  if (r.code !== 0) throw new Error(ghProblem(r));
-  const repos = JSON.parse(r.stdout) as GhRepo[];
-  return repos
-    .map((x) => ({ slug: x.nameWithOwner, description: x.description || null, private: x.isPrivate, archived: x.isArchived, hasIssues: x.hasIssuesEnabled, pushedAt: x.pushedAt || null }))
-    .sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""));
+export type GithubRepo = Omit<RepoChoice, "local" | "served">;
+
+/** Results per page of a search, and the last page GitHub's search answers (it stops at 1000 results). */
+export const PAGE_SIZE = 30;
+export const MAX_PAGE = 33;
+/** GitHub refuses a search query longer than this. */
+const QUERY_MAX = 256;
+
+const fromRest = (x: RestRepo): GithubRepo => ({ slug: x.full_name, description: x.description || null, private: x.private, archived: x.archived, hasIssues: x.has_issues, pushedAt: x.pushed_at || null });
+
+/**
+ * What the search box holds: `exact`, a repository named in full (a GitHub URL, or `owner/name`);
+ * `owner`, when the text starts with `owner/`; `term`, the words to search names for; `url`, when it
+ * was a URL (then nothing else is searched).
+ */
+export interface RepoQuery {
+  exact: string | null;
+  owner: string | null;
+  term: string;
+  url: boolean;
+}
+
+export function parseRepoQuery(text: string): RepoQuery {
+  const q = text.trim();
+  const web = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:[/?#].*)?$/i.exec(q);
+  const url = web ? `${web[1]}/${web[2]}` : githubSlug(q);
+  if (url && SLUG.test(url)) return { exact: url, owner: url.split("/")[0]!, term: url.split("/")[1]!, url: true };
+  const slash = /^([^/\s]+)\/([^/]*)$/.exec(q);
+  if (slash && OWNER.test(slash[1]!)) {
+    const term = slash[2]!.replace(/[^A-Za-z0-9._-]/g, "");
+    return { exact: term && SLUG.test(`${slash[1]}/${term}`) ? `${slash[1]}/${term}` : null, owner: slash[1]!, term, url: false };
+  }
+  return { exact: null, owner: null, term: q.replace(/[^A-Za-z0-9._ -]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100), url: false };
+}
+
+/** The search queries for words in names across `owners`, as few as fit GitHub's length limit; forks included. */
+export function searchQueries(term: string, owners: string[]): string[] {
+  const head = `${term} in:name fork:true`.trim();
+  const out: string[] = [];
+  let cur = head;
+  for (const o of owners) {
+    const next = `${cur} user:${o}`;
+    if (next.length > QUERY_MAX && cur !== head) {
+      out.push(cur);
+      cur = `${head} user:${o}`;
+    } else cur = next;
+  }
+  if (cur !== head || !out.length) out.push(cur);
+  return out;
+}
+
+/** One repository by its slug; null when GitHub has none gh can see. */
+async function githubRepo(gh: GhRun, slug: string): Promise<GithubRepo | null> {
+  const r = await gh(["api", `repos/${slug}`]);
+  if (r.code !== 0) {
+    if (/HTTP 404|Not Found/.test(`${r.stderr}${r.stdout}`)) return null;
+    throw new Error(ghProblem(r));
+  }
+  return fromRest(JSON.parse(r.stdout) as RestRepo);
+}
+
+/**
+ * A page of repositories for the search box, across every owner gh can see: with no text, every
+ * repository the account can reach, most recently pushed first; with words, the names that hold them
+ * under the account and its organizations; with `owner/…`, that owner's; with a URL or a full
+ * `owner/name`, that repository first. `more` is whether another page has something.
+ */
+export async function searchRepos(gh: GhRun, query: RepoQuery, page: number, owners: () => Promise<string[]>): Promise<{ repos: GithubRepo[]; exact: string | null; more: boolean }> {
+  if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) throw new Error(`page: a whole number from 1 to ${MAX_PAGE}`);
+  const exact = query.exact && page === 1 ? await githubRepo(gh, query.exact) : null;
+  if (query.url) return { repos: exact ? [exact] : [], exact: exact?.slug ?? null, more: false };
+  const paging = ["-F", `per_page=${PAGE_SIZE}`, "-F", `page=${page}`];
+  let repos: GithubRepo[] = [];
+  let more = false;
+  if (!query.term && !query.owner) {
+    const r = await gh(["api", "-X", "GET", "user/repos", "-f", "sort=pushed", ...paging]);
+    if (r.code !== 0) throw new Error(ghProblem(r));
+    const items = JSON.parse(r.stdout) as RestRepo[];
+    repos = items.map(fromRest);
+    more = items.length === PAGE_SIZE && page < MAX_PAGE;
+  } else {
+    const qs = query.owner ? [`${query.term} fork:true user:${query.owner}${query.term ? " in:name" : ""}`.trim()] : searchQueries(query.term, await owners());
+    const pages = await Promise.all(
+      qs.map(async (q) => {
+        const r = await gh(["api", "-X", "GET", "search/repositories", "-f", `q=${q}`, ...(query.term ? [] : ["-f", "sort=updated"]), ...paging]);
+        if (r.code !== 0) throw new Error(ghProblem(r));
+        return JSON.parse(r.stdout) as { total_count: number; items: RestRepo[] };
+      }),
+    );
+    repos = pages.flatMap((p) => p.items.map(fromRest));
+    more = page < MAX_PAGE && pages.some((p) => p.total_count > page * PAGE_SIZE);
+  }
+  const seen = new Set<string>();
+  const all = [...(exact ? [exact] : []), ...repos].filter((r) => !seen.has(r.slug.toLowerCase()) && !!seen.add(r.slug.toLowerCase()));
+  return { repos: all, exact: exact?.slug ?? null, more };
+}
+
+/** Whether a clone's slug answers the search box's text. */
+export function cloneMatches(slug: string, query: RepoQuery): boolean {
+  const s = slug.toLowerCase();
+  if (query.url) return s === query.exact!.toLowerCase();
+  const [owner, name] = s.split("/") as [string, string];
+  if (query.owner && owner !== query.owner.toLowerCase()) return false;
+  const words = query.term.toLowerCase().split(" ").filter(Boolean);
+  return words.every((w) => (query.owner ? name : s).includes(w));
 }
 
 /** A value kept for `ttlMs`; a failure is not kept. */

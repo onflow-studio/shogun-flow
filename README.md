@@ -70,7 +70,7 @@ shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
 ```
 
-While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, picking the owner and the repository and cloning it if it is not on this machine yet (see Start).
+While the daemon runs, adding or removing a repository tells it, so there is nothing to restart. The board can add one too, finding the repository by its name, `owner/name` or URL across every owner gh can see, and cloning it if it is not on this machine yet (see Start).
 
 Each repository keeps its own `shogun.config.json`, labels, roles, worktrees and off or live mode. What they share is the machine: the tmux socket, the machine guard, and a cap over every project, `maxAgents` in `~/.shogun/config.json` (3 by default). A new start needs room under both its repository's `dispatch.maxAgents` and the machine's cap. When places are free, they go to the repository with the fewest runs first, so a busy one cannot starve a quiet one.
 

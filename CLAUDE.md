@@ -42,7 +42,7 @@ The core never names a tracker, a code host, an agent or a vendor. Issues are na
 | `src/audit.ts` | `auditIssues` (pure): the issues audit, every open issue's state for shogun-flow, what it waits for, its flags (no "done when", large, parent) and the findings (nothing queued, labels that look like a hold, vague or large issues). `GET /api/p/:project/issues/audit` reads `Tracker.open()` (kept 30 s), `POST /api/p/:project/issues/mark` queues issues to build or to plan, or takes them off both queues, through `Tracker.mark()` (an event each: `issues.mark`, `issues.unmark`) |
 | `src/uncommitted.ts` | What is not committed: the settings in `shogun.config.json` that differ from `HEAD`'s (`configDrift`, pure) and the role files in `.shogun/roles/` git does not have, for the line on Settings (`GET /api/p/:project/uncommitted`); `branchExists`, the check a new `workspace.baseBranch` passes |
 | `src/home.ts` | `~/.shogun/`: the list of projects and the machine's settings |
-| `src/repos.ts` | Adding a repository from the board: gh's owners and repositories, the clones on this machine (found by reading `.git/config` under the usual folders, no shell), where one may be added from (inside the home directory) |
+| `src/repos.ts` | Adding a repository from the board: the search across every owner gh can see (`searchRepos`, a page at a time; a pasted URL or a full `owner/name` picks one), the clones on this machine (found by reading `.git/config` under the usual folders, no shell), where one may be added from (inside the home directory) |
 | `src/secrets.ts` | The known secrets and their store, `~/.shogun/secrets.json` (mode 600, refused otherwise); the environment wins |
 | `src/envfile.ts` | A project's environment file (`agent.envFile`): its path, the checks (outside the repository, mode 600, parses), the view the board gets (names, never values), and the board's edits by key (`POST /api/p/:project/env`: values go in, never out; lines kept in place; made at `~/.shogun/env/` when there is none) |
 | `src/main.ts`, `src/checks.ts`, `src/config.ts` | The commands, the prerequisite checks, `shogun.config.json` |
@@ -60,7 +60,7 @@ The first run must work with no file written by hand:
 3. Ask how agents may act (see Permissions). There is no default.
 4. Open the board on the project's setup page (checks, tracker, agent, phone), a dry run that starts nothing: Start goes live once nothing blocks it, and going live any other way is refused until then. Settings can send the project back to setup.
 
-The board can add another repository the same way (`POST /api/projects/add`): the owner picks the GitHub owner and the repository, a clone on this machine is found by its origin or `gh` clones it into a folder inside the home directory, and it is set up as above without the question, so its setup page asks how agents may act.
+The board can add another repository the same way (`POST /api/projects/add`): the owner finds the repository by typing its name or `owner/name` (any owner gh can see) or pastes its URL, a clone on this machine is found by its origin or `gh` clones it into a folder inside the home directory, and it is set up as above without the question, so its setup page asks how agents may act.
 
 `shogun-flow doctor` runs the checks again at any time.
 

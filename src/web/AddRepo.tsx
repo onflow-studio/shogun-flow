@@ -1,95 +1,85 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type AddRepo as AddBody, ago, ApiError, get, type GithubOwner, post, type RepoChoice } from "./api.ts";
+import { useEffect, useRef, useState } from "react";
+import { type AddRepo as AddBody, ago, ApiError, get, post, type RepoChoice } from "./api.ts";
 import { Panel } from "./Settings.tsx";
 import { Nav } from "./Setup.tsx";
 import { Button, Orb } from "./ui.tsx";
 
-/** The owner chosen last, kept in this browser so the page opens where you left it. */
-const OWNER_KEY = "shogun.add.owner";
-const remembered = (): string | null => {
-  try {
-    return localStorage.getItem(OWNER_KEY);
-  } catch {
-    return null;
-  }
-};
-const remember = (login: string) => {
-  try {
-    localStorage.setItem(OWNER_KEY, login);
-  } catch {}
-};
-/** Past this many owners a row of chips gets long: a list instead. */
-const CHIPS = 6;
+/** How long typing must pause before GitHub is searched. */
+const DEBOUNCE_MS = 300;
 
-const nameOf = (slug: string) => slug.split("/")[1] ?? slug;
 /** Why a repository cannot be picked, or null when it can. */
 const held = (r: RepoChoice) => (r.served ? "on the list" : r.archived ? "archived" : null);
 
-/**
- * Puts a repository on the list (machine-wide, before any project is open): pick its owner and the
- * repository, use the clone on this machine or clone it, then it opens on its setup. Nothing runs
- * until it is started there.
- */
 /** A path under a home folder, as `~/…`: shorter to read, and the daemon takes it back as written. */
 const short = (path: string) => path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
 
+interface Found {
+  q: string;
+  repos: RepoChoice[];
+  exact: string | null;
+  more: boolean;
+  page: number;
+  loading: boolean;
+  error: string | null;
+}
+
+/**
+ * Puts a repository on the list (machine-wide, before any project is open): search every owner gh
+ * can see, or paste a URL or `owner/name`, use the clone on this machine or clone it, then it opens
+ * on its setup. Nothing runs until it is started there.
+ */
 export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(project: string, warning: string | null): void }) {
-  const [owners, setOwners] = useState<GithubOwner[] | null>(null);
-  const [ownersError, setOwnersError] = useState<string | null>(null);
-  const [owner, setOwner] = useState<string | null>(null);
-  const [lists, setLists] = useState<Record<string, { repos: RepoChoice[]; cloneDir: string } | { error: string }>>({});
-  const [filter, setFilter] = useState("");
+  const [text, setText] = useState("");
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<Found>({ q: "", repos: [], exact: null, more: false, page: 0, loading: true, error: null });
   const [picked, setPicked] = useState<RepoChoice | null>(null);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLLIElement>(null);
 
   useEffect(() => {
-    let alive = true;
-    get<{ owners: GithubOwner[] }>("/api/github/owners")
-      .then(({ owners: list }) => {
-        if (!alive) return;
-        setOwners(list);
-        const last = remembered();
-        setOwner(list.find((o) => o.login === last)?.login ?? list.find((o) => o.kind === "user")?.login ?? list[0]?.login ?? null);
-      })
-      .catch((e: Error) => alive && setOwnersError(e.message));
-    return () => {
-      alive = false;
-    };
-  }, []);
+    const t = setTimeout(() => setQ(text.trim()), DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [text]);
 
-  useEffect(() => {
-    if (!owner || lists[owner]) return;
-    let alive = true;
-    get<{ repos: RepoChoice[]; cloneDir: string }>(`/api/github/repos?owner=${encodeURIComponent(owner)}`)
-      .then((r) => alive && setLists((l) => ({ ...l, [owner]: r })))
-      .catch((e: Error) => alive && setLists((l) => ({ ...l, [owner]: { error: e.message } })));
-    return () => {
-      alive = false;
-    };
-  }, [owner, lists]);
-
-  const list = owner ? lists[owner] : undefined;
-  const repos = list && "repos" in list ? list.repos : null;
-  const cloneDir = list && "cloneDir" in list ? list.cloneDir : "~/code";
-  const shown = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    return (repos ?? []).filter((r) => !q || r.slug.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q));
-  }, [repos, filter]);
-
-  const pickOwner = (login: string) => {
-    setOwner(login);
-    remember(login);
-    setPicked(null);
-    setFilter("");
+  /** Reads page `page` of `q`'s results, unless the box has moved on by the time it answers. */
+  const load = (query: string, page: number) => {
+    setFound((f) => (page === 1 ? { q: query, repos: [], exact: null, more: false, page: 0, loading: true, error: null } : { ...f, loading: true, error: null }));
+    get<{ repos: RepoChoice[]; exact: string | null; more: boolean }>(`/api/github/repos?q=${encodeURIComponent(query)}&page=${page}`)
+      .then((r) =>
+        setFound((f) => {
+          if (f.q !== query) return f;
+          const have = new Set(f.repos.map((x) => x.slug));
+          return { q: query, repos: [...f.repos, ...r.repos.filter((x) => !have.has(x.slug))], exact: page === 1 ? r.exact : f.exact, more: r.more, page, loading: false, error: null };
+        }),
+      )
+      .catch((e: Error) => setFound((f) => (f.q === query ? { ...f, loading: false, error: e.message } : f)));
   };
+
+  useEffect(() => load(q, 1), [q]);
+
+  // A pasted URL or a full owner/name that GitHub has is picked at once.
+  useEffect(() => {
+    const r = found.exact ? found.repos.find((x) => x.slug === found.exact) : undefined;
+    if (r && !held(r) && picked?.slug !== r.slug) pick(r);
+  }, [found.exact]);
+
+  // More as the end of the list scrolls into view.
+  useEffect(() => {
+    const el = end.current;
+    if (!el || !found.more || found.loading || found.error) return;
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && load(found.q, found.page + 1));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [found]);
+
   const pick = (r: RepoChoice) => {
     if (held(r)) return;
     setPicked(r);
-    setPath(short(r.local ?? `${cloneDir.replace(/\/+$/, "")}/${nameOf(r.slug)}`));
+    setPath(short(r.cloneTo));
     setError(null);
     setPathError(null);
     requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
@@ -123,62 +113,54 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
         <p className="mt-1 text-13 text-muted">pick where its issues and pull requests live; it opens on its setup next, and nothing runs until you start it.</p>
       </div>
 
-      <div className="mb-4 max-md:px-4">
-        <div className="mb-2 text-12 text-muted">owner</div>
-        {ownersError ? (
-          <div className="verbatim text-13 text-danger">{ownersError}</div>
-        ) : !owners ? (
-          <div className="flex h-8 items-center gap-3 text-muted">
-            <Orb state="searching" label="reading the accounts" />
-            reading your github accounts
-          </div>
-        ) : owners.length > CHIPS ? (
-          <select className="field w-64 max-md:w-full" aria-label="owner" value={owner ?? ""} onChange={(e) => pickOwner(e.target.value)}>
-            {owners.map((o) => (
-              <option key={o.login} value={o.login} className="verbatim">
-                {o.login}
-                {o.kind === "user" ? " (you)" : ""}
-              </option>
-            ))}
-          </select>
+      <div className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
+        <div className="flex items-center gap-3 border-b border-border bg-raised px-3 py-2">
+          <input
+            className="field verbatim min-w-0 flex-1"
+            aria-label="search repositories"
+            placeholder="type a name or owner/name, or paste a github url"
+            spellCheck={false}
+            autoComplete="off"
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              const first = found.repos.find((r) => !held(r));
+              if (e.key === "Enter" && first && found.q === text.trim()) pick(first);
+            }}
+          />
+          {(found.loading || text.trim() !== q) && <Orb state="searching" label="searching github" />}
+        </div>
+        {found.error && !found.repos.length ? (
+          <div className="verbatim px-3 py-4 text-13 text-danger">{found.error}</div>
+        ) : !found.repos.length ? (
+          found.loading || text.trim() !== q ? (
+            <div className="px-3 py-4 text-muted">{q ? <>searching github for <span className="verbatim">{q}</span></> : "reading your repositories"}</div>
+          ) : (
+            <div className="px-3 py-4 text-muted">{q ? <>no repository matches <span className="verbatim">{q}</span> that gh can see</> : "gh sees no repository yet"}</div>
+          )
         ) : (
-          <div className="flex flex-wrap gap-2" role="group" aria-label="owner">
-            {owners.map((o) => (
-              <button key={o.login} type="button" className="chip cursor-pointer" aria-pressed={owner === o.login} onClick={() => pickOwner(o.login)}>
-                <span className="verbatim truncate">{o.login}</span>
-                {o.kind === "user" && <span className="text-11 text-muted">you</span>}
-              </button>
+          <ul className="md:max-h-[min(52vh,520px)] md:overflow-auto" role="listbox" aria-label="repositories">
+            {found.repos.map((r) => (
+              <RepoRow key={r.slug} repo={r} selected={picked?.slug === r.slug} onPick={() => pick(r)} />
             ))}
-          </div>
+            {(found.more || found.error) && (
+              <li ref={end} className="px-3 py-2 text-12 text-muted">
+                {found.error ? (
+                  <span className="verbatim text-danger">
+                    {found.error}{" "}
+                    <button type="button" className="cursor-pointer underline" onClick={() => load(found.q, found.page + 1)}>
+                      retry
+                    </button>
+                  </span>
+                ) : (
+                  "reading more…"
+                )}
+              </li>
+            )}
+          </ul>
         )}
       </div>
-
-      {owner && (
-        <div className="overflow-hidden rounded-[4px] border border-border bg-surface max-md:rounded-none max-md:border-x-0">
-          <div className="flex items-center gap-3 border-b border-border bg-raised px-3 py-2">
-            <input className="field verbatim min-w-0 flex-1" aria-label="filter repositories" placeholder={`filter ${owner}'s repositories`} spellCheck={false} autoComplete="off" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            {repos && <span className="flex-none text-12 text-muted max-md:hidden">{filter.trim() ? `${shown.length} of ${repos.length}` : `${repos.length} repositories`}</span>}
-          </div>
-          {list && "error" in list ? (
-            <div className="verbatim px-3 py-4 text-13 text-danger">{list.error}</div>
-          ) : !repos ? (
-            <div className="flex items-center gap-3 px-3 py-4 text-muted">
-              <Orb state="searching" label="reading the repositories" />
-              <span>
-                reading <span className="verbatim">{owner}</span>'s repositories
-              </span>
-            </div>
-          ) : !shown.length ? (
-            <div className="px-3 py-4 text-muted">{repos.length ? `no repository matches ${filter.trim()}` : `${owner} has no repository yet`}</div>
-          ) : (
-            <ul className="md:max-h-[min(52vh,520px)] md:overflow-auto" role="listbox" aria-label="repositories">
-              {shown.map((r) => (
-                <RepoRow key={r.slug} repo={r} selected={picked?.slug === r.slug} onPick={() => pick(r)} />
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
 
       {picked && (
         <div ref={panel} key={picked.slug} className="step-in mt-4 scroll-mb-20">

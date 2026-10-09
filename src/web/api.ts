@@ -142,16 +142,11 @@ export interface EnvFileView {
   error: string | null;
 }
 
-/** `GET /api/github/owners`: the account `gh` is logged in as (first), then its organizations. 400 `{ error }` when gh is not logged in. */
-export interface GithubOwner {
-  login: string;
-  kind: "user" | "org";
-}
-
 /**
- * One of an owner's repositories, from `GET /api/github/repos?owner=<login>`, which answers
- * `{ repos: RepoChoice[], cloneDir: string }`: most recently pushed first, and `cloneDir` the folder a
- * clone goes into by default (where this machine's other clones are, else `~/code`).
+ * One repository from `GET /api/github/repos?q=<text>&page=<n>`, which answers
+ * `{ repos: RepoChoice[], exact: string | null, more: boolean }`: across every owner gh can see, the
+ * clones on this machine that match first; `exact` the repository a pasted URL or a full
+ * `owner/name` names, when GitHub has it; `more` whether the next page has something.
  */
 export interface RepoChoice {
   /** `owner/name`. */
@@ -167,6 +162,8 @@ export interface RepoChoice {
   local: string | null;
   /** Already on the list of projects. */
   served: boolean;
+  /** Where it would be set up: its clone, else the folder a new clone goes into (where this machine's other clones are, else `~/code`). */
+  cloneTo: string;
 }
 
 /**
