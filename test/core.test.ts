@@ -10,7 +10,7 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -136,6 +136,15 @@ describe("classifyMessage", () => {
     expect(classifyMessage("READY PR 3\nBLOCKED: checks cannot run")).toEqual({ kind: "blocked", reason: "checks cannot run" });
     expect(classifyMessage("BLOCKED: waiting\nREADY PR 3")).toEqual({ kind: "ready", pr: 3 });
     expect(classifyMessage("I will end with READY PR 3 once it is green")).toEqual({ kind: "none" });
+  });
+});
+
+describe("classifySetup", () => {
+  it("reads what the reviewer said of the instruction files, after the verdict", () => {
+    expect(classifySetup("REVIEW OK\nSETUP DOCS ONLY")).toEqual({ kind: "docs" });
+    expect(classifySetup("REVIEW OK\n**SETUP CHANGES: agents must run the linter first**")).toEqual({ kind: "changes", reason: "agents must run the linter first" });
+    expect(classifySetup("REVIEW OK")).toBeNull();
+    expect(classifyReview("REVIEW CHANGES: no test\nSETUP DOCS ONLY")).toEqual({ kind: "changes", reason: "no test" });
   });
 });
 

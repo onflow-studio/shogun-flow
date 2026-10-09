@@ -93,7 +93,7 @@ Setup asks which mode agents run in and explains the trade, on every machine: th
 - Everything that changes the world writes an event, so the activity feed is complete.
 - Prefer hook payloads and worktree state to reading the screen.
 - The inbox is the only place the owner answers anything, but for HR's questions: they belong to the chat on the Team page.
-- Only the daemon merges: on its own when the owner turned `merge.auto` on (a run's pull request the reviewer passed, unchanged since the review, green, without conflicts, without the hold label, not changing the agents' own setup: `agentSetupFiles`), or when the owner clicks merge on the Merge page (green, without conflicts, at once or once queued). Agents never merge.
+- Only the daemon merges: on its own when the owner turned `merge.auto` on (a run's pull request the reviewer passed, unchanged since the review, green, without conflicts, without the hold label, not changing the agents' own setup: `agentSetupFiles`, but a `CLAUDE.md` or `AGENTS.md` the reviewer said only describes the code, `SETUP DOCS ONLY`), or when the owner clicks merge on the Merge page (green, without conflicts, at once or once queued). Agents never merge.
 - No personal info in code, docs, commits or images: no real names other than the LICENSE copyright, no real email addresses, company names or production URLs. Screenshots and tests use fictional sample data (example.com, `acme/widgets`).
 - Sentence case, no hype. Add files to git by path, never `git add .`.
 

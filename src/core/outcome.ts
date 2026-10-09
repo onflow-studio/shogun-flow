@@ -22,6 +22,19 @@ export function classifyReview(text: string): Review | null {
   return m[1] ? { kind: "ok" } : { kind: "changes", reason: m[2]!.replace(/[\s*_`]+$/, "") };
 }
 
+export type SetupDocs = { kind: "docs" } | { kind: "changes"; reason: string };
+
+/**
+ * What a reviewer said of the instruction files (`CLAUDE.md`, `AGENTS.md`) a pull request touches:
+ * `SETUP DOCS ONLY` when it only describes the code, `SETUP CHANGES: <reason>` when what agents are
+ * told to do changes; the last one in the message wins, null without one.
+ */
+export function classifySetup(text: string): SetupDocs | null {
+  const m = [...text.matchAll(/^\W*SETUP (?:(DOCS ONLY)\b|CHANGES:\s*(.+))$/gm)].at(-1);
+  if (!m) return null;
+  return m[1] ? { kind: "docs" } : { kind: "changes", reason: m[2]!.replace(/[\s*_`]+$/, "") };
+}
+
 export type Plan = { kind: "ready" } | { kind: "blocked"; reason: string };
 
 /** A planner ends on `PLAN READY` or `PLAN BLOCKED: <reason>`; the last one in the message wins. */
