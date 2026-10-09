@@ -150,14 +150,15 @@ export const CLOSED_FILES =
 export const CODEX_OPEN = "codex with prompts off runs without its sandbox: the guard refuses its shell commands and file edits that name the same paths, by name only.";
 
 export const GUARD: string[] = [
-  "merging a pull request (gh pr merge)",
-  "force-pushing, and pushing to the base branch",
-  "gh commands that change the repository or read credentials",
-  "sudo, and rm reaching outside the worktree",
-  "reading credentials, shogun-flow's secrets or the environment file",
-  "reaching the daemon: its port, daemon.json or its token",
-  "piping a download into a shell",
-  "git commands that destroy work outside the run",
+  "merging a pull request, with gh pr merge or through gh api",
+  "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, or pushing from another checkout (git -C)",
+  "gh commands that change the repository or read credentials, and gh api calls that change or delete (PUT, PATCH, DELETE)",
+  "sudo and doas",
+  "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
+  "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
+  "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
+  "running a download: piped into a shell, or saved and then run",
+  "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
 ];
 
 /** How to stop things, and what keeps going. */

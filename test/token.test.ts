@@ -166,7 +166,7 @@ describe("the guard", () => {
   it("refuses a command that reads the daemon's file or its token", () => {
     expect(refusal("cat ~/.shogun/daemon.json")).toMatch(/secrets is refused/);
     expect(refusal("cat $HOME/.shogun/token")).toMatch(/secrets is refused/);
-    expect(refusal("cat ~/.shogun/port.json")).toBeNull();
+    expect(refusal("cat ~/.shogun/port.json")).toMatch(/reaching shogun-flow itself/);
   });
 
   it("refuses a command that names the daemon's port, its file or its token wherever SHOGUN_HOME puts them", () => {

@@ -75,8 +75,8 @@ describe("an environment file", () => {
 describe("the guard", () => {
   it("refuses commands that name the environment file", () => {
     const file = join(tmpdir(), "acme", "widgets.env");
-    for (const cmd of [`cat ${file}`, "cd /somewhere && cat widgets.env", `source '${file}'`, "node bin/shogun-env.mjs x"]) expect(refusal(cmd, "main", false, file), cmd).toMatch(/refused/);
-    for (const cmd of ["cat widgets.env.example", "pnpm test"]) expect(refusal(cmd, "main", false, file), cmd).toBeNull();
+    for (const cmd of [`cat ${file}`, "cd /somewhere && cat widgets.env", `source '${file}'`, "node bin/shogun-env.mjs x"]) expect(refusal(cmd, { baseBranch: "main", envFile: file }), cmd).toMatch(/refused/);
+    for (const cmd of ["cat widgets.env.example", "pnpm test"]) expect(refusal(cmd, { baseBranch: "main", envFile: file }), cmd).toBeNull();
   });
 });
 
