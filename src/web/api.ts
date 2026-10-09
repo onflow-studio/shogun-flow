@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AttentionView, CombinedPipeline, NeedItem, ProjectPipeline, StageSummary, StoppedItem } from "../attention.ts";
+import type { AttentionView, CombinedPipeline, NeedItem, NextView, ProjectPipeline, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -20,7 +20,7 @@ export type BoardCard = Card & { run: Run | null };
 
 /** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
 export type HomeView = AttentionView & { stages: PipelineStage[] };
-export type { CombinedPipeline, NeedItem, PipelineStage, ProjectPipeline, StageSummary, StoppedItem };
+export type { CombinedPipeline, NeedItem, NextView, PipelineStage, ProjectPipeline, RecentItem, StageSummary, StoppedItem };
 
 /** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
 export interface DoneView {
