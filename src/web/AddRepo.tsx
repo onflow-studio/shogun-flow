@@ -198,6 +198,8 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
         </div>
       )}
 
+      {picked && <AddPlan slug={picked.slug} clone={clone} path={path.trim()} />}
+
       <div className="mt-4">
         {error && <div className="verbatim mb-1 text-right text-13 text-danger max-md:px-4">{error}</div>}
         <Nav onBack={canBack ? () => history.back() : null} hint={!picked ? <span className="max-md:hidden">pick a repository to go on</span> : undefined}>
@@ -207,6 +209,39 @@ export function AddRepo({ canBack, onAdded }: { canBack: boolean; onAdded(projec
           </Button>
         </Nav>
       </div>
+    </div>
+  );
+}
+
+/** The labels setup makes on GitHub, as a new config names them. */
+const LABELS = ["ready", "shogun:working", "shogun:review", "shogun:hold", "shogun:plan"];
+
+/** What adding the picked repository will do, in order, before anything is done. */
+export function AddPlan({ slug, clone, path }: { slug: string; clone: boolean; path: string }) {
+  const where = path || "…";
+  return (
+    <div className="mt-4 px-1 max-md:px-4" aria-label="what adding does">
+      <div className="mb-2 text-12 text-muted">adding it will</div>
+      <ol className="grid gap-1.5 text-13 leading-relaxed text-muted">
+        {clone && (
+          <li>
+            clone <span className="verbatim text-text">{slug}</span> into <span className="verbatim text-text">{where}</span>
+          </li>
+        )}
+        <li>
+          create the labels on github:{" "}
+          {LABELS.map((l, i) => (
+            <span key={l}>
+              {i > 0 && ", "}
+              <span className="verbatim text-text">{l}</span>
+            </span>
+          ))}
+        </li>
+        <li>
+          write <span className="verbatim text-text">shogun.config.json</span> and a <span className="verbatim text-text">.shogun/</span> folder in <span className="verbatim text-text">{where}</span>, uncommitted
+        </li>
+      </ol>
+      <p className="mt-2 text-13 text-dim">nothing starts until you press start on its setup page.</p>
     </div>
   );
 }
