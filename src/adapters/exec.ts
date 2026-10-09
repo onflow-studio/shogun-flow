@@ -22,6 +22,13 @@ export async function exec(cmd: string, args: string[], cwd?: string, timeoutMs 
   }
 }
 
+/**
+ * What git is set to in a worktree a session could change, wherever git runs there: no program
+ * that a folder in it could name (a file system monitor, a submodule's git folder of the session's
+ * making, whose config git would read checking it for changes).
+ */
+export const GIT_SAFE: Record<string, string> = { "core.fsmonitor": "false", "diff.ignoreSubmodules": "all", "fetch.recurseSubmodules": "false" };
+
 /** Single-quotes a string for a shell script. */
 export function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;

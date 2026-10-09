@@ -24,3 +24,16 @@ describe("the guard with a session's own environment", () => {
     expect(guard("pnpm test", env)).toBe(0);
   });
 });
+
+describe("the guard on a command that runs outside the sandbox", () => {
+  it("lets git name only the repository's own remotes, read from where the session runs", () => {
+    const repo = mkdtempSync(join(tmpdir(), "shogun-guard-repo-"));
+    spawnSync("git", ["init", "-q"], { cwd: repo });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/widgets.git"], { cwd: repo });
+    spawnSync("git", ["init", "-q", "other"], { cwd: repo });
+    const run = (command: string) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ cwd: repo, tool_input: { command } }), env: { PATH: process.env.PATH ?? "" } }).status;
+    expect(run("git fetch origin")).toBe(0);
+    expect(run("git fetch other")).toBe(2);
+    expect(run("git pull other main")).toBe(2);
+  });
+});

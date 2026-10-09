@@ -89,5 +89,11 @@ describe.skipIf(!codex)("a Codex session's shell, in its sandbox", () => {
     expect(shell(`printf x >> ${repo}/.git/config`).ok).toBe(false);
     expect(shell(`printf x > ${repo}/.git/hooks/pre-push`).ok).toBe(false);
     expect(shell(`printf x >> .git`).ok).toBe(false);
+    // The worktree's pointers to the git folder, which could send git to a config of the session's making.
+    const own = join(repo, ".git", "worktrees", "issue-1");
+    for (const f of ["commondir", "gitdir"]) expect(shell(`printf x >> ${own}/${f}`).ok, f).toBe(false);
+    expect(shell(`printf x > ${own}/config.worktree`).ok).toBe(false);
+    // Nor the rest of the git folder a commit does not need.
+    expect(shell(`printf x > ${repo}/.git/info/attributes`).ok).toBe(false);
   });
 });

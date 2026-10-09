@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
-import { CACHES, closedPaths, gitCommonDir, HOSTS, LOOPBACK, worktreeGitDir } from "./claude.ts";
+import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -38,7 +38,7 @@ const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
 
 /**
  * The permission profile for a session's shell commands, the boundary the guard is not, as one `-c`
- * value: everything readable, writes only in the worktree, its git folder, the run's directory, the
+ * value: everything readable, writes only in the worktree, what a commit changes in its git folder, the run's directory, the
  * temp directories and the package caches; the closed paths denied (gh's login aside), the ones
  * closed to changing read only, the worktree's `.codex/` among them; network through Codex's proxy
  * to GitHub, the registries and `hosts` only, which refuses this machine. It does not extend Codex's
@@ -46,8 +46,7 @@ const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
  */
 export function permissionsConfig(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null): string {
   const rules = new Map<string, "read" | "write" | "deny">([[":root", "read"]]);
-  // The worktree's own folder in the git folder is named apart: Codex keeps it read only otherwise.
-  if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...(gitDir ? [gitDir] : []), ...(ownGitDir && ownGitDir !== gitDir ? [ownGitDir] : []), req.runDir, ...CACHES]) rules.set(p, "write");
+  if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...gitWritable(gitDir, ownGitDir), req.runDir, ...CACHES]) rules.set(p, "write");
   for (const p of [...closed.write.map(pathOf), `${req.workdir}/.codex`]) rules.set(p, "read");
   for (const p of closed.read.map(pathOf)) if (pathOf(p) !== GH_LOGIN) rules.set(p, "deny");
   const hosts = [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h));
@@ -168,7 +167,8 @@ export class CodexAgent implements Agent {
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
     const gitDir = gitCommonDir(req.workdir);
-    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "launch.sh", "bin/**"], gitDir);
+    const ownGitDir = worktreeGitDir(req.workdir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "launch.sh", "bin/**"], gitDir, ownGitDir);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -216,7 +216,7 @@ export class CodexAgent implements Agent {
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, worktreeGitDir(req.workdir))}\n` }, script };
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n` }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {

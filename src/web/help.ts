@@ -164,6 +164,7 @@ export const GUARD: string[] = [
   "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   "reaching shogun-flow itself: its home, its daemon file, its port, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   "running a download: piped into a shell, or saved and then run",
+  "gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable",
   "git commands that destroy work outside the run: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x",
 ];
 

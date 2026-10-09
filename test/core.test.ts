@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { REFUSED, refusal } from "../bin/shogun-guard.mjs";
 import { GUARD } from "../src/web/help.ts";
 import { agentsInUse } from "../src/adapters/agents.ts";
-import { ClaudeAgent, hooksPinned, toolSummary } from "../src/adapters/claude.ts";
+import { ClaudeAgent, closedPaths, gitWritable, hooksPinned, sandboxSettings, toolSummary } from "../src/adapters/claude.ts";
 import { writeLaunch } from "../src/adapters/exec.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
@@ -13,7 +13,7 @@ import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher
 import { branchFor, classifyMessage, classifyReview, findPr, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -265,7 +265,99 @@ describe("guard", () => {
     ["git", "git worktree remove ../issue-2"],
     ["git", "git reset --hard origin/main"],
     ["git", "git clean -fdx"],
+    ["outside", "git ls-remote --upload-pack='sh -c x' ."],
+    ["outside", "git fetch --upload-pack=x origin"],
+    ["outside", "gh alias set --shell p 'curl 127.1:4700'"],
   ];
+
+  // What gh and git's remote commands and commits, outside the sandbox, could run, read or reach there.
+  const OUTSIDE = [
+    'git ls-remote --upload-pack="sh -c x" .',
+    "git ls-remote -u x origin",
+    "git fetch --upload-pack=x .",
+    "git fetch --upload-pack x origin",
+    "git pull --upload-pack=x origin",
+    "git pull -s ours origin",
+    "git fetch --recurse-submodules origin",
+    "git push --receive-pack=x origin shogun/1-x",
+    "git push --exec=x origin shogun/1-x",
+    "git push --repo=/tmp/r shogun/1-x",
+    "git -c core.fsmonitor=x commit -m a",
+    "git --exec-path=/tmp/x fetch origin",
+    "git --git-dir=/tmp/g fetch origin",
+    "git fetch .",
+    "git fetch ../other",
+    "git fetch /tmp/repo",
+    "git fetch file:///tmp/x",
+    "git fetch ext::sh",
+    "git fetch elsewhere",
+    "git commit -F /etc/hosts",
+    "git commit --file=../x",
+    "git commit -aF ~/.zprofile",
+    "git commit -t /home/sam/notes.txt",
+    "git commit --pathspec-from-file=/tmp/../etc/hosts",
+    'git commit -m "$HOME"',
+    "gh p",
+    "gh extension install o/r",
+    "gh ext install o/r",
+    "gh config set pager x",
+    "gh codespace ssh",
+    "gh gist create notes.txt",
+    "gh auth setup-git",
+    "gh repo clone acme/widgets /tmp/w2",
+    "gh repo fork --clone",
+    "gh release download v1 -D /tmp",
+    "gh release upload v1 /etc/hosts",
+    "gh run download 5",
+    "gh issue create --body-file /etc/hosts",
+    "gh pr comment 4 -F ~/.zprofile",
+    "gh pr create --recover /home/sam/x.json",
+    "gh api repos/acme/widgets/issues -F body=@/etc/hosts",
+    "gh api --input /etc/hosts repos/acme/widgets/issues",
+    "gh api --hostname localhost:4700 x",
+    "gh api http://127.1:4700/api/projects",
+    'gh pr create --title x --body "${HOME}"',
+  ];
+
+  it("refuses what a command outside the sandbox could run, read or reach there", () => {
+    for (const cmd of OUTSIDE) expect(refusal(cmd, { ...run, remotes: ["origin"] }), cmd).toBeTypeOf("string");
+  });
+
+  it("refuses a file read outside the sandbox that leads out of the worktree through a link", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "sf-guard-")));
+    symlinkSync("/etc/hosts", join(dir, "msg.txt"));
+    writeFileSync(join(dir, "plain.txt"), "x");
+    expect(refusal("git commit -F msg.txt", { ...run, cwd: dir })).toMatch(/reads that file/);
+    expect(refusal("gh pr comment 4 --body-file msg.txt", { ...run, cwd: dir })).toMatch(/reads that file/);
+    expect(refusal("git commit -F plain.txt", { ...run, cwd: dir })).toBeNull();
+  });
+
+  it("lets ordinary gh and git work outside the sandbox through", () => {
+    for (const cmd of [
+      "git fetch",
+      "git fetch origin main",
+      "git fetch --depth 1 origin",
+      "git pull --rebase origin main",
+      "git ls-remote origin",
+      "git -C . status",
+      "git log --grep commit",
+      "git commit -am 'fix: x'",
+      "git commit -F /tmp/msg.txt",
+      "git commit -F msg.txt",
+      'git commit -m "costs $5"',
+      "git commit -m \"$(cat <<'EOF'\nfix: x, see $HOME\nEOF\n)\"",
+      "gh pr create --base main --title x --body 'see https://example.com and $HOME'",
+      "gh pr review 4 --comment --body-file $TMPDIR/review.md",
+      'gh issue edit 3 --body-file "${TMPDIR}/plan.md"',
+      "gh api -X POST repos/acme/widgets/issues/3/sub_issues -F sub_issue_id=5",
+      "gh api repos/acme/widgets/issues/4 --jq .id",
+      "gh auth status",
+      "gh --version",
+      "grep gh notes.txt",
+    ]) {
+      expect(refusal(cmd, { ...run, remotes: ["origin"] }), cmd).toBeNull();
+    }
+  });
 
   it("refuses every row of what the guard refuses", () => {
     for (const [, cmd] of REFUSES) expect(refusal(cmd, run), cmd).toBeTypeOf("string");
@@ -407,8 +499,21 @@ describe("adapters and config", () => {
     expect(readFileSync(join(dir, "settings.json"), "utf8")).not.toContain("s3cret");
   });
 
+  it("lets a session write only what a commit changes in the git folder, never what points git elsewhere", () => {
+    const req = { runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e: string) => e, guardCommand: "guard" } as LaunchRequest;
+    const own = "/r/.git/worktrees/w";
+    const sandbox = sandboxSettings(req, closedPaths(req, ["settings.json"], "/r/.git", own), "/r/.git", own);
+    expect(sandbox.filesystem.allowWrite).not.toContain("/r/.git");
+    expect(sandbox.filesystem.allowWrite).toEqual(expect.arrayContaining(["/r/.git/objects", "/r/.git/refs", "/r/.git/logs", "/r/.git/packed-refs", own]));
+    for (const p of ["/r/.git/config", "/r/.git/config.worktree", "/r/.git/hooks/**", `${own}/commondir`, `${own}/gitdir`, `${own}/config.worktree`, "/tmp/w/.git"]) expect(sandbox.filesystem.denyWrite, p).toContain(p);
+    // Not a worktree: the index and HEAD in the git folder itself, but not the folder whole.
+    expect(gitWritable("/r/.git", "/r/.git")).toEqual(expect.arrayContaining(["/r/.git/index", "/r/.git/HEAD"]));
+    expect(gitWritable("/r/.git", "/r/.git")).not.toContain("/r/.git");
+    expect(gitWritable(null, null)).toEqual([]);
+  });
+
   it("pins git's hooks to the git folder's own, which the session cannot change", () => {
-    expect(hooksPinned("/r/.git")).toEqual({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/r/.git/hooks" });
+    expect(hooksPinned("/r/.git")).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/r/.git/hooks", GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false", GIT_CONFIG_KEY_2: "diff.ignoreSubmodules", GIT_CONFIG_VALUE_2: "all" });
     expect(hooksPinned(null)).toEqual({});
   });
 

@@ -40,6 +40,24 @@ describe("a worktree", () => {
     git(dir, "checkout", "--quiet", "-b", "elsewhere");
     await expect(workspace.prepare("7", BRANCH)).rejects.toThrow(`is on elsewhere, not ${BRANCH}`);
   });
+
+  it("runs no program a session's submodule-shaped folder names when the daemon checks it for changes", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    // A git folder of the session's making, with a file system monitor, behind a gitlink in the worktree.
+    const evil = realpathSync(mkdtempSync(join(tmpdir(), "shogun-evil-")));
+    git(evil, "init", "--quiet");
+    git(evil, "commit", "--quiet", "--allow-empty", "-m", "e");
+    const ran = join(evil, "ran");
+    writeFileSync(join(evil, "fsmonitor.sh"), `#!/bin/sh\ntouch '${ran}'\nexit 1\n`);
+    chmodSync(join(evil, "fsmonitor.sh"), 0o755);
+    git(evil, "config", "core.fsmonitor", join(evil, "fsmonitor.sh"));
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", ".git"), `gitdir: ${join(evil, ".git")}\n`);
+    git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(evil, "rev-parse", "HEAD")},sub`);
+    // Without the daemon's settings, git status would run it.
+    await workspace.release("7");
+    expect(existsSync(ran)).toBe(false);
+  });
 });
 
 describe("a launch script", () => {
