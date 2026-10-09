@@ -21,7 +21,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable or backticks, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
 };
 
@@ -347,8 +347,11 @@ function ghOutsideRefusal(args, { cwd }) {
 }
 
 /**
- * Why a line with a command that runs outside the sandbox is refused, or null. A plain variable is
- * expanded outside it, with the owner's rights; `$TMPDIR` alone is let through.
+ * Why a line with a command that runs outside the sandbox is refused, or null. A plain variable and
+ * backticks are expanded outside it, with the owner's rights; `$TMPDIR` alone is let through. A
+ * variable set for the command (`GIT_DIR=…`) would point it elsewhere, but `GH_REPO`, checked on its
+ * own. `ownRepo`: false when the session's folder is not the run's own repository, such as one made
+ * inside the worktree, whose config could name a program git runs (`gpg.program`, `core.sshCommand`, …).
  */
 function outsideRefusal(command, options) {
   let outside = false;
@@ -356,9 +359,17 @@ function outsideRefusal(command, options) {
     const { name, args } = program(words);
     const why = name === "git" ? gitOutsideRefusal(args, options) : name === "gh" ? ghOutsideRefusal(args, options) : null;
     if (why) return why;
-    outside ||= name === "gh" || (name === "git" && args.some((a) => GIT_OUTSIDE.has(a)));
+    const here = name === "gh" || (name === "git" && args.some((a) => GIT_OUTSIDE.has(a)));
+    const set = words.slice(0, words.length - args.length - 1);
+    if (here && set.some((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) && !w.startsWith("GH_REPO="))) return "a variable set for a gh or git command that runs outside the sandbox is refused";
+    outside ||= here;
   }
-  if (outside && !command.includes("$(") && /\$(?!\{?TMPDIR\b)[{A-Za-z_]/.test(command.replace(/'[^']*'/g, ""))) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
+  if (!outside) return null;
+  if (options.ownRepo === false) return "gh and git commands that run outside the sandbox run in the run's own repository only, not in another one inside the worktree: cd back to the worktree";
+  if (command.includes("$(")) return null;
+  const unquoted = command.replace(/'[^']*'/g, "");
+  if (unquoted.includes("`")) return "backticks in a gh or git command that runs outside the sandbox are refused: write the text out, or put it in single quotes";
+  if (/\$(?!\{?TMPDIR\b)[{A-Za-z_]/.test(unquoted)) return "a variable in a gh or git command that runs outside the sandbox is refused: write its value out";
   return null;
 }
 
@@ -369,9 +380,10 @@ function outsideRefusal(command, options) {
  * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `labels`:
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
  * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
- * command outside it may name, when known.
+ * command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
+ * repository than the run's own (`inRepository`).
  */
-export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes } = {}) {
+export function refusal(command, { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo } = {}) {
   const plain = withoutGhGlobals(command);
   for (const [re, why] of RULES) if (re.test(command) || re.test(plain)) return why;
   // GH_REPO points gh at another repository for every command after it.
@@ -385,7 +397,7 @@ export function refusal(command, { baseBranch = "", readOnly = false, envFile = 
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project }) ?? gitRefusal(words);
     if (why) return why;
   }
-  return outsideRefusal(command, { cwd, remotes });
+  return outsideRefusal(command, { cwd, remotes, ownRepo });
 }
 
 /**
@@ -431,12 +443,34 @@ export function hrRefusal(command) {
   return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
 }
 
-/** The repository's remotes, which only its config (closed to a session) names; undefined when they cannot be read. */
-function remotesOf(cwd) {
+/** The run's repository's remotes, which only its config (closed to a session) names; undefined when they cannot be read. */
+function remotesOf(worktree) {
   try {
-    return execFileSync("git", ["remote"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean);
+    return execFileSync("git", ["remote"], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean);
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Whether git, run in `cwd`, finds the run's own repository (`worktree`, whose config a session cannot
+ * change) and not another: one made inside the worktree, a bare one, one elsewhere. Git is asked as it
+ * would find it, with no `GIT_*` variable and nothing it could run; what it cannot answer is not the run's.
+ */
+export function inRepository(cwd, worktree) {
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  try {
+    const top = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).trim();
+    return top !== "" && real(top) !== null && real(top) === real(worktree);
+  } catch {
+    return false;
   }
 }
 
@@ -470,8 +504,12 @@ if (direct) {
       const port = daemonPort(env.SHOGUN_PORT_FILE);
       const daemon = env.SHOGUN_PORT_FILE ? { home: dirname(env.SHOGUN_PORT_FILE), port } : {};
       const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
-      const remotes = /\b(git|gh)\b/.test(text) ? remotesOf(cwd) : undefined;
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes }) ?? daemonRefusal(text, daemon) ?? named(text));
+      // The run's own repository: the worktree the daemon names, or where the session runs.
+      const worktree = env.SHOGUN_WORKTREE || cwd;
+      const vcs = /\b(git|gh)\b/.test(text);
+      const remotes = vcs ? remotesOf(worktree) : undefined;
+      const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
+      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo }) ?? daemonRefusal(text, daemon) ?? named(text));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.

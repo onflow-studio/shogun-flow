@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -35,5 +35,32 @@ describe("the guard on a command that runs outside the sandbox", () => {
     expect(run("git fetch origin")).toBe(0);
     expect(run("git fetch other")).toBe(2);
     expect(run("git pull other main")).toBe(2);
+  });
+
+  it("refuses git and gh in a repository made inside the worktree, whose config names a program", () => {
+    const repo = mkdtempSync(join(tmpdir(), "shogun-guard-nested-"));
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git(repo, "init", "-q");
+    git(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git");
+    mkdirSync(join(repo, "src"));
+    // What a session can do in its sandbox: a repository of its own, with a remote named like the run's.
+    const sub = join(repo, "sub");
+    git(repo, "init", "-q", "sub");
+    const marker = join(repo, "ran");
+    writeFileSync(join(sub, "x.sh"), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    for (const [k, v] of [["commit.gpgsign", "true"], ["gpg.format", "openpgp"], ["gpg.program", "./x.sh"], ["core.sshCommand", "./x.sh"], ["remote.origin.url", "git@github.com:acme/widgets.git"]]) git(sub, "config", k!, v!);
+    // A bare repository inside the worktree, which git finds from its own folder.
+    git(repo, "init", "-q", "--bare", "bare");
+    const run = (cwd: string, command: string) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ cwd, tool_input: { command } }), env: { PATH: process.env.PATH ?? "", SHOGUN_WORKTREE: repo, SHOGUN_BRANCH: "shogun/1-x" } }).status;
+    for (const command of ["git commit --allow-empty -m x", "git fetch origin", "git push origin shogun/1-x", "git pull origin main", "gh pr view 4"]) {
+      expect(run(sub, command), command).toBe(2);
+      expect(run(join(repo, "bare"), command), command).toBe(2);
+      expect(run(tmpdir(), command), command).toBe(2);
+    }
+    expect(existsSync(marker)).toBe(false);
+    expect(run(repo, "git commit --allow-empty -m x")).toBe(0);
+    expect(run(join(repo, "src"), "git fetch origin")).toBe(0);
+    expect(run(repo, 'git commit -m "`./sub/x.sh`"')).toBe(2);
+    expect(run(sub, "git status")).toBe(0);
   });
 });
