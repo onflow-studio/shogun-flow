@@ -53,18 +53,21 @@ shogun-flow
 ```
 -->
 
-Once a release is out (a version tag attaches the packed package to a GitHub release), one line installs it, with Node 22.13 or later and no pnpm:
-
-```
-npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
-```
-
-Or from source:
+From source:
 
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
 ```
+
+<!--
+Once a release is published (a version tag attaches the packed package to a GitHub release), this
+leads, above the source install: one line installs it, with Node 22.13 or later and no pnpm:
+
+```
+npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
+```
+-->
 
 Then, inside the repository you want it to work on (not the shogun-flow clone):
 
@@ -176,6 +179,8 @@ You choose during setup on each machine, and can change it in the board's settin
 
   The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
 
+  The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch: require a pull request before merging and block force pushes. Setup and `shogun-flow doctor` warn when the base branch does neither. A private repository on GitHub Free can't have branch protection or rulesets; there they say so, and the sandbox and the guard are the boundary until the repository is public or the plan is upgraded.
+
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 
 - Neither read nor changed: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.codex`, `~/.shogun` (or `$SHOGUN_HOME`), `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/Library/LaunchAgents`, `~/.config/systemd`, and the project's environment file.
@@ -185,7 +190,9 @@ What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either 
 The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules: with prompts off it runs without its sandbox, so the guard takes the same list and refuses its shell commands and file edits (`apply_patch`) that name one of those paths. It goes by name only: a path spelled another way gets past it.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
-The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and the CLI reads it from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. The guard refuses commands that name the daemon's port, `daemon.json` or its token.
+The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and only when a browser opens the page itself (it sends `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`): a plain `curl` of the page gets the page and no cookie. The CLI reads the token from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. The guard refuses commands that name the daemon's port, `daemon.json` or its token.
+
+What the token stops: other websites open in your browser, and a casual call from a local process or an agent. What it does not stop: a local process set on faking a browser's headers, since anything running as you can send them. Keeping agents off the port altogether is the sandbox's job, not the token's.
 
 That is the whole boundary, and its limit should be plain: the guard, the file rules and the token. An agent with prompts off runs as you, so a determined one could still reach what you can, the token included; these rules stop mistakes and the obvious paths, not an agent set on getting past them. Prompts on is the stronger boundary today; running agents in a container or as a separate user is the stronger one still, for later.
 
@@ -354,8 +361,8 @@ A merge that was wrong has a way back: `revert` on a row of Done, or on the merg
 Press `?` on any page (or the `?` in the status bar) for how it works, the pages, the shortcuts, what each label does, the cards and how to answer them, the outcomes, the roles, what the guard refuses, what only you decide and several repositories. Esc closes it. A page's `how this works` opens it at the matching section, with a link to the README section beside it, so it reads offline and on a private fork too.
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
-- **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), and the stages, each a link to its page. Below them, recent: the last five pull requests merged or handed over, each linking to Done or its run; and next: what the next pass would start, or why nothing would (`nothing ready: label an issue \`ready\``), linking to Planning. The overview shows recent across projects and next for each.
-- **Inbox**: the only place you answer anything, and only what needs you: a list on the left, the open item on the right. Each item says what is needed (`ANSWER`, `ALLOW`, `DECIDE`, `APPLY`, `MERGE`, `RETRY`, `UNBLOCK`), in one sentence, with its facts and its own actions; an agent paused on you comes first, retries last. `j` `k` to move, `enter` to open, `a` `b` `c` to answer, `m` to merge (twice, to confirm), `o` for the pull request.
+- **Home**: is anything stuck or waiting on you? A headline (`2 things need you, 1 has stopped.`), what needs you (open cards, pull requests handed over), what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), a quiet line for what you hold yourself (issues off until the project is live, or labelled to wait: held by you, never stopped), and the stages, each a link to its page. Below them, recent: the last five pull requests merged or handed over, each linking to Done or its run; and next: what the next pass would start, or why nothing would (`nothing ready: label an issue \`ready\``), linking to Planning. The overview shows recent across projects and next for each.
+- **Inbox**: the only place you answer anything, and only what needs you: a list on the left, the open item on the right. Each item says what is needed (`ANSWER`, `ALLOW`, `DECIDE`, `APPLY`, `MERGE`, `RETRY`, `UNBLOCK`), in one sentence, with its facts and its own actions; an agent paused on you comes first, retries last. `j` `k` to move, `enter` to open, `a` `b` `c` to answer, `m` to merge (twice, to confirm), `o` for the pull request. Empty, it says what has stopped elsewhere with a link to it, and offers a sample card (marked as an example, counted nowhere, sending nothing) to see what one looks like before the first.
 - **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.
 - **Merge**: the pull requests waiting for you, what stands between each and a merge, and a merge button.
 - **Development** and **History**: what is working, what is queued and why, and each issue where it ended up (merged, with you, blocked, failed, stopped, at work), a click away from its runs, searchable by number or title, older pages on request. Open a run to read its screen and its tokens, talk to the agent or stop it. `tmux -L shogun attach -t <session>` gives you the full terminal.
