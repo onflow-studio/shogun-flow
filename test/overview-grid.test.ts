@@ -1,0 +1,82 @@
+// @vitest-environment happy-dom
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { combinePipelines, type ProjectPipeline, type StageSummary } from "../src/attention.ts";
+import type { ProjectRow } from "../src/web/api.ts";
+
+// The board names a project in its links once it serves more than one; here it always does.
+vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
+const { StageGrid } = await import("../src/web/Overview.tsx");
+
+const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
+const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
+  (["waiting", "planning", "building", "reviewing", "ready", "merged"] as const).map((k) => over[k] ?? stage(k, 0, "empty", "nothing"));
+
+const pipeline = (s: StageSummary[]): ProjectPipeline => ({ needs: 0, stopped: 0, held: 0, first: null, stoppedItems: [], stages: s, next: { line: "", items: [] }, recent: [] });
+const row = (project: string, s: StageSummary[], over: Partial<ProjectRow> = {}): ProjectRow => ({
+  project,
+  hue: 0,
+  mode: "live",
+  permissions: "auto",
+  maxAgents: 2,
+  runs: 0,
+  queue: 0,
+  held: null,
+  touches: { days: 30, merged: 0, touches: 0 },
+  tokensToday: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  started: true,
+  pipeline: pipeline(s),
+  ...over,
+});
+
+const projects = [
+  row("acme/widgets", stages({ building: stage("building", 2, "moving", "2 builders at work"), ready: stage("ready", 1, "moving", "1 kept for you"), merged: stage("merged", 96, "moving", "96 merged") })),
+  row("acme/gadgets", stages({ waiting: stage("waiting", 1, "held", "1 held: off until the project is live") }), { mode: "dry" }),
+  row("acme/sprockets", stages({ waiting: stage("waiting", 1, "moving", "1 next"), planning: stage("planning", 1, "moving", "1 planner at work") })),
+  row("acme/gizmos", stages({}), { started: false }),
+];
+const top = combinePipelines(projects.map((r) => r.pipeline)).stages;
+const html = renderToStaticMarkup(h(StageGrid, { stages: top, projects, inInbox: (p: string) => (p === "acme/widgets" ? 2 : 0) }));
+const doc = new DOMParser().parseFromString(html, "text/html");
+const cell = (project: string, key: string) => doc.querySelector(`[data-grid-row="${project}"] [data-cell="${key}"]`) as HTMLAnchorElement;
+
+describe("the overview's projects × stages grid", () => {
+  it("keeps the all-projects strip on top, with its totals", () => {
+    const panes = [...doc.querySelectorAll("[data-stage]")].map((x) => [x.getAttribute("data-stage"), x.textContent]);
+    expect(panes.map(([k]) => k)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged"]);
+    expect(panes.find(([k]) => k === "merged")![1]).toContain("96");
+  });
+
+  it("gives each project a row in the owner's order, its cells under the strip's columns", () => {
+    expect([...doc.querySelectorAll("[data-grid-row]")].map((x) => x.getAttribute("data-grid-row"))).toEqual(projects.map((r) => r.project));
+    for (const r of projects) expect([...doc.querySelectorAll(`[data-grid-row="${r.project}"] [data-cell]`)].map((x) => x.getAttribute("data-cell"))).toEqual(top.map((s) => s.key));
+  });
+
+  it("shows a count in the stage's hue with its orb, a held one in warning, a dim dot at zero", () => {
+    expect(cell("acme/widgets", "building").textContent).toBe("2");
+    expect(cell("acme/widgets", "building").querySelector("[aria-label='Building: at work']")).not.toBeNull();
+    expect(cell("acme/sprockets", "planning").querySelector("[aria-label='Planning: at work']")).not.toBeNull();
+    expect(cell("acme/widgets", "ready").querySelector("[aria-label]")).toBeNull();
+    expect(cell("acme/gadgets", "waiting").getAttribute("data-state")).toBe("held");
+    expect(cell("acme/gadgets", "waiting").innerHTML).toContain("var(--color-warning)");
+    expect(cell("acme/gizmos", "building").textContent).toBe("·0");
+    expect(cell("acme/gizmos", "building").querySelector("[aria-hidden]")!.textContent).toBe("·");
+  });
+
+  it("says each cell's line on hover and opens that project's page for the stage", () => {
+    expect(cell("acme/widgets", "ready").title).toBe("Ready to merge: 1 kept for you");
+    expect(cell("acme/widgets", "ready").getAttribute("href")).toBe("#/p/acme/widgets/merge");
+    expect(cell("acme/sprockets", "planning").getAttribute("href")).toBe("#/p/acme/sprockets/planning");
+    expect(cell("acme/widgets", "building").getAttribute("href")).toBe("#/p/acme/widgets/development");
+    expect(cell("acme/widgets", "merged").getAttribute("href")).toBe("#/p/acme/widgets/activity/merges");
+    expect(doc.querySelector(`[data-grid-row="acme/gadgets"] a`)!.getAttribute("href")).toBe("#/p/acme/gadgets/home");
+  });
+
+  it("names each project's status and marks the ones with something in the inbox", () => {
+    const status = (p: string) => doc.querySelector(`[data-grid-row="${p}"]`)!.lastElementChild!;
+    expect(projects.map((r) => status(r.project).textContent)).toEqual(["live", "off", "live", "setting up"]);
+    expect(status("acme/widgets").querySelector("[data-inbox]")).not.toBeNull();
+    expect(status("acme/sprockets").querySelector("[data-inbox]")).toBeNull();
+  });
+});
