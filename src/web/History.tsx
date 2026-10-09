@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type FinishedRun, get, issueRef, link, type Run, scoped, tokens } from "./api.ts";
 import { historyIssues, historyRoles, type HistoryRun, type IssueFilter, type IssueHistory, ISSUE_STATES, type IssueState, outcomeChip, outcomeWhy, runPage, stateHue } from "./history.ts";
+import type { Ending } from "../core/outcome.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { usePoll } from "./poll.ts";
@@ -64,7 +65,7 @@ export const EndedRow = memo(function EndedRow({ run, open, compact, roleIndex, 
         <span className={`verbatim hidden min-w-0 truncate ${compact ? "" : "lg:inline"}`}>{outcomeWhy(run)}</span>
       </span>
       <span className="flex w-28 flex-none justify-end" data-outcome={chip.label}>
-        <Pill hue={chip.color} moving={live}>
+        <Pill hue={chip.color} moving={live} kind={live ? "state:at work" : `ending:${chip.label as Ending}`} facts={live ? [] : [outcomeWhy(run)].filter(Boolean)} focusable={false}>
           {chip.label}
         </Pill>
       </span>
@@ -117,7 +118,7 @@ export const IssueRow = memo(function IssueRow({ item, index, focused, expanded 
       <span className="min-w-12 flex-none">{issueRef(item.issue)}</span>
       <span className="verbatim min-w-0 flex-1 truncate" title={item.title}>{item.title}</span>
       <span className="flex w-28 flex-none justify-end" data-state={item.state}>
-        <Pill hue={stateHue(item.state)} moving={item.state === "at work"}>
+        <Pill hue={stateHue(item.state)} moving={item.state === "at work"} kind={`state:${item.state}`} focusable={false}>
           {item.state}
         </Pill>
       </span>

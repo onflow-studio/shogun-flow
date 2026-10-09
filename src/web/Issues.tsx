@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, link, post, scoped } from "./api.ts";
+import type { ChipKind } from "./chips.ts";
+import { Explain } from "./Explain.tsx";
 import { Panel } from "./Settings.tsx";
 import { Button, Orb, Section, textOf } from "./ui.tsx";
 
@@ -65,7 +67,7 @@ export function skipReason(issue: Pick<AuditIssue, "labels">, skipLabels: string
 /** Issues at work, handed over or kept out are not shogun-flow's to queue. */
 const selectable = (i: AuditIssue) => i.state === "open" || i.state === "ready" || i.state === "plan";
 
-const STATE: Record<AuditIssue["state"], { text: string; className: string } | null> = {
+export const STATE: Record<AuditIssue["state"], { text: string; className: string } | null> = {
   ready: { text: "ready", className: "border-accent text-accent" },
   plan: { text: "plan", className: "border-info text-info" },
   working: { text: "working", className: "border-accent-dim bg-accent-dim text-text" },
@@ -73,14 +75,18 @@ const STATE: Record<AuditIssue["state"], { text: string; className: string } | n
   skipped: { text: "skipped", className: "border-border text-muted" },
   open: null,
 };
-const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };
+export const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };
 
 const MARK: Record<AuditFinding["kind"], string> = { "nothing-ready": "var(--color-muted)", "skip-label": "var(--color-warning)", "no-done-when": "var(--color-warning)", large: "var(--color-warning)" };
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
-function Badge({ className, children }: { className: string; children: ReactNode }) {
-  return <span className={`inline-block flex-none whitespace-nowrap rounded-[2px] border px-1.5 text-11 leading-4 ${className}`}>{children}</span>;
+function Badge({ kind, facts, className, children }: { kind: ChipKind; facts?: string[]; className: string; children: ReactNode }) {
+  return (
+    <Explain kind={kind} facts={facts} className={`inline-block flex-none whitespace-nowrap rounded-[2px] border px-1.5 text-11 leading-4 ${className}`}>
+      {children}
+    </Explain>
+  );
 }
 
 /** The panel's chrome: a settings panel, or a stage page's (Planning): the uppercase title line, what it is for at right. */
@@ -316,11 +322,11 @@ function IssueRow({ issue: i, skipLabels, picked, onToggle }: { issue: AuditIssu
         </span>
         <span className="flex flex-none flex-wrap items-center justify-end gap-1.5 max-md:ml-[calc(0.875rem+0.75rem)] max-md:justify-start">
           {i.flags.map((f) => (
-            <Badge key={f} className={f === "parent" ? "border-border text-muted" : "border-warning/40 text-warning"}>
+            <Badge key={f} kind={`flag:${f}`} className={f === "parent" ? "border-border text-muted" : "border-warning/40 text-warning"}>
               {FLAG[f]}
             </Badge>
           ))}
-          {state && <Badge className={state.className}>{state.text}</Badge>}
+          {state && i.state !== "open" && <Badge kind={`audit:${i.state}`} facts={i.state === "skipped" ? [skipReason(i, skipLabels) ?? "skipped"] : []} className={state.className}>{state.text}</Badge>}
           {i.state === "skipped" && (
             <span className="verbatim whitespace-nowrap text-11 text-muted" data-skip>
               {skipReason(i, skipLabels) ?? "skipped"}

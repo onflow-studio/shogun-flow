@@ -40,6 +40,10 @@ const top = combinePipelines(projects.map((r) => r.pipeline)).stages;
 const html = renderToStaticMarkup(h(StageGrid, { stages: top, projects, inInbox: (p: string) => (p === "acme/widgets" ? 2 : 0) }));
 const doc = new DOMParser().parseFromString(html, "text/html");
 const cell = (project: string, key: string) => doc.querySelector(`[data-grid-row="${project}"] [data-cell="${key}"]`) as HTMLAnchorElement;
+/** What a cell shows, without the description its popover gives screen readers. */
+const shown = (el: Element) => [...el.childNodes].filter((n) => !(n instanceof Element && n.hasAttribute("hidden"))).map((n) => n.textContent).join("");
+/** What a cell's popover says, as screen readers read it. */
+const described = (el: Element) => doc.getElementById(el.getAttribute("aria-describedby")!)!.textContent;
 
 describe("the overview's projects × stages grid", () => {
   it("keeps the all-projects strip on top, with its totals", () => {
@@ -54,18 +58,20 @@ describe("the overview's projects × stages grid", () => {
   });
 
   it("shows a count in the stage's hue with its orb, a held one in warning, a dim dot at zero", () => {
-    expect(cell("acme/widgets", "building").textContent).toBe("2");
+    expect(shown(cell("acme/widgets", "building"))).toBe("2");
     expect(cell("acme/widgets", "building").querySelector("[aria-label='Building: at work']")).not.toBeNull();
     expect(cell("acme/sprockets", "planning").querySelector("[aria-label='Planning: at work']")).not.toBeNull();
     expect(cell("acme/widgets", "ready").querySelector("[aria-label]")).toBeNull();
     expect(cell("acme/gadgets", "waiting").getAttribute("data-state")).toBe("held");
     expect(cell("acme/gadgets", "waiting").innerHTML).toContain("var(--color-warning)");
-    expect(cell("acme/gizmos", "building").textContent).toBe("·0");
+    expect(shown(cell("acme/gizmos", "building"))).toBe("·0");
     expect(cell("acme/gizmos", "building").querySelector("[aria-hidden]")!.textContent).toBe("·");
   });
 
-  it("says each cell's line on hover and opens that project's page for the stage", () => {
-    expect(cell("acme/widgets", "ready").title).toBe("Ready to merge: 1 kept for you");
+  it("explains each cell with its line in a popover and opens that project's page for the stage", () => {
+    expect(cell("acme/widgets", "ready").title).toBe("");
+    expect(cell("acme/widgets", "ready").getAttribute("data-explain")).toBe("stage:ready");
+    expect(described(cell("acme/widgets", "ready"))).toContain("Pull requests handed over to you to merge. 1 kept for you");
     expect(cell("acme/widgets", "ready").getAttribute("href")).toBe("#/p/acme/widgets/merge");
     expect(cell("acme/sprockets", "planning").getAttribute("href")).toBe("#/p/acme/sprockets/planning");
     expect(cell("acme/widgets", "building").getAttribute("href")).toBe("#/p/acme/widgets/development");

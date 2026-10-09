@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { get, issueRef, type LineItem, type MergeItem, type MergeQueue, post, scoped } from "./api.ts";
 import { stageHue } from "./hues.ts";
+import { checksKind, conflictsKind, reviewFacts, reviewKind } from "./chips.ts";
+import { Explain } from "./Explain.tsx";
 import { Ago, Button, Empty, Pill, RoleSquare, roleHue, Section } from "./ui.tsx";
 
 /** The checks as a pill in their colour: green, red, or pending with a moving border. */
@@ -92,16 +94,16 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         )}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-15 text-12 max-md:pl-0">
-        <span className={`flex items-center gap-2 ${reviewed ? "" : "text-muted"}`} style={reviewed ? { color: roleHue(reviewerIndex) } : undefined} title={item.review.reason ?? undefined} data-review={item.review.verdict}>
+        <Explain kind={reviewKind(item.review)} facts={reviewFacts(item.review)} className={`flex items-center gap-2 ${reviewed ? "" : "text-muted"}`} style={reviewed ? { color: roleHue(reviewerIndex) } : undefined} data-review={item.review.verdict}>
           {reviewed && <RoleSquare index={reviewerIndex} />}
           {review}
-        </span>
-        <Pill hue={checks.hue} moving={checks.moving}>
+        </Explain>
+        <Pill hue={checks.hue} moving={checks.moving} kind={checksKind(item.checks)}>
           {checks.label}
         </Pill>
-        <span className={conflicts.tone}>{conflicts.label}</span>
-        {item.reverts && <span className="text-warning" data-revert={item.reverts}>{`revert of #${item.reverts}`}</span>}
-        {item.held && <span className="text-warning">{`label ${holdLabel}`}</span>}
+        <Explain kind={conflictsKind(item.mergeable)} className={conflicts.tone}>{conflicts.label}</Explain>
+        {item.reverts && <Explain kind="revert" className="text-warning" data-revert={String(item.reverts)}>{`revert of #${item.reverts}`}</Explain>}
+        {item.held && <Explain kind="hold-label" className="text-warning">{`label ${holdLabel}`}</Explain>}
         <span className="text-muted">{item.auto}</span>
       </div>
       {item.doing && (
@@ -123,7 +125,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
 }
 
 /** Each state of the merge line in its colour: moving while shogun-flow or an agent works on it. */
-const LINE: Record<LineItem["state"], Tone> = {
+export const LINE: Record<LineItem["state"], Tone> = {
   merging: { label: "merging", hue: stageHue("merged"), moving: true },
   updating: { label: "updating", hue: "var(--color-info)", moving: true },
   checks: { label: "checks", hue: "var(--color-info)", moving: true },
@@ -147,7 +149,7 @@ export function LineRow({ item }: { item: LineItem }) {
         {item.title}
       </a>
       <span className="flex-none text-12 text-muted">pr {item.pr}</span>
-      <Pill hue={tone.hue} moving={tone.moving}>
+      <Pill hue={tone.hue} moving={tone.moving} kind={`line:${item.state}`} facts={[item.text]}>
         {tone.label}
       </Pill>
       <span className="w-72 flex-none truncate text-12 max-md:hidden">{item.text}</span>

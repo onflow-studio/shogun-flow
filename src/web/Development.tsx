@@ -4,6 +4,7 @@ import { StuckFix } from "./Home.tsx";
 import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
+import { Explain } from "./Explain.tsx";
 import { Ago, Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
@@ -27,7 +28,7 @@ export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: 
       <a href={href} className="verbatim min-w-0 flex-1 truncate font-medium no-underline" title={run.title}>
         {run.title}
       </a>
-      <span className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`} title={run.stage ?? statusLabel(run)}>{run.stage ?? statusLabel(run)}</span>
+      <Explain kind={`status:${run.status}`} facts={run.stage ? [run.stage] : []} className={`verbatim hidden min-w-0 max-w-[32ch] truncate text-12 text-muted ${compact ? "" : "lg:block"}`}>{run.stage ?? statusLabel(run)}</Explain>
       <span className={`flex w-24 flex-none items-center gap-2 text-12 text-muted max-md:hidden ${compact ? "hidden" : ""}`}>
         <RoleSquare index={roleIndex} />
         {run.role}
