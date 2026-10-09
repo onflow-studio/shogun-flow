@@ -368,7 +368,11 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Every run of the project that ended (done, failed, stopped), newest first, with its touches; and the live ones, for the issues still at work. */
-  app.get("/api/p/:project/history", (c) => c.json({ runs: db.recentRuns(1000, served(c).project), live: db.liveRuns(served(c).project) }));
+  /** History, a page of issues at a time: `?q=` a search by number or title, `?before=` the `next` of the page above, `?limit=` up to 200. */
+  app.get("/api/p/:project/history", (c) => {
+    const limit = Number(c.req.query("limit"));
+    return c.json(db.historyPage(served(c).project, { q: c.req.query("q")?.slice(0, 200) ?? null, before: c.req.query("before")?.slice(0, 300) ?? null, limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50 }));
+  });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));

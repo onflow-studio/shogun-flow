@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS events (
   actor TEXT NOT NULL, type TEXT NOT NULL, summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
+CREATE INDEX IF NOT EXISTS runs_project_issue ON runs (project, issue);
 CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL,
@@ -106,6 +107,46 @@ export class Db {
     return (this.db
       .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.status NOT IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR r.project = ?) ORDER BY r.ended_at DESC LIMIT ?`)
       .all(...LIVE, project ?? null, project ?? null, limit) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
+  }
+
+  /**
+   * A page of History: the issues with an ended run, newest first by when they got there (merged, else their last
+   * run's end), each with every run on it, ended and live. `q` keeps the issues whose number or a run's title holds
+   * it (`#12` that issue alone); `before` is the `next` of the page above, so pages never overlap or skip an issue.
+   */
+  historyPage(project: string, o: { q?: string | null; before?: string | null; limit?: number } = {}): { runs: FinishedRun[]; live: Run[]; more: boolean; next: string | null } {
+    const limit = o.limit ?? 50;
+    const having: string[] = [];
+    const args: Array<string | number> = [project, ...LIVE];
+    const q = o.q?.trim().toLowerCase();
+    if (q?.startsWith("#") && q.length > 1) {
+      having.push("LOWER(issue) = ?");
+      args.push(q.slice(1));
+    } else if (q) {
+      const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      having.push("SUM(LOWER(issue) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\') > 0");
+      args.push(like, like);
+    }
+    const cut = o.before?.match(/^(\d+):(.+)$/);
+    if (cut) {
+      having.push("(at < ? OR (at = ? AND issue < ?))");
+      args.push(Number(cut[1]), Number(cut[1]), cut[2]!);
+    }
+    const issues = this.db
+      .prepare(
+        `SELECT issue, MAX(COALESCE(merged_at, ended_at)) AS at FROM runs WHERE project = ? AND status NOT IN (${LIVE.map(() => "?").join(",")})
+         GROUP BY issue ${having.length ? `HAVING ${having.join(" AND ")}` : ""} ORDER BY at DESC, issue DESC LIMIT ?`,
+      )
+      .all(...args, limit + 1) as Array<{ issue: string; at: number }>;
+    const page = issues.slice(0, limit);
+    const more = issues.length > limit;
+    if (!page.length) return { runs: [], live: [], more: false, next: null };
+    const all = (this.db
+      .prepare(`SELECT r.*, (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH}) AS touches FROM runs r WHERE r.project = ? AND r.issue IN (${page.map(() => "?").join(",")}) ORDER BY r.started_at`)
+      .all(project, ...page.map((i) => i.issue)) as Row[]).map((r) => ({ ...run(r), touches: Number(r.touches) }) as FinishedRun);
+    const live = new Set<string>(LIVE);
+    const last = page.at(-1)!;
+    return { runs: all.filter((r) => !live.has(r.status)), live: all.filter((r) => live.has(r.status)), more, next: more ? `${last.at}:${last.issue}` : null };
   }
 
   /** Each role's runs in a project: how many, live now, done, failed or stopped, and the owner's touches on them. */

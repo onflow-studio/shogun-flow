@@ -32,7 +32,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
 export const INBOX_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move" },
   { keys: "a b c", does: "answer" },
-  { keys: "enter", does: "open run" },
+  { keys: "enter", does: "show runs" },
 ];
 
 export const HISTORY_SHORTCUTS: Shortcut[] = [
@@ -44,7 +44,7 @@ export const HISTORY_SHORTCUTS: Shortcut[] = [
 const PAGE_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move: inbox (cards), history (issues)" },
   { keys: "a b c", does: "answer: inbox" },
-  { keys: "enter", does: "open run: inbox, history" },
+  { keys: "enter", does: "open run: inbox · show runs: history" },
 ];
 
 export const HELP_SHORTCUTS: Shortcut[] = [
