@@ -242,7 +242,7 @@ export function makeApi(d: ApiDeps): Hono {
         started: isStarted(db, p.project),
         pipeline: pipelines.get(p.project),
       })),
-      pipeline: combinePipelines([...pipelines.values()]),
+      pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),
       problems: d.problems(),
       cards: inbox(),
     });
@@ -319,6 +319,9 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
+  /** How the owner queues an issue on this project's tracker, for Home's next when nothing is ready. */
+  const howToQueue = (config: Served["config"]) => (config.tracker.kind === "linear" && config.tracker.readyState ? `move an issue to ${config.tracker.readyState}` : `label an issue \`${config.tracker.readyLabel}\``);
+
   /** Home: what needs the owner, what has stopped and why, and the stage strip. */
   const homeOf = (p: Served, now: number) => {
     const { live, cards, handed, mode, view } = pipelineOf(p, now);
@@ -331,7 +334,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));

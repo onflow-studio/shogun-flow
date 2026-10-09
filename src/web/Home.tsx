@@ -1,5 +1,5 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
-import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
 import { activityLink } from "./Activity.tsx";
 import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
@@ -128,6 +128,34 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
   );
 }
 
+/** A pull request that just merged or was handed over; on the overview, `project` names it. It opens Done or the run. */
+export function RecentRow({ item, now, project }: { item: RecentItem; now: number; project?: string }) {
+  const merged = item.kind === "merged";
+  return (
+    <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-recent={item.kind}>
+      <span className="dot" aria-hidden="true" style={{ background: stageHue(merged ? "merged" : "ready") }} />
+      <span className="w-20 flex-none text-12 text-muted max-md:w-auto">{merged ? "merged" : "handed over"}</span>
+      {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
+      <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
+      {item.pr != null && <span className="flex-none text-12 text-muted">#{item.pr}</span>}
+      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{ago(item.at, now)} ago</span>
+    </a>
+  );
+}
+
+/** What the next pass would start, or why nothing would; it opens Planning. On the overview, `project` names it. */
+export function NextRow({ next, project }: { next: NextView; project?: string }) {
+  const refs = next.items.map((x) => `${issueRef(x.issue)}${x.plan ? " (plan)" : ""}`).join(", ");
+  return (
+    <a href={link("/planning", project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-next={next.items.length}>
+      <span className="dot" aria-hidden="true" style={next.items.length ? { background: stageHue("waiting") } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+      {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
+      <span className={`min-w-0 flex-1 truncate text-12 ${next.items.length ? "text-text" : "text-muted"}`}>{next.line}</span>
+      {refs && <span className="verbatim min-w-0 flex-[2] truncate text-12 text-muted" title={next.items.map((x) => `${issueRef(x.issue)} ${x.title}`).join("\n")}>{next.items.length === 1 ? `${refs} ${next.items[0]!.title}` : refs}</span>}
+    </a>
+  );
+}
+
 /** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. `small` is a project's row on the overview. */
 export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined; small?: boolean }) {
   return (
@@ -226,6 +254,13 @@ export function Home({ state, tick }: { state: State; tick: number }) {
 
       <Section title="stages">
         <Strip stages={view.stages} href={(key) => (key === "merged" ? activityLink(state.project, "merges") : link(STAGES[key].page))} />
+      </Section>
+
+      <Section title="recent" right={<a href={link("/done")} className="text-12 text-muted">done</a>}>
+        {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+      </Section>
+      <Section title="next">
+        <NextRow next={view.next} />
       </Section>
     </div>
   );
