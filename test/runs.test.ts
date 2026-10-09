@@ -1083,6 +1083,11 @@ describe("auto-merge", () => {
     for (const f of ["shogun.config.json", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/config.toml", ".shogun/roles/x.md"]) {
       expect(keptForOwner({ ...docs, files: [...docs.files, f] }, "1f3a9c0", { kind: "docs" })).toBe(`it changes the agents' own setup: docs/AGENTS.md, ${f}`);
     }
+    for (const f of [".claude/CLAUDE.md", ".codex/AGENTS.md", ".shogun/roles/CLAUDE.md", ".github/workflows/AGENTS.md"]) {
+      expect(keptForOwner({ ...pr, files: ["src/a.ts", f] }, "1f3a9c0", { kind: "docs" })).toBe(`it changes the agents' own setup: ${f}`);
+    }
+    expect(keptForOwner({ ...docs, files: [...docs.files, ".claude/settings.json"] }, "1f3a9c0", { kind: "changes", reason: "agents push to a new remote" }))
+      .toBe("it changes the agents' own setup: docs/AGENTS.md, .claude/settings.json; instructions in docs/AGENTS.md change: agents push to a new remote");
   });
 
   it("is held by the label", async () => {

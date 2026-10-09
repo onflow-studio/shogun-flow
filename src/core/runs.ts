@@ -137,9 +137,14 @@ export const REVERT_ROLE = "revert";
 /** What auto-merge does with a revert, on the Merge page. */
 const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your click";
 
-/** The instruction files: a reviewer says whether a change to one only describes the code (`SETUP DOCS ONLY`). */
+/** The paths always kept for the owner, whatever a reviewer says: an instruction file among them too. */
+function alwaysHeld(f: string): boolean {
+  return /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json";
+}
+
+/** The instruction files outside the always-held paths: a reviewer says whether a change to one only describes the code (`SETUP DOCS ONLY`). */
 function instructionFile(f: string): boolean {
-  return /(^|\/)(CLAUDE|AGENTS)\.md$/.test(f);
+  return /(^|\/)(CLAUDE|AGENTS)\.md$/.test(f) && !alwaysHeld(f);
 }
 
 /**
@@ -148,7 +153,7 @@ function instructionFile(f: string): boolean {
  * but for instruction files a reviewer said only describe the code.
  */
 export function agentSetupFiles(files: string[]): string[] {
-  return files.filter((f) => /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json" || instructionFile(f));
+  return files.filter((f) => alwaysHeld(f) || instructionFile(f));
 }
 
 /**
@@ -166,8 +171,10 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
   const files = agentSetupFiles(pr.files);
   const docs = files.filter(instructionFile);
   const names = (list: string[]) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}`;
-  if (docs.length && files.length === docs.length && setup?.kind === "changes") return `instructions in ${names(docs)} change: ${setup.reason}`;
-  if (files.length && !(files.length === docs.length && setup?.kind === "docs")) return `it changes the agents' own setup: ${names(files)}`;
+  const changes = docs.length && setup?.kind === "changes" ? `instructions in ${names(docs)} change: ${setup.reason}` : null;
+  if (files.length > docs.length) return `it changes the agents' own setup: ${names(files)}${changes ? `; ${changes}` : ""}`;
+  if (changes) return changes;
+  if (docs.length && setup?.kind !== "docs") return `it changes the agents' own setup: ${names(docs)}`;
   if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;

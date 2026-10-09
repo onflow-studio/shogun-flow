@@ -39,12 +39,12 @@ You are in a git worktree of the repository, at the tip of the pull request's br
 
 ## How to end
 
-Your last message says briefly what you found and ends with exactly one of these lines:
+Your last message says briefly what you found and ends with one of these lines:
 
 - `REVIEW OK` when you found nothing that must change.
 - `REVIEW CHANGES: <one sentence>` when something must, saying what.
 
-When the pull request touches a `CLAUDE.md` or `AGENTS.md`, add one more line after that one:
+When the pull request touches a `CLAUDE.md` or `AGENTS.md`, add one more line after it, the very last:
 
 - `SETUP DOCS ONLY` when the change to those files only describes the code.
 - `SETUP CHANGES: <one sentence>` when it changes what agents are told to do, saying what in plain words.
