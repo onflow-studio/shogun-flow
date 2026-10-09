@@ -117,7 +117,7 @@ describe("home's colour", () => {
   });
 
   it("gives a stopped row a warning edge, and one that only waits none", () => {
-    const item = { issue: "7", title: "a thing", reason: "cannot start", page: "/planning", since: null, quiet: false };
+    const item = { kind: "issue" as const, run: null, pr: null, issue: "7", title: "a thing", reason: "cannot start", page: "/planning", since: null, quiet: false };
     expect(renderToStaticMarkup(h(StoppedRow, { item, now: 0 }))).toContain("inset 2px 0 0 color-mix(in srgb, var(--color-warning)");
     expect(renderToStaticMarkup(h(StoppedRow, { item: { ...item, quiet: true }, now: 0 }))).not.toContain("inset 2px 0 0");
   });
