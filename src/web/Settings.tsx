@@ -589,7 +589,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
       .then(([v, s]) => {
         setView(v);
-        setDraft(structuredClone(v.config));
+        const draft = structuredClone(v.config);
+        // Not chosen on this machine yet: the shared config's answer is picked as the suggestion, to be saved.
+        if (!draft.agent.permissions && v.shared.permissions) draft.agent.permissions = v.shared.permissions;
+        setDraft(draft);
         setCap(String(v.home.maxAgents));
         setReadyBy(v.config.tracker.readyState ? "state" : "label");
         setSecrets(s.secrets);
@@ -824,7 +827,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">
           <div className="text-15 font-medium">how agents may act</div>
-          <div className="mt-1 text-13 text-muted">{d("agent.permissions") ? "what an agent may do without asking you" : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
+          <div className="mt-1 text-13 text-muted">{saved.agent.permissions ? "what an agent may do without asking you, on this machine" : view.shared.permissions ? <span className="text-warning">the shared config says prompts {view.shared.permissions === "auto" ? "off" : "on"}, picked below. each machine chooses for itself: save to choose it here.</span> : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>
           <div className="mt-4 grid gap-3 md:grid-cols-2">
             {MODES.map((m) => (
               <button key={m.value} type="button" className="option" aria-pressed={d("agent.permissions") === m.value} onClick={() => set("agent.permissions", m.value)}>

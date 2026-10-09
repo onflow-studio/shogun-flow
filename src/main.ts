@@ -9,6 +9,7 @@ import { ntfySetup } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
+import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
 import { addProject, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, PKG_ROOT, repoPaths } from "./paths.ts";
@@ -115,15 +116,26 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   if (wanted !== undefined && wanted !== "auto" && wanted !== "ask") throw new Error("--permissions takes auto or ask");
   const before = JSON.stringify(config);
   if (wanted) config.agent.permissions = wanted;
-  if (!config.agent.permissions) config.agent.permissions = await askPermissions();
+  // Asked here only when the file has no answer; with one, the board's setup page asks this machine.
+  const chosen = wanted ?? (config.agent.permissions ? undefined : (config.agent.permissions = await askPermissions()));
 
   ensureDataDir(repo);
   if (!exists || JSON.stringify(config) !== before) {
     saveConfig(repo, config);
     console.log(`\n${exists ? "updated" : "wrote"} shogun.config.json (commit it to share this setup)`);
   }
-  const made = [...(await makeTracker(repo, config).setup()), ...(await makeCodeHost(repo, config).setup())];
+  const codeHost = makeCodeHost(repo, config);
+  const made = [...(await makeTracker(repo, config).setup()), ...(await codeHost.setup())];
   if (made.length) console.log(`created ${made.length === 1 ? "the label" : "the labels"} ${made.join(", ")}`);
+  // The answer given here is this machine's choice, as on the setup page.
+  if (chosen) {
+    const db = new Db(homePaths().db);
+    try {
+      db.setSetting(`${(await codeHost.repoInfo()).slug}:permissions`, chosen);
+    } finally {
+      db.close();
+    }
+  }
   return config;
 }
 

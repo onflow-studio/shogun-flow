@@ -23,7 +23,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
 import { SecretStore } from "../secrets.ts";
-import { isStarted } from "../setup.ts";
+import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
 import { makeApi, type Served } from "./api.ts";
 
 const MONITOR_SEC = 15;
@@ -153,7 +153,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         sessions,
         notifiers: [phone],
         roles,
-        settings: () => ({ permissions: config.agent.permissions ?? "ask", model: config.agent.model, off: rolesOff(config), merge: config.merge }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) } }),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
