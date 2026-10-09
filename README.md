@@ -24,10 +24,15 @@ Sessions live in tmux, so closing the board or restarting the daemon never stops
 
 ## What you need
 
+macOS or Linux (WSL on Windows).
+
 - Node 22.13 or newer, `git`, `tmux`
+- [pnpm](https://pnpm.io), while shogun-flow runs from source (`npm install -g pnpm`, then `pnpm setup` once and open a new terminal, so `pnpm link --global` has a folder on your `PATH`)
 - [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). There is no token to create: Shogun Flow acts as whoever `gh` is logged in as.
 - [Claude Code](https://claude.com/claude-code), logged in, or OpenAI's [Codex CLI](https://github.com/openai/codex), logged in (see [Agents](#agents))
 - A repository on GitHub with issues turned on
+
+On a Mac with [Homebrew](https://brew.sh): `brew install node git tmux gh pnpm`, then `pnpm setup` and a new terminal.
 
 ## Start
 
@@ -53,7 +58,7 @@ git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
 ```
 
-Then, inside the repository you want it to work on:
+Then, inside the repository you want it to work on (not the shogun-flow clone):
 
 ```
 shogun-flow
@@ -74,6 +79,38 @@ Until then the repository is off: a dry run that shows what it would start and s
 Once the board runs, another repository can be added from it: pick the owner (your GitHub account or one of its organizations) and the repository. One already cloned on this machine is found on its own (under `~/code`, `~/src`, `~/projects` and the like, by its origin); one that is not gets cloned with `gh` into a folder you choose inside your home directory. It is set up as the first run does, without the question: its setup page asks how agents may act, and it starts nothing until you press **Start**.
 
 Everything else (issues from Linear and its key, the labels that keep an issue from starting, the agent, roles, phone notifications, caps, the base branch, how often it looks for work, and labels) is set on the board's **Settings** page: there is no file to edit and nothing to export. Settings says when `shogun.config.json` or a role file in `.shogun/roles/` differs from what is committed, so you can commit it to share it. `shogun-flow doctor` runs the checks again at any time.
+
+## Upgrade
+
+Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
+
+```
+git pull && pnpm install && pnpm build
+```
+
+Then restart the daemon so it runs the new build:
+
+```
+shogun-flow stop && shogun-flow start
+```
+
+If the daemon is kept running (`shogun-flow install`), run `shogun-flow install` again instead: it hands over to the new build, and picks up a path to shogun-flow or Node that moved. Runs in tmux carry on throughout and are watched again once the daemon is back. The database brings itself up to date on start, so there is nothing to migrate by hand. A board left open in the browser says a new version is ready and offers to reload.
+
+## Remove
+
+```
+shogun-flow uninstall        # stop keeping the daemon running, and stop it
+shogun-flow remove <path>    # take a repository off the list
+shogun-flow stop             # stop the daemon, if it still runs from a terminal
+```
+
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from npm: `npm uninstall -g shogun-flow`).
+
+What stays behind, and how to remove it:
+
+- In each repository, `shogun.config.json` and `.shogun/` (worktrees, run folders, roles): `rm -rf .shogun && git worktree prune` (and `git rm -r .shogun/roles` if you committed roles), then `git rm shogun.config.json` if it was committed, or `rm shogun.config.json`. Branches named `shogun/...` stay too: `git branch -D` the ones you no longer want.
+- On GitHub, the labels it created: `gh label delete shogun:plan --yes`, and likewise `shogun:working`, `shogun:review` and `shogun:hold` (or the names you set), and `ready` if nothing else uses it.
+- On this machine, `~/.shogun/` (or `$SHOGUN_HOME`): the database, the list of projects, the secrets you set on the board and the daemon's log. `rm -rf ~/.shogun` removes them.
 
 ## Several repositories
 

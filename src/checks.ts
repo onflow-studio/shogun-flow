@@ -23,13 +23,20 @@ export async function repoRoot(cwd: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
+/** Native Windows has no tmux, so sessions cannot live there: WSL runs shogun-flow as on Linux. */
+export function platformCheck(platform: NodeJS.Platform): Check | null {
+  return platform === "win32" ? { name: "platform", ok: false, detail: "Windows is not supported, use WSL", fix: "install WSL (wsl --install) and run shogun-flow inside it" } : null;
+}
+
 /** `agents`: the agents the setup runs on, by kind. `config`: the repository's, once it has one. */
-export async function runChecks(cwd: string, agents: string[], config?: Config, secrets: Secrets = secretStore()): Promise<Check[]> {
+export async function runChecks(cwd: string, agents: string[], config?: Config, secrets: Secrets = secretStore(), platform: NodeJS.Platform = process.platform): Promise<Check[]> {
   const linear = config?.tracker.kind === "linear";
   const checks: Check[] = [];
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
   const nodeOk = major > 22 || (major === 22 && minor >= 13);
   checks.push({ name: "node", ok: nodeOk, detail: `v${process.versions.node}`, ...(nodeOk ? {} : { fix: "install Node 22.13 or newer" }) });
+  const unsupported = platformCheck(platform);
+  if (unsupported) return [...checks, unsupported];
 
   const root = await repoRoot(cwd);
   checks.push(root ? { name: "git repository", ok: true, detail: root } : { name: "git repository", ok: false, detail: "this folder is not inside a git repository", fix: "run shogun-flow inside the repository it should work on" });

@@ -10,6 +10,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - One daemon per machine (127.0.0.1 only) serves every repository on your list; `start`, `stop`, `status`, `add`, `remove`, `list` and `doctor` manage it.
 - `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
 - Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.
+- macOS and Linux (WSL on Windows); `doctor` on Windows says it is not supported and to use WSL. The README says how to upgrade and how to remove it, with what stays behind.
 
 ### The work
 
