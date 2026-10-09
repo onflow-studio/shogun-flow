@@ -5,10 +5,10 @@
 // it has no tool that writes, and the guard lets it run no command but `shogun-hr`. Its questions
 // are the one exception to the inbox: they belong to the conversation the owner is having.
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./db.ts";
 import { firstLine } from "./outcome.ts";
+import { makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Place, type Role } from "./roles.ts";
 import type { Agent, AgentSignal, HrMessage, Sessions } from "./types.ts";
 
@@ -53,6 +53,8 @@ export interface HrDeps {
   /** The shell command that runs `shogun-hr`, the one command HR's session may run. */
   hrCommand: string;
   env(id: string): Record<string, string>;
+  /** The session's hook secret, written to its folder for `shogun-hr` and the hook forwarder (`SECRET_FILE`). */
+  hookSecret?(id: string): string;
   /** Files no tool of HR's may read: the project's environment file. */
   unreadable(): string[];
   changed(): void;
@@ -265,14 +267,14 @@ export class HrChat {
     const agent = this.d.agent();
     const runDir = join(this.d.dataDir, "hr", id);
     const bin = join(runDir, "bin");
-    mkdirSync(bin, { recursive: true });
+    makeRunDir(runDir);
+    makeRunDir(bin);
     // `shogun-hr` on the session's PATH: the one command its guard lets through.
-    writeFileSync(join(bin, "shogun-hr"), `#!/bin/sh\nexec ${this.d.hrCommand} "$@"\n`);
-    chmodSync(join(bin, "shogun-hr"), 0o755);
+    writePrivate(join(bin, "shogun-hr"), `#!/bin/sh\nexec ${this.d.hrCommand} "$@"\n`, 0o700);
     const said = history.filter((m) => m.who !== "note").map((m) => `${m.who === "owner" ? "owner" : m.who === "change" ? "change made" : "hr"}: ${m.text}`);
     const before = said.length ? `The conversation so far, from a session of yours that has ended:\n\n${said.join("\n\n")}\n\nThe owner now says:\n\n` : "";
     const promptFile = join(runDir, "prompt.txt");
-    writeFileSync(promptFile, `${fillPrompt(this.d.prompt(), { repo: this.d.project }).trimEnd()}\n\n${before}${first}\n`);
+    writePrivate(promptFile, `${fillPrompt(this.d.prompt(), { repo: this.d.project }).trimEnd()}\n\n${before}${first}\n`);
     const launch = agent.launch({
       runId: id,
       name: `HR ${this.d.project}`.slice(0, 60),
@@ -287,11 +289,9 @@ export class HrChat {
       guardCommand: this.d.guardCommand,
       readOnly: true,
       unreadable: this.d.unreadable(),
+      closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
     });
-    for (const [name, content] of Object.entries(launch.files)) writeFileSync(join(runDir, name), content);
-    const script = join(runDir, "launch.sh");
-    writeFileSync(script, launch.script);
-    chmodSync(script, 0o755);
+    const script = writeLaunch(runDir, launch, this.d.hookSecret?.(id));
     const state: HrState = { id, session: `sf-${id}`, agent: agent.kind, status: "starting", started_at: Date.now() };
     this.save(state);
     try {

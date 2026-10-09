@@ -2,6 +2,7 @@
 // shogun-hook <event>: forwards an agent's hook payload (stdin) to the daemon. It never blocks
 // or fails the agent: 2 s timeout, always exit 0. A payload the daemon did not take is kept in the
 // run's spool (`$SHOGUN_RUN_DIR/spool.jsonl`), which the daemon reads, in order, when it is back.
+// The run's secret is read from its folder (`$SHOGUN_RUN_DIR/secret`, 600), never from the environment.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,10 +18,17 @@ if (run && event) {
     for await (const chunk of process.stdin) chunks.push(chunk);
     body = Buffer.concat(chunks).toString("utf8") || "{}";
     const { port } = JSON.parse(readFileSync(process.env.SHOGUN_PORT_FILE, "utf8"));
+    // A session started before the secret had its file still carries it in its environment.
+    let secret = process.env.SHOGUN_HOOK_SECRET ?? "";
+    try {
+      secret = readFileSync(join(process.env.SHOGUN_RUN_DIR ?? "", "secret"), "utf8").trim();
+    } catch {
+      /* no file: the environment's, if any */
+    }
     const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${run}/${event}`, {
       method: "POST",
       // The run's own secret: the daemon takes it on this run's hooks only.
-      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": process.env.SHOGUN_HOOK_SECRET ?? "" },
+      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": secret },
       body,
       signal: AbortSignal.timeout(2000),
     });
@@ -34,7 +42,7 @@ if (run && event) {
       } catch {
         /* not JSON: kept empty, as the daemon would read it */
       }
-      if (process.env.SHOGUN_RUN_DIR) appendFileSync(join(process.env.SHOGUN_RUN_DIR, "spool.jsonl"), `${JSON.stringify({ id, event, payload, at: Date.now() })}\n`);
+      if (process.env.SHOGUN_RUN_DIR) appendFileSync(join(process.env.SHOGUN_RUN_DIR, "spool.jsonl"), `${JSON.stringify({ id, event, payload, at: Date.now() })}\n`, { mode: 0o600 });
     } catch {
       /* nowhere to keep it: the monitor catches up from the transcript */
     }

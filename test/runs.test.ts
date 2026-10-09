@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -2188,6 +2190,59 @@ describe("roles on a trigger", () => {
     extraRoles = [role("audit", "nightly")];
     await runs.monitor();
     expect(db.liveRuns()).toEqual([]);
+  });
+});
+
+describe("a run's folder", () => {
+  const HOOK = join(import.meta.dirname, "..", "bin", "shogun-hook.mjs");
+  const runDir = (id: string) => join(deps.dataDir, "runs", id);
+  const mode = (path: string) => statSync(path).mode & 0o777;
+  beforeEach(() => {
+    deps.hookSecret = (id) => `secret-of-${id}`;
+    runs = new RunManager(deps);
+  });
+
+  it("is its owner's alone: the folder and its launch script 700, every other file 600", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(mode(runDir(run.id))).toBe(0o700);
+    expect(mode(join(runDir(run.id), "launch.sh"))).toBe(0o700);
+    for (const f of ["prompt.txt", "settings.json", "secret"]) expect(mode(join(runDir(run.id), f))).toBe(0o600);
+  });
+
+  it("keeps the hook secret in a file of its own, never in the launch script", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(readFileSync(join(runDir(run.id), "secret"), "utf8").trim()).toBe(`secret-of-${run.id}`);
+    expect(launchScript(run.id)).not.toContain("secret-of-");
+    expect(launchScript(run.id)).not.toContain("SHOGUN_HOOK_SECRET");
+  });
+
+  it("closes every run's folder to the session's file tools, its own among them", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const deny: string[] = JSON.parse(readFileSync(join(runDir(run.id), "settings.json"), "utf8")).permissions.deny;
+    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit", "Write"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
+  });
+
+  it("closes them to a Codex session's guard too", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "built-in")];
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(mode(join(runDir(run.id), "hooks.toml"))).toBe(0o600);
+    expect(readFileSync(join(runDir(run.id), "hooks.toml"), "utf8")).toContain(`${join(deps.dataDir, "runs")}/**`);
+  });
+
+  it("is where the forwarder reads the secret it sends", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const got = new Promise<string | undefined>((resolve) => {
+      const server = createServer((req, res) => {
+        res.end("{}");
+        server.close();
+        resolve(req.headers["x-shogun-token"] as string | undefined);
+      }).listen(0, "127.0.0.1", () => {
+        const portFile = join(deps.dataDir, "port.json");
+        writeFileSync(portFile, JSON.stringify({ port: (server.address() as AddressInfo).port }));
+        execFile(process.execPath, [HOOK, "Stop"], { env: { ...process.env, SHOGUN_RUN_ID: run.id, SHOGUN_PORT_FILE: portFile, SHOGUN_RUN_DIR: runDir(run.id), SHOGUN_HOOK_SECRET: "" } }).stdin?.end("{}");
+      });
+    });
+    expect(await got).toBe(`secret-of-${run.id}`);
   });
 });
 
