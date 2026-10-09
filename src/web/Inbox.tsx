@@ -7,6 +7,7 @@ import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
 import { CHECKS } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
+import type { Route } from "./route.ts";
 import { Ago, Button, DocsLink, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
@@ -40,8 +41,9 @@ export interface LastMerged {
 }
 
 /** What has stopped for the empty inbox with more than one project: every project's, then the overview; one project's, then its Home. */
-export function inboxStopped(overview: Pick<Overview, "pipeline" | "projects"> | null, project: string | null): StoppedCount | null {
+export function inboxStopped(overview: Pick<Overview, "pipeline" | "projects"> | null, route: Pick<Route, "filter">): StoppedCount | null {
   if (!overview) return null;
+  const project = route.filter ?? null;
   if (!project) return { count: overview.pipeline.stopped, href: "#/" };
   const row = overview.projects.find((r) => r.project === project);
   return row ? { count: row.pipeline.stopped, href: link("/home", project) } : null;
