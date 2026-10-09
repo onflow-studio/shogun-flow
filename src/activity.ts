@@ -109,3 +109,90 @@ export function dayLabel(ts: number, now: number): string {
   const date = day.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(day.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
   return `${weekday} ${date}`;
 }
+
+/** A row as the page draws it: the event, and the status changes it caused folded in (`working → done`), oldest first. */
+export interface ActivityItem {
+  row: ActivityRow;
+  statuses: string[];
+}
+
+/** Consecutive events of one run under its issue's title; `key` stays while newer rows arrive (its oldest row's id). */
+export interface IssueGroup {
+  key: string;
+  project: string;
+  run_id: string;
+  issue: string | null;
+  title: string | null;
+  items: ActivityItem[];
+}
+
+/** A block of consecutive events of one project (`project` null on a single project's page): issue groups, and rows of no run. */
+export interface ProjectBlock {
+  key: string;
+  project: string | null;
+  newest: number;
+  oldest: number;
+  count: number;
+  parts: Array<{ group: IssueGroup } | { item: ActivityItem }>;
+}
+
+/** A day's blocks, under its line. */
+export interface ActivityDay {
+  day: string;
+  ts: number;
+  blocks: ProjectBlock[];
+}
+
+/** How close a status change must be to the event that caused it to fold into it. */
+export const STATUS_FOLD_MS = 5_000;
+
+/**
+ * The page's rows, newest first, grouped: by day, then by project (only across projects), then by run, each run
+ * under its issue. A `status` change of a run folds into its run's event just before it (or else just after it)
+ * when they are seconds apart; a status change with no such neighbour stays a row.
+ */
+export function activityGroups(rows: ActivityRow[], across: boolean): ActivityDay[] {
+  const folded = new Map<number, string[]>();
+  const gone = new Set<number>();
+  const near = (a: ActivityRow | undefined, b: ActivityRow) => a && a.type !== "status" && a.run_id === b.run_id && a.project === b.project && Math.abs(a.ts - b.ts) <= STATUS_FOLD_MS && dayKey(a.ts) === dayKey(b.ts);
+  rows.forEach((r, i) => {
+    if (r.type !== "status" || !r.run_id) return;
+    // Rows are newest first: the event before it in time is the next row.
+    const into = near(rows[i + 1], r) ? rows[i + 1] : near(rows[i - 1], r) ? rows[i - 1] : null;
+    if (!into) return;
+    folded.set(into.id, [...(folded.get(into.id) ?? []), r.summary]);
+    gone.add(r.id);
+  });
+
+  const days: ActivityDay[] = [];
+  for (const row of rows) {
+    if (gone.has(row.id)) continue;
+    const item: ActivityItem = { row, statuses: (folded.get(row.id) ?? []).reverse() };
+    let day = days.at(-1);
+    if (!day || day.day !== dayKey(row.ts)) days.push((day = { day: dayKey(row.ts), ts: row.ts, blocks: [] }));
+    const project = across ? row.project : null;
+    let block = day.blocks.at(-1);
+    if (!block || block.project !== project) day.blocks.push((block = { key: `${row.project}|${row.id}`, project, newest: row.ts, oldest: row.ts, count: 0, parts: [] }));
+    block.oldest = row.ts;
+    block.key = `${row.project}|${row.id}`;
+    block.count += 1 + item.statuses.length;
+    if (!row.run_id) {
+      block.parts.push({ item });
+      continue;
+    }
+    const last = block.parts.at(-1);
+    const group = last && "group" in last && last.group.run_id === row.run_id && last.group.project === row.project ? last.group : null;
+    if (group) {
+      group.items.push(item);
+      group.key = `${row.project}|${row.run_id}|${row.id}`;
+    } else block.parts.push({ group: { key: `${row.project}|${row.run_id}|${row.id}`, project: row.project, run_id: row.run_id, issue: row.issue, title: row.title, items: [item] } });
+  }
+  return days;
+}
+
+/** A block's time span in the page's words: `3m ago`, or `3m–14m ago` from its newest to its oldest row. */
+export function spanAgo(newest: number, oldest: number, ago: (ts: number) => string): string {
+  const a = ago(newest);
+  const b = ago(oldest);
+  return a === b ? `${a} ago` : `${a}–${b} ago`;
+}

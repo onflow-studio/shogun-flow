@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useRef, useState } from "react";
-import { ACTIVITY_KINDS, type ActivityKind, type ActivityRow, dayKey, dayLabel, isKind, KIND_NAMES, typeName, who } from "../activity.ts";
-import { get, issueRef, link, scoped, useNow } from "./api.ts";
-import { Ago, Button, Empty, ProjectName, RoleSquare } from "./ui.tsx";
+import { useEffect, useRef, useState } from "react";
+import { ACTIVITY_KINDS, type ActivityItem, type ActivityKind, type ActivityRow, activityGroups, dayKey, dayLabel, type IssueGroup, isKind, KIND_NAMES, type ProjectBlock, spanAgo, typeName, who } from "../activity.ts";
+import { ago, get, issueRef, link, projectIndex, scoped, useNow } from "./api.ts";
+import { Ago, Button, Empty, RoleSquare, roleHue } from "./ui.tsx";
 
 /** Where the page lives: a project's, or every project's (`project` null). `kind` is the filter in the address. */
 export const activityLink = (project: string | null, kind: ActivityKind | null = null): string => {
@@ -21,6 +21,7 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const filters = `${project ?? ""}|${kind ?? ""}|${search}`;
   const shown = useRef(filters);
 
@@ -112,11 +113,13 @@ export function Activity({ project, filter, tick, roleIndex }: { project: string
         )
       ) : (
         <div role="list" aria-label="activity">
-          {rows.map((e, i) => (
-            <Fragment key={e.id}>
-              {(i === 0 || dayKey(e.ts) !== dayKey(rows[i - 1]!.ts)) && <DayLine ts={e.ts} />}
-              <ActivityLine e={e} across={!project} roleIndex={roleIndex} />
-            </Fragment>
+          {activityGroups(rows, !project).map((day) => (
+            <div key={day.day} role="none">
+              <DayLine ts={day.ts} />
+              {day.blocks.map((block) => (
+                <Block key={block.key} block={block} open={open} onOpen={(key) => setOpen((o) => new Set(o).add(key))} roleIndex={roleIndex} />
+              ))}
+            </div>
           ))}
           {more && (
             <div className="flex justify-center p-3">
@@ -141,26 +144,90 @@ function DayLine({ ts }: { ts: number }) {
   );
 }
 
-/** A run's event row, as on its page, with who did it and its run's issue; a row with a run opens the run. */
-function ActivityLine({ e, across, roleIndex }: { e: ActivityRow; across: boolean; roleIndex?(role: string): number }) {
+/** How many rows of a run's group show before the rest fold under `N more`. */
+const FOLD = 5;
+
+/**
+ * A run of one project's events. Across projects it carries the project's hue down its left edge and a header: its
+ * short name, its time span and how many events; on a single project's page it is only its rows.
+ */
+export function Block({ block, open, onOpen, roleIndex }: { block: ProjectBlock; open: ReadonlySet<string>; onOpen(key: string): void; roleIndex?(role: string): number }) {
+  const parts = block.parts.map((p) => ("group" in p ? <Group key={p.group.key} group={p.group} open={open.has(p.group.key)} onOpen={() => onOpen(p.group.key)} roleIndex={block.project ? undefined : roleIndex} /> : <ActivityLine key={p.item.row.id} item={p.item} roleIndex={block.project ? undefined : roleIndex} />));
+  if (!block.project) return <>{parts}</>;
+  return (
+    <div role="none" className="border-l-2" style={{ borderLeftColor: roleHue(projectIndex(block.project)) }} data-project={block.project}>
+      <BlockHeader block={block} />
+      {parts}
+    </div>
+  );
+}
+
+function BlockHeader({ block }: { block: ProjectBlock }) {
+  useNow(30_000);
+  const name = block.project!.split("/").pop();
+  return (
+    <div role="listitem" className="flex items-center gap-3 border-b border-border px-page py-1 text-12" title={block.project!}>
+      <span className="verbatim font-semibold text-text">{name}</span>
+      <span className="text-11 text-muted">{spanAgo(block.newest, block.oldest, (ts) => ago(ts))}</span>
+      <span className="text-11 text-muted">
+        {block.count} {block.count === 1 ? "event" : "events"}
+      </span>
+    </div>
+  );
+}
+
+/** A run's consecutive events under its issue's title, which opens the run; past `FOLD` rows the rest open on a click. */
+function Group({ group, open, onOpen, roleIndex }: { group: IssueGroup; open: boolean; onOpen(): void; roleIndex?(role: string): number }) {
+  const shown = open ? group.items : group.items.slice(0, FOLD);
+  const hidden = group.items.length - shown.length;
+  return (
+    <div role="none" data-run={group.run_id}>
+      <div role="listitem" className="border-b border-border px-page py-1 text-12">
+        <a href={link(`/history/${encodeURIComponent(group.run_id)}`, group.project)} className="flex min-w-0 items-center gap-2 no-underline" title={group.title ?? group.run_id}>
+          {group.issue && <span className="flex-none text-muted">{issueRef(group.issue)}</span>}
+          <span className="verbatim min-w-0 truncate text-accent">{group.title ?? group.run_id}</span>
+        </a>
+      </div>
+      {shown.map((item) => (
+        <ActivityLine key={item.row.id} item={item} inGroup roleIndex={roleIndex} />
+      ))}
+      {hidden > 0 && (
+        <div role="listitem" className="border-b border-border text-12">
+          <button type="button" className="w-full cursor-pointer py-1 pl-[calc(var(--page-x,12px)+1.25rem)] pr-[var(--page-x,12px)] text-left text-muted hover:bg-surface hover:text-text" onClick={onOpen} aria-label={`${hidden} more of ${group.issue ? issueRef(group.issue) : group.run_id}`}>
+            {hidden} more
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** An event's row, as on its run's page, with who did it and the status changes it caused; a row with a run opens the run. Under its issue's title, indented and without the issue. */
+function ActivityLine({ item, inGroup = false, roleIndex }: { item: ActivityItem; inGroup?: boolean; roleIndex?(role: string): number }) {
+  const e = item.row;
   const agent = e.actor === "agent" && e.role;
   const cells = (
     <>
       <span className="w-12 flex-none text-right text-11 text-muted" title={new Date(e.ts).toLocaleString()}>
         <Ago ts={e.ts} />
       </span>
-      {across && <ProjectName project={e.project} name={e.project.split("/").pop()} className="w-28 flex-none text-muted" />}
       <span className={`flex w-24 flex-none items-center gap-2 truncate ${e.actor === "owner" ? "text-text" : "text-muted"}`} data-who={who(e)}>
-        {agent && !across && roleIndex && <RoleSquare index={roleIndex(e.role!)} />}
+        {agent && roleIndex && <RoleSquare index={roleIndex(e.role!)} />}
         <span className="truncate">{who(e)}</span>
       </span>
       <span className="w-28 flex-none truncate text-muted" title={e.type}>
         {typeName(e.type)}
       </span>
-      <span className="verbatim min-w-0 flex-[3_1_0%] truncate text-muted max-md:basis-full" title={e.summary}>
+      <span className="verbatim min-w-0 flex-[3_1_0%] truncate text-muted max-md:basis-full" title={item.statuses.length ? `${e.summary} · status ${item.statuses.join(", ")}` : e.summary}>
         {e.summary}
+        {item.statuses.length > 0 && (
+          <span className="text-11 text-dim" data-status>
+            {" "}
+            · {item.statuses.join(" · ")}
+          </span>
+        )}
       </span>
-      {e.run_id && (
+      {e.run_id && !inGroup && (
         <span className="flex min-w-0 flex-[2_1_14rem] items-center gap-2 max-md:basis-full" title={e.title ?? e.run_id}>
           {e.issue && <span className="flex-none text-muted">{issueRef(e.issue)}</span>}
           <span className="verbatim min-w-0 truncate text-accent">{e.title ?? e.run_id}</span>
@@ -168,7 +235,7 @@ function ActivityLine({ e, across, roleIndex }: { e: ActivityRow; across: boolea
       )}
     </>
   );
-  const row = "flex items-center gap-3 border-b border-border px-page py-1 text-12 max-md:flex-wrap";
+  const row = `flex items-center gap-3 border-b border-border py-1 text-12 max-md:flex-wrap ${inGroup ? "pl-[calc(var(--page-x,12px)+1.25rem)] pr-[var(--page-x,12px)]" : "px-page"}`;
   return e.run_id ? (
     <div role="listitem" data-type={e.type}>
       <a href={link(`/history/${encodeURIComponent(e.run_id)}`, e.project)} className={`${row} text-text no-underline hover:bg-surface`} aria-label={`${typeName(e.type)}: ${e.summary} · open the run${e.issue ? ` of ${issueRef(e.issue)}` : ""}`}>
