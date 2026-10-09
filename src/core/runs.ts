@@ -127,6 +127,8 @@ const QUEUED = "it merges as soon as it's up to date and green";
 const KEEP_UP = "keep.up:";
 /** The setting (`<project>:keep.fix:<pr>`): the head a ci-fixer was given to resolve a conflict on a pull request waiting for the owner, so it is not given the same again. */
 const KEEP_FIX = "keep.fix:";
+/** The setting (`<project>:keep.read:<pr>`) on a pull request waiting for the owner that an update touched: its readers start once there is a free place. */
+const KEEP_READ = "keep.read:";
 /** Why the code host cannot merge a pull request that conflicts with its base. */
 const CONFLICTS = "it conflicts with its base branch";
 
@@ -927,7 +929,7 @@ export class RunManager {
     const said = review?.kind ?? "report";
     if (this.d.db.liveRuns(this.d.project).some((r) => r.id !== run.id && r.pr === pr && this.placeOfRun(r) === "after-build")) {
       this.setStatus(run, "done", { outcome: said });
-      this.event(run, "shogun", "review.wait", `${run.role} said ${said}; pull request #${pr} waits for the other roles reading it`);
+      this.event(run, "shogun", "merge.reread.wait", `${run.role} said ${said}; pull request #${pr} waits for the other roles reading it`);
       this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
       return this.cleanup(run);
     }
@@ -1042,6 +1044,10 @@ export class RunManager {
       const pr = Number(key.slice(prefix.length));
       const r = handed.get(pr)?.at(-1);
       if (r && !inLine.has(pr) && !busy.has(pr)) out.push(item(r, null, "updating"));
+    }
+    for (const pr of this.rereads()) {
+      const r = handed.get(pr)?.at(-1);
+      if (r && !inLine.has(pr) && !busy.has(pr)) out.push(item(r, null, "reread"));
     }
     const words: Record<LineState, (x: LineItem) => string> = {
       merging: () => "merging",
@@ -1462,6 +1468,7 @@ export class RunManager {
     const working = this.d.db.liveRuns(this.d.project).filter((r) => r.pr === pr);
     if (working.some((r) => !this.waitsOn(r))) throw new Error(`pull request #${pr} was not merged: a run is working on it`);
     if (this.ownerMerges().has(pr)) return "queued";
+    if (this.rereads().has(pr)) return this.queueForOwner(run, "it is read again first");
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     if (!state) throw new Error(`pull request #${pr} was not merged: the code host did not answer`);
     const refused = mergeRefused(state);
@@ -1564,7 +1571,7 @@ export class RunManager {
         this.d.changed();
         continue;
       }
-      if (working.length) continue;
+      if (working.length || this.rereads().has(pr)) continue;
       const state = await this.d.codeHost.pr(pr).catch(() => null);
       if (!state) continue;
       if (state.state !== "open") {
@@ -1741,7 +1748,7 @@ export class RunManager {
       if (run.reverts || (await this.keepUp(run, pr))) return;
       return this.mend(run, pr);
     }
-    for (const kept of [KEEP_UP, KEEP_FIX]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
+    for (const kept of [KEEP_UP, KEEP_FIX, KEEP_READ]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
     if (pr.state === "merged") this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
@@ -1759,7 +1766,9 @@ export class RunManager {
    */
   private async keepUp(run: Run, state: PrState): Promise<boolean> {
     const pr = state.number;
-    if (!(this.d.live?.() ?? true) || this.ownerMerges().has(pr) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr || r.issue === run.issue)) return false;
+    if (!(this.d.live?.() ?? true) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr || r.issue === run.issue)) return false;
+    if (this.rereads().has(pr)) return this.reread(run, pr);
+    if (this.ownerMerges().has(pr)) return false;
     const base = this.d.baseBranch;
     const key = `${this.d.project}:${KEEP_UP}${pr}`;
     const from = this.d.db.setting(key);
@@ -1773,16 +1782,8 @@ export class RunManager {
         if (touched === null || touched.length) {
           const what = touched === null ? "it could not be told which files it changed" : `it changes ${touched.slice(0, 5).join(", ")}${touched.length > 5 ? ", …" : ""}, which the pull request changes too`;
           this.event(run, "shogun", "merge.reread", `pull request #${pr} waits for the owner and was updated with ${base}, and ${what}: it is read again`);
-          const issue = await this.issueOf(run);
-          for (const role of rolesAt(this.d.roles(), "after-build", this.d.settings().off)) {
-            try {
-              const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr });
-              this.event(run, "shogun", "review.start", `pull request #${pr} goes to ${role.name} (updated with ${base}) · run ${reader.id}`);
-            } catch (e) {
-              this.event(run, "shogun", "review.skipped", `${role.name} did not start: ${(e as Error).message}`);
-            }
-          }
-          return true;
+          this.d.db.setSetting(`${this.d.project}:${KEEP_READ}${pr}`, state.head);
+          return this.reread(run, pr);
         }
       }
       if (state.mergeable !== false) this.event(run, "shogun", "merge.updated", `pull request #${pr} was updated with ${base}${this.verdict(pr).verdict === "ok" ? "; no file it changes moved, so the review still holds" : ""}`);
@@ -1803,6 +1804,44 @@ export class RunManager {
     }
     this.d.db.setSetting(key, state.head);
     this.event(run, "shogun", "merge.update", `pull request #${pr} waits for the owner and is behind ${base}: its branch is updated with ${base}, a merge, no force-push`);
+    this.d.changed();
+    return true;
+  }
+
+  /** Pull requests waiting for the owner whose readers wait for a free place (see `KEEP_READ`). */
+  private rereads(): Set<number> {
+    const prefix = `${this.d.project}:${KEEP_READ}`;
+    return new Set(this.d.db.settingsLike(prefix).map((s) => Number(s.key.slice(prefix.length))));
+  }
+
+  /**
+   * The after-build roles read again a pull request waiting for the owner that an update touched,
+   * under the cap and the machine's guard like any run: without a free place it waits, marked, and
+   * the next pass tries again. True while it is read again or waits to be.
+   */
+  private async reread(run: Run, pr: number): Promise<boolean> {
+    const key = `${this.d.project}:${KEEP_READ}${pr}`;
+    const roles = rolesAt(this.d.roles(), "after-build", this.d.settings().off);
+    if (!roles.length) {
+      this.d.db.deleteSetting(key);
+      this.d.changed();
+      return false;
+    }
+    if (!this.d.mayStart()) {
+      const summary = `pull request #${pr} is read again once a place is free`;
+      if (this.d.db.latestEvent(run.id, ["merge.reread.place"])?.summary !== summary) this.event(run, "shogun", "merge.reread.place", summary);
+      return true;
+    }
+    this.d.db.deleteSetting(key);
+    const issue = await this.issueOf(run);
+    for (const role of roles) {
+      try {
+        const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr });
+        this.event(run, "shogun", "review.start", `pull request #${pr} goes to ${role.name} (updated with ${this.d.baseBranch}) · run ${reader.id}`);
+      } catch (e) {
+        this.event(run, "shogun", "review.skipped", `${role.name} did not start: ${(e as Error).message}`);
+      }
+    }
     this.d.changed();
     return true;
   }

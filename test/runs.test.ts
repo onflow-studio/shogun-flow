@@ -2110,6 +2110,33 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toMatchObject([{ kind: "report", run_id: again.id }]);
   });
 
+  it("waits for a free place to be read again, and the owner's merge waits for the reading", async () => {
+    const reviewer = await kept();
+    tracker.behindBase.add(41);
+    tracker.touches = ["src/health.ts"];
+    await runs.monitor();
+    workspace.at = "5a6b7c8";
+    let free = false;
+    deps.mayStart = () => free;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.reread.place")!.summary).toBe("pull request #41 is read again once a place is free");
+    expect(runs.mergeLineView()).toMatchObject([{ pr: 41, state: "reread", text: "read again before it merges" }]);
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(reviewer.id).filter((e) => e.type === "merge.reread.place")).toHaveLength(1);
+    free = true;
+    await runs.monitor();
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41, head: "5a6b7c8" });
+    expect(merges()).toEqual([]);
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 5a6b7c8"]);
+  });
+
   it("is left alone in a dry run", async () => {
     await kept();
     live = false;
