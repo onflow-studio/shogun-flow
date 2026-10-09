@@ -26,13 +26,17 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
 
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      get<RunDetail>(scoped(`/runs/${id}`, project))
+    let reading = false;
+    const load = () => {
+      reading = true;
+      return get<RunDetail>(scoped(`/runs/${id}`, project))
         .then((d) => alive && (setDetail(d), setMissing(false)))
-        .catch(() => alive && setMissing(true));
+        .catch(() => alive && setMissing(true))
+        .finally(() => (reading = false));
+    };
     void load();
-    // Hooks say what happened; the screen itself moves between them, so it is read on a timer while the run is live.
-    const t = setInterval(() => live && void load(), 2000);
+    // Hooks say what happened; the screen itself moves between them, so it is read on a timer while the run is live, one read at a time.
+    const t = setInterval(() => live && !reading && void load(), 2000);
     return () => {
       alive = false;
       clearInterval(t);
