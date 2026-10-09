@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
-import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type PipelineStage, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { type CSSProperties, useEffect, useState } from "react";
+import { ago, get, issueRef, link, scoped, useNow, type HomeView, type NeedItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
 import { Empty, ProjectName, Section } from "./ui.tsx";
 
-const STAGE_COLOR: Record<PipelineStage["state"], string> = { empty: "text-dim", moving: "text-accent", held: "text-warning" };
+/** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
+const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-dim)");
+const Square = ({ s }: { s: StageSummary }) => <span className="inline-block size-2 flex-none" style={{ background: stageHue(s.key) }} />;
 
 const name = (x: { issue: string | null; title: string }) => (
   <>
@@ -47,23 +50,29 @@ export function Strip({ stages, href, small }: { stages: StageSummary[]; href?: 
       {stages.map((s) => {
         const body = small ? (
           <>
+            <Square s={s} />
             <span className="truncate text-11 text-dim">{STAGES[s.key].name}</span>
-            <span className={`ml-auto text-12 font-medium ${STAGE_COLOR[s.state]}`}>{s.count}</span>
+            <span className="ml-auto text-12 font-medium" style={{ color: countColor(s) }}>{s.count}</span>
           </>
         ) : (
           <>
-            <div className="text-12 text-muted">{STAGES[s.key].name}</div>
-            <div className={`mt-1 text-20 font-semibold ${STAGE_COLOR[s.state]}`}>{s.count}</div>
+            <div className="flex items-center gap-2 text-12 text-muted">
+              <Square s={s} />
+              {STAGES[s.key].name}
+            </div>
+            <div className="mt-1 text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</div>
             <div className="mt-1 text-12 break-words text-dim">{s.detail}</div>
           </>
         );
-        const className = `bg-surface no-underline ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
+        const moving = s.state === "moving" ? "flow-edge flow-edge-top" : "";
+        const className = `bg-surface no-underline ${moving} ${small ? "flex items-center gap-2 px-3 py-1.5" : "block px-4 py-3"}`;
+        const style = { "--hue": stageHue(s.key) } as CSSProperties;
         return href ? (
-          <a key={s.key} href={href(s.key)} className={`${className} hover:bg-raised`} title={s.detail}>
+          <a key={s.key} href={href(s.key)} className={`${className} hover:bg-raised`} style={style} title={s.detail} data-stage={s.key}>
             {body}
           </a>
         ) : (
-          <div key={s.key} className={className} title={s.detail}>
+          <div key={s.key} className={className} style={style} title={s.detail} data-stage={s.key}>
             {body}
           </div>
         );

@@ -22,6 +22,12 @@
   --color-info: #8c9eff;
   --color-warning: #ffb000;
   --color-danger: #ff4d4d;
+  --color-stage-waiting: #f5a97f;
+  --color-stage-planning: #c792ea;
+  --color-stage-building: #00e1ff;
+  --color-stage-reviewing: #8c9eff;
+  --color-stage-ready: #ede95c;
+  --color-stage-merged: #39ff9e;
 
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --text-11: 11px;
@@ -705,8 +711,94 @@ textarea {
   animation: blink 1.2s steps(1) infinite;
 }
 
+/* ---- live things: slow moving light, a glow, a trace after a merge ---- */
+/* Each takes its hue from --hue (a stage, a role, the signal); without one, the signature light. */
+.flow-edge,
+.flow-border {
+  position: relative;
+}
+.flow-edge::before,
+.flow-border::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  background-image: linear-gradient(
+    var(--flow-dir, 180deg),
+    var(--hue, var(--color-accent)),
+    color-mix(in srgb, var(--hue, var(--color-info)) 30%, transparent),
+    var(--hue, var(--color-info)),
+    var(--hue, var(--color-accent))
+  );
+}
+.flow-edge::before {
+  inset: 0 auto 0 0;
+  width: 2px;
+  background-size: 100% 300%;
+  animation: flow-y 8s var(--ease-snap) infinite alternate;
+}
+.flow-edge-top::before {
+  --flow-dir: 90deg;
+  inset: 0 0 auto 0;
+  width: auto;
+  height: 2px;
+  background-size: 300% 100%;
+  animation-name: flow;
+}
+.flow-border::before {
+  --flow-dir: 90deg;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background-size: 300% 100%;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: flow 10s var(--ease-snap) infinite alternate;
+}
+@keyframes flow-y {
+  to {
+    background-position: 0 300%;
+  }
+}
+.glow,
+.glow-waiting,
+.glow-planning,
+.glow-building,
+.glow-reviewing,
+.glow-ready,
+.glow-merged,
+.glow-signal {
+  box-shadow: 0 0 12px -2px color-mix(in srgb, var(--hue, var(--color-accent)) 45%, transparent);
+  animation: glow 6s var(--ease-snap) infinite alternate;
+}
+@keyframes glow {
+  to {
+    box-shadow: 0 0 18px 0 color-mix(in srgb, var(--hue, var(--color-accent)) 25%, transparent);
+  }
+}
+.glow-waiting { --hue: var(--color-stage-waiting); }
+.glow-planning { --hue: var(--color-stage-planning); }
+.glow-building { --hue: var(--color-stage-building); }
+.glow-reviewing { --hue: var(--color-stage-reviewing); }
+.glow-ready { --hue: var(--color-stage-ready); }
+.glow-merged { --hue: var(--color-stage-merged); }
+.glow-signal { --hue: var(--color-signal); }
+/* Something that just merged glows green and fades, as a new card does in the signal colour. */
+@keyframes afterglow-merged {
+  from {
+    background-color: color-mix(in srgb, var(--color-stage-merged) 22%, var(--color-surface));
+  }
+}
+.afterglow-merged {
+  animation: afterglow-merged 1200ms var(--ease-snap);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition-duration: 0ms !important;
     animation: none !important;
   }
