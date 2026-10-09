@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { BOUNDARY, CARDS, CLOSED_FILES, SANDBOX, docs, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
+import { BOUNDARY, CARDS, CLOSED_FILES, SANDBOX, docs, GH_MAY, GUARD, type HelpSection, helpShortcuts, HOW_IT_WORKS, labels, OUTCOMES, PAGES, ROLE_PLACES, SEVERAL, STOPPING } from "./help.ts";
 
 /**
  * The conventions on one screen: how it works, the pages, shortcuts, labels, cards, outcomes, roles, the guard,
@@ -65,6 +65,12 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
           </Section>
           <Section title="the guard refuses" {...mark("how-agents-may-act")}>
             {GUARD.map((g) => (
+              <p key={g} className="text-muted">
+                {g}
+              </p>
+            ))}
+            <p className="mt-1 text-muted">gh runs outside the sandbox, so the guard is its only boundary, and goes by an allowlist. what gh may do:</p>
+            {GH_MAY.map((g) => (
               <p key={g} className="text-muted">
                 {g}
               </p>
