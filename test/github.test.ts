@@ -86,6 +86,22 @@ describe("GitHub as the code host", () => {
     await expect(t.merge(41, "rebase", "1f3a9c0")).rejects.toThrow("gh pr merge: Head branch was modified");
   });
 
+  it("updates the branch with a merge, only from the commit it is given", async () => {
+    const { t, calls } = host({});
+    await t.updateBranch(41, "1f3a9c0");
+    expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
+  });
+
+  it("tells which of the pull request's files an update changed", async () => {
+    const calls: string[][] = [];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      return { code: 0, stderr: "", stdout: args[0] === "pr" ? JSON.stringify({ files: [{ path: "src/health.ts" }, { path: "README.md" }] }) : JSON.stringify(["src/version.ts", "README.md"]) };
+    });
+    expect(await t.touched(41, "1f3a9c0", "9b2e7d4")).toEqual(["README.md"]);
+    expect(calls[1]).toEqual(["api", "repos/{owner}/{repo}/compare/1f3a9c0...9b2e7d4", "--jq", "[.files[]?.filename]"]);
+  });
+
   it("makes only the hold label", async () => {
     const { t, calls } = host({ stdout: "[]" });
     expect(await t.setup()).toEqual(["hold"]);

@@ -243,4 +243,14 @@ export class GithubCodeHost extends Gh implements CodeHost {
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
     await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
   }
+
+  async updateBranch(pr: number, head: string): Promise<void> {
+    await this.gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+  }
+
+  async touched(pr: number, from: string, to: string): Promise<string[]> {
+    const own = new Set(((JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "files"])) as { files: Array<{ path: string }> | null }).files ?? []).map((f) => f.path));
+    const changed = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"])) as string[];
+    return changed.filter((f) => own.has(f));
+  }
 }

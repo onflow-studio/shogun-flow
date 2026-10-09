@@ -71,6 +71,14 @@ export interface CodeHost {
   pr(number: number): Promise<PrState | null>;
   /** Merges the pull request if `head` is still its head commit; throws with the reason when the code host refuses. */
   merge(pr: number, method: MergeMethod, head: string): Promise<void>;
+  /**
+   * Brings the base branch into the pull request's branch with a merge commit, if `head` is still
+   * its head; never a rebase or a force-push. The code host may make the commit a moment later.
+   * Throws with the reason when it refuses (a conflict, nothing to update).
+   */
+  updateBranch(pr: number, head: string): Promise<void>;
+  /** The files of the pull request's own diff that the commits from `from` to `to` change. */
+  touched(pr: number, from: string, to: string): Promise<string[]>;
 }
 
 /** Where a run happens. */
