@@ -61,12 +61,16 @@ export function names(command, file, home = homedir()) {
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
 }
 
-/** A command split into words, roughly as the shell would: quotes taken off, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines. */
+/**
+ * A command split into words, roughly as the shell would: quotes taken off, redirections (`2>&1`,
+ * `>/dev/null`, `&> log`) dropped, one list per command between `;`, `&&`, `||`, `|`, `&` and new lines.
+ */
 function commands(command) {
   const out = [[]];
-  for (const m of command.matchAll(/(&&|\|\||[;|\n&])|'([^']*)'|"([^"]*)"|([^\s'";|&]+)/g)) {
-    if (m[1]) out.push([]);
-    else out.at(-1).push(m[2] ?? m[3] ?? m[4]);
+  for (const m of command.matchAll(/(&&|\|\|)|(\d*(?:&>>?|[<>]&|>>|>\||[<>])\s*(?:'[^']*'|"[^"]*"|[^\s'";|&<>]+)?)|([;|\n&])|'([^']*)'|"([^"]*)"|([^\s'";|&<>]+)/g)) {
+    if (m[2]) continue;
+    if (m[1] || m[3]) out.push([]);
+    else out.at(-1).push(m[4] ?? m[5] ?? m[6]);
   }
   return out.filter((c) => c.length);
 }
