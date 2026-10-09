@@ -264,6 +264,12 @@ export class GithubCodeHost extends Gh implements CodeHost {
     await this.gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
   }
 
+  async behind(pr: number, head: string): Promise<boolean> {
+    const { baseRefName } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "baseRefName"])) as { baseRefName: string };
+    const by = await this.gh(["api", `repos/{owner}/{repo}/compare/${encodeURIComponent(baseRefName)}...${head}`, "--jq", ".behind_by"]);
+    return Number(by.trim()) > 0;
+  }
+
   /** GitHub's own revert (the button on a merged pull request): a branch from the base with the merge or squash commit reverted. A revert that conflicts is refused, never forced. */
   async revert(pr: number): Promise<{ number: number; url: string; branch: string }> {
     const info = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "id,title,state"])) as { id: string; title: string; state: string };

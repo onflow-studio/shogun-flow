@@ -52,8 +52,11 @@ class FakeTracker implements Tracker, CodeHost {
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
   mergedPrs = new Set<number>();
-  /** Pull requests whose base moved since their branch was made: the merge refuses them until they are updated. */
-  behind = new Set<number>();
+  /** Pull requests whose base moved since their branch was made. */
+  behindBase = new Set<number>();
+  /** Set when the base branch's protection requires a branch up to date: the merge refuses one behind until it is updated. */
+  strict = false;
+  behind = async (pr: number) => this.behindBase.has(pr);
   /** Heads that differ from `head`, by pull request. */
   heads = new Map<number, string>();
   /** The head a pull request gets once its branch is updated with the base. */
@@ -62,16 +65,16 @@ class FakeTracker implements Tracker, CodeHost {
   touches: string[] = [];
   merge = async (pr: number, method: MergeMethod, head: string) => {
     if (this.refuses) throw new Error(this.refuses);
-    if (this.behind.has(pr)) throw new Error("Base branch was modified. Review and try the merge again.");
+    if (this.strict && this.behindBase.has(pr)) throw new Error("Base branch was modified. Review and try the merge again.");
     this.log.push(`merge ${pr} ${method} ${head}`);
     this.mergedPrs.add(pr);
-    for (const n of [41, 42]) if (!this.mergedPrs.has(n)) this.behind.add(n);
+    for (const n of [41, 42]) if (!this.mergedPrs.has(n)) this.behindBase.add(n);
   };
   updateBranch = async (pr: number, head: string) => {
     if (this.mergeable === false) throw new Error("gh api --method: merge conflict between base and head");
-    if (!this.behind.has(pr)) throw new Error("gh api --method: There are no new commits on the base branch.");
+    if (!this.behindBase.has(pr)) throw new Error("gh api --method: There are no new commits on the base branch.");
     this.log.push(`update ${pr} ${head}`);
-    this.behind.delete(pr);
+    this.behindBase.delete(pr);
     this.heads.set(pr, this.updated);
   };
   touched = async (pr: number, from: string, to: string) => (this.log.push(`touched ${pr} ${from}...${to}`), this.touches);
@@ -1157,12 +1160,12 @@ describe("the merge line", () => {
   });
 
   it("updates a pull request whose base moved, waits for green, and merges it without the owner", async () => {
-    tracker.behind.add(41);
+    tracker.behindBase.add(41);
     const reviewer = await reading();
     await say(reviewer, "REVIEW OK");
     expect(tracker.log).toEqual(["claim 7", "update 41 1f3a9c0"]);
     expect(db.getRun(reviewer.id)).toMatchObject({ status: "checking", merged_at: null });
-    expect(summary(reviewer.id, "merge.update")).toBe("pull request #41 was not merged (Base branch was modified. Review and try the merge again.): its branch is updated with main, a merge, no force-push");
+    expect(summary(reviewer.id, "merge.update")).toBe("pull request #41 was not merged (it is behind main): its branch is updated with main, a merge, no force-push, and it merges once its checks pass on the update");
     // The checks run again on the update: it waits.
     tracker.checks = "pending";
     await runs.monitor();
@@ -1179,7 +1182,7 @@ describe("the merge line", () => {
   });
 
   it("sends an update that changes a file of the diff back to the reviewer, without using up its round of changes", async () => {
-    tracker.behind.add(41);
+    tracker.behindBase.add(41);
     tracker.touches = ["src/health.ts"];
     const first = await reading();
     await say(first, "REVIEW OK");
@@ -1238,7 +1241,7 @@ describe("the merge line", () => {
   });
 
   it("merges reviewed pull requests one at a time, updating the next after each", async () => {
-    tracker.behind.add(41);
+    tracker.behindBase.add(41);
     const first = await reading(ISSUE, 41);
     const second = await reading(OTHER, 42);
     await say(first, "REVIEW OK");
@@ -1260,14 +1263,14 @@ describe("the merge line", () => {
 
   it("shows the line: each one's place and what it waits for, in plain words", async () => {
     const line = () => runs.mergeLineView().map((x) => [x.place, x.pr, x.state, x.text]);
-    tracker.behind.add(41);
+    tracker.behindBase.add(41);
     const first = await reading(ISSUE, 41);
     const second = await reading(OTHER, 42);
     expect(line()).toEqual([]);
     await say(first, "REVIEW OK");
     await say(second, "REVIEW OK");
     expect(line()).toEqual([
-      [1, 41, "updating", "updating its branch with main"],
+      [1, 41, "updating", "updating to main"],
       [2, 42, "next", "next"],
     ]);
     // The update is in and its checks run again: it says so, once.
@@ -1275,13 +1278,13 @@ describe("the merge line", () => {
     await runs.monitor();
     await runs.monitor();
     expect(line()).toEqual([
-      [1, 41, "checks", "waiting for checks"],
+      [1, 41, "checks", "updating to main · checks running"],
       [2, 42, "next", "next"],
     ]);
     expect(db.runEvents(first.id).filter((e) => e.type === "merge.wait").map((e) => e.summary)).toEqual(["pull request #41 waits to merge: its checks are running", "pull request #41 waits to merge: its branch is being updated with main"]);
     tracker.checks = "green";
     await runs.monitor();
-    expect(line()).toEqual([[1, 42, "updating", "updating its branch with main"]]);
+    expect(line()).toEqual([[1, 42, "updating", "updating to main"]]);
   });
 
   it("shows a pull request out of line while the ci-fixer resolves its conflict, then while a reviewer reads it again", async () => {
@@ -1299,8 +1302,59 @@ describe("the merge line", () => {
     expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, role: "reviewer", state: "reread", text: "read again before it merges" }]);
   });
 
+  it("never merges a clean branch behind its base before its checks pass on the update, though the code host would take it", async () => {
+    // Nothing in the base branch's protection asks for a branch up to date: the merge would go through.
+    tracker.behindBase.add(41);
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    expect(tracker.log).toEqual(["claim 7", "update 41 1f3a9c0"]);
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(runs.mergeLineView()).toMatchObject([{ pr: 41, state: "checks", text: "updating to main · checks running" }]);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 5a6b7c8"]);
+  });
+
+  it("gives a branch that turns red once updated to the ci-fixer, not the owner, and merges nothing", async () => {
+    tracker.behindBase.add(41);
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    // The update brings in a base the branch does not build with.
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    expect(tracker.log).not.toContain("handOver 7 41");
+    expect(db.openCards()).toEqual([]);
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ok", merged_at: null });
+    expect(summary(reviewer.id, "merge.red")).toMatch(/^pull request #41 was not merged: its checks fail once updated with main; ci-fixer fixes it · run /);
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    expect(readFileSync(join(deps.dataDir, "runs", fixer.id, "prompt.txt"), "utf8")).toContain("its branch was updated with main, and its checks now fail");
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "red", text: "red once updated to main: the ci-fixer is at work" }]);
+    // It pushed a fix: a reviewer reads it again before it merges.
+    tracker.checks = "green";
+    tracker.heads.set(41, "7d8e9f0");
+    workspace.at = "7d8e9f0";
+    await say(fixer, "READY PR 41");
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41 });
+    await say(again, "REVIEW OK");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 7d8e9f0"]);
+  });
+
+  it("still updates a branch the code host refuses as behind", async () => {
+    tracker.strict = true;
+    const reviewer = await reading();
+    tracker.behind = async () => false;
+    tracker.behindBase.add(41);
+    await say(reviewer, "REVIEW OK");
+    expect(summary(reviewer.id, "merge.update")).toMatch(/^pull request #41 was not merged \(Base branch was modified/);
+  });
+
   it("hands over what is waiting in line when auto-merge is turned off meanwhile", async () => {
-    tracker.behind.add(41);
+    tracker.behindBase.add(41);
     const reviewer = await reading();
     await say(reviewer, "REVIEW OK");
     merge = { auto: false, method: "squash" };
@@ -1881,6 +1935,41 @@ describe("the owner's merge", () => {
     expect(db.getRun(run.id)!.merged_at).toBeNull();
     expect(db.runEvents(run.id).some((e) => e.type === "merge.failed")).toBe(true);
     expect(await runs.mergeQueue()).toHaveLength(1);
+  });
+
+  it("updates a clean branch behind its base on the owner's click and merges it once its checks pass on the update", async () => {
+    const run = await handed();
+    tracker.behindBase.add(41);
+    expect(await runs.mergeByOwner(41)).toBe("updating");
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toContain("update 41 1f3a9c0");
+    expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "checks", text: "updating to main · checks running" }]);
+    expect((await runs.mergeQueue())[0]!.refused).toBe("updating to main · checks running");
+    // A second click does not update it again.
+    expect(await runs.mergeByOwner(41)).toBe("updating");
+    expect(tracker.log.filter((l) => l.startsWith("update "))).toHaveLength(1);
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 5a6b7c8"]);
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(db.runEvents(run.id).findLast((e) => e.type === "pr.merged")!.summary).toBe("pull request #41 merged (squash) by the owner, green, no conflicts, once its checks passed on the update with main");
+    expect(runs.mergeLineView()).toEqual([]);
+  });
+
+  it("gives what the owner merges to the ci-fixer when it turns red once updated, and merges nothing", async () => {
+    const run = await handed();
+    tracker.behindBase.add(41);
+    await runs.mergeByOwner(41);
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.getRun(run.id)!.merged_at).toBeNull();
+    expect(db.runEvents(run.id).findLast((e) => e.type === "merge.red")!.summary).toBe("pull request #41 was not merged: its checks fail once updated with main; it goes to the ci-fixer");
+    expect(db.liveRuns()).toMatchObject([{ role: "ci-fixer", pr: 41 }]);
+    expect(runs.mergeLineView()).toEqual([]);
   });
 
   it("refuses a pull request that is not waiting for the owner", async () => {
