@@ -9,7 +9,7 @@ function prUrl(card: BoardCard): string | null {
   return card.detail?.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
 }
 
-function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean; named: boolean }) {
+export function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: { card: BoardCard; focused: boolean; roleIndex: number; onFocus(): void; onError(e: string): void; fresh: boolean; named: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const now = useNow(10_000);
@@ -29,7 +29,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: 
   const takesText = card.kind !== "report" && card.kind !== "plan" && card.kind !== "failed";
 
   return (
-    <div ref={ref} onClick={onFocus} className={`focusable border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
+    <div ref={ref} onClick={onFocus} className={`focusable flow-edge flow-edge-signal border-b border-border bg-surface px-4 py-3 ${focused ? "focused" : ""} ${fresh ? "arrive" : ""}`} data-card={card.id}>
       <div className="flex items-center gap-2 text-12 text-muted">
         {named && (
           <>
@@ -55,7 +55,7 @@ function CardView({ card, focused, roleIndex, onFocus, onError, fresh, named }: 
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {card.choices.map((choice, i) => (
-          <Button key={i} shortcut={focused ? LETTERS[i] : undefined} disabled={busy} onClick={() => send({ option: i })} title={choice.description}>
+          <Button key={i} className={card.recommended === i ? "btn-recommended" : ""} shortcut={focused ? LETTERS[i] : undefined} disabled={busy} onClick={() => send({ option: i })} title={choice.description}>
             <span className="verbatim max-w-[48ch] truncate">{choice.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
             {card.recommended === i && <span className="text-11 text-info">recommended</span>}
           </Button>

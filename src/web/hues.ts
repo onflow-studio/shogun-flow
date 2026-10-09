@@ -14,3 +14,8 @@ export const STAGE_HUES: Record<StageKey, string> = {
 export function stageHue(key: StageKey): string {
   return `var(--color-stage-${key})`;
 }
+
+/** The stage a page belongs to, whose hue its title and the edge under the header take; null for a page of no stage. */
+export function pageStage(view: string): StageKey | null {
+  return ({ planning: "planning", development: "building", merge: "ready", done: "merged" } as Record<string, StageKey>)[view] ?? null;
+}

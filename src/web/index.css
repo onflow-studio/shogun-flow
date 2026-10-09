@@ -621,7 +621,8 @@ textarea {
 }
 /* ---- setup: the one place the light moves ---- */
 .flow-text,
-.flow-bar {
+.flow-bar,
+.btn-flow {
   background-image: linear-gradient(90deg, var(--color-accent), var(--color-info), #c792ea, var(--color-info), var(--color-accent));
   background-size: 300% 100%;
   animation: flow 8s linear infinite;
@@ -793,6 +794,54 @@ textarea {
 }
 .afterglow-merged {
   animation: afterglow-merged 1200ms var(--ease-snap);
+}
+
+/* The inbox's open card: its left edge moves from the signal to the info. */
+.flow-edge-signal::before {
+  background-image: linear-gradient(180deg, var(--color-signal), var(--color-info), var(--color-signal));
+}
+/* An orb at work, a size up and glowing in its hue. */
+.orb-lit {
+  display: inline-flex;
+  flex: none;
+  transform: scale(1.35);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--hue, var(--color-accent)) 80%, transparent));
+  animation: orb-glow 6s var(--ease-snap) infinite alternate;
+}
+@keyframes orb-glow {
+  to {
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--hue, var(--color-accent)) 50%, transparent));
+  }
+}
+/* A state in its hue: checks, a verdict, an outcome. A pending one has a moving border instead. */
+.pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--hue, var(--color-muted)) 45%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hue, var(--color-muted)) 8%, transparent);
+  color: var(--hue, var(--color-muted));
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pill.flow-border {
+  border-color: transparent;
+}
+/* The merge button when it can merge: the moving light. */
+.btn-flow {
+  border-color: transparent;
+}
+.btn-flow > .label,
+.btn-flow:hover > .label {
+  background: transparent;
+  color: var(--color-bg);
+  font-weight: 500;
+}
+.btn-recommended {
+  border-color: var(--color-info);
 }
 
 @media (prefers-reduced-motion: reduce) {

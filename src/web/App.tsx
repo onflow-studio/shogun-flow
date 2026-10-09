@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
 import { Done } from "./Done.tsx";
@@ -6,6 +6,7 @@ import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
 import { get, issueRef, link, type Overview as OverviewData, post, projectIndex, type ProjectRow, type Role, scoped, useBoard } from "./api.ts";
 import { Home } from "./Home.tsx";
+import { pageStage, stageHue } from "./hues.ts";
 import { Inbox } from "./Inbox.tsx";
 import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
@@ -203,6 +204,9 @@ export function App() {
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
+  // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
+  const stage = setup || adding || across ? null : pageStage(view);
+  const hue = stage ? stageHue(stage) : undefined;
 
   return (
     <div className="flex h-full flex-col">
@@ -218,7 +222,7 @@ export function App() {
             <span className="text-dim">/</span>
           </>
         )}
-        <Crumbs trail={crumbs} />
+        <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
         {across || settingUp || adding ? null : (
           <>
@@ -250,6 +254,7 @@ export function App() {
           </>
         )}
       </header>
+      {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
 
       <div className="flex min-h-0 flex-1">
         {many ? (
@@ -288,7 +293,7 @@ export function App() {
             {!setup && view === "planning" && <Planning state={state} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "merge" && <Merge project={state.project} tick={tick} onError={onError} />}
+            {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
@@ -434,7 +439,7 @@ const VIEW_NAMES: Record<View, string> = { overview: "Overview", home: "Home", i
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 
 /** Where you are, after the project: the view, then what is open in it. The last one is not a link. */
-function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
+function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>; hue?: string }) {
   return (
     <nav className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb">
       {trail.map((c, i) => {
@@ -443,11 +448,11 @@ function Crumbs({ trail }: { trail: Array<{ label: string; href?: string }> }) {
           <span key={i} className={`flex items-center gap-3 ${last ? "min-w-0" : "flex-none max-md:hidden"}`}>
             {i > 0 && <span className="text-dim max-md:hidden">/</span>}
             {last || !c.href ? (
-              <span className={`truncate ${last ? "text-text" : "text-muted"}`} aria-current={last ? "page" : undefined}>
+              <span className={`truncate ${last ? "text-text" : "text-muted"}`} style={i === 0 && hue ? { color: hue } : undefined} aria-current={last ? "page" : undefined}>
                 {c.label}
               </span>
             ) : (
-              <a href={c.href} className="text-muted no-underline hover:text-text">
+              <a href={c.href} className="text-muted no-underline hover:text-text" style={i === 0 && hue ? { color: hue } : undefined}>
                 {c.label}
               </a>
             )}
