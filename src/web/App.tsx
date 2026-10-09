@@ -11,7 +11,7 @@ import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { openCurrent, railNames, readOpen, restoreOpen, toggleOpen, writeOpen } from "./rail.ts";
-import { parseRoute, type Route, type View } from "./route.ts";
+import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
@@ -76,6 +76,9 @@ export function App() {
   const view: View = route.view === "overview" && !many ? "home" : (route.view ?? (many ? "overview" : "home"));
   const id = route.id;
   const across = many && !route.project && (view === "overview" || view === "inbox");
+  // An address naming a project the board does not serve shows that, never another project's pages.
+  const missing = missingProject(route, projects);
+  const lost = unknownNotice(route);
   const [roles, setRoles] = useState<Role[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -190,7 +193,7 @@ export function App() {
   // A project never started shows its setup (`#/setup/step-N`) in place of every page of its own but
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
-  const settingUp = !state.started && !across && !adding;
+  const settingUp = !state.started && !across && !adding && !missing;
   const setup = settingUp && view !== "settings" && view !== "overview";
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
@@ -198,7 +201,7 @@ export function App() {
   };
   const wouldStart = state.plan?.start.length ?? 0;
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
-  const crumbs: Array<{ label: string; href?: string }> = adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
+  const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/" : view === "inbox" && across ? "#/inbox" : link(`/${view}`) } : {}) },
     ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : id }] : []),
   ];
@@ -214,13 +217,13 @@ export function App() {
         <span className="text-dim">/</span>
         {many && (
           <>
-            <Switcher projects={projects} current={across || adding ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
+            <Switcher projects={projects} current={across || adding || missing ? null : state.project} needs={(p) => overview?.cards.filter((c) => c.project === p).length ?? 0} />
             <span className="text-dim">/</span>
           </>
         )}
         <Crumbs trail={crumbs} />
         <span className="flex-1" />
-        {across || settingUp || adding ? null : (
+        {across || settingUp || adding || missing ? null : (
           <>
             {confirmLive && (
               <>
@@ -253,7 +256,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} current={across || adding ? null : state.project} view={view} setup={setup} adding={adding} />
+          <ProjectsRail projects={projects} overview={overview} current={across || adding || missing ? null : state.project} view={view} setup={setup} adding={adding} />
         ) : (
           <nav className="rail flex w-[200px] flex-none flex-col max-[1100px]:w-12">
             {(settingUp || (adding && !state.started)) && (
@@ -281,6 +284,15 @@ export function App() {
 
         <main className="min-w-0 flex-1 overflow-auto">
           <PageBoundary page={`${route.project ?? ""}/${view}/${id ?? ""}`} outdated={outdated}>
+            {missing ? (
+              <NoProject project={missing} projects={projects} many={many} />
+            ) : (
+              <>
+            {lost && (
+              <p className="border-b border-border px-6 py-2 text-13 text-warning" role="status">
+                {lost}
+              </p>
+            )}
             {view === "overview" && overview && <Overview data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "home" && <Home state={state} tick={tick} />}
@@ -293,14 +305,16 @@ export function App() {
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+              </>
+            )}
           </PageBoundary>
         </main>
       </div>
 
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
-        {(across && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
-        <span className="text-muted">{across && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
+        {offline ? <span className="text-danger">daemon not answering. start it again: shogun-flow</span> : across || missing ? <span className="text-muted">all projects</span> : settingUp ? <span className="text-warning">setting up</span> : <span className={live ? "text-accent" : "text-warning"}>{live ? "live" : "off"}</span>}
+        {((across || missing) && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
+        <span className="text-muted">{(across || missing) && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">
             {needs} {needs === 1 ? "needs" : "need"} you
@@ -317,6 +331,33 @@ export function App() {
         <span className="text-dim max-md:hidden">{view === "inbox" && needs ? "j k move · a b c answer · enter open run · " : ""}
           {many ? "g a overview · " : ""}g h home · g i inbox · g p planning · g d development · g m merge · g n done · g y history · g t team · g s settings</span>
       </footer>
+    </div>
+  );
+}
+
+/** An address naming a project this board does not serve: say so, and where to go instead. */
+function NoProject({ project, projects, many }: { project: string; projects: string[]; many: boolean }) {
+  return (
+    <div className="mx-auto max-w-[640px] px-6 py-10">
+      <h1 className="text-15 font-medium">
+        no project <span className="verbatim">{project}</span> on this board
+      </h1>
+      <p className="mt-2 text-muted">The address names a repository that is not on the list. Nothing of another project is shown in its place.</p>
+      <ul className="mt-6 flex flex-col gap-2">
+        <li>
+          <a href="#/">{many ? "the overview" : "the board"}</a>
+        </li>
+        {projects.map((p) => (
+          <li key={p}>
+            <a href={link("/home", p)}>
+              <ProjectName project={p} />
+            </a>
+          </li>
+        ))}
+        <li>
+          <a href="#/add">add a repository</a>
+        </li>
+      </ul>
     </div>
   );
 }
