@@ -208,7 +208,7 @@ export function typing(e: KeyboardEvent): boolean {
   return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) || e.metaKey || e.ctrlKey || e.altKey;
 }
 
-/** How long ago `ts` was, moving on its own: every second for its first minute, every 30 s after, so the page around it never re-renders for it. `now` fixes the clock. */
+/** How long ago `ts` was, moving on its own: every second for its first minute, every 30 s after, so the page around it never re-renders for it. `now` fixes the clock (tests, a page that already has one); the hook still runs, since hooks cannot be conditional, but a 30 s tick of a span is nothing. */
 export function Ago({ ts, now }: { ts: number; now?: number }) {
   useNow(now === undefined && Date.now() - ts < 60_000 ? 1000 : 30_000);
   return <>{ago(ts, now)}</>;

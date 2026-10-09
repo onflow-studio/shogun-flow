@@ -252,5 +252,6 @@ const Events = memo(
       </div>
     );
   },
+  // A run's events are only ever appended, never edited, so the count and the last id say whether the list changed.
   (a, b) => a.id === b.id && a.className === b.className && a.events.length === b.events.length && a.events.at(-1)?.id === b.events.at(-1)?.id,
 );

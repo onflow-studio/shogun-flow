@@ -1,10 +1,10 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
-import { ago, get, issueRef, link, post, scoped, useNow, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { get, issueRef, link, post, scoped, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
 import { activityLink } from "./Activity.tsx";
 import { STAGE_MEANS } from "./define.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { STAGES } from "./route.ts";
-import { Button, Empty, Orb, ProjectName, Section, Ticks } from "./ui.tsx";
+import { Ago, Button, Empty, Orb, ProjectName, Section, Ticks } from "./ui.tsx";
 
 /** A stage's count: in its hue when it moves, `--warning` when held, dim when empty. */
 const countColor = (s: StageSummary): string => (s.state === "moving" ? stageHue(s.key) : s.state === "held" ? "var(--color-warning)" : "var(--color-muted)");
@@ -47,14 +47,14 @@ const name = (x: { issue: string | null; title: string }) => (
   </>
 );
 
-function NeedRow({ item, now }: { item: NeedItem; now: number }) {
+function NeedRow({ item, now }: { item: NeedItem; now?: number }) {
   return (
     <a href={link(item.page)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap">
       <span className="dot glow-signal" aria-hidden="true" style={{ background: "var(--color-signal)" }} />
       <span className="w-20 flex-none text-12 text-signal max-md:w-auto">{item.label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
       <span className="min-w-0 flex-[2] truncate text-12 text-muted max-md:basis-full max-md:pl-5"><Ticks text={item.detail} /></span>
-      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{ago(item.at, now)} ago</span>
+      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden"><Ago ts={item.at} now={now} /> ago</span>
     </a>
   );
 }
@@ -95,7 +95,7 @@ export function StuckFix({ ids, plan, project, onDone }: { ids: string[]; plan: 
 }
 
 /** Something that stopped, with its reason in full; on the overview, `project` names it and the row opens that project's page. A stuck issue offers its fix beside it. */
-export function StoppedRow({ item, now, project }: { item: StoppedItem; now: number; project?: string }) {
+export function StoppedRow({ item, now, project }: { item: StoppedItem; now?: number; project?: string }) {
   const body = (
     <>
       <span className="dot" aria-hidden="true" style={item.quiet ? { boxShadow: "inset 0 0 0 1px var(--color-dim)" } : { background: "var(--color-warning)" }} />
@@ -108,7 +108,7 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
     </>
   );
   const style = item.quiet ? undefined : { boxShadow: "inset 2px 0 0 color-mix(in srgb, var(--color-warning) 70%, transparent)" };
-  const since = <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{item.since ? `${ago(item.since, now)} ago` : ""}</span>;
+  const since = <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{item.since ? <><Ago ts={item.since} now={now} /> ago</> : ""}</span>;
   if (!item.fix) {
     return (
       <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" style={style}>
@@ -129,7 +129,7 @@ export function StoppedRow({ item, now, project }: { item: StoppedItem; now: num
 }
 
 /** A pull request that just merged or was handed over; on the overview, `project` names it. It opens Done or the run. */
-export function RecentRow({ item, now, project }: { item: RecentItem; now: number; project?: string }) {
+export function RecentRow({ item, now, project }: { item: RecentItem; now?: number; project?: string }) {
   const merged = item.kind === "merged";
   return (
     <a href={link(item.page, project)} className="row gap-3 py-1.5 no-underline max-md:flex-wrap" data-recent={item.kind}>
@@ -138,7 +138,7 @@ export function RecentRow({ item, now, project }: { item: RecentItem; now: numbe
       {project && <ProjectName project={project} className="flex-none text-12 text-muted" />}
       <span className="flex min-w-0 flex-1 items-center gap-3">{name(item)}</span>
       {item.pr != null && <span className="flex-none text-12 text-muted">#{item.pr}</span>}
-      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden">{ago(item.at, now)} ago</span>
+      <span className="w-16 flex-none text-right text-11 text-muted max-md:hidden"><Ago ts={item.at} now={now} /> ago</span>
     </a>
   );
 }
@@ -219,20 +219,22 @@ function StagePane({ s, href, small }: { s: StageSummary; href?: string; small?:
 }
 
 export function Home({ state, tick }: { state: State; tick: number }) {
-  const now = useNow(30_000);
   const [view, setView] = useState<HomeView | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Read again when the board changes, and every minute: what has stopped depends on the time.
-  const minute = Math.floor(now / 60_000);
   useEffect(() => {
     let alive = true;
-    get<HomeView>(scoped("/home"))
-      .then((v) => alive && (setView(v), setError(null)))
-      .catch((e: Error) => alive && setError(e.message));
+    const read = () =>
+      get<HomeView>(scoped("/home"))
+        .then((v) => alive && (setView(v), setError(null)))
+        .catch((e: Error) => alive && setError(e.message));
+    read();
+    const t = setInterval(read, 60_000);
     return () => {
       alive = false;
+      clearInterval(t);
     };
-  }, [state.project, tick, minute]);
+  }, [state.project, tick]);
 
   if (!view) return error ? <Empty title="home could not be read" hint={error} /> : <div className="p-6 text-muted">loading</div>;
   const quiet = !view.needs.length && !view.stopped.length;
@@ -244,10 +246,10 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       {!quiet && (
         <>
           <Section title="needs you" right={view.needs.length ? <span className="text-12 font-medium text-signal" title="open cards and pull requests handed over to you">{view.needs.length}</span> : undefined}>
-            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
+            {view.needs.length ? view.needs.map((x, i) => <NeedRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">no card open and no pull request waiting for you</div>}
           </Section>
           <Section title="stopped" right={view.stopped.length ? <span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{view.stopped.length}</span> : undefined}>
-            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">everything that was started is moving</div>}
+            {view.stopped.length ? view.stopped.map((x, i) => <StoppedRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">everything that was started is moving</div>}
           </Section>
         </>
       )}
@@ -257,7 +259,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       </Section>
 
       <Section title="recent" right={<a href={link("/done")} className="text-12 text-muted">done</a>}>
-        {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} now={now} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
+        {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} />) : <div className="px-4 py-3 text-12 text-muted">nothing merged or handed over this week</div>}
       </Section>
       <Section title="next">
         <NextRow next={view.next} />
