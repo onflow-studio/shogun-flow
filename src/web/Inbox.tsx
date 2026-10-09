@@ -173,7 +173,7 @@ function Folded({ children }: { children: ReactNode }) {
   });
   return (
     <div>
-      <div ref={ref} className={`inbox-message ${open ? "" : "max-h-[60vh] overflow-hidden"} ${long && !open ? "folded-fade" : ""}`}>
+      <div ref={ref} className={`inbox-message measure ${open ? "" : "max-h-[60vh] overflow-hidden"} ${long && !open ? "folded-fade" : ""}`}>
         {children}
       </div>
       {(long || open) && (
@@ -286,7 +286,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
 
       <section className="mt-5">
         <div className="label-caps">needs you</div>
-        <p className="wrap-words verbatim mt-1 text-15 text-text" data-needs>
+        <p className="wrap-words verbatim measure mt-1 text-15 text-text" data-needs>
           <Ticks text={item.needs} />
         </p>
       </section>
@@ -405,7 +405,7 @@ export function SampleCard({ onClose }: { onClose(): void }) {
   const [said, setSaid] = useState<string | null>(null);
   const would = (what: string) => setSaid(`on a real card, this ${what}. This one is an example: nothing was sent.`);
   return (
-    <article className="mx-auto max-w-[720px] px-6 py-5 text-left max-md:px-4" data-sample-card>
+    <article className="px-6 py-5 text-left max-md:px-4" data-sample-card>
       <div className="flex flex-wrap items-center gap-2 text-12 text-muted">
         <Pill hue="var(--color-info)">example</Pill>
         <VerbChip verb="ANSWER" />
@@ -420,7 +420,7 @@ export function SampleCard({ onClose }: { onClose(): void }) {
 
       <section className="mt-5">
         <div className="label-caps">needs you</div>
-        <p className="wrap-words mt-1 text-15 text-text">The builder asks which settings page the toggle belongs on; its run waits for your answer.</p>
+        <p className="wrap-words measure mt-1 text-15 text-text">The builder asks which settings page the toggle belongs on; its run waits for your answer.</p>
       </section>
       <div className="mt-3 flex flex-wrap gap-2">
         <Pill hue="var(--color-signal)">run paused 2 min</Pill>
@@ -440,7 +440,7 @@ export function SampleCard({ onClose }: { onClose(): void }) {
 
       <section className="mt-6">
         <div className="label-caps">what the builder says</div>
-        <p className="wrap-words mt-2 text-13 text-muted">The issue asks for a toggle but not where. The appearance page holds the other display settings, so I would put it there.</p>
+        <p className="wrap-words measure mt-2 text-13 text-muted">The issue asks for a toggle but not where. The appearance page holds the other display settings, so I would put it there.</p>
       </section>
 
       <section className="mt-6 border-t border-border pt-4">
