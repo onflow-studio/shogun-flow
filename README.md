@@ -154,7 +154,15 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
-- **Prompts off.** Agents act on their own inside their worktree. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: an agent can run anything else your user can. This is the mode Shogun Flow is built for.
+- **Prompts off.** Agents act on their own. A guard refuses known dangerous commands: merging a pull request, pushing to the base branch, force-pushing, `sudo`, reading credentials, piping a download into a shell. The guard is not a sandbox: a command can reach anything else your user can. This is the mode Shogun Flow is built for.
+
+What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
+
+- Neither read nor changed: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.codex`, `~/.shogun` (or `$SHOGUN_HOME`), `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/Library/LaunchAgents`, `~/.config/systemd`, and the project's environment file.
+- Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`). The rest of `~/.claude` stays readable, since Claude Code keeps a long tool output there and reads it back.
+- Not changed: anything in `~/.claude`, and the run's own `settings.json` and `launch.sh`.
+
+The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules: with prompts off it runs without its sandbox, so its file edits reach anything your user can, and only the guard reads its shell commands.
 - **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
 
 The board listens on `127.0.0.1` only.

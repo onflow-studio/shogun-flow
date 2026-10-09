@@ -1,11 +1,12 @@
 import qrcode from "qrcode-generator";
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { CLOSED_FILES, CODEX_OPEN } from "./help.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Orb } from "./ui.tsx";
 
 const MODES = [
-  { value: "auto", title: "prompts off", text: "agents act on their own inside their worktree. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: an agent can run anything else your user can." },
+  { value: "auto", title: "prompts off", text: "agents act on their own. a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). it is not a sandbox: a command can reach anything else your user can." },
   { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
 ] as const;
 
@@ -838,7 +839,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
                 <span className="dot mt-1.5 flex-none" aria-hidden="true" style={d("agent.permissions") === m.value ? { background: "var(--color-accent)" } : { boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span className="min-w-0">
                   <span className="block text-15 font-medium">{m.title}</span>
-                  <span className="mt-1 block text-13 leading-relaxed text-muted">{codex && m.value === "ask" ? CODEX_ASK : m.text}</span>
+                  <span className="mt-1 block text-13 leading-relaxed text-muted">{m.value === "ask" ? (codex ? CODEX_ASK : m.text) : `${m.text} ${codex ? CODEX_OPEN : CLOSED_FILES}`}</span>
                 </span>
               </button>
             ))}

@@ -757,7 +757,7 @@ describe("a review", () => {
     expect(JSON.parse(settings(reviewer!.id)).permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write"]));
     expect(launchScript(reviewer!.id)).toContain("SHOGUN_READ_ONLY='1'");
     expect(launchScript(reviewer!.id)).toContain("--disallowedTools='Edit,Write,");
-    expect(settings(builder.id)).not.toContain("deny");
+    expect(JSON.parse(settings(builder.id)).permissions.deny).not.toContain("Edit");
     expect(launchScript(builder.id)).not.toContain("SHOGUN_READ_ONLY");
     // Nothing is handed over yet, and the issue was claimed once.
     expect(tracker.log).toEqual(["claim 7"]);
