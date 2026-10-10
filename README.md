@@ -186,7 +186,7 @@ You choose on each machine, during setup (in the terminal, or on the setup page'
 
 Agents' shells run in Claude Code's (or Codex's) sandbox, where gh and git have no login and the board's port is closed. Only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. Everything else runs inside, where it can't act as you.
 
-Two things break it: a GitHub token in the project's environment file (`GH_TOKEN`, `GITHUB_TOKEN`), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and `shogun-flow doctor` show as a warning naming it. On Codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.
+Three things break it: a GitHub token in the project's environment file (`GH_TOKEN`, `GITHUB_TOKEN`), which gives every shell inside the sandbox your login; an MCP server the project allows (`agent.mcpServers`; none by default, and yours are never loaded), whose tools run outside the sandbox and the guard; and a sandbox probe that found something open, which setup and `shogun-flow doctor` show as a warning naming it. On Codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.
 
 The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your base branch: require a pull request before merging and block force pushes. Setup and `doctor` warn when it does neither.
 
@@ -226,6 +226,16 @@ Every shell command a session runs, in either mode, runs in the agent's own OS s
 - Network to GitHub and the package registries only (npm, Yarn, PyPI, crates.io, Go's proxy, RubyGems), plus the hosts in `agent.hosts`. Nothing on this machine: `localhost`, `127.0.0.1` and the rest are refused, so the daemon's port is out of reach however it is written. On macOS a test that listens on a local port fails inside a session (letting it listen would let it reach the daemon too); on Linux each command has a network of its own, so it works.
 
 With Claude Code, the sandbox is on with `failIfUnavailable`: a machine where it cannot run (Linux without `bubblewrap` and `socat`, which `shogun-flow doctor` checks) stops the session at start, and the agent cannot ask to leave it. gh, git's remote commands (`push`, `fetch`, `pull`, `ls-remote`) and `git commit` run outside it, because they need gh's login and the key a commit is signed with; only a line that is one of them alone does, and gh or git named by a path, or in a line with `;`, `&&`, a pipe, a redirection or `$(…)`, runs inside. Out there, git runs only the hooks in the repository's own git folder, never a `core.hooksPath` in the worktree (so husky's hooks do not run in agents' commits; CI still runs its checks), and no file system monitor or submodule check. With commit signing on, only `git commit` signs, so the roles bring the base in with `git merge --no-commit --no-ff origin/<base>` and then `git commit --no-edit`. Codex runs every command in its sandbox, under a permission profile passed on the command line; gh reads its login from inside it, and a commit that signs with a key in `~/.ssh` or `~/.gnupg` fails there.
+
+### MCP servers
+
+MCP tools run in the agent's own process, outside the sandbox and never seen by the guard, with whatever login their server holds: a GitHub server's tools can merge, push and change labels as you. So a session gets no MCP server by default, not even yours: Claude Code starts with `--strict-mcp-config` and a config of Shogun Flow's own, which leaves out your user and project servers, plugins and claude.ai's connectors, and denies every `mcp__` tool; Codex starts with its `mcp_servers` replaced and a hook that refuses an `mcp__` tool. HR's session and the sandbox probe's never get one, and the probe checks that its session lists no MCP tool (`MCP tools: none`).
+
+A project that needs one names it in `agent.mcpServers`, a command or a URL; its credentials come from the environment file, never the config. Settings → agent lists them with a warning:
+
+```json
+{ "agent": { "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com/mcp" } } } }
+```
 
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 

@@ -1021,7 +1021,7 @@ describe("the Codex agent", () => {
     expect(script).toContain(`--ask-for-approval never -c 'default_permissions="shogun"' -c 'features.network_proxy=true' -c "$(cat '/tmp/r1/permissions.toml')" --model 'gpt-5-codex' --cd '/tmp/w'`);
     // `--sandbox` would win over the profile.
     expect(script).not.toMatch(/--sandbox|danger-full-access|dangerously/);
-    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" "$(cat '/tmp/r1/prompt.txt')"`);
+    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" -c "$(cat '/tmp/r1/mcp.toml')" "$(cat '/tmp/r1/prompt.txt')"`);
     expect(script).toContain(`projects."/tmp/w".trust_level="trusted"`);
     expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
     const hooks = files["hooks.toml"]!;
@@ -1084,7 +1084,7 @@ describe("the Codex agent", () => {
     const hooks = files["hooks.toml"]!;
     // Each of its hooks, and only those, by the key and hash Codex keeps for a hook passed with -c.
     const trusted = [...hooks.matchAll(/"(\/<session-flags>\/config\.toml:[a-z_]+:\d+:0)"=\{trusted_hash="sha256:[0-9a-f]{64}"\}/g)].map((m) => m[1]);
-    expect(trusted).toEqual(["session_start:0", "user_prompt_submit:0", "pre_tool_use:0", "pre_tool_use:1", "post_tool_use:0", "permission_request:0", "stop:0", "session_end:0"].map((k) => `/<session-flags>/config.toml:${k}:0`));
+    expect(trusted).toEqual(["session_start:0", "user_prompt_submit:0", "pre_tool_use:0", "pre_tool_use:1", "pre_tool_use:2", "post_tool_use:0", "permission_request:0", "stop:0", "session_end:0"].map((k) => `/<session-flags>/config.toml:${k}:0`));
     // The keys and hashes Codex 0.160 wrote when these hooks were trusted in its own review.
     expect(hookTrust("Stop", 0, { command: "echo ours-stop >> /tmp/hits" })).toEqual({ key: "/<session-flags>/config.toml:stop:0:0", hash: "sha256:abf4a8240f1ae8996c824f6f719fae70f3b75ce66c2ea9bdf84710bf373e350b" });
     expect(hookTrust("PreToolUse", 0, { matcher: "^Bash$", command: "guard" })).toEqual({ key: "/<session-flags>/config.toml:pre_tool_use:0:0", hash: "sha256:0c85a04400744f7ddca04ef438e760b6bfc9c777d73d179bd11d1fe646ebeec0" });

@@ -187,7 +187,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         sessions,
         notifiers: [phone],
         roles,
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers }),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
