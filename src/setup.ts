@@ -79,6 +79,8 @@ export interface SetupInput {
   probe?: Check;
   /** A probe runs now. Left out, none. */
   probeRunning?: boolean;
+  /** The files git ignores in the repository that look like secrets (`ignoredSecrets`), when a Claude Code session runs here. Left out, none. */
+  secretFiles?: string[];
 }
 
 /**
@@ -168,6 +170,13 @@ function probeVerdict(probe: Check | undefined, running = false): SetupView["pro
   return { proven: ran, failed: false, running, detail: ran ? `sandbox proven ${probe.detail}` : `${probe.name}, ${probe.detail}` };
 }
 
+/** The setup page's line for the ignored files that look like secrets: no session reads them. */
+export function secretFilesLine(files: string[]): string {
+  const shown = files.length > 5 ? [...files.slice(0, 4), `${files.length - 4} more`] : files;
+  const what = files.length === 1 ? "the ignored file here that looks" : `the ${files.length} ignored files here that look`;
+  return `sessions can't read ${what} like secrets: ${and(shown)}`;
+}
+
 export function setupView(i: SetupInput): SetupView {
   const { config, plan } = i;
   const tracker = config.tracker;
@@ -185,6 +194,10 @@ export function setupView(i: SetupInput): SetupView {
   if (i.probe?.warn) warnings.push(`${i.probe.name}, ${i.probe.detail}. ${i.probe.fix ?? ""}`.trim());
   else if (i.probe) sections.at(-1)!.lines = [`${i.probe.name}, ${i.probe.detail}`];
   if (warnings.length) sections.at(-1)!.warnings = warnings;
+  if (i.secretFiles?.length) {
+    const checks = sections.at(-1)!;
+    checks.lines = [...(checks.lines ?? []), secretFilesLine(i.secretFiles)];
+  }
 
   const ready = tracker.kind === "linear" && tracker.readyState ? `moved to ${tracker.readyState}` : `labelled ${tracker.readyLabel}`;
   if (plan?.error) section("tracker", "failing", `could not read the issues: ${plan.error}`);
