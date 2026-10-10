@@ -6,13 +6,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { modeRefusal, readEnvFile } from "../bin/shogun-env.mjs";
-import { SESSION_MARKERS as CLAUDE_MARKERS } from "./adapters/claude.ts";
+import { SESSION_MARKERS as CLAUDE_MARKERS, TMUX_MARKERS } from "./adapters/claude.ts";
 import { SESSION_MARKERS as CODEX_MARKERS } from "./adapters/codex.ts";
 import { shq } from "./adapters/exec.ts";
 import { ENV_BIN } from "./paths.ts";
 
-/** Names the file may not set besides `SHOGUN_*`: what marks a session as running inside another. */
-export const RESERVED = [...CLAUDE_MARKERS, ...CODEX_MARKERS];
+/** Names the file may not set besides `SHOGUN_*`: what marks a session as running inside another, or inside tmux. */
+export const RESERVED = [...CLAUDE_MARKERS, ...CODEX_MARKERS, ...TMUX_MARKERS];
 
 /** What the board shows of the file: its path and the names it sets, never a value. */
 export interface EnvFileView {

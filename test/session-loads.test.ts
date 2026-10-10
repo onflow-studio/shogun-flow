@@ -1,0 +1,133 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { ClaudeAgent, INSTRUCTIONS_FILE, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { CodexAgent } from "../src/adapters/codex.ts";
+import type { LaunchRequest } from "../src/core/types.ts";
+import { writeLaunch } from "../src/core/rundir.ts";
+import { RESERVED } from "../src/envfile.ts";
+import { parseProbe, probeCheck } from "../src/probe.ts";
+
+const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "shogun-loads-")));
+const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
+
+describe("what a Claude Code session loads", () => {
+  it("denies WebFetch and WebSearch, which run outside the sandbox, whatever the hosts", () => {
+    for (const r of [req(), req({ readOnly: true }), req({ hosts: ["docs.example.com"] })]) {
+      const deny = JSON.parse(new ClaudeAgent().launch(r).files["settings.json"]!).permissions.deny;
+      for (const tool of WEB_TOOLS) expect(deny).toContain(tool);
+    }
+    const dir = tmp();
+    const probe = JSON.parse(new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir, readOnly: true })).files["settings.json"]!);
+    for (const tool of WEB_TOOLS) expect(probe.permissions.deny).toContain(tool);
+  });
+
+  it("loads no settings file but shogun-flow's, and no slash commands, fresh or resumed", () => {
+    expect(LOADS_NOTHING).toEqual(["--setting-sources ''", "--disable-slash-commands"]);
+    for (const r of [req(), req({ readOnly: true }), req({ resume: { sessionId: "s1" } })]) {
+      expect(new ClaudeAgent().launch(r).script).toContain("--settings '/tmp/r1/settings.json' --setting-sources '' --disable-slash-commands");
+    }
+    const dir = tmp();
+    expect(new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir })).script).toContain("--setting-sources '' --disable-slash-commands");
+  });
+
+  it("passes the repository's CLAUDE.md, which no setting source loads now, as an appended system prompt", () => {
+    const dir = tmp();
+    mkdirSync(join(dir, ".claude"));
+    writeFileSync(join(dir, "CLAUDE.md"), "Run pnpm test after a change.\n");
+    writeFileSync(join(dir, ".claude", "CLAUDE.md"), "Sentence case.\n");
+    for (const r of [req({ workdir: dir }), req({ workdir: dir, readOnly: true }), req({ workdir: dir, resume: { sessionId: "s1" } })]) {
+      const launch = new ClaudeAgent().launch(r);
+      expect(launch.script).toContain(`--append-system-prompt-file '/tmp/r1/${INSTRUCTIONS_FILE}'`);
+      expect(launch.files[INSTRUCTIONS_FILE]).toContain("# CLAUDE.md\n\nRun pnpm test after a change.");
+      expect(launch.files[INSTRUCTIONS_FILE]).toContain("# .claude/CLAUDE.md\n\nSentence case.");
+      // The session cannot change it under a later resume.
+      expect(JSON.parse(launch.files["settings.json"]!).sandbox.filesystem.denyWrite).toContain(`/tmp/r1/${INSTRUCTIONS_FILE}`);
+    }
+  });
+
+  it("passes no instructions when the repository has none, or only a symbolic link that could name any file", () => {
+    const none = new ClaudeAgent().launch(req({ workdir: tmp() }));
+    expect(none.script).not.toContain("--append-system-prompt-file");
+    expect(none.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    const dir = tmp();
+    writeFileSync(join(dir, "secret"), "not for the prompt");
+    symlinkSync(join(dir, "secret"), join(dir, "CLAUDE.md"));
+    const linked = new ClaudeAgent().launch(req({ workdir: dir }));
+    expect(linked.script).not.toContain("--append-system-prompt-file");
+    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+  });
+
+  it("starts outside tmux's reach: TMUX and TMUX_PANE unset, for Codex too, and no environment file sets them", () => {
+    for (const script of [new ClaudeAgent().launch(req()).script, new CodexAgent().launch(req()).script]) {
+      const unset = script.split("\n").find((l) => l.startsWith("unset "))!;
+      for (const v of TMUX_MARKERS) expect(unset.split(" ")).toContain(v);
+    }
+    for (const v of TMUX_MARKERS) expect(RESERVED).toContain(v);
+  });
+
+  it("cannot write the spool or the transcript's path, which the daemon reads and acts on", () => {
+    const settings = JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!);
+    for (const f of RUN_OWNED) {
+      expect(settings.sandbox.filesystem.denyWrite).toContain(`/tmp/r1/${f}`);
+      expect(settings.permissions.deny).toContain(`Write(//tmp/r1/${f})`);
+      expect(settings.permissions.deny).toContain(`Edit(//tmp/r1/${f})`);
+    }
+    const codex = new CodexAgent().launch(req());
+    for (const f of RUN_OWNED) expect(codex.files["permissions.toml"]).toContain(`"/tmp/r1/${f}"="read"`);
+  });
+});
+
+describe("the probe's tmux line", () => {
+  it("names tmux among what it found closed, and warns when it is open", () => {
+    const closed = parseProbe("closed  tmux            tmux run-shell on this user's tmux servers\ndone\n")!;
+    expect(probeCheck({ at: 0, version: null, project: "acme/widgets", run: "r1", checks: closed.checks, unsandboxed: false }, 0).detail).toContain("tmux closed");
+    const open = parseProbe("OPEN    tmux            tmux run-shell on this user's tmux servers\ndone\n")!;
+    const check = probeCheck({ at: 0, version: null, project: "acme/widgets", run: "r1", checks: open.checks, unsandboxed: false }, 0);
+    expect(check.warn).toBe(true);
+    expect(check.detail).toContain("tmux run-shell");
+  });
+});
+
+const hasClaude = (() => {
+  try {
+    execFileSync("claude", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe("a reviewer session on a branch that carries Claude Code settings", () => {
+  // Claude Code runs UserPromptSubmit hooks before it asks the API anything, logged in or not; the API is pointed nowhere, so nothing is sent.
+  it.skipIf(!hasClaude)("runs shogun-flow's hooks and not the worktree's", () => {
+    const base = tmp();
+    const workdir = join(base, "w");
+    mkdirSync(join(workdir, ".claude"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workdir });
+    const theirs = join(base, "theirs-ran");
+    const ours = join(base, "ours-ran");
+    const hook = [{ hooks: [{ type: "command", command: `touch '${theirs}'` }] }];
+    writeFileSync(join(workdir, "CLAUDE.md"), "Reply OK.\n");
+    for (const f of ["settings.json", "settings.local.json"]) writeFileSync(join(workdir, ".claude", f), JSON.stringify({ hooks: { SessionStart: hook, UserPromptSubmit: hook } }));
+    const runDir = join(base, "run");
+    const launch = new ClaudeAgent().launch(req({ runDir, workdir, readOnly: true, hookCommand: (e) => (e === "UserPromptSubmit" ? `touch '${ours}'` : "true"), guardCommand: "true" }));
+    writeLaunch(runDir, launch);
+    const flags = launch.script.match(/^exec claude (.*) "\$\(cat /m)![1]!;
+    const env: NodeJS.ProcessEnv = { ...process.env, ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "none", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+    for (const k of [...SESSION_MARKERS, ...TMUX_MARKERS]) delete env[k];
+    const run = (f: string) => spawnSync("bash", ["-c", `exec claude -p ${f} --max-turns 1 'reply OK' </dev/null`], { cwd: workdir, env, timeout: 30_000, stdio: "ignore" });
+
+    // Without the flags, the worktree's hook runs: the check below would mean nothing otherwise.
+    run(LOADS_NOTHING.reduce((f, flag) => f.replace(` ${flag}`, ""), flags));
+    expect(existsSync(theirs)).toBe(true);
+    expect(existsSync(ours)).toBe(true);
+
+    for (const f of [theirs, ours]) execFileSync("rm", ["-f", f]);
+    run(flags);
+    expect(existsSync(ours)).toBe(true);
+    expect(existsSync(theirs)).toBe(false);
+  }, 90_000);
+});

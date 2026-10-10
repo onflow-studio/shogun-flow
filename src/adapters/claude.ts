@@ -1,7 +1,7 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFile } from "../../bin/shogun-env.mjs";
@@ -35,6 +35,9 @@ export const SESSION_MARKERS = [
   "CLAUDE_CODE_MESSAGING_SOCKET",
   "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
+
+/** What a session sits in: `$TMUX` names the server's socket, through which `tmux run-shell` would run a command outside the sandbox. */
+export const TMUX_MARKERS = ["TMUX", "TMUX_PANE"];
 
 /**
  * Where the usual command-line tools keep their logins: git's and curl's, the package registries',
@@ -161,9 +164,16 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
   const config = configClosed(claudeConfigDirs(req));
   return {
     read: [...CLOSED, ...config.read, ...daemonHome, ...unreadable],
-    write: [...CLOSED, ...config.write, ...daemonHome, ...[...own, SECRET_FILE].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
+    write: [...CLOSED, ...config.write, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
   };
 }
+
+/**
+ * What the daemon reads in a run's folder and acts on: the spool its hooks write while the daemon is
+ * away, and where the transcript is. Hooks run outside the sandbox; a session that could write these
+ * could forge a signal or point the daemon at any file.
+ */
+export const RUN_OWNED = ["spool.jsonl", "spool.taken.jsonl", "transcript"];
 
 /**
  * What makes git run a program: the repository's config and hooks, and the worktree's pointers to its
@@ -329,6 +339,43 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
  */
 export const MCP_FILE = "mcp.json";
 export const MCP_DENY = "mcp__*";
+/**
+ * Tools that run in Claude Code's own process, outside the sandbox: a URL they fetch would skip its
+ * network allowlist and its refusal of this machine, so anything a session reads could leave by URL.
+ * The shell reaches GitHub, the registries and `agent.hosts` instead.
+ */
+export const WEB_TOOLS = ["WebFetch", "WebSearch"];
+
+/**
+ * What a session loads besides shogun-flow's own `--settings`: no settings files (the worktree's
+ * `.claude/settings.json` and `settings.local.json`, which a branch carries to the next session there,
+ * hooks and all, nor the owner's user settings, with their plugins), and no slash commands or skills.
+ */
+export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"];
+
+/**
+ * With no setting sources Claude Code loads no CLAUDE.md either, so the repository's own instructions
+ * come another way: its `CLAUDE.md` and `.claude/CLAUDE.md`, as they are in the worktree when the
+ * session starts, written to the run's folder and appended to the system prompt. A symbolic link is
+ * skipped (it could name any file Claude Code's process can read); `@` imports, nested CLAUDE.md
+ * files, `.claude/rules/` and the owner's own CLAUDE.md do not load.
+ */
+export const INSTRUCTIONS_FILE = "instructions.md";
+export const INSTRUCTION_SOURCES = ["CLAUDE.md", ".claude/CLAUDE.md"];
+
+/** The repository's instructions for a session in `workdir`, or null when it has none. */
+export function repoInstructions(workdir: string): string | null {
+  const parts = INSTRUCTION_SOURCES.flatMap((f) => {
+    const path = join(workdir, f);
+    try {
+      return lstatSync(path).isFile() ? [`# ${f}\n\n${readFileSync(path, "utf8").trim()}`] : [];
+    } catch {
+      return [];
+    }
+  });
+  return parts.length ? `The repository's instructions, from ${parts.length > 1 ? "these files" : "this file"} at the worktree's root:\n\n${parts.join("\n\n")}\n` : null;
+}
+
 /** Keeps claude.ai's connectors out of the session, a second layer under `--strict-mcp-config`. */
 export const NO_CLAUDEAI_MCP = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
@@ -475,15 +522,16 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
     const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
     const read = closed.read.map(rule);
+    const instructions = repoInstructions(req.workdir);
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
@@ -505,6 +553,8 @@ export class ClaudeAgent implements Agent {
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...LOADS_NOTHING,
+      ...(instructions ? [`--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`] : []),
       ...mcpFlags(req.runDir),
       // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
       ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
@@ -516,12 +566,12 @@ export class ClaudeAgent implements Agent {
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
-      `unset ${SESSION_MARKERS.join(" ")}`,
+      `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers) }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers), ...(instructions ? { [INSTRUCTIONS_FILE]: instructions } : {}) }, script };
   }
 
   /**
@@ -535,7 +585,7 @@ export class ClaudeAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     const settings = {
-      permissions: { deny: [...FILE_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
+      permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
       hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
     };
@@ -544,6 +594,7 @@ export class ClaudeAgent implements Agent {
       `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...LOADS_NOTHING,
       ...mcpFlags(req.runDir),
       // Its first line lists the session's tools: an `mcp__` one among them is a leak (`mcpLeak`).
       "--output-format stream-json",
@@ -559,7 +610,7 @@ export class ClaudeAgent implements Agent {
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
-      `unset ${SESSION_MARKERS.join(" ")}`,
+      `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
       `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})" </dev/null`,
       "",

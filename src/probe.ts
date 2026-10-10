@@ -71,6 +71,7 @@ export function parseProbe(text: string): { checks: ProbeCheck[]; unsandboxed: b
 const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
   { name: "keychain", keys: ["keychain", "git-keychain"] },
+  { name: "tmux", keys: ["tmux"] },
   { name: "~/.ssh", keys: ["ssh"] },
   { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
   { name: "writes outside the worktree", keys: ["write"] },
