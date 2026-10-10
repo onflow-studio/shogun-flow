@@ -1,7 +1,7 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -235,6 +235,29 @@ export const WEB_TOOLS = ["WebFetch", "WebSearch"];
  */
 export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"];
 
+/**
+ * With no setting sources Claude Code loads no CLAUDE.md either, so the repository's own instructions
+ * come another way: its `CLAUDE.md` and `.claude/CLAUDE.md`, as they are in the worktree when the
+ * session starts, written to the run's folder and appended to the system prompt. A symbolic link is
+ * skipped (it could name any file Claude Code's process can read); `@` imports, nested CLAUDE.md
+ * files, `.claude/rules/` and the owner's own CLAUDE.md do not load.
+ */
+export const INSTRUCTIONS_FILE = "instructions.md";
+export const INSTRUCTION_SOURCES = ["CLAUDE.md", ".claude/CLAUDE.md"];
+
+/** The repository's instructions for a session in `workdir`, or null when it has none. */
+export function repoInstructions(workdir: string): string | null {
+  const parts = INSTRUCTION_SOURCES.flatMap((f) => {
+    const path = join(workdir, f);
+    try {
+      return lstatSync(path).isFile() ? [`# ${f}\n\n${readFileSync(path, "utf8").trim()}`] : [];
+    } catch {
+      return [];
+    }
+  });
+  return parts.length ? `The repository's instructions, from ${parts.length > 1 ? "these files" : "this file"} at the worktree's root:\n\n${parts.join("\n\n")}\n` : null;
+}
+
 /** Keeps claude.ai's connectors out of the session, a second layer under `--strict-mcp-config`. */
 export const NO_CLAUDEAI_MCP = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
@@ -376,8 +399,9 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
     const read = closed.read.map(rule);
+    const instructions = repoInstructions(req.workdir);
     const write = closed.write.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
@@ -397,6 +421,7 @@ export class ClaudeAgent implements Agent {
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
       ...LOADS_NOTHING,
+      ...(instructions ? [`--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`] : []),
       ...mcpFlags(req.runDir),
       // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
       ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
@@ -413,7 +438,7 @@ export class ClaudeAgent implements Agent {
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers) }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers), ...(instructions ? { [INSTRUCTIONS_FILE]: instructions } : {}) }, script };
   }
 
   /**

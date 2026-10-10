@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudeAgent, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { ClaudeAgent, INSTRUCTIONS_FILE, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -31,6 +31,33 @@ describe("what a Claude Code session loads", () => {
     }
     const dir = tmp();
     expect(new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir })).script).toContain("--setting-sources '' --disable-slash-commands");
+  });
+
+  it("passes the repository's CLAUDE.md, which no setting source loads now, as an appended system prompt", () => {
+    const dir = tmp();
+    mkdirSync(join(dir, ".claude"));
+    writeFileSync(join(dir, "CLAUDE.md"), "Run pnpm test after a change.\n");
+    writeFileSync(join(dir, ".claude", "CLAUDE.md"), "Sentence case.\n");
+    for (const r of [req({ workdir: dir }), req({ workdir: dir, readOnly: true }), req({ workdir: dir, resume: { sessionId: "s1" } })]) {
+      const launch = new ClaudeAgent().launch(r);
+      expect(launch.script).toContain(`--append-system-prompt-file '/tmp/r1/${INSTRUCTIONS_FILE}'`);
+      expect(launch.files[INSTRUCTIONS_FILE]).toContain("# CLAUDE.md\n\nRun pnpm test after a change.");
+      expect(launch.files[INSTRUCTIONS_FILE]).toContain("# .claude/CLAUDE.md\n\nSentence case.");
+      // The session cannot change it under a later resume.
+      expect(JSON.parse(launch.files["settings.json"]!).sandbox.filesystem.denyWrite).toContain(`/tmp/r1/${INSTRUCTIONS_FILE}`);
+    }
+  });
+
+  it("passes no instructions when the repository has none, or only a symbolic link that could name any file", () => {
+    const none = new ClaudeAgent().launch(req({ workdir: tmp() }));
+    expect(none.script).not.toContain("--append-system-prompt-file");
+    expect(none.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    const dir = tmp();
+    writeFileSync(join(dir, "secret"), "not for the prompt");
+    symlinkSync(join(dir, "secret"), join(dir, "CLAUDE.md"));
+    const linked = new ClaudeAgent().launch(req({ workdir: dir }));
+    expect(linked.script).not.toContain("--append-system-prompt-file");
+    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
   });
 
   it("starts outside tmux's reach: TMUX and TMUX_PANE unset, for Codex too, and no environment file sets them", () => {
@@ -83,12 +110,13 @@ describe("a reviewer session on a branch that carries Claude Code settings", () 
     const theirs = join(base, "theirs-ran");
     const ours = join(base, "ours-ran");
     const hook = [{ hooks: [{ type: "command", command: `touch '${theirs}'` }] }];
+    writeFileSync(join(workdir, "CLAUDE.md"), "Reply OK.\n");
     for (const f of ["settings.json", "settings.local.json"]) writeFileSync(join(workdir, ".claude", f), JSON.stringify({ hooks: { SessionStart: hook, UserPromptSubmit: hook } }));
     const runDir = join(base, "run");
     const launch = new ClaudeAgent().launch(req({ runDir, workdir, readOnly: true, hookCommand: (e) => (e === "UserPromptSubmit" ? `touch '${ours}'` : "true"), guardCommand: "true" }));
     writeLaunch(runDir, launch);
     const flags = launch.script.match(/^exec claude (.*) "\$\(cat /m)![1]!;
-    const env: NodeJS.ProcessEnv = { ...process.env, ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "none" };
+    const env: NodeJS.ProcessEnv = { ...process.env, ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "none", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
     for (const k of [...SESSION_MARKERS, ...TMUX_MARKERS]) delete env[k];
     const run = (f: string) => spawnSync("bash", ["-c", `exec claude -p ${f} --max-turns 1 'reply OK' </dev/null`], { cwd: workdir, env, timeout: 30_000, stdio: "ignore" });
 
