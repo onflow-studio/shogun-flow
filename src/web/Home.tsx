@@ -229,7 +229,7 @@ export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
         <span className="text-20 font-semibold" style={{ color: countColor(s) }}>{s.count}</span>
         {orb && <Orb state={orb} label={`${STAGES[s.key].name}: at work`} />}
       </div>
-      {s.detail && <div className="mt-1 text-12 break-words whitespace-pre-line text-muted"><Ticks text={s.detail} /></div>}
+      {s.detail && <div className="mt-1 text-12 break-words whitespace-pre-line text-muted" data-detail><Ticks text={s.detail} /></div>}
     </>
   );
   // At rest the edge holds still in the hue, faint when the stage is empty; while it moves, the light runs along it.

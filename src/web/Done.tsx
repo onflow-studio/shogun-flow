@@ -4,7 +4,7 @@ import { TOKENS, TOUCH } from "./define.ts";
 import { Explain } from "./Explain.tsx";
 import { stageHue } from "./hues.ts";
 import { RevertButton } from "./Revert.tsx";
-import { Ago, Empty, Section } from "./ui.tsx";
+import { Ago, Button, Empty, Section } from "./ui.tsx";
 import { windows } from "../windows.ts";
 
 /** How long a merge stays fresh: a row that merged within it glows merged green as it appears. */
@@ -105,6 +105,29 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
   );
 }
 
+/** How many merged pull requests a page shows; "older" shows the next as many. */
+export const DONE_PAGE = 50;
+
+/** The merged pull requests a page at a time, newest first, as History reads its issues: the first page, then "older". */
+export function MergedList({ prs, onError }: { prs: MergedPr[]; onError?(e: string): void }) {
+  const [pages, setPages] = useState(1);
+  const shown = prs.slice(0, pages * DONE_PAGE);
+  return (
+    <>
+      {shown.map((item) => (
+        <MergedRow key={`${item.pr}`} item={item} onError={onError} />
+      ))}
+      {shown.length < prs.length && (
+        <div className="flex justify-center p-3">
+          <Button variant="ghost" onClick={() => setPages((n) => n + 1)}>
+            older
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** What got merged: the counts and the numbers per merged pull request on top, the merged pull requests below. */
 export function Done({ project, tick, onError }: { project: string; tick: number; onError(e: string): void }) {
   const [view, setView] = useState<DoneView | null>(null);
@@ -148,7 +171,7 @@ export function Done({ project, tick, onError }: { project: string; tick: number
       </Section>
       <Section title={prs.length ? `merged pull requests · ${prs.length}` : "merged pull requests"}>
         {prs.length ? (
-          prs.map((item) => <MergedRow key={`${item.pr}`} item={item} onError={onError} />)
+          <MergedList key={project} prs={prs} onError={onError} />
         ) : (
           <Empty title="nothing merged yet" hint="when a pull request from a run is merged, it shows up here with its issue, how often you had to step in for it and the tokens it used. fewer touches is better." docs="the-board" />
         )}
