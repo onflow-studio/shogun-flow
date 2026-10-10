@@ -2,7 +2,7 @@
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -949,6 +949,136 @@ export function closedIn(text, closed, home = homedir()) {
   return closed.find((c) => pathIn(text, c.replace(/\/\*\*$/, ""), home)) ?? null;
 }
 
+/**
+ * Why a Read or Grep call may not read what it names, or null: a file named like a secret (`names`,
+ * globs on a file name: `.env*`, `*.pem`, …) in the home folder, outside the worktree or untracked in
+ * it, as Claude Code's sandbox closes them to the shell; and a Grep anywhere in the home folder but
+ * the worktree, which could find a line in one. What installs put in the worktree (`installed`) and
+ * in the toolchains' folders (`toolchains`, `~/…`) stays readable. A link is judged by where it leads too.
+ */
+export function secretRefusal(tool, input, { worktree, names, installed = [], toolchains = [], tracked, home = homedir(), cwd = worktree }) {
+  const res = (p) => (p === "~" || p.startsWith("~/") ? `${home}${p.slice(1)}` : resolve(cwd, p));
+  const within = (p, dir) => p === dir || p.startsWith(`${dir}/`);
+  const named = names.map((g) => new RegExp(`^${esc(g).replace(/\\\*/g, ".*")}$`));
+  const secretName = (p) => named.some((re) => re.test(basename(p)));
+  const open = (p) => {
+    if (toolchains.some((d) => within(p, res(d)))) return true;
+    if (!within(p, worktree)) return false;
+    const rel = p.slice(worktree.length + 1);
+    return installed.some((d) => rel === d || rel.startsWith(`${d}/`) || rel.includes(`/${d}/`));
+  };
+  const real = realOr;
+  const why = "that file looks like a secret (.env, a key) the repository does not track: sessions do not read those";
+  const closedFile = (p) => {
+    for (const q of new Set([p, real(p)])) {
+      if (!within(q, home) || !secretName(q) || open(q)) continue;
+      if (within(q, worktree) && q !== worktree && tracked(q.slice(worktree.length + 1))) continue;
+      return true;
+    }
+    return false;
+  };
+  const target = typeof input?.file_path === "string" ? input.file_path : typeof input?.path === "string" ? input.path : null;
+  if (tool === "Grep") {
+    const at = target ? res(target) : cwd;
+    for (const q of new Set([at, real(at)])) {
+      if (within(q, home) && !within(q, worktree) && !open(q)) return "Grep outside the worktree could read a secret file there: search with grep or rg in the shell, where the sandbox keeps those closed";
+    }
+    if (closedFile(at)) return why;
+    if (typeof input?.glob === "string" && secretName(input.glob)) return "Grep over files named like secrets (.env, keys): read the tracked ones with Read";
+    return null;
+  }
+  return target && closedFile(res(target)) ? why : null;
+}
+
+/** A path with its links resolved, or as it is when it cannot be. */
+function realOr(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/** Whether git tracks a path, relative to the worktree. */
+function trackedIn(worktree) {
+  return (rel) => {
+    try {
+      execFileSync("git", ["ls-files", "--error-unmatch", "--", rel], { cwd: worktree, stdio: "ignore", timeout: 3_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+/**
+ * A path with its links followed, one name at a time: a link is followed even when what it names does
+ * not exist yet (a write through it would make it there), and what does not exist is kept as named.
+ * Null for a loop of links, or a name that cannot be looked at.
+ */
+function realOf(path, hops = 0) {
+  if (hops > 40) return null;
+  const names = path.split(sep).filter(Boolean);
+  let at = sep;
+  for (let i = 0; i < names.length; i++) {
+    const next = join(at, names[i]);
+    let stat;
+    try {
+      stat = lstatSync(next);
+    } catch (e) {
+      if (e?.code === "ENOENT") return join(next, ...names.slice(i + 1));
+      return null;
+    }
+    if (stat.isSymbolicLink()) return realOf(join(resolve(at, readlinkSync(next)), ...names.slice(i + 1)), hops + 1);
+    at = next;
+  }
+  return at;
+}
+
+/** Whether this machine's disks are taken to ignore case, as macOS's and Windows' do by default. */
+const FOLDS = process.platform === "darwin" || process.platform === "win32";
+
+/** Whether a path is a pattern's: `dir/**` the folder and all in it, `*` one name, else the path itself. */
+function matches(path, pattern) {
+  const folder = pattern.endsWith("/**");
+  const base = folder ? pattern.slice(0, -3) : pattern;
+  if (folder && path.startsWith(`${base}/`)) return true;
+  if (!base.includes("*")) return path === base;
+  return new RegExp(`^${esc(base).replace(/\\\*/g, "[^/]*")}${folder ? "(/.*)?" : ""}$`).test(path);
+}
+
+/**
+ * Why a file tool may not write where it is about to, or null: Claude Code's file tools run in its own
+ * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's folder, its
+ * temp folder), wherever links lead, and never to a `closed` path there (the run's own files).
+ */
+export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), home = homedir(), fold = FOLDS }) {
+  const named = [input?.file_path, input?.notebook_path].filter((f) => typeof f === "string");
+  if (!named.length) return "a file tool without a path is refused";
+  // A disk that ignores case takes `Settings.json` for `settings.json`: compare as it does.
+  const cased = (p) => (fold ? p.toLowerCase() : p);
+  const abs = (p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p);
+  const roots = allow.filter(Boolean).flatMap((r) => [resolve(abs(r)), realOf(resolve(abs(r)))]).filter(Boolean).map(cased);
+  const shut = closed.flatMap((c) => {
+    const p = abs(c);
+    const glob = p.indexOf("*");
+    const fixed = glob < 0 ? p : p.slice(0, glob).replace(/\/[^/]*$/, "");
+    const real = realOf(fixed);
+    return [p, ...(real ? [real + p.slice(fixed.length)] : [])].map(cased);
+  });
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(`${r}${sep}`));
+  for (const file of named) {
+    if (file.startsWith("~")) return "name the file by its full path";
+    const path = resolve(cwd, file);
+    const real = realOf(path);
+    if (real === null) return `${file} could not be followed to where it leads`;
+    const [p, r] = [cased(path), cased(real)];
+    if (!inside(p) || !inside(r)) return `file tools write only in the worktree, the run's folder and its temp folder, not ${file}`;
+    if (shut.some((c) => matches(p, c) || matches(r, c))) return "that path is closed to agents";
+  }
+  return null;
+}
+
 /** One argument of a `shogun-hr` command: a plain word, or single-quoted text on one line, which the shell takes as it is. */
 const HR_ARG = String.raw`(?:[A-Za-z0-9@%._/:=,+-]+|'[^'\n]*')`;
 const HR_COMMAND = new RegExp(String.raw`^shogun-hr(?:[ \t]+${HR_ARG})*(?:[ \t]+<<[ \t]*'([A-Za-z_]+)'\n([\s\S]*)\n\1)?$`);
@@ -1072,7 +1202,17 @@ if (direct) {
     const at = process.argv.indexOf("--closed");
     const closed = at > 0 ? JSON.parse(process.argv[at + 1] ?? "[]") : [];
     const named = (text) => (closedIn(text, closed) ? "that path is closed to agents" : null);
-    if (process.argv.includes("--files")) why = named(JSON.stringify(payload?.tool_input ?? ""));
+    // `--allow <json>`: with `--files`, the folders a file tool may write in (Claude Code's file tools).
+    const allowAt = process.argv.indexOf("--allow");
+    const allow = allowAt > 0 ? JSON.parse(process.argv[allowAt + 1] ?? "[]") : null;
+    const secrets = process.argv.indexOf("--secrets");
+    if (secrets > 0) {
+      // `--secrets <json>`: a Read or Grep call, judged against the files named like secrets.
+      const rules = JSON.parse(process.argv[secrets + 1] ?? "{}");
+      const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
+      const worktree = realOr(process.env.SHOGUN_WORKTREE || cwd);
+      why = secretRefusal(payload?.tool_name, payload?.tool_input, { worktree, names: rules.names ?? [], installed: rules.installed, toolchains: rules.toolchains, tracked: trackedIn(worktree), home: realOr(homedir()), cwd });
+    } else if (process.argv.includes("--files")) why = allow ? fileRefusal(payload?.tool_input, { allow, closed, cwd: typeof payload?.cwd === "string" ? payload.cwd : process.cwd() }) : named(JSON.stringify(payload?.tool_input ?? ""));
     else {
       // Claude Code hands the command over as a string; Codex may as an argv list.
       const command = payload?.tool_input?.command;
@@ -1094,6 +1234,8 @@ if (direct) {
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
     if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
+    // Nor a file write held to an allowlist: it may write only where it was shown to.
+    if (process.argv.includes("--allow")) why = "the file tool's call could not be read";
   }
   if (why) {
     console.error(`shogun-flow refused this command: ${why}.`);

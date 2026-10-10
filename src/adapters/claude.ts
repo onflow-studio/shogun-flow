@@ -1,19 +1,22 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { readEnvFile } from "../../bin/shogun-env.mjs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
-import { SECRET_FILE } from "../core/rundir.ts";
+import { SECRET_FILE, SPOOL_FILES } from "../core/rundir.ts";
+import { INSTALLED, SECRET_NAMES, TOOLCHAINS, trackedSecrets } from "../secretfiles.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
 
 /** The tools that change files, taken from a session that only reads. */
-const FILE_TOOLS = ["Edit", "Write", "NotebookEdit"];
+const FILE_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
 
 /**
  * What a Claude Code session sets for the processes it runs. When shogun-flow is started from
@@ -37,10 +40,39 @@ export const SESSION_MARKERS = [
 export const TMUX_MARKERS = ["TMUX", "TMUX_PANE"];
 
 /**
+ * Where the usual command-line tools keep their logins: git's and curl's, the package registries',
+ * Docker's, Kubernetes', and the cloud and hosting CLIs' (gcloud, aws, az, op, doctl, fly, netlify, vercel).
+ */
+export const CREDENTIALS = [
+  "~/.netrc",
+  "~/.git-credentials",
+  "~/.config/git/credentials",
+  "~/.npmrc",
+  "~/.pypirc",
+  "~/.cargo/credentials",
+  "~/.cargo/credentials.toml",
+  "~/.docker/config.json",
+  "~/.kube/**",
+  "~/.config/gcloud/**",
+  "~/.azure/**",
+  "~/.config/op/**",
+  "~/.op/**",
+  "~/.config/doctl/**",
+  "~/Library/Application Support/doctl/**",
+  "~/.fly/**",
+  "~/.config/netlify/**",
+  "~/Library/Preferences/netlify/**",
+  "~/.vercel/**",
+  "~/.config/vercel/**",
+  "~/.local/share/com.vercel.cli/**",
+  "~/Library/Application Support/com.vercel.cli/**",
+];
+
+/**
  * What no session's file tools reach, to read or to change, whatever the permission mode:
  * credentials, the daemon's home, shell profiles and login agents.
  */
-export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**"];
+export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", ...CREDENTIALS, "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**"];
 /**
  * Claude Code's own folder: closed to changing, and its credentials and settings closed to reading.
  * The rest of it stays readable: Claude Code keeps a long tool output under `projects/` and has the
@@ -48,6 +80,70 @@ export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**
  */
 export const CLOSED_READ = ["~/.claude/.credentials.json", "~/.claude/*.json", "~/.claude.json"];
 export const CLOSED_WRITE = ["~/.claude/**", "~/.claude.json"];
+
+/**
+ * Claude Code's config folders a session may run with: `~/.claude`, and the one `CLAUDE_CONFIG_DIR`
+ * names for the daemon (sessions inherit it), for the run, or in the project's environment file.
+ * Hooks written in one run in the owner's next session, outside any sandbox.
+ */
+export function claudeConfigDirs(req: Pick<LaunchRequest, "env" | "envFile">, home = homedir()): string[] {
+  let fromFile: string | undefined;
+  try {
+    if (req.envFile) fromFile = readEnvFile(req.envFile.path, []).vars.CLAUDE_CONFIG_DIR;
+  } catch {
+    /* the launch fails on it anyway */
+  }
+  const named = [process.env.CLAUDE_CONFIG_DIR, req.env.CLAUDE_CONFIG_DIR, fromFile].filter((d): d is string => !!d?.trim());
+  const dirs = named.map((d) => (d === "~" ? home : d.startsWith("~/") ? join(home, d.slice(2)) : resolve(d)).replace(/\/+$/, ""));
+  return ["~/.claude", ...new Set(dirs.filter((d) => d !== join(home, ".claude")))];
+}
+
+/** What of a config folder a session may not read (its credentials, settings and `.claude.json`) or change (all of it). */
+function configClosed(dirs: string[]): { read: string[]; write: string[] } {
+  const extra = dirs.filter((d) => d !== "~/.claude");
+  return {
+    read: [...CLOSED_READ, ...extra.flatMap((d) => [`${d}/.credentials.json`, `${d}/*.json`, `${d}/.claude.json`])],
+    write: [...CLOSED_WRITE, ...extra.map((d) => `${d}/**`)],
+  };
+}
+
+/** git's own config files, which name programs and hosts the unsandboxed git and gh then run or reach. */
+export const GIT_CONFIG = ["~/.gitconfig", "~/.config/git/**"];
+
+/** The programs the daemon and the commands outside the sandbox run. */
+const PROGRAMS = ["gh", "git", "tmux", "claude", "node"];
+
+/**
+ * The folders programs run from that a file tool could change, closed to it as a second layer under
+ * its allowlist: those of gh, git, tmux, claude and node (where PATH finds them, and where their links
+ * lead), and every folder on PATH the user may write in. Those inside `open` (the worktree, the run's
+ * folder, its temp folder) are the session's anyway.
+ */
+export function binFolders(path: string, open: string[]): string[] {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const entries = path.split(delimiter).filter((d) => isAbsolute(d));
+  const writable = entries.filter((d) => {
+    try {
+      accessSync(d, constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const programs = PROGRAMS.flatMap((p) => {
+    const at = entries.map((d) => join(d, p)).find((f) => existsSync(f));
+    const target = at && real(at);
+    return at ? [dirname(at), ...(target ? [dirname(target)] : [])] : [];
+  });
+  const roots = open.flatMap((o) => [o, real(o)]).filter((o): o is string => !!o);
+  return [...new Set([...writable, ...programs].map((d) => resolve(d)))].filter((d) => !roots.some((r) => d === r || d.startsWith(`${r}/`)));
+}
 
 /**
  * What a session may neither read nor change, as `~/...` or absolute paths (`/**`: a folder and all in
@@ -65,9 +161,10 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
     `${req.runDir}/${SECRET_FILE}`,
   ];
   const daemonHome = [...(home ? [`${home}/**`] : []), ...(req.closedDirs ?? []).map((d) => `${d}/**`)];
+  const config = configClosed(claudeConfigDirs(req));
   return {
-    read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
-    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
+    read: [...CLOSED, ...config.read, ...daemonHome, ...unreadable],
+    write: [...CLOSED, ...config.write, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
   };
 }
 
@@ -185,13 +282,33 @@ function gitPath(workdir: string, flag: string): string | null {
 }
 
 /**
+ * The files named like secrets (`SECRET_NAMES`) and where a sandboxed shell may still read them: those
+ * the worktree tracks (`tracked`, relative to it), and what installs put in it and in the toolchains'
+ * folders. Every other one in the home folder is closed, a sibling repository's `.env` and the main
+ * checkout's ignored keys among them.
+ */
+export function secretRules(workdir: string, tracked: string[]): { deny: string[]; allow: string[] } {
+  return {
+    deny: SECRET_NAMES.flatMap((n) => [`~/${n}`, `~/**/${n}`]),
+    allow: [...tracked.map((f) => `${workdir}/${f}`), ...INSTALLED.flatMap((d) => [`${workdir}/${d}/**`, `${workdir}/**/${d}/**`]), ...TOOLCHAINS.map((d) => `${d}/**`)],
+  };
+}
+
+/** The guard for the file tools that read (`--secrets`): the names, and where they stay readable, as `secretRules` says them to the sandbox. */
+export function secretsGuard(req: LaunchRequest): string {
+  return `${req.guardCommand} --secrets ${shq(JSON.stringify({ names: SECRET_NAMES, installed: INSTALLED, toolchains: TOOLCHAINS }))}`;
+}
+
+/**
  * Claude Code's sandbox for the session's shell commands, the boundary the guard is not: writes only
  * in the worktree, what a commit changes in its git folder, the run's directory (but its own files), the temp directories and
- * the package caches; no reads of the closed paths; no network but GitHub, the registries and
+ * the package caches; no reads of the closed paths, nor of the files named like secrets but those
+ * the worktree tracks (`secretRules`); no network but GitHub, the registries and
  * `hosts`, never this machine. Claude Code exits at start when the sandbox cannot run, rather than
  * running the shell unconfined, and the agent cannot ask to leave it.
  */
-export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null) {
+export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null, tracked: string[] = []) {
+  const secrets = secretRules(req.workdir, tracked);
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -202,7 +319,8 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
     filesystem: {
       allowWrite: [...gitWritable(gitDir, ownGitDir), req.runDir, "/tmp", "/private/tmp", ...CACHES],
       denyWrite: [...closed.write, ...(process.platform === "darwin" ? KEYCHAINS : [])],
-      denyRead: [...closed.read, ...(process.platform === "darwin" ? KEYCHAINS : [])],
+      denyRead: [...closed.read, ...secrets.deny, ...(process.platform === "darwin" ? KEYCHAINS : [])],
+      allowRead: secrets.allow,
     },
     network: {
       allowedDomains: [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h)),
@@ -289,8 +407,13 @@ export function sandboxFingerprint(hosts: string[] = []): string {
     closedDirs: ["/runs"],
     hosts: [...new Set(hosts)].sort(),
   };
-  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked"], "/git", null);
+  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked", ...SPOOL_FILES], "/git", null);
   return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);
+}
+
+/** The guard as a file tool's hook: it refuses a write outside `allow`, or to a `closed` path in it. */
+export function fileGuard(guardCommand: string, allow: string[], closed: string[]): string {
+  return `${guardCommand} --files --allow ${shq(JSON.stringify(allow))} --closed ${shq(JSON.stringify(closed))}`;
 }
 
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
@@ -399,19 +522,29 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
+    // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
+    const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
+    const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
+    const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
     const read = closed.read.map(rule);
     const instructions = repoInstructions(req.workdir);
-    const write = closed.write.map(rule);
+    const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
-      sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
+      sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
-        PreToolUse: [hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"), { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }],
+        PreToolUse: [
+          hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"),
+          { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
+          // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell.
+          { matcher: "Read|Grep", hooks: [{ type: "command", command: secretsGuard(req), timeout: 5 }] },
+          ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),
+        ],
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
       },
     };
@@ -450,7 +583,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     const settings = {
       permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
