@@ -157,6 +157,7 @@ beforeEach(() => {
     project: "acme/widgets",
     baseBranch: "main",
     dataDir: mkdtempSync(join(tmpdir(), "shogun-test-")),
+    tmpRoot: mkdtempSync(join(tmpdir(), "shogun-tmp-")),
     tracker,
     codeHost: tracker,
     workspace,
@@ -2557,6 +2558,14 @@ describe("a restart of the daemon", () => {
   it("gives a session the run's directory, where the forwarder keeps what it could not send", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     expect(launchScript(run.id)).toContain(`SHOGUN_RUN_DIR='${runDir(run.id)}'`);
+  });
+
+  it("gives a session a temp folder of its own, 700, the one temp folder the guard lets a command outside the sandbox read from", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const tmp = join(deps.tmpRoot!, "shogun-" + run.id);
+    expect(statSync(tmp).mode & 0o777).toBe(0o700);
+    expect(launchScript(run.id)).toContain("TMPDIR='" + tmp + "'");
+    expect(launchScript(run.id)).toContain("CLAUDE_CODE_TMPDIR='" + tmp + "'");
   });
 
   it("applies a turn's end sent while it was stopped, and the run ends on its outcome instead of an idle card", async () => {

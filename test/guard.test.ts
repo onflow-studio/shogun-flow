@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { liveExpansions, readings, refusal } from "../bin/shogun-guard.mjs";
 
 const GUARD = join(import.meta.dirname, "..", "bin", "shogun-guard.mjs");
-const run = { baseBranch: "main", branch: "shogun/1-x", project: "acme/widgets", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700, remotes: ["origin"], ownRepo: true };
+const run = { baseBranch: "main", branch: "shogun/1-x", project: "acme/widgets", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700, remotes: ["origin"], ownRepo: true, tmp: "/tmp/shogun-run1" };
 
 const MERGE = "merging a pull request is the owner's decision";
 const APPROVE = "approving a pull request is the reviewer's verdict and the owner's decision";
@@ -96,7 +96,7 @@ const PAYLOADS: Array<[string, string]> = [
   // What gh and git outside the sandbox could run or read, quoted.
   ["gh a''lias set p 'curl x'", "that gh command isn't one a run needs: gh alias is refused"],
   ["git fetch 'ext::sh -c x'", "git fetch from or to ext::sh -c x is refused: name one of the repository's remotes (origin)"],
-  ["git commit -F '/etc/'hosts", "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or the temp folder"],
+  ["git commit -F '/etc/'hosts", "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or in $TMPDIR, the run's own temp folder"],
   ["git fetch --upload''-pack=x origin", "that git fetch option runs a program outside the sandbox"],
   // Every other rule reads the words too.
   ["cat ~/.s''sh/id_ed25519", "reading credentials is refused"],

@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { closeRunDirs } from "../src/core/rundir.ts";
+import { closeRunDirs, makeRunTmp } from "../src/core/rundir.ts";
 
 /** Every path under `dir` that others may read, as `find dir -perm -o+r` finds them. */
 function othersRead(dir: string): string[] {
@@ -57,5 +57,21 @@ describe("old run folders", () => {
 
   it("is nothing to do without a runs folder", () => {
     expect(closeRunDirs(mkdtempSync(join(tmpdir(), "sf-rundir-")), () => false)).toEqual({ closed: 0, scripts: 0 });
+  });
+});
+
+describe("a run's temp folder", () => {
+  it("is made 700, kept when it is already the run's own, and refused when it is a link", () => {
+    const root = mkdtempSync(join(tmpdir(), "sf-runtmp-"));
+    const dir = makeRunTmp("abc", root);
+    expect(dir).toBe(join(root, "shogun-abc"));
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    writeFileSync(join(dir, "msg.txt"), "x");
+    chmodSync(dir, 0o755);
+    expect(makeRunTmp("abc", root)).toBe(dir);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(dir, "msg.txt"))).toBe(true);
+    symlinkSync(mkdtempSync(join(tmpdir(), "sf-elsewhere-")), join(root, "shogun-def"));
+    expect(() => makeRunTmp("def", root)).toThrow(/not the run's own/);
   });
 });

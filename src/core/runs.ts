@@ -10,7 +10,7 @@ import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
-import { closeRunDirs, makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
+import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -63,6 +63,8 @@ export interface RunDeps {
   followEveryMs?: number;
   /** How many days a finished run's folder is kept (`dispatch.keepRunsDays`); 30 without it. */
   keepRunsDays?(): number;
+  /** Where each run's own temp folder is made (`makeRunTmp`); `/tmp` without it. */
+  tmpRoot?: string;
 }
 
 /** The sweep of old run folders and events runs once in this long. */
@@ -484,6 +486,8 @@ export class RunManager {
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
     const envFile = this.d.envFile?.() ?? null;
+    // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
+    const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -493,7 +497,7 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
@@ -1379,6 +1383,7 @@ export class RunManager {
     let folders = 0;
     for (const run of this.d.db.endedBefore(this.d.project, now - days * 86_400_000)) {
       const dir = join(this.d.dataDir, "runs", run.id);
+      rmSync(runTmp(run.id, this.d.tmpRoot), { recursive: true, force: true });
       if (!existsSync(dir)) continue;
       try {
         rmSync(dir, { recursive: true, force: true });

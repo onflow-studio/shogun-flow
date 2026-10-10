@@ -21,7 +21,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
@@ -707,31 +707,31 @@ function variableProgram(words) {
 
 /**
  * Whether a file a command outside the sandbox reads is one a session could read itself: in the
- * worktree (`cwd`) or the temp folder, named plainly (no `~`, variable but `$TMPDIR`, wildcard or
- * `..`); with `cwd` known, where it leads once links are followed too.
+ * worktree (`cwd`) or the run's own temp folder (`tmp`, the session's `TMPDIR`; never the machine's
+ * temp folders as a whole), named plainly (no `~`, variable but `$TMPDIR`, wildcard or `..`); with
+ * `cwd` known, where it leads once links are followed too.
  */
 export function plainFile(file, cwd = "", tmp = process.env.TMPDIR ?? "") {
   if (file === "-") return true;
-  const named = file.replace(TMPDIR_START, tmp.replace(/\/$/, "") || "/tmp");
+  const own = tmp.replace(/\/+$/, "");
+  if (!own && TMPDIR_START.test(file)) return false;
+  const named = file.replace(TMPDIR_START, own);
   if (/[$`~*?[\]{}]/.test(named) || named.split("/").includes("..")) return false;
-  const temps = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", ...(tmp ? [tmp.replace(/\/$/, "")] : [])];
-  const inside = (p, roots) => roots.some((r) => r && (p === r || p.startsWith(`${r}${sep}`)));
-  if (isAbsolute(named) && !inside(named, temps)) return false;
-  if (!cwd) return true;
-  let real;
-  try {
-    real = realpathSync(resolve(cwd, named));
-  } catch {
-    return true;
-  }
-  const roots = [cwd, ...temps].flatMap((r) => {
+  const roots = [cwd, own].filter(Boolean).flatMap((r) => {
     try {
       return [r, realpathSync(r)];
     } catch {
       return [r];
     }
   });
-  return inside(real, roots);
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(`${r}${sep}`));
+  if (isAbsolute(named) && !inside(named)) return false;
+  if (!cwd) return true;
+  try {
+    return inside(realpathSync(resolve(cwd, named)));
+  } catch {
+    return true;
+  }
 }
 
 /** The values a command's words give a flag: `--file x`, `--file=x`, `-F x`, `-Fx`, `-aF x`. `valued`: the short flags that take a value. */
@@ -757,7 +757,7 @@ function optionValues(args, longs, shorts, valued = shorts) {
 }
 
 /** Why a git command that runs outside the sandbox is refused, or null. `remotes`: the remotes it may name, when known. */
-function gitOutsideRefusal(args, { cwd, remotes }) {
+function gitOutsideRefusal(args, { cwd, tmp, remotes }) {
   let i = 0;
   for (; i < args.length && args[i].startsWith("-"); i++) if (GIT_VALUED.has(args[i])) i++;
   const sub = args[i];
@@ -766,7 +766,7 @@ function gitOutsideRefusal(args, { cwd, remotes }) {
   const rest = args.slice(i + 1);
   if (sub === "commit") {
     const files = optionValues(rest, ["--file", "--template", "--pathspec-from-file"], ["F", "t"], ["F", "t", "m", "c", "C"]);
-    return files.some((f) => !plainFile(f, cwd)) ? "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or the temp folder" : null;
+    return files.some((f) => !plainFile(f, cwd, tmp)) ? "git commit reads that file outside the sandbox: write the message with -m, or to a file in the worktree or in $TMPDIR, the run's own temp folder" : null;
   }
   if (rest.some((a) => GIT_RUNS.test(a)) || (sub === "ls-remote" && rest.includes("-u"))) return `that git ${sub} option runs a program outside the sandbox`;
   if (rest.some((a) => /^--repo(=|$)/.test(a))) return `git ${sub} --repo is refused: name the remote`;
@@ -782,12 +782,12 @@ function gitOutsideRefusal(args, { cwd, remotes }) {
 }
 
 /** Why a gh command, which runs outside the sandbox, is refused, or null; which commands it may run at all is `ghRefusal`'s. */
-function ghOutsideRefusal(args, { cwd }) {
+function ghOutsideRefusal(args, { cwd, tmp }) {
   const [top, sub] = positionals(args, GH_GLOBAL_VALUED);
   if (top === undefined) return null;
   if (args.some((a) => /^--hostname(=|$)/.test(a)) || (top === "api" && sub?.includes("://"))) return "gh reaches github.com only";
   const files = top === "api" ? [...optionValues(args, ["--input"], []), ...optionValues(args, ["--field"], ["F"]).flatMap((f) => (f.includes("=@") ? [f.slice(f.indexOf("=@") + 2)] : []))] : optionValues(args, ["--body-file", "--recover", "--notes-file"], ["F"]);
-  return files.some((f) => !plainFile(f, cwd)) ? "gh reads that file outside the sandbox: use a file in the worktree or the temp folder" : null;
+  return files.some((f) => !plainFile(f, cwd, tmp)) ? "gh reads that file outside the sandbox: use a file in the worktree or in $TMPDIR, the run's own temp folder" : null;
 }
 
 /**
@@ -862,7 +862,7 @@ export function signingRefusal(command) {
     const rest = args.slice(i + 1);
     if (sub === "commit") {
       const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "");
-      if (lines.length > 1 || /[<>]/.test(unquoted) || liveExpansions(command).substitution) return "commits are signed, and git commit signs only on a line of its own, which runs outside the sandbox: run it alone, with the message in -m or in a file in the worktree or the temp folder (-F), never $(…) or a heredoc";
+      if (lines.length > 1 || /[<>]/.test(unquoted) || liveExpansions(command).substitution) return "commits are signed, and git commit signs only on a line of its own, which runs outside the sandbox: run it alone, with the message in -m or in a file in the worktree or in $TMPDIR (-F), never $(…) or a heredoc";
       continue;
     }
     const hint = SIGNING_HINTS[sub];
@@ -880,14 +880,14 @@ export function signingRefusal(command) {
  * no command may name. `branch`: the run's own branch, the only one it may push to. `daemonFile`:
  * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `labels`:
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
- * `cwd`: the worktree, where a file read outside the sandbox may be; `remotes`: the remotes a git
- * command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
+ * `cwd`: the worktree, and `tmp`: the run's own temp folder (`TMPDIR`), where a file read outside the
+ * sandbox may be; `remotes`: the remotes a git command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
  * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", remotes, ownRepo, signing = false, runBranch } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -916,7 +916,7 @@ export function refusal(line, options = {}, depth = 0) {
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words);
     if (why) return why;
   }
-  return outsideRefusal(command, { cwd, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
+  return outsideRefusal(command, { cwd, tmp, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
 }
 
 /**
