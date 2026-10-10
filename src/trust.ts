@@ -1,0 +1,63 @@
+// What the owner trusts, said once: the help, the terminal's setup question, Settings → Agent (the setup
+// page's agent step) and README's "What you trust" use these words, and a test keeps them equal.
+
+/** What the owner trusts, in one paragraph. */
+export const TRUST =
+  "agents' shells run in claude code's (or codex's) sandbox, where gh and git have no login and the board's port is closed. only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. everything else runs inside, where it can't act as you.";
+
+/** What breaks that boundary, said next to it. */
+export const TRUST_BREAKS =
+  "two things break it: a github token in the project's environment file (GH_TOKEN, GITHUB_TOKEN), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and shogun-flow doctor show as a warning naming it. on codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.";
+
+/** Where the machine's protection ends. */
+export const BOUNDARY = "the sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your base branch.";
+
+/** What a Claude Code session's file tools cannot reach, in every mode. */
+export const CLOSED_FILES =
+  "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
+
+/** The two answers to how agents may act. */
+export const PROMPTS_OFF = "agents act on their own, and a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). this is the mode shogun-flow is built for.";
+export const PROMPTS_ON = "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower.";
+
+/** The one round of changes: what a reviewer's second ask does. */
+export const SECOND_CHANGES = "a second REVIEW CHANGES hands the pull request to you and never merges";
+
+/** `text` wrapped at `width` columns, each line after `indent`. */
+function wrap(text: string, width: number, indent: string): string {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    if (line && indent.length + line.length + 1 + word.length > width) {
+      lines.push(indent + line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(indent + line);
+  return lines.join("\n");
+}
+
+/** The terminal's question during setup, in the words the board uses. */
+export function permissionsPrompt(): string {
+  const at = "     ";
+  return [
+    "",
+    "how may agents act? there is no default: this is yours to choose.",
+    "",
+    "  a  prompts off",
+    wrap(`${PROMPTS_OFF} ${CLOSED_FILES}`, 78, at),
+    "",
+    "  b  prompts on",
+    wrap(PROMPTS_ON, 78, at),
+    "",
+    "either way:",
+    wrap(TRUST, 78, "  "),
+    "",
+    wrap(TRUST_BREAKS, 78, "  "),
+    "",
+    wrap(BOUNDARY, 78, "  "),
+    "",
+    "you can change this later in the board's settings.",
+    "",
+  ].join("\n");
+}

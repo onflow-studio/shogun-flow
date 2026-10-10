@@ -661,7 +661,7 @@ describe("guard", () => {
     expect(HELP_GH_MAY).toEqual(GH_MAY);
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const listed = readme.split("What gh may do:\n\n")[1]?.split("\n\n")[0] ?? "";
-    expect(listed.split("\n").map((l) => l.replace(/^  - /, ""))).toEqual(GH_MAY);
+    expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GH_MAY);
   });
 
   it("refuses every row of what the guard refuses", () => {
@@ -713,7 +713,7 @@ describe("guard", () => {
     expect(GUARD).toEqual(Object.values(REFUSED));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const listed = readme.split("A guard refuses known dangerous commands:\n\n")[1]?.split("\n\n")[0] ?? "";
-    expect(listed.split("\n").map((l) => l.replace(/^  - /, ""))).toEqual(GUARD);
+    expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GUARD);
   });
 
   it("goes by the project's own labels and repository", () => {
