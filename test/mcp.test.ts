@@ -38,7 +38,8 @@ describe("a Claude Code session's MCP servers", () => {
 
   it("gives HR's session none: it is launched without the project's servers", () => {
     const hr = readFileSync(new URL("../src/core/hr.ts", import.meta.url), "utf8");
-    expect(hr).not.toMatch(/mcpServers/);
+    // It names the setting only as one HR proposes (OWNERS_SETTINGS), never passes one to a launch.
+    expect(hr).not.toMatch(/\bmcpServers\s*[:?,}]/);
     const { script, files } = new ClaudeAgent().launch(req({ env: { SHOGUN_HR: "1" }, readOnly: true }));
     expect(script).toContain("--strict-mcp-config");
     expect(JSON.parse(files["settings.json"]!).permissions.deny).toContain(MCP_DENY);

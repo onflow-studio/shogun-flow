@@ -374,7 +374,6 @@ export function SkipLabels({ value, error, onChange }: { value: string[]; error?
   );
 }
 
-/** The settings and role files not committed yet: committing them shares them with the team. */
 /** The MCP servers the project allows its sessions, from the committed config: none by default, and a warning when there are. */
 export function McpServers({ value }: { value: Config["agent"]["mcpServers"] }) {
   const servers = Object.entries(value ?? {});
@@ -398,6 +397,7 @@ export function McpServers({ value }: { value: Config["agent"]["mcpServers"] }) 
   );
 }
 
+/** The settings and role files not committed yet: committing them shares them with the team. */
 export function UncommittedLine({ value }: { value: Uncommitted | null }) {
   if (!value || (!value.keys.length && !value.roles.length)) return null;
   const n = value.keys.length;

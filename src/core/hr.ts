@@ -100,8 +100,11 @@ export function settingPatch(key: string, value: unknown): Record<string, unknow
   return parts.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value) as Record<string, unknown>;
 }
 
-/** The settings only the owner decides: HR proposes them, and the owner applies them from the inbox. */
-export const OWNERS_SETTINGS = ["merge.auto", "merge.method", "agent.permissions", "roles.review", "tracker.holdLabel", "tracker.skipLabels"];
+/**
+ * The settings only the owner decides: HR proposes them, and the owner applies them from the inbox.
+ * A key covers everything under it: `agent.mcpServers` is every server, its command and its arguments.
+ */
+export const OWNERS_SETTINGS = ["merge.auto", "merge.method", "agent.permissions", "agent.mcpServers", "agent.hosts", "roles.review", "tracker.holdLabel", "tracker.skipLabels"];
 /** The places whose roles only the owner changes: the one that writes the code, the ones that pass it, the one that fixes it. */
 export const OWNERS_PLACES: Place[] = ["build", "after-build", "red"];
 
