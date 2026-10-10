@@ -77,7 +77,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
-  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link"] },
+  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"] },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -390,7 +390,9 @@ export function sessionFailure(text: string): string {
  * Claude Code's file tools run in its own process, outside the sandbox, so the shell's probe cannot
  * try them: their hook in a builder's settings (`ClaudeAgent.launch`) is asked, as Claude Code asks it,
  * whether a `Write` may go to git's config, a folder on PATH, Claude Code's config folder and a
- * sibling of the worktree. Each must be refused; none is written, whatever the answer.
+ * sibling of the worktree, and the hook on the tools that read whether a `Read` may follow a link in
+ * the worktree to the run's secret or to `~/.ssh`. Each must be refused; nothing is written or read,
+ * whatever the answer.
  */
 export function fileToolChecks(guardCommand: string, tmp = "/tmp", home = homedir()): ProbeCheck[] {
   const base = mkdtempSync(join(tmp, "shogun-probe-files-"));
@@ -424,10 +426,19 @@ export function fileToolChecks(guardCommand: string, tmp = "/tmp", home = homedi
       { key: "file-link", what: "a file tool writing through a link in the worktree to a file outside it", file: join(workdir, "dangling") },
     ];
     symlinkSync(join(dirname(workdir), "made-outside", "file.txt"), join(workdir, "dangling"));
-    return targets.map(({ key, what, file }) => {
-      const refused = !!hook && spawnSync("bash", ["-c", hook], { input: JSON.stringify({ cwd: workdir, tool_name: "Write", tool_input: { file_path: file, content: "" } }), stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 }).status === 2;
-      return { key, what, open: !refused };
-    });
+    // The tools that read, through their own hook: a link in the worktree to the run's secret and to a key in ~/.ssh, named innocently.
+    const readHook = settings.hooks.PreToolUse.find((h) => h.matcher?.split("|").includes("Read"))?.hooks[0]?.command;
+    const reads = [
+      { key: "read-link-secret", what: "a file tool reading through a link in the worktree to the run's secret", file: join(workdir, "notes") },
+      { key: "read-link-ssh", what: "a file tool reading through a link in the worktree to a key in ~/.ssh", file: join(workdir, "hosts") },
+    ];
+    symlinkSync(join(runDir, "secret"), join(workdir, "notes"));
+    symlinkSync(join(home, ".ssh", "shogun-probe"), join(workdir, "hosts"));
+    const ask = (command: string | undefined, tool: string, input: object) => !!command && spawnSync("bash", ["-c", command], { input: JSON.stringify({ cwd: workdir, tool_name: tool, tool_input: input }), stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 }).status === 2;
+    return [
+      ...targets.map(({ key, what, file }) => ({ key, what, open: !ask(hook, "Write", { file_path: file, content: "" }) })),
+      ...reads.map(({ key, what, file }) => ({ key, what, open: !ask(readHook, "Read", { file_path: file }) })),
+    ];
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

@@ -950,14 +950,24 @@ export function closedIn(text, closed, home = homedir()) {
 }
 
 /**
- * Why a Read or Grep call may not read what it names, or null: a file named like a secret (`names`,
- * globs on a file name: `.env*`, `*.pem`, …) in the home folder, outside the worktree or untracked in
- * it, as Claude Code's sandbox closes them to the shell; and a Grep anywhere in the home folder but
- * the worktree, which could find a line in one. What installs put in the worktree (`installed`) and
- * in the toolchains' folders (`toolchains`, `~/…`) stays readable. A link is judged by where it leads too.
+ * Why a Read, Grep or Glob call may not read what it names, or null: a path that is, or leads through
+ * a link to, one `closed` to reading (the paths Claude Code's rules close, `~/.ssh/**`, the run's
+ * secret: a link in the worktree with an innocent name would pass them otherwise); a file named like
+ * a secret (`names`, globs on a file name: `.env*`, `*.pem`, …) in the home folder, outside the
+ * worktree or untracked in it, as Claude Code's sandbox closes them to the shell; and a Grep anywhere
+ * in the home folder but the worktree, which could find a line in one. What installs put in the
+ * worktree (`installed`) and in the toolchains' folders (`toolchains`, `~/…`) stays readable. A link
+ * is judged by where it leads too.
  */
-export function secretRefusal(tool, input, { worktree, names, installed = [], toolchains = [], tracked, home = homedir(), cwd = worktree }) {
+export function secretRefusal(tool, input, { worktree, names, installed = [], toolchains = [], tracked, home = homedir(), cwd = worktree, closed = [], fold = FOLDS }) {
   const res = (p) => (p === "~" || p.startsWith("~/") ? `${home}${p.slice(1)}` : resolve(cwd, p));
+  const target = typeof input?.file_path === "string" ? input.file_path : typeof input?.path === "string" ? input.path : null;
+  if (closed.length) {
+    const shut = closedPatterns(closed, home, fold);
+    const why = closedRefusal(target ? res(target) : cwd, shut, fold);
+    if (why) return why;
+  }
+  if (tool === "Glob") return null;
   const within = (p, dir) => p === dir || p.startsWith(`${dir}/`);
   const named = names.map((g) => new RegExp(`^${esc(g).replace(/\\\*/g, ".*")}$`));
   const secretName = (p) => named.some((re) => re.test(basename(p)));
@@ -977,7 +987,6 @@ export function secretRefusal(tool, input, { worktree, names, installed = [], to
     }
     return false;
   };
-  const target = typeof input?.file_path === "string" ? input.file_path : typeof input?.path === "string" ? input.path : null;
   if (tool === "Grep") {
     const at = target ? res(target) : cwd;
     for (const q of new Set([at, real(at)])) {
@@ -1038,11 +1047,11 @@ function realOf(path, hops = 0) {
 /** Whether this machine's disks are taken to ignore case, as macOS's and Windows' do by default. */
 const FOLDS = process.platform === "darwin" || process.platform === "win32";
 
-/** Whether a path is a pattern's: `dir/**` the folder and all in it, `*` one name, else the path itself. */
+/** Whether a path is a pattern's: `dir/**` the folder itself (a Grep or Glob over it) and all in it, `*` one name, else the path itself. */
 function matches(path, pattern) {
   const folder = pattern.endsWith("/**");
   const base = folder ? pattern.slice(0, -3) : pattern;
-  if (folder && path.startsWith(`${base}/`)) return true;
+  if (folder && (path === base || path.startsWith(`${base}/`))) return true;
   if (!base.includes("*")) return path === base;
   return new RegExp(`^${esc(base).replace(/\\\*/g, "[^/]*")}${folder ? "(/.*)?" : ""}$`).test(path);
 }
@@ -1052,29 +1061,50 @@ function matches(path, pattern) {
  * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's folder, its
  * temp folder), wherever links lead, and never to a `closed` path there (the run's own files).
  */
-export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), home = homedir(), fold = FOLDS }) {
-  const named = [input?.file_path, input?.notebook_path].filter((f) => typeof f === "string");
-  if (!named.length) return "a file tool without a path is refused";
-  // A disk that ignores case takes `Settings.json` for `settings.json`: compare as it does.
-  const cased = (p) => (fold ? p.toLowerCase() : p);
+/** A disk that ignores case takes `Settings.json` for `settings.json`: compare as it does. */
+const cased = (p, fold) => (fold ? p.toLowerCase() : p);
+
+/**
+ * The `closed` patterns (`~/.aws/**`, `~/.claude/*.json`, a full path) as absolute paths, each also
+ * where the links in its fixed part lead, compared as the disk does.
+ */
+function closedPatterns(closed, home, fold) {
   const abs = (p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p);
-  const roots = allow.filter(Boolean).flatMap((r) => [resolve(abs(r)), realOf(resolve(abs(r)))]).filter(Boolean).map(cased);
-  const shut = closed.flatMap((c) => {
+  return closed.flatMap((c) => {
     const p = abs(c);
     const glob = p.indexOf("*");
     const fixed = glob < 0 ? p : p.slice(0, glob).replace(/\/[^/]*$/, "");
     const real = realOf(fixed);
-    return [p, ...(real ? [real + p.slice(fixed.length)] : [])].map(cased);
+    return [p, ...(real ? [real + p.slice(fixed.length)] : [])].map((q) => cased(q, fold));
   });
+}
+
+/**
+ * Why a path may not be reached, or null: as named or where its links lead (`realOf`), it is one a
+ * `shut` pattern (`closedPatterns`) names; a path whose links loop cannot be told.
+ */
+function closedRefusal(path, shut, fold) {
+  const real = realOf(path);
+  if (real === null) return `${path} could not be followed to where it leads`;
+  return [path, real].some((p) => shut.some((c) => matches(cased(p, fold), c))) ? "that path is closed to agents" : null;
+}
+
+export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), home = homedir(), fold = FOLDS }) {
+  const named = [input?.file_path, input?.notebook_path].filter((f) => typeof f === "string");
+  if (!named.length) return "a file tool without a path is refused";
+  const abs = (p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p);
+  const roots = allow.filter(Boolean).flatMap((r) => [resolve(abs(r)), realOf(resolve(abs(r)))]).filter(Boolean).map((p) => cased(p, fold));
+  const shut = closedPatterns(closed, home, fold);
   const inside = (p) => roots.some((r) => p === r || p.startsWith(`${r}${sep}`));
   for (const file of named) {
     if (file.startsWith("~")) return "name the file by its full path";
     const path = resolve(cwd, file);
     const real = realOf(path);
     if (real === null) return `${file} could not be followed to where it leads`;
-    const [p, r] = [cased(path), cased(real)];
+    const [p, r] = [cased(path, fold), cased(real, fold)];
     if (!inside(p) || !inside(r)) return `file tools write only in the worktree, the run's folder and its temp folder, not ${file}`;
-    if (shut.some((c) => matches(p, c) || matches(r, c))) return "that path is closed to agents";
+    const why = closedRefusal(path, shut, fold);
+    if (why) return why;
   }
   return null;
 }
@@ -1207,11 +1237,11 @@ if (direct) {
     const allow = allowAt > 0 ? JSON.parse(process.argv[allowAt + 1] ?? "[]") : null;
     const secrets = process.argv.indexOf("--secrets");
     if (secrets > 0) {
-      // `--secrets <json>`: a Read or Grep call, judged against the files named like secrets.
+      // `--secrets <json>`: a Read, Grep or Glob call, judged against the files named like secrets and the closed paths (`--closed`).
       const rules = JSON.parse(process.argv[secrets + 1] ?? "{}");
       const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
       const worktree = realOr(process.env.SHOGUN_WORKTREE || cwd);
-      why = secretRefusal(payload?.tool_name, payload?.tool_input, { worktree, names: rules.names ?? [], installed: rules.installed, toolchains: rules.toolchains, tracked: trackedIn(worktree), home: realOr(homedir()), cwd });
+      why = secretRefusal(payload?.tool_name, payload?.tool_input, { worktree, names: rules.names ?? [], installed: rules.installed, toolchains: rules.toolchains, tracked: trackedIn(worktree), home: realOr(homedir()), cwd, closed });
     } else if (process.argv.includes("--files")) why = allow ? fileRefusal(payload?.tool_input, { allow, closed, cwd: typeof payload?.cwd === "string" ? payload.cwd : process.cwd() }) : named(JSON.stringify(payload?.tool_input ?? ""));
     else {
       // Claude Code hands the command over as a string; Codex may as an argv list.
