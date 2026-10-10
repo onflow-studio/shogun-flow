@@ -59,11 +59,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS on the org's own runner (this Mac): GitHub bills macOS minutes at 10x.
-        # Ubuntu stays on GitHub: a machine that is not the owner's.
+        # On the org's own runner (this Mac): GitHub-hosted minutes are billed, and a run that
+        # waits on them blocks every pull request. The clean install on a machine that is not the
+        # owner's (Ubuntu on GitHub) runs on release tags, in release.yml.
         include:
-          - os: ubuntu
-            runner: ubuntu-latest
           - os: macos
             runner: onflow
     runs-on: ${{ matrix.runner }}
