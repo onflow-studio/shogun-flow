@@ -37,7 +37,7 @@ const projects = [
   row("acme/gizmos", stages({}), { started: false }),
 ];
 const top = combinePipelines(projects.map((r) => r.pipeline)).stages;
-const html = renderToStaticMarkup(h(StageGrid, { stages: top, projects, inInbox: (p: string) => (p === "acme/widgets" ? 2 : 0) }));
+const html = renderToStaticMarkup(h(StageGrid, { stages: top, projects, inInbox: (p: string) => (p === "acme/widgets" ? 2 : 0), needs: 3, stopped: 1 }));
 const doc = new DOMParser().parseFromString(html, "text/html");
 const cell = (project: string, key: string) => doc.querySelector(`[data-grid-row="${project}"] [data-cell="${key}"]`) as HTMLAnchorElement;
 /** What a cell shows, without the description its popover gives screen readers. */
@@ -84,6 +84,24 @@ describe("the overview's projects × stages grid", () => {
     expect(projects.map((r) => status(r.project).textContent)).toEqual(["live", "off", "live", "setting up"]);
     expect(status("acme/widgets").querySelector("[data-inbox]")).not.toBeNull();
     expect(status("acme/sprockets").querySelector("[data-inbox]")).toBeNull();
+  });
+
+  it("is the one table of projects: needs you, stopped and touches per pull request beside the stages, names in full", () => {
+    expect([...doc.querySelectorAll("[data-figure]")].map((x) => [x.getAttribute("data-figure"), x.children[1]!.textContent])).toEqual([["needs you", "3"], ["stopped", "1"], ["per pr", "–"]]);
+    const col = (p: string, c: string) => doc.querySelector(`[data-grid-row="${p}"] [data-col="${c}"]`)!;
+    for (const r of projects) expect(["needs", "stopped", "per-pr"].map((c) => col(r.project, c).textContent)).toEqual(["0", "0", "–"]);
+    expect(col("acme/widgets", "needs").getAttribute("href")).toBe("#/inbox?project=acme%2Fwidgets");
+    // The short name, never cut.
+    const name = doc.querySelector(`[data-grid-row="acme/widgets"] a`)!;
+    expect(name.textContent).toBe("widgets");
+    expect(html).toContain("grid-template-columns:max-content");
+  });
+
+  it("says touches per merged pull request for each project and for all of them", () => {
+    const touched = [row("acme/widgets", stages({}), { touches: { days: 30, merged: 4, touches: 2 } }), row("acme/gadgets", stages({}), { touches: { days: 30, merged: 2, touches: 4 } })];
+    const d = new DOMParser().parseFromString(renderToStaticMarkup(h(StageGrid, { stages: stages({}), projects: touched, inInbox: () => 0, needs: 0, stopped: 0 })), "text/html");
+    expect(d.querySelector("[data-figure='per pr']")!.children[1]!.textContent).toBe("1");
+    expect([...d.querySelectorAll("[data-col='per-pr']")].map((x) => x.textContent)).toEqual(["0.5", "2"]);
   });
 });
 

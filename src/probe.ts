@@ -1,14 +1,15 @@
-// The sandbox probe (`bin/shogun-probe.sh`), run from inside a real session's sandbox: at daemon start
-// and when a project goes live, a throwaway headless session runs it (`SandboxProbe.eager`,
-// `probeSession`); failing that, once per daemon start and again when Claude Code's version changes,
+// The sandbox probe (`bin/shogun-probe.sh`), run from inside a real session's sandbox, only when what
+// decides its result changed since the last one (`SandboxProbe.fresh`: Claude Code's version, the
+// package's build, the sandbox settings) or that one is a week old: at daemon start and when a project
+// goes live, a throwaway headless session runs it (`SandboxProbe.eager`, `probeSession`); failing that,
 // the first Claude Code run gets it in front of its first command (the guard puts it there,
-// `SHOGUN_PROBE`). It writes what it found to a file the daemon reads, keeps (the setting
-// `PROBE_SETTING`) and shows on the setup page and in doctor.
+// `SHOGUN_PROBE`). The owner can ask for it again from the setup page. It writes what it found to a
+// file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ClaudeAgent } from "./adapters/claude.ts";
+import { type ClaudeAgent, sandboxFingerprint } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -25,6 +26,8 @@ const PROBE_WAIT_MS = 3_600_000;
 const VERSION_TTL_MS = 600_000;
 /** A throwaway session that could not run is tried again after this long. */
 const EAGER_RETRY_MS = 1_800_000;
+/** A result this old is proven again even when nothing changed. */
+export const PROBE_MAX_AGE_MS = 7 * 86_400_000;
 /** A throwaway session is given this long to run the probe and end. */
 const SESSION_MS = 180_000;
 
@@ -38,6 +41,10 @@ export interface ProbeResult {
   at: number;
   /** Claude Code's version when it ran. */
   version: string | null;
+  /** The package's build when it ran (`packageBuild`); none before it was kept. */
+  build?: string;
+  /** The sandbox settings it ran in (`sandboxFingerprint`); none before it was kept. */
+  sandbox?: string;
   project: string;
   run: string;
   checks: ProbeCheck[];
@@ -59,13 +66,14 @@ export function parseProbe(text: string): { checks: ProbeCheck[]; unsandboxed: b
   return { checks, unsandboxed: lines.some((l) => l.startsWith("unsandboxed")) };
 }
 
-/** The checks in groups, as the summary names them. */
-const GROUPS: Array<{ name: string; keys: string[] }> = [
+/** The checks in groups, as the summary names them (`closed`: how a group all closed is said). */
+const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
   { name: "keychain", keys: ["keychain", "git-keychain"] },
   { name: "~/.ssh", keys: ["ssh"] },
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
+  { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -80,7 +88,7 @@ export function probeCheck(result: ProbeResult | null, now = Date.now(), running
     return { name, ok: true, warn: true, detail: `${when}: open in the sandbox: ${open.map((c) => c.what).join("; ")}`, fix: "a session can reach it: until it is closed, the guard's refusals are what keep a session from it" };
   }
   const seen = GROUPS.filter((g) => result.checks.some((c) => g.keys.includes(c.key)));
-  return { name, ok: true, detail: `${when}: ${seen.map((g) => `${g.name} closed`).join(", ")}` };
+  return { name, ok: true, detail: `${when}: ${seen.map((g) => g.closed ?? `${g.name} closed`).join(", ")}` };
 }
 
 export function lastProbe(db: Db): ProbeResult | null {
@@ -101,20 +109,38 @@ export function claudeVersion(): string | null {
   }
 }
 
+/** The package's build, as a short hash of what it ships that a probe depends on: its version, the probe, the guard and the built daemon. */
+export function packageBuild(): string {
+  const hash = createHash("sha256");
+  for (const f of ["package.json", "bin/shogun-probe.sh", "bin/shogun-guard.mjs", "dist/cli.js"]) {
+    try {
+      hash.update(f).update(readFileSync(join(PKG_ROOT, f)));
+    } catch {
+      /* not built: the rest decides */
+    }
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+/** What decides a probe's result: when one of these differs from the last result's, it runs again. */
+interface Fingerprint {
+  version: string | null;
+  build: string;
+  sandbox: string;
+}
+
 /**
  * The machine's probe: which run takes it, and reading what it wrote. One for the daemon, shared by
  * every project.
  */
 export class SandboxProbe {
-  private pending: { run: string; project: string; out: string; version: string | null; at: number; eager?: boolean } | null = null;
-  private doneThisStart = false;
-  /** When a throwaway session last could not run the probe. */
-  private failedAt = 0;
+  private pending: ({ run: string; project: string; out: string; at: number; eager?: boolean } & Fingerprint) | null = null;
   private version: { at: number; value: string | null } | null = null;
+  private build: string | null = null;
 
   constructor(
     private readonly db: Db,
-    private readonly opts: { version?: () => string | null; tmp?: string; now?: () => number; probeBin?: string } = {},
+    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; tmp?: string; now?: () => number; probeBin?: string } = {},
   ) {}
 
   private now(): number {
@@ -127,17 +153,38 @@ export class SandboxProbe {
     return this.version.value;
   }
 
+  /** What would decide a probe run now. The build is read once: it changes only with a new daemon. */
+  private fingerprint(): Fingerprint {
+    this.build ??= (this.opts.build ?? packageBuild)();
+    return { version: this.currentVersion(), build: this.build, sandbox: (this.opts.sandbox ?? sandboxFingerprint)() };
+  }
+
+  /**
+   * The last result still holds: it ran (no error), less than a week ago, with this Claude Code, this
+   * build and these sandbox settings. A restart with nothing changed probes nothing.
+   */
+  fresh(): boolean {
+    const last = lastProbe(this.db);
+    if (!last || last.error || this.now() - last.at >= PROBE_MAX_AGE_MS) return false;
+    const now = this.fingerprint();
+    return last.version === now.version && last.build === now.build && last.sandbox === now.sandbox;
+  }
+
+  /** The last throwaway session could not run, lately: it is not tried again yet. */
+  private failedLately(): boolean {
+    const last = lastProbe(this.db);
+    return !!last?.error && this.now() - last.at < EAGER_RETRY_MS;
+  }
+
   /**
    * The environment a run's session gets when it is the one to probe, or none: a Claude Code run,
-   * none waiting on a result, and no result since the daemon started or one from another version.
+   * none waiting on a result, and the last result no longer holds (`fresh`).
    */
   want(run: string, project: string, agent: string): Record<string, string> {
-    if (agent !== "claude" || this.pending) return {};
-    const version = this.currentVersion();
-    if (this.doneThisStart && lastProbe(this.db)?.version === version) return {};
+    if (agent !== "claude" || this.pending || this.fresh()) return {};
     // In /tmp, which the sandbox lets a session write, under a name nobody guesses.
     const out = join(this.opts.tmp ?? "/tmp", `shogun-probe-${run}-${randomBytes(6).toString("hex")}.txt`);
-    this.pending = { run, project, out, version, at: this.now() };
+    this.pending = { run, project, out, ...this.fingerprint(), at: this.now() };
     return { SHOGUN_PROBE: this.opts.probeBin ?? PROBE_BIN, SHOGUN_PROBE_OUT: out };
   }
 
@@ -146,22 +193,21 @@ export class SandboxProbe {
     return !!this.pending;
   }
 
-  /** Whether a throwaway session should probe now: none under way, no result since the daemon started for this version, none failed lately. */
+  /** Whether a throwaway session should probe now: none under way, the last result no longer holds, none failed lately. */
   due(): boolean {
-    if (this.pending || (this.failedAt && this.now() - this.failedAt < EAGER_RETRY_MS)) return false;
-    return !(this.doneThisStart && lastProbe(this.db)?.version === this.currentVersion());
+    return !this.pending && !this.failedLately() && !this.fresh();
   }
 
   /**
    * Probes now in a throwaway session (`session`, which runs the probe writing to `out` and says why
-   * it could not, or null), when `due`. A session that ends without a result is kept as the reason;
-   * the first run probes then, as before.
+   * it could not, or null), when `due`, or with `force` (the owner asked) whenever none is under way.
+   * A session that ends without a result is kept as the reason; the first run probes then, as before.
    */
-  async eager(project: string, session: (out: string) => Promise<string | null>): Promise<ProbeResult | null> {
-    if (!this.due()) return null;
+  async eager(project: string, session: (out: string) => Promise<string | null>, force = false): Promise<ProbeResult | null> {
+    if (this.pending || (!force && !this.due())) return null;
     const out = join(this.opts.tmp ?? "/tmp", `shogun-probe-eager-${randomBytes(6).toString("hex")}.txt`);
-    const version = this.currentVersion();
-    this.pending = { run: "eager", project, out, version, at: this.now(), eager: true };
+    const fingerprint = this.fingerprint();
+    this.pending = { run: "eager", project, out, ...fingerprint, at: this.now(), eager: true };
     let why: string | null;
     try {
       why = await session(out);
@@ -172,8 +218,7 @@ export class SandboxProbe {
     if (result) return result;
     for (const f of [out, `${out}.part`]) rmSync(f, { force: true });
     this.pending = null;
-    this.failedAt = this.now();
-    const failed: ProbeResult = { at: this.now(), version, project, run: "eager", checks: [], unsandboxed: false, error: why ?? "the session ended without running it" };
+    const failed: ProbeResult = { at: this.now(), ...fingerprint, project, run: "eager", checks: [], unsandboxed: false, error: why ?? "the session ended without running it" };
     this.db.setSetting(PROBE_SETTING, JSON.stringify(failed));
     this.db.addEvent(project, null, "shogun", "sandbox.probe-failed", `could not run: ${failed.error}`);
     return failed;
@@ -207,8 +252,7 @@ export class SandboxProbe {
     }
     for (const f of [p.out, `${p.out}.part`]) rmSync(f, { force: true });
     this.pending = null;
-    this.doneThisStart = true;
-    const result: ProbeResult = { at: this.now(), version: p.version, project: p.project, run: p.run, ...parsed };
+    const result: ProbeResult = { at: this.now(), version: p.version, build: p.build, sandbox: p.sandbox, project: p.project, run: p.run, ...parsed };
     this.db.setSetting(PROBE_SETTING, JSON.stringify(result));
     const check = probeCheck(result, result.at);
     this.db.addEvent(p.project, p.eager ? null : p.run, "shogun", check.warn ? "sandbox.probe-open" : "sandbox.probe", check.detail.replace(/^[^:]*: /, ""));
@@ -282,11 +326,44 @@ export async function probeSession(o: ProbeSessionOptions, out: string): Promise
     writeFileSync(script, launch.script);
     chmodSync(script, 0o700);
     const r = await run("bash", [script], workdir, SESSION_MS);
-    if (existsSync(out)) return null;
-    return sessionFailure(`${r.stderr}\n${r.stdout}`);
+    if (existsSync(out)) {
+      // The probe's own script cannot see the session's tools; the session's first line lists them.
+      const leak = mcpLeak(r.stdout);
+      if (leak) appendFileSync(out, `${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}\n`);
+      return null;
+    }
+    return sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+type StreamLine = { type?: string; subtype?: string; tools?: unknown; result?: unknown };
+
+function streamLines(stdout: string): StreamLine[] {
+  return stdout.split("\n").flatMap((l) => {
+    try {
+      return l.trim().startsWith("{") ? [JSON.parse(l) as StreamLine] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * The MCP tools a throwaway session had, from its stream's first line (`system` `init`, which lists
+ * every tool): any `mcp__` one is a leak, none should be there. Null when the stream has no such line.
+ */
+export function mcpLeak(stdout: string): string[] | null {
+  const init = streamLines(stdout).find((e) => e.type === "system" && e.subtype === "init" && Array.isArray(e.tools));
+  return init ? (init.tools as unknown[]).filter((t): t is string => typeof t === "string" && t.startsWith("mcp__")) : null;
+}
+
+/** What a session's stream said in words: its lines that are not JSON, and its result. */
+function streamText(stdout: string): string {
+  const plain = stdout.split("\n").filter((l) => !l.trim().startsWith("{"));
+  const results = streamLines(stdout).flatMap((e) => (e.type === "result" && typeof e.result === "string" ? [e.result] : []));
+  return [...plain, ...results].join("\n");
 }
 
 /** Why a throwaway session ended without the probe's result, from what it printed. */

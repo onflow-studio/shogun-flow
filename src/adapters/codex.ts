@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
-import type { Agent, AgentSignal, LaunchRequest, SessionUsage } from "../core/types.ts";
+import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
@@ -53,6 +53,17 @@ export function permissionsConfig(req: LaunchRequest, closed: { read: string[]; 
   const filesystem = [...rules].map(([p, access]) => `${toml(p)}=${toml(access)}`).join(",");
   const domains = [...hosts.map((h) => `${toml(h)}="allow"`), ...LOOPBACK.map((h) => `${toml(h)}="deny"`)].join(",");
   return `permissions.${PROFILE}={filesystem={${filesystem}},network={enabled=true,domains={${domains}}}}`;
+}
+
+/**
+ * The `mcp_servers` table, as one `-c` value: the project's servers alone, which replaces the owner's
+ * (`~/.codex/config.toml`) for the session. MCP tools run outside the sandbox and the guard.
+ */
+export function mcpServersConfig(servers: Record<string, McpServer> = {}): string {
+  const entry = (s: McpServer) => ("url" in s ? `{url=${toml(s.url)}}` : `{command=${toml(s.command)},args=[${s.args.map(toml).join(",")}]}`);
+  return `mcp_servers={${Object.entries(servers)
+    .map(([name, s]) => `${toml(name)}=${entry(s)}`)
+    .join(",")}}`;
 }
 
 /** What a Codex session sets for the processes it runs; a session started from inside one must not inherit them. */
@@ -168,7 +179,7 @@ export class CodexAgent implements Agent {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "launch.sh", "bin/**"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.toml", "launch.sh", "bin/**"], gitDir, ownGitDir);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -181,6 +192,8 @@ export class CodexAgent implements Agent {
         req.readOnly
           ? { matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }
           : { matcher: `^(${FILE_TOOLS})$`, command: `${req.guardCommand} --files --closed ${shq(JSON.stringify(closed.write))}` },
+        // A second layer under the replaced `mcp_servers`: with no server named, no MCP tool runs.
+        ...(Object.keys(req.mcpServers ?? {}).length ? [] : [{ matcher: "^mcp__", command: `echo 'shogun-flow refused this: this project allows no MCP servers.' >&2; exit 2` }]),
       ],
       PostToolUse: [forward("PostToolUse", "^Bash$")],
       PermissionRequest: [forward("PermissionRequest")],
@@ -201,6 +214,7 @@ export class CodexAgent implements Agent {
       // A worktree Codex has not seen would otherwise open on a question about trusting it.
       `-c ${shq(`projects.${toml(req.workdir)}.trust_level="trusted"`)}`,
       `-c "$(cat ${shq(`${req.runDir}/hooks.toml`)})"`,
+      `-c "$(cat ${shq(`${req.runDir}/mcp.toml`)})"`,
     ];
     const script = [
       "#!/bin/bash",
@@ -216,7 +230,7 @@ export class CodexAgent implements Agent {
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n` }, script };
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.toml": `${mcpServersConfig(req.mcpServers)}\n` }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {

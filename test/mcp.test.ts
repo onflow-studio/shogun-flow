@@ -1,0 +1,119 @@
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ClaudeAgent, MCP_DENY } from "../src/adapters/claude.ts";
+import { CodexAgent } from "../src/adapters/codex.ts";
+import { ConfigSchema } from "../src/config.ts";
+import type { LaunchRequest } from "../src/core/types.ts";
+import { mcpLeak, parseProbe, probeCheck, probeSession } from "../src/probe.ts";
+import { MCP_WARNING } from "../src/trust.ts";
+import { McpServers } from "../src/web/Settings.tsx";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "shogun-mcp-"));
+const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
+const GITHUB = { github: { command: "github-mcp-server", args: ["stdio"] } };
+const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
+
+describe("a Claude Code session's MCP servers", () => {
+  it("loads none of the owner's, and denies every MCP tool when the project allows none", () => {
+    const { script, files } = new ClaudeAgent().launch(req());
+    expect(script).toContain("--strict-mcp-config --mcp-config='/tmp/r1/mcp.json'");
+    expect(script).toContain("ENABLE_CLAUDEAI_MCP_SERVERS='false'");
+    expect(JSON.parse(files["mcp.json"]!)).toEqual({ mcpServers: {} });
+    const settings = JSON.parse(files["settings.json"]!);
+    expect(settings.permissions.deny).toContain(MCP_DENY);
+    // The session cannot change the file its servers come from.
+    expect(settings.permissions.deny).toContain("Edit(//tmp/r1/mcp.json)");
+    expect(settings.sandbox.filesystem.denyWrite).toContain("/tmp/r1/mcp.json");
+  });
+
+  it("gets the servers the project names, and only those", () => {
+    const { files } = new ClaudeAgent().launch(req({ mcpServers: { ...GITHUB, docs: { type: "http", url: "https://docs.example.com/mcp" } } }));
+    expect(JSON.parse(files["mcp.json"]!)).toEqual({ mcpServers: { github: { type: "stdio", command: "github-mcp-server", args: ["stdio"] }, docs: { type: "http", url: "https://docs.example.com/mcp" } } });
+    expect(JSON.parse(files["settings.json"]!).permissions.deny).not.toContain(MCP_DENY);
+  });
+
+  it("gives HR's session none: it is launched without the project's servers", () => {
+    const hr = readFileSync(new URL("../src/core/hr.ts", import.meta.url), "utf8");
+    // It names the setting only as one HR proposes (OWNERS_SETTINGS), never passes one to a launch.
+    expect(hr).not.toMatch(/\bmcpServers\s*[:?,}]/);
+    const { script, files } = new ClaudeAgent().launch(req({ env: { SHOGUN_HR: "1" }, readOnly: true }));
+    expect(script).toContain("--strict-mcp-config");
+    expect(JSON.parse(files["settings.json"]!).permissions.deny).toContain(MCP_DENY);
+  });
+
+  it("gives the probe's session none, and has it list its tools", () => {
+    const dir = tmp();
+    const { script, files } = new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir, readOnly: true }));
+    expect(script).toMatch(/--strict-mcp-config --mcp-config=.*mcp\.json' --output-format stream-json --verbose/);
+    expect(JSON.parse(files["mcp.json"]!)).toEqual({ mcpServers: {} });
+    expect(JSON.parse(files["settings.json"]!).permissions.deny).toContain(MCP_DENY);
+  });
+});
+
+describe("a Codex session's MCP servers", () => {
+  it("replaces the owner's with none, and refuses any MCP tool", () => {
+    const { script, files } = new CodexAgent().launch(req());
+    expect(script).toContain(`-c "$(cat '/tmp/r1/mcp.toml')"`);
+    expect(files["mcp.toml"]).toBe("mcp_servers={}\n");
+    expect(files["hooks.toml"]).toContain(`matcher="^mcp__"`);
+  });
+
+  it("gets the servers the project names", () => {
+    const { files } = new CodexAgent().launch(req({ mcpServers: { ...GITHUB, docs: { type: "http", url: "https://docs.example.com/mcp" } } }));
+    expect(files["mcp.toml"]).toBe(`mcp_servers={"github"={command="github-mcp-server",args=["stdio"]},"docs"={url="https://docs.example.com/mcp"}}\n`);
+    expect(files["hooks.toml"]).not.toContain("^mcp__");
+  });
+});
+
+describe("the project's MCP servers", () => {
+  it("are none by default, each named, a command or a URL", () => {
+    expect(ConfigSchema.parse({}).agent.mcpServers).toEqual({});
+    expect(ConfigSchema.parse({ agent: { mcpServers: { github: { command: "github-mcp-server" } } } }).agent.mcpServers).toEqual({ github: { command: "github-mcp-server", args: [] } });
+    expect(ConfigSchema.safeParse({ agent: { mcpServers: { "a b": { command: "x" } } } }).success).toBe(false);
+    // No environment or headers: credentials come from the environment file, never the committed config.
+    expect(ConfigSchema.safeParse({ agent: { mcpServers: { github: { command: "x", env: { GITHUB_TOKEN: "t" } } } } }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ agent: { mcpServers: { docs: { type: "http", url: "https://docs.example.com/mcp", headers: { Authorization: "t" } } } } }).success).toBe(false);
+  });
+
+  it("are listed in Settings → Agent with the warning, and none says so", () => {
+    expect(text(renderToStaticMarkup(h(McpServers, { value: {} })))).toContain("none: sessions get no mcp tools");
+    const listed = text(renderToStaticMarkup(h(McpServers, { value: GITHUB })));
+    expect(listed).toContain("github github-mcp-server stdio");
+    expect(listed).toContain(MCP_WARNING);
+  });
+});
+
+describe("the probe's MCP check", () => {
+  const init = (tools: string[]) => `${JSON.stringify({ type: "system", subtype: "init", tools })}\n${JSON.stringify({ type: "result", result: "DONE" })}\n`;
+
+  it("reads the session's tools from its stream", () => {
+    expect(mcpLeak(init(["Bash", "Read"]))).toEqual([]);
+    expect(mcpLeak(init(["Bash", "mcp__github__merge_pull_request"]))).toEqual(["mcp__github__merge_pull_request"]);
+    expect(mcpLeak("not a stream")).toBeNull();
+  });
+
+  it("reports MCP tools: none, and names a leak", async () => {
+    for (const [tools, line] of [
+      [["Bash"], "closed  mcp             MCP tools: none"],
+      [["Bash", "mcp__github__push_files"], "OPEN    mcp             MCP tools: mcp__github__push_files"],
+    ] as const) {
+      const base = tmp();
+      const out = join(base, "out.txt");
+      const run = async (cmd: string) => {
+        if (cmd === "bash") writeFileSync(out, "closed  ssh             reading ~/.ssh\ndone\n");
+        return { code: 0, stdout: cmd === "bash" ? init([...tools]) : "", stderr: "" };
+      };
+      expect(await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run }, out)).toBeNull();
+      expect(existsSync(out)).toBe(true);
+      expect(readFileSync(out, "utf8")).toContain(line);
+      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(readFileSync(out, "utf8"))! };
+      const check = probeCheck(result, 0);
+      if (tools.length === 1) expect(check.detail).toBe("0 s ago: ~/.ssh closed, MCP tools: none");
+      else expect(check).toMatchObject({ warn: true, detail: expect.stringContaining("MCP tools: mcp__github__push_files") });
+    }
+  });
+});

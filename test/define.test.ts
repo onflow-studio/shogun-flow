@@ -32,11 +32,16 @@ describe("every number explained", () => {
     expect(html).toContain(attr(TOKENS));
   });
 
-  it("defines a merged pull request's touches and tokens on hover", () => {
-    const item: MergedPr = { project: "acme/widgets", issue: "7", title: "fix the widget", url: "https://example.com/7", pr: 41, merged_at: 0, run_id: "r1", touches: 2, input: 10, output: 2000, cacheRead: 90_000, cacheWrite: 5000, auto: false, reverts: null, reverted_by: null };
-    const html = renderToStaticMarkup(h(MergedRow, { item, now: 1000 }));
-    expect(html).toContain(`title="${attr(TOUCH)}"`);
-    expect(html).toContain(attr(TOKENS));
+  it("explains a merged pull request's touches, tokens and auto-merge in popovers, with no native title", () => {
+    const item: MergedPr = { project: "acme/widgets", issue: "7", title: "fix the widget", url: "https://example.com/7", pr: 41, merged_at: 0, run_id: "r1", touches: 2, input: 10, output: 2000, cacheRead: 90_000, cacheWrite: 5000, auto: true, reverts: null, reverted_by: null };
+    const doc = new DOMParser().parseFromString(renderToStaticMarkup(h(MergedRow, { item, now: 1000 })), "text/html");
+    const chip = (name: string) => doc.querySelector(`[data-chip="${name}"]`)!;
+    expect(["touches", "tokens", "auto-merge"].map((c) => chip(c).getAttribute("data-explain"))).toEqual(["touches", "tokens", "merged:auto"]);
+    for (const c of ["touches", "tokens", "auto-merge"]) expect(chip(c).getAttribute("title"), c).toBeNull();
+    const described = (el: Element) => doc.getElementById(el.getAttribute("aria-describedby")!)!.textContent;
+    expect(described(chip("touches"))).toContain("stepped in");
+    expect(described(chip("tokens"))).toContain("cache 90k read · 5k written");
+    expect(described(chip("auto-merge"))).toContain("on its own");
   });
 
   it("defines a role's success and links its run count to History filtered by it", () => {

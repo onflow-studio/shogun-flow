@@ -14,6 +14,22 @@ export function togglePick(picked: string[], role: string): string[] {
   return picked.includes(role) ? picked.filter((r) => r !== role) : [...picked, role];
 }
 
+/**
+ * The feed's runs one row per issue per role, as History shows an issue's runs: a pull request a reviewer read four
+ * times (each update of its base reads it again) is one reviewer row with its newest run on top and "4 runs" under
+ * it. In the feed's order, each by its newest run.
+ */
+export function threadFeed(feed: FeedRun[]): FeedRun[][] {
+  const threads = new Map<string, FeedRun[]>();
+  for (const f of feed) {
+    const key = `${f.run.role}\u0000${f.run.issue}`;
+    const thread = threads.get(key);
+    if (thread) thread.push(f);
+    else threads.set(key, [f]);
+  }
+  return [...threads.values()];
+}
+
 /** How many of a run's lines show before "N earlier updates" folds the rest. */
 export const FEED_SHOWN = 3;
 

@@ -12,7 +12,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
-import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -36,7 +36,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[] };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer> };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -509,6 +509,7 @@ export class RunManager {
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
+      ...(Object.keys(settings.mcpServers ?? {}).length ? { mcpServers: settings.mcpServers } : {}),
       ...(resume ? { resume } : {}),
     });
     return writeLaunch(runDir, launch, this.d.hookSecret?.(run.id));

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
-import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { ClaudeAgent, sandboxFingerprint } from "../src/adapters/claude.ts";
 import { lastProbe, parseProbe, PROBE_BIN, probeCheck, probeSession, SandboxProbe, sessionFailure, type ProbeResult } from "../src/probe.ts";
 import { setupView, type SetupInput } from "../src/setup.ts";
 // @ts-expect-error: a plain script, without types
@@ -227,6 +227,61 @@ describe("the probe at daemon start, before any run", () => {
     expect(probe.due()).toBe(false);
     db.insertRun(run("aaaa0001"));
     expect(probe.want("aaaa0001", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+  });
+
+  it("runs again only when what decides it changed: a restart with nothing changed probes nothing", async () => {
+    const db = new Db(":memory:");
+    const dir = tmp();
+    let now = 1_000_000;
+    const inputs = { version: "2.1.0 (Claude Code)", build: "b1", sandbox: "s1" };
+    // A daemon start: a new probe on the same database.
+    const start = () => new SandboxProbe(db, { version: () => inputs.version, build: () => inputs.build, sandbox: () => inputs.sandbox, tmp: dir, now: () => now });
+    const session = async (out: string) => (writeFileSync(out, CLOSED), null);
+    expect(await start().eager("acme/widgets", session)).toMatchObject({ version: "2.1.0 (Claude Code)", build: "b1", sandbox: "s1" });
+    db.insertRun(run("aaaa0001"));
+    for (let i = 0; i < 2; i++) {
+      now += 3_600_000;
+      const probe = start();
+      expect(probe.due()).toBe(false);
+      expect(await probe.eager("acme/widgets", session)).toBeNull();
+      expect(probe.want("aaaa0001", "acme/widgets", "claude")).toEqual({});
+    }
+    inputs.version = "2.2.0 (Claude Code)";
+    expect(start().due()).toBe(true);
+    inputs.version = "2.1.0 (Claude Code)";
+    inputs.sandbox = "s2";
+    expect(start().due()).toBe(true);
+    expect(start().want("aaaa0001", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+    inputs.sandbox = "s1";
+    inputs.build = "b2";
+    expect(start().due()).toBe(true);
+    inputs.build = "b1";
+    expect(start().due()).toBe(false);
+    // A week on, it is proven again though nothing changed.
+    now += 7 * 86_400_000;
+    expect(start().due()).toBe(true);
+  });
+
+  it("runs when the owner asks, though nothing changed", async () => {
+    const db = new Db(":memory:");
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => "s1", tmp: tmp() });
+    const session = async (out: string) => (writeFileSync(out, CLOSED), null);
+    await probe.eager("acme/widgets", session);
+    expect(probe.due()).toBe(false);
+    expect(await probe.eager("acme/widgets", session)).toBeNull();
+    expect(await probe.eager("acme/widgets", session, true)).toMatchObject({ run: "eager" });
+    expect(db.events(10, "acme/widgets").filter((e) => e.type === "sandbox.probe")).toHaveLength(2);
+  });
+
+  it("proves a result kept before what decides it was kept", () => {
+    const db = new Db(":memory:");
+    db.setSetting("machine:sandbox.probe", JSON.stringify({ at: Date.now(), version: "2.1.0 (Claude Code)", project: "acme/widgets", run: "eager", ...parseProbe(CLOSED)! }));
+    expect(new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => "s1" }).due()).toBe(true);
+  });
+
+  it("tells sandbox settings apart by their hosts, and not by their order", () => {
+    expect(sandboxFingerprint(["a.example.com", "b.example.com"])).toBe(sandboxFingerprint(["b.example.com", "a.example.com"]));
+    expect(sandboxFingerprint([])).not.toBe(sandboxFingerprint(["a.example.com"]));
   });
 
   it("says it runs now while it does", () => {

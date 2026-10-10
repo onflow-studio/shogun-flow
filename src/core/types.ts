@@ -152,6 +152,9 @@ export interface SessionUsage extends Usage {
   model: string | null;
 }
 
+/** An MCP server a session may use: a command it starts, or a URL it reaches. Its tools run outside the sandbox and the guard. */
+export type McpServer = { command: string; args: string[] } | { type: "http" | "sse"; url: string };
+
 export interface LaunchRequest {
   runId: string;
   /** The session's display name. */
@@ -179,6 +182,11 @@ export interface LaunchRequest {
   unreadable?: string[];
   /** Hosts the session's shell may reach beyond GitHub and the package registries (`agent.hosts`). */
   hosts?: string[];
+  /**
+   * The MCP servers the session may use, by name (`agent.mcpServers`); left out, none. No other
+   * server reaches it: not the owner's, the repository's or a plugin's.
+   */
+  mcpServers?: Record<string, McpServer>;
   /** Folders no tool of the session may read or change: every run's folder, the session's own among them. */
   closedDirs?: string[];
   /**
