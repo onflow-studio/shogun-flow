@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findPr } from "../core/outcome.ts";
-import type { Agent, AgentSignal, AskQuestion, LaunchRequest, SessionUsage } from "../core/types.ts";
+import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
 import { SECRET_FILE } from "../core/rundir.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
@@ -204,6 +204,25 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
 }
 
 /**
+ * MCP tools run in Claude Code's own process, outside the sandbox and never seen by the guard, with
+ * whatever login their server holds: a session gets only the servers the project names. Its launch
+ * passes `--strict-mcp-config` with this file, so the owner's servers (user and project config,
+ * plugins, claude.ai's connectors) are not loaded, and with none named every `mcp__` tool is denied too.
+ */
+export const MCP_FILE = "mcp.json";
+export const MCP_DENY = "mcp__*";
+/** Keeps claude.ai's connectors out of the session, a second layer under `--strict-mcp-config`. */
+export const NO_CLAUDEAI_MCP = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+
+/** The `--mcp-config` file: the project's servers alone. */
+export function mcpConfig(servers: Record<string, McpServer> = {}): string {
+  return JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, "url" in s ? { type: s.type, url: s.url } : { type: "stdio", command: s.command, args: s.args }])) }, null, 2);
+}
+
+/** The launch's flags for it; `=`: `--mcp-config` takes a list, and with a space it would swallow the prompt that follows. */
+const mcpFlags = (runDir: string) => ["--strict-mcp-config", `--mcp-config=${shq(`${runDir}/${MCP_FILE}`)}`];
+
+/**
  * The sandbox a probe session gets, as a short hash: the settings for placeholder paths and `hosts`.
  * A change to its rules (the closed paths, the caches, the hosts) is a sandbox the probe has not proven.
  */
@@ -333,10 +352,11 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
     const read = closed.read.map(rule);
     const write = closed.write.map(rule);
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
@@ -352,6 +372,7 @@ export class ClaudeAgent implements Agent {
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...mcpFlags(req.runDir),
       // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
       ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
     ];
@@ -359,7 +380,7 @@ export class ClaudeAgent implements Agent {
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
       ...envFileLines(req),
-      `export ${Object.entries({ ...req.env, ...hooksPinned(gitDir) })
+      `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${SESSION_MARKERS.join(" ")}`,
@@ -367,7 +388,7 @@ export class ClaudeAgent implements Agent {
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers) }, script };
   }
 
   /**
@@ -379,9 +400,9 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked"], gitDir, ownGitDir);
     const settings = {
-      permissions: { deny: [...FILE_TOOLS, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
+      permissions: { deny: [...FILE_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
       hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
     };
@@ -390,6 +411,10 @@ export class ClaudeAgent implements Agent {
       `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...mcpFlags(req.runDir),
+      // Its first line lists the session's tools: an `mcp__` one among them is a leak (`mcpLeak`).
+      "--output-format stream-json",
+      "--verbose",
       "--max-turns 4",
       "--allowedTools=Bash",
       `--disallowedTools=${shq(FILE_TOOLS.join(","))}`,
@@ -398,7 +423,7 @@ export class ClaudeAgent implements Agent {
       "#!/bin/bash",
       "# shogun-flow sandbox probe",
       ...envFileLines(req),
-      `export ${Object.entries({ ...req.env, ...hooksPinned(gitDir) })
+      `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${SESSION_MARKERS.join(" ")}`,
@@ -406,7 +431,7 @@ export class ClaudeAgent implements Agent {
       `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})" </dev/null`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig() }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {

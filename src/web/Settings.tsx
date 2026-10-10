@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { BOUNDARY, CLOSED_FILES, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
+import { BOUNDARY, CLOSED_FILES, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
@@ -370,6 +370,29 @@ export function SkipLabels({ value, error, onChange }: { value: string[]; error?
           </Button>
         </form>
       </div>
+    </Line>
+  );
+}
+
+/** The MCP servers the project allows its sessions, from the committed config: none by default, and a warning when there are. */
+export function McpServers({ value }: { value: Config["agent"]["mcpServers"] }) {
+  const servers = Object.entries(value ?? {});
+  return (
+    <Line label="mcp servers" hint={<>what a session may use beyond its shell and file tools: <span className="verbatim">agent.mcpServers</span> in shogun.config.json. yours from claude code or codex are never loaded.</>}>
+      {servers.length ? (
+        <div className="grid min-w-0 gap-1 text-13">
+          {servers.map(([name, s]) => (
+            <div key={name} className="min-w-0 break-words">
+              <span className="verbatim text-text">{name}</span> <span className="verbatim text-muted">{"url" in s ? s.url : [s.command, ...s.args].join(" ")}</span>
+            </div>
+          ))}
+          <div className="text-warning" role="status">
+            {MCP_WARNING}
+          </div>
+        </div>
+      ) : (
+        <span className="text-13 text-muted">none: sessions get no mcp tools</span>
+      )}
     </Line>
   );
 }
@@ -812,6 +835,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <ModelPick key={String(d("agent.kind"))} kind={String(d("agent.kind"))} value={String(d("agent.model") ?? "")} error={errors["agent.model"]} onChange={(v) => set("agent.model", v)} />
         {codex && secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
+        <McpServers value={saved.agent.mcpServers} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">
           <div className="text-15 font-medium">how agents may act</div>
           <div className="mt-1 text-13 text-muted">{saved.agent.permissions ? "what an agent may do without asking you, on this machine" : view.shared.permissions ? <span className="text-warning">the shared config says prompts {view.shared.permissions === "auto" ? "off" : "on"}, picked below. each machine chooses for itself: save to choose it here.</span> : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>

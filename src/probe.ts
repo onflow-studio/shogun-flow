@@ -7,7 +7,7 @@
 // file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ClaudeAgent, sandboxFingerprint } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
@@ -66,13 +66,14 @@ export function parseProbe(text: string): { checks: ProbeCheck[]; unsandboxed: b
   return { checks, unsandboxed: lines.some((l) => l.startsWith("unsandboxed")) };
 }
 
-/** The checks in groups, as the summary names them. */
-const GROUPS: Array<{ name: string; keys: string[] }> = [
+/** The checks in groups, as the summary names them (`closed`: how a group all closed is said). */
+const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
   { name: "keychain", keys: ["keychain", "git-keychain"] },
   { name: "~/.ssh", keys: ["ssh"] },
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
+  { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -87,7 +88,7 @@ export function probeCheck(result: ProbeResult | null, now = Date.now(), running
     return { name, ok: true, warn: true, detail: `${when}: open in the sandbox: ${open.map((c) => c.what).join("; ")}`, fix: "a session can reach it: until it is closed, the guard's refusals are what keep a session from it" };
   }
   const seen = GROUPS.filter((g) => result.checks.some((c) => g.keys.includes(c.key)));
-  return { name, ok: true, detail: `${when}: ${seen.map((g) => `${g.name} closed`).join(", ")}` };
+  return { name, ok: true, detail: `${when}: ${seen.map((g) => g.closed ?? `${g.name} closed`).join(", ")}` };
 }
 
 export function lastProbe(db: Db): ProbeResult | null {
@@ -325,11 +326,44 @@ export async function probeSession(o: ProbeSessionOptions, out: string): Promise
     writeFileSync(script, launch.script);
     chmodSync(script, 0o700);
     const r = await run("bash", [script], workdir, SESSION_MS);
-    if (existsSync(out)) return null;
-    return sessionFailure(`${r.stderr}\n${r.stdout}`);
+    if (existsSync(out)) {
+      // The probe's own script cannot see the session's tools; the session's first line lists them.
+      const leak = mcpLeak(r.stdout);
+      if (leak) appendFileSync(out, `${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}\n`);
+      return null;
+    }
+    return sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+type StreamLine = { type?: string; subtype?: string; tools?: unknown; result?: unknown };
+
+function streamLines(stdout: string): StreamLine[] {
+  return stdout.split("\n").flatMap((l) => {
+    try {
+      return l.trim().startsWith("{") ? [JSON.parse(l) as StreamLine] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * The MCP tools a throwaway session had, from its stream's first line (`system` `init`, which lists
+ * every tool): any `mcp__` one is a leak, none should be there. Null when the stream has no such line.
+ */
+export function mcpLeak(stdout: string): string[] | null {
+  const init = streamLines(stdout).find((e) => e.type === "system" && e.subtype === "init" && Array.isArray(e.tools));
+  return init ? (init.tools as unknown[]).filter((t): t is string => typeof t === "string" && t.startsWith("mcp__")) : null;
+}
+
+/** What a session's stream said in words: its lines that are not JSON, and its result. */
+function streamText(stdout: string): string {
+  const plain = stdout.split("\n").filter((l) => !l.trim().startsWith("{"));
+  const results = streamLines(stdout).flatMap((e) => (e.type === "result" && typeof e.result === "string" ? [e.result] : []));
+  return [...plain, ...results].join("\n");
 }
 
 /** Why a throwaway session ended without the probe's result, from what it printed. */

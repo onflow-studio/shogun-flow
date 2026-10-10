@@ -1067,11 +1067,14 @@ export function makeApi(d: ApiDeps): Hono {
     const touched = [...leaves(patch).keys()];
     const now = leaves(p.config);
     const after = leaves(next);
-    const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : now.get(k)) ?? "null";
-    const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => t === k || k.startsWith(`${t}.`))).map((k): [string, [string, string]] => [k, [here(k), after.get(k) ?? "null"]]));
+    const under = (k: string, t: string) => t === k || t.startsWith(`${k}.`);
+    /** A setting's value as JSON; an object (`agent.mcpServers`) from its leaves. */
+    const at = (m: Map<string, string>, k: string) => m.get(k) ?? JSON.stringify(Object.fromEntries([...m].filter(([t]) => under(k, t)).sort()));
+    const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : at(now, k));
+    const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => under(k, t) || under(t, k))).map((k): [string, [string, string]] => [k, [here(k), at(after, k)]]));
     const reasons = ownersSettings(owned, rolesOff(p.config), rolesOff(next), p.roles());
     const keys = [...new Set([...now.keys(), ...after.keys()])].filter((k) => now.get(k) !== after.get(k));
-    for (const [k, [a, b]] of owned) if (a !== b && !keys.includes(k)) keys.push(k);
+    for (const [k, [a, b]] of owned) if (a !== b && !keys.some((t) => under(k, t))) keys.push(k);
     const lines = keys.map((k) => `${k}: ${owned.get(k)?.[0] ?? now.get(k) ?? "default"} → ${after.get(k) ?? "default"}`);
     return { reasons, lines };
   };

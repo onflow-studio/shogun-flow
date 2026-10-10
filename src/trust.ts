@@ -7,7 +7,10 @@ export const TRUST =
 
 /** What breaks that boundary, said next to it. */
 export const TRUST_BREAKS =
-  "two things break it: a github token in the project's environment file (GH_TOKEN, GITHUB_TOKEN), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and shogun-flow doctor show as a warning naming it. on codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.";
+  "three things break it: a github token in the project's environment file (GH_TOKEN, GITHUB_TOKEN), which gives every shell inside the sandbox your login; an mcp server the project allows (agent.mcpServers; none by default, and yours are never loaded), whose tools run outside the sandbox and the guard; and a sandbox probe that found something open, which setup and shogun-flow doctor show as a warning naming it. on codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.";
+
+/** What the owner is told next to the MCP servers a project allows. */
+export const MCP_WARNING = "their tools run outside the sandbox and the guard, with whatever login the server holds: through them an agent can merge, push or send data as you.";
 
 /** Where the machine's protection ends. */
 export const BOUNDARY = "the sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your base branch.";

@@ -6,6 +6,12 @@ import { AGENT_KINDS } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
 import { repoPaths } from "./paths.ts";
 
+/** An MCP server a session may use: a command it starts, or a URL it reaches. */
+const McpServer = z.union([
+  z.strictObject({ command: z.string().trim().min(1), args: z.array(z.string()).max(50).default([]) }),
+  z.strictObject({ type: z.enum(["http", "sse"]), url: z.url() }),
+]);
+
 export const ConfigSchema = z.object({
   tracker: z
     .object({
@@ -44,6 +50,12 @@ export const ConfigSchema = z.object({
       envFile: z.string().trim().min(1).nullable().default(null),
       /** Hosts a session's shell commands may reach beyond GitHub and the package registries (`api.example.com`, `*.example.com`); never this machine. */
       hosts: z.array(z.string().trim().min(1).max(253)).max(100).default([]),
+      /**
+       * MCP servers a session may use, each named (`github`: `{ "command": "…", "args": […] }` or
+       * `{ "type": "http", "url": "…" }`); none by default. Their tools run outside the sandbox and the
+       * guard, with whatever login the server holds. Credentials come from the environment file, never here.
+       */
+      mcpServers: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "a server's name: letters, digits, - and _"), McpServer).default({}),
     })
     .prefault({}),
   workspace: z
