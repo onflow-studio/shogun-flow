@@ -198,6 +198,24 @@ describe("the probe at daemon start, before any run", () => {
     expect(probe.want("aaaa0001", "acme/widgets", "claude")).toEqual({});
   });
 
+  it("keeps a result written before the session ends when the monitor loop looks in between", async () => {
+    const db = new Db(":memory:");
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", tmp: tmp() });
+    const result = await probe.eager("acme/widgets", async (out) => {
+      writeFileSync(out, CLOSED);
+      // The monitor loop's check, while the session still reads the output and replies DONE.
+      expect(probe.collect()).toBeNull();
+      expect(probe.running()).toBe(true);
+      return null;
+    });
+    expect(result).toMatchObject({ run: "eager", checks: expect.arrayContaining([expect.objectContaining({ open: false })]) });
+    expect(result?.error).toBeUndefined();
+    expect(lastProbe(db)?.error).toBeUndefined();
+    const types = db.events(10, "acme/widgets").map((e) => e.type);
+    expect(types).toContain("sandbox.probe");
+    expect(types).not.toContain("sandbox.probe-failed");
+  });
+
   it("says why it could not run instead of not run yet, tries again later, and lets the first run probe", async () => {
     const db = new Db(":memory:");
     const now = 1_000_000;

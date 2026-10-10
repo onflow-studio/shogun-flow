@@ -52,7 +52,7 @@ export interface SetupView {
    */
   probe: { proven: boolean; failed: boolean; detail: string } | null;
   /** What starting now would do, from the latest dry run. */
-  preview:{ builds: string[]; plans: string[]; waiting: number; error: string | null };
+  preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
 
 export interface SetupInput {

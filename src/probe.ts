@@ -168,7 +168,7 @@ export class SandboxProbe {
     } catch (e) {
       why = (e as Error).message;
     }
-    const result = this.collect();
+    const result = this.read();
     if (result) return result;
     for (const f of [out, `${out}.part`]) rmSync(f, { force: true });
     this.pending = null;
@@ -179,8 +179,17 @@ export class SandboxProbe {
     return failed;
   }
 
-  /** Reads the result once it is written, from the monitor loop; a run that ended without one, or waited too long, hands the probe on. */
+  /**
+   * Reads a run's result once it is written, from the monitor loop; a run that ended without one, or
+   * waited too long, hands the probe on. A throwaway session's result is `eager`'s alone to read: read
+   * here before the session ends, `eager` would find nothing and record a failure over it.
+   */
   collect(): ProbeResult | null {
+    if (this.pending?.eager) return null;
+    return this.read();
+  }
+
+  private read(): ProbeResult | null {
     const p = this.pending;
     if (!p) return null;
     let text: string | null = null;
@@ -191,7 +200,6 @@ export class SandboxProbe {
     }
     const parsed = text === null ? null : parseProbe(text);
     if (!parsed) {
-      // A throwaway session's end is its own to read.
       if (p.eager) return null;
       const run = this.db.getRun(p.run);
       if (!run || !LIVE.includes(run.status) || this.now() - p.at > PROBE_WAIT_MS) this.pending = null;
