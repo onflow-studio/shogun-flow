@@ -12,7 +12,8 @@ import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { autoMergeHere, isStarted, permissionsHere, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
+import { PROBE_SETTING } from "../src/probe.ts";
+import { autoMergeHere, isStarted, permissionsHere, SANDBOX_ASK, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
 
 // The checks shell out to git, gh and tmux: answered here, so the tests see what they set.
 vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn() }));
@@ -307,6 +308,24 @@ describe("the setup page through the API", () => {
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("back to setup: off until started again");
     // Going live before does not count once setup runs again.
     expect((await post(`${p}/mode`, { mode: "live" })).status).toBe(400);
+  });
+
+  it("shows the sandbox probe's verdict before Start, and asks first when it found a leak", async () => {
+    const { db, get, post, p, mode } = setup({ agent: { permissions: "auto" } });
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: false, detail: "sandbox probe, not run yet: it runs at daemon start, in a short sandboxed session" });
+    const at = Date.now() - 120_000;
+    db.setSetting(PROBE_SETTING, JSON.stringify({ at, version: null, project: "acme/widgets", run: "eager", unsandboxed: false, checks: [{ key: "keychain", what: "gh's token in the keychain", open: true }] }));
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: true, detail: "sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain" });
+    const refused = await post(`${p}/setup/start`);
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({ error: `${SANDBOX_ASK} sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain`, ask: "sandbox" });
+    expect(mode()).toBe("dry");
+    expect((await post(`${p}/setup/start`, { sandbox: true })).status).toBe(200);
+    expect(mode()).toBe("live");
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("started with the sandbox probe failing: sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain");
+
+    db.setSetting(PROBE_SETTING, JSON.stringify({ at, version: null, project: "acme/widgets", run: "eager", unsandboxed: false, checks: [{ key: "keychain", what: "gh's token in the keychain", open: false }] }));
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: true, failed: false, detail: "sandbox proven 2 min ago: keychain closed" });
   });
 
   it("shows the issues step from the latest plan, without reading every open issue", async () => {

@@ -22,6 +22,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - Opt-in auto-merge through a merge line, one pull request at a time; or merge from the Merge page. Only the daemon merges, never an agent. A merged pull request can be reverted from the board.
 - Trackers: GitHub Issues, and Linear. Agents: Claude Code and Codex.
 - Agents' shell commands run in the agent's own OS sandbox: writes only in the worktree, no reads of credentials or Shogun Flow's home, no network but GitHub, the package registries and the hosts a project adds (`agent.hosts`), never the daemon's port. Claude Code stops at start where its sandbox cannot run. The command guard stays as a second layer, and a session's environment holds no secret.
+- The sandbox is proved before any run: at daemon start a short throwaway session runs the probe in a run's sandbox, setup shows the verdict before Start (`sandbox proven 2 min ago`), going live with a failed probe asks first, and a session that could not run says why (not logged in, no sandbox).
 - The sandbox is proved on each machine: the first Claude Code run after the daemon starts, or after Claude Code changes version, runs a probe inside its sandbox (gh's login by name and by path, the keychain, `~/.ssh`, a write outside the worktree, the daemon's port). The setup page and `doctor` show the last result, and anything it found open is a warning that names it.
 
 ### The board
