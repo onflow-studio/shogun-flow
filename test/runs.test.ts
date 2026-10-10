@@ -499,15 +499,16 @@ describe("a run", () => {
   it("gives runs a grace window after the machine slept, and writes the sleep down once", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const watch = new SleepWatch(15_000, Date.now());
+      const watch = new SleepWatch(15_000, Date.now(), 0);
       const run = await runs.start(ISSUE, "dispatcher");
       await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
       sessions.screen = "────\n❯ \n────\n";
       // The lid closes mid-turn; the loop fires again six hours later.
       vi.setSystemTime(Date.now() + 6 * 3_600_000);
-      const slept = watch.tick(Date.now());
+      // The process's own clock stood still while the machine slept.
+      const slept = watch.tick(Date.now(), 0);
       expect(slept).toBeGreaterThan(5 * 3_600_000);
-      expect(watch.tick(Date.now() + 15_000)).toBeNull();
+      expect(watch.tick(Date.now() + 15_000, 15_000)).toBeNull();
       runs.woke(Date.now(), slept!);
       await runs.monitor();
       expect(db.openCards()).toEqual([]);
