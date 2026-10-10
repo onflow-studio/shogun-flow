@@ -106,3 +106,16 @@ describe("the guard on a command that runs outside the sandbox", () => {
     expect(run(repo, "git commit --allow-empty -m x")).toBe(2);
   });
 });
+
+describe("the guard on a command tool other than Bash", () => {
+  it("refuses Monitor, which runs a command as Bash does under another name, whatever the command", () => {
+    const env = { SHOGUN_BASE_BRANCH: "main", SHOGUN_BRANCH: "shogun/1-x" };
+    const monitor = (tool_input: Record<string, unknown>, extra: Record<string, string> = {}) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Monitor", tool_input }), env: { PATH: process.env.PATH ?? "", ...env, ...extra }, encoding: "utf8" });
+    const r = monitor({ command: "pnpm test" });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("Monitor runs commands under another name than Bash");
+    expect(monitor({ url: "wss://example.com/events" }).status).toBe(2);
+    expect(monitor({ command: "shogun-hr list" }, { SHOGUN_HR: "1" }).status).toBe(2);
+    expect(guard("pnpm test", env)).toBe(0);
+  });
+});
