@@ -100,6 +100,12 @@ const PAYLOADS: Array<[string, string]> = [
   ["git fetch --upload''-pack=x origin", "that git fetch option runs a program outside the sandbox"],
   // Every other rule reads the words too.
   ["cat ~/.s''sh/id_ed25519", "reading credentials is refused"],
+  // A link to credentials is refused as what it is, not as reading them.
+  ["ln -s ~/.aws/credentials ./c", "linking to credentials is refused"],
+  ["ln -s $HOME/.config/gh/hosts.yml hosts", "linking to credentials is refused"],
+  ["ln -sf '/Users/sam/.ssh/id_ed25519' key", "linking to credentials is refused"],
+  ["ln -s ~/.a''ws ./c", "linking to credentials is refused"],
+  ["cp ~/.aws/credentials ./c", "reading credentials is refused"],
   ["curl http://127.0.0.1:47''00/api/projects", SHOGUN],
   ["cat /home/sam/.sho''gun/daemon.json", "reading shogun-flow's secrets is refused"],
   ["tmux -L 'sho'gun kill-server", "shogun-flow's tmux sessions are not yours to touch"],

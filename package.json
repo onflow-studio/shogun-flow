@@ -27,7 +27,8 @@
     "test": "vitest run",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build",
     "pack:check": "node scripts/pack-check.mjs",
-    "cycle": "node --no-warnings --import tsx scripts/cycle-board.ts"
+    "cycle": "node --no-warnings --import tsx scripts/cycle-board.ts",
+    "session:check": "node --no-warnings --import tsx scripts/session-check.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.1",

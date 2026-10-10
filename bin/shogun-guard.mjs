@@ -55,6 +55,8 @@ const RULES = [
   [/\b(sudo|doas)\b/, "sudo and doas are refused", "root"],
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z-]*\s+)*(["']?(\/|~|\$\{?HOME\b|\.\.)(["'\s/}]|$)|["']?(\$\(|`|\$\{?[A-Za-z_]))/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
   [/\brm\s+(-[a-zA-Z-]+\s+)*--recursive\b[^|;&]*\s["']?(\/|~|\$|`|\.\.)/, "that rm reaches outside the worktree, or works its path out when it runs", "rm"],
+  // A link to credentials, before the rule that reads one as reading them: the refusal says what the command does.
+  [/\bln\b[^|;&]*\s["']?(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "linking to credentials is refused", "credentials"],
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
   [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\b(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|-\S+))*\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
@@ -1058,8 +1060,8 @@ function matches(path, pattern) {
 
 /**
  * Why a file tool may not write where it is about to, or null: Claude Code's file tools run in its own
- * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's folder, its
- * temp folder), wherever links lead, and never to a `closed` path there (the run's own files).
+ * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's temp
+ * folder), wherever links lead, and never to a `closed` path there (the worktree's `.git` pointer).
  */
 /** A disk that ignores case takes `Settings.json` for `settings.json`: compare as it does. */
 const cased = (p, fold) => (fold ? p.toLowerCase() : p);
@@ -1102,7 +1104,7 @@ export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), ho
     const real = realOf(path);
     if (real === null) return `${file} could not be followed to where it leads`;
     const [p, r] = [cased(path, fold), cased(real, fold)];
-    if (!inside(p) || !inside(r)) return `file tools write only in the worktree, the run's folder and its temp folder, not ${file}`;
+    if (!inside(p) || !inside(r)) return `file tools write only in the worktree and the run's temp folder, not ${file}`;
     const why = closedRefusal(path, shut, fold);
     if (why) return why;
   }

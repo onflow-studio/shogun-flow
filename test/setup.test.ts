@@ -10,6 +10,7 @@ import type { Mode } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
+import { CODEX_BOUNDARY } from "../src/trust.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { PROBE_SETTING } from "../src/probe.ts";
@@ -56,7 +57,10 @@ describe("the setup page", () => {
 
   it("says up front how codex works differently", () => {
     const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
-    expect(notes).toHaveLength(4);
+    expect(notes).toHaveLength(5);
+    // Its boundary first, plainly: gh's token is readable from inside its sandbox.
+    expect(notes[0]).toBe(CODEX_BOUNDARY);
+    expect(notes[0]).toMatch(/gh's token is readable from inside the sandbox/);
     expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted/);
     expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);

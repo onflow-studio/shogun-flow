@@ -26,13 +26,17 @@ function setup(env: Record<string, string> = {}) {
 }
 
 describe("a builder's file tools", () => {
-  it("write in the worktree, the run's folder and its temp folder", () => {
-    const { workdir, runDir, tmp, write } = setup();
+  it("write in the worktree and the run's temp folder, never in the run's folder", () => {
+    const { workdir, runDir, tmp, write, settings } = setup();
     expect(write(join(workdir, "src", "a.ts"))).toBe(0);
     expect(write("src/b.ts")).toBe(0);
     expect(write(join(workdir, "new", "deep", "c.md"), "MultiEdit")).toBe(0);
     expect(write(join(tmp, "notes.txt"))).toBe(0);
-    expect(write(join(runDir, "notes.md"))).toBe(0);
+    // The run's folder is closed with every run's: an allow of it would never pass a deny, so none is given.
+    expect(write(join(runDir, "notes.md"))).toBe(2);
+    expect(settings.sandbox.filesystem.allowWrite).not.toContain(runDir);
+    const command: string = settings.hooks.PreToolUse.find((h: { matcher?: string }) => h.matcher === "Edit|Write|NotebookEdit|MultiEdit").hooks[0].command;
+    expect(JSON.parse(command.match(/--allow '([^']*)'/)![1]!)).toEqual([workdir, tmp]);
   });
 
   it("are refused anywhere else, and the run's own files", () => {

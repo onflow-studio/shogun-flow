@@ -155,7 +155,7 @@ const PROGRAMS = ["gh", "git", "tmux", "claude", "node"];
  * The folders programs run from that a file tool could change, closed to it as a second layer under
  * its allowlist: those of gh, git, tmux, claude and node (where PATH finds them, and where their links
  * lead), and every folder on PATH the user may write in. Those inside `open` (the worktree, the run's
- * folder, its temp folder) are the session's anyway.
+ * temp folder) are the session's anyway.
  */
 export function binFolders(path: string, open: string[]): string[] {
   const real = (p: string) => {
@@ -346,8 +346,10 @@ export function secretsGuard(req: LaunchRequest, closed: string[] = []): string 
 
 /**
  * Claude Code's sandbox for the session's shell commands, the boundary the guard is not: writes only
- * in the worktree, what a commit changes in its git folder, the run's directory (but its own files), the temp directories and
- * the package caches; no reads of the closed paths, nor of the files named like secrets but those
+ * in the worktree, what a commit changes in its git folder, the temp directories and the package
+ * caches (never the run's folder: a deny wins over an allow in Claude Code's rules, and every run's
+ * folder is closed, `closedDirs`, so the session's own was never writable through an allow of it); no
+ * reads of the closed paths, nor of the files named like secrets but those
  * the worktree tracks (`secretRules`); no network but GitHub, the registries and
  * `hosts`, never this machine. Claude Code exits at start when the sandbox cannot run, rather than
  * running the shell unconfined, and the agent cannot ask to leave it.
@@ -362,7 +364,7 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
     // HR's one command reaches the daemon; its guard lets nothing else through.
     excludedCommands: [...UNSANDBOXED, ...(req.env.SHOGUN_HR === "1" ? ["shogun-hr", "shogun-hr *"] : [])],
     filesystem: {
-      allowWrite: [...gitWritable(gitDir, ownGitDir), req.runDir, "/tmp", "/private/tmp", ...CACHES],
+      allowWrite: [...gitWritable(gitDir, ownGitDir), "/tmp", "/private/tmp", ...CACHES],
       denyWrite: [...closed.write, ...(process.platform === "darwin" ? KEYCHAINS : [])],
       denyRead: [...closed.read, ...secrets.deny, ...(process.platform === "darwin" ? KEYCHAINS : [])],
       allowRead: secrets.allow,
@@ -586,9 +588,9 @@ export class ClaudeAgent implements Agent {
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
-    // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
+    // File tools write outside the sandbox: only in these (the run's folder is closed, as every run's), and never to git's config or a program's folder.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
-    const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
+    const writable = [req.workdir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
     const read = closed.read.map(rule);
     const instructions = repoInstructions(req.workdir);

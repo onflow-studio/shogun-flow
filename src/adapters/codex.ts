@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
+import { CODEX_BOUNDARY } from "../trust.ts";
 import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
@@ -30,7 +31,11 @@ const FILE_TOOLS = "apply_patch|Edit|Write";
 /** The permission profile a session's shell commands run under. */
 const PROFILE = "shogun";
 
-/** gh's login: Codex has no way to run gh outside its sandbox, so gh reads it from inside (the guard still refuses naming it). */
+/**
+ * gh's login: Codex has no way to run gh outside its sandbox, so gh reads it from inside (the guard
+ * still refuses naming it, but a script can get around the guard), and the keychain stays open too.
+ * `CODEX_BOUNDARY` says so wherever Codex is chosen.
+ */
 const GH_LOGIN = "~/.config/gh";
 
 /** A path as a filesystem rule of Codex's names it: a folder without Claude Code's trailing `/**`. */
@@ -38,15 +43,16 @@ const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
 
 /**
  * The permission profile for a session's shell commands, the boundary the guard is not, as one `-c`
- * value: everything readable, writes only in the worktree, what a commit changes in its git folder, the run's directory, the
- * temp directories and the package caches; the closed paths denied (gh's login aside), the ones
- * closed to changing read only, the worktree's `.codex/` among them; network through Codex's proxy
+ * value: everything readable, writes only in the worktree, what a commit changes in its git folder, the
+ * temp directories and the package caches (never the run's folder: it is closed with every run's);
+ * the closed paths denied (gh's login aside), the ones closed to changing read only, the worktree's
+ * `.codex/` among them; network through Codex's proxy
  * to GitHub, the registries and `hosts` only, which refuses this machine. It does not extend Codex's
  * `:workspace`, which keeps a worktree's git folder read only, so a commit would fail.
  */
 export function permissionsConfig(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null): string {
   const rules = new Map<string, "read" | "write" | "deny">([[":root", "read"]]);
-  if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...gitWritable(gitDir, ownGitDir), req.runDir, ...CACHES]) rules.set(p, "write");
+  if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...gitWritable(gitDir, ownGitDir), ...CACHES]) rules.set(p, "write");
   for (const p of [...closed.write.map(pathOf), `${req.workdir}/.codex`]) rules.set(p, "read");
   for (const p of closed.read.map(pathOf)) if (pathOf(p) !== GH_LOGIN) rules.set(p, "deny");
   const hosts = [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h));
@@ -169,6 +175,7 @@ export class CodexAgent implements Agent {
   readonly ask = "ask one question at a time by ending your turn with it: the question on a line of its own, then two or three short options, each on its own line lettered `A)`, `B)`, `C)`, your recommendation first and marked `(Recommended)`. Nothing after the options. shogun-flow turns it into a card in the owner's inbox and types the answer back to you.";
   readonly asksInText = true;
   readonly differences = [
+    CODEX_BOUNDARY,
     "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",

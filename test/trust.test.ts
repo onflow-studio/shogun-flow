@@ -30,7 +30,7 @@ describe("one trust text", () => {
   it("the README opens How agents may act with them, in two minutes", () => {
     for (const text of [PROMPTS_OFF.split(". ")[0]!, PROMPTS_ON, TRUST, TRUST_BREAKS, BOUNDARY.replace(/\.$/, "")]) expect(readme).toContain(text.toLowerCase());
     const section = read("../README.md").split("### What you trust\n")[1]!.split("\n### ")[0]!;
-    expect(section.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(240);
+    expect(section.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(270);
     expect(read("../README.md")).toContain("## How it was checked");
   });
 

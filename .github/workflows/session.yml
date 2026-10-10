@@ -1,0 +1,37 @@
+name: session
+
+# One real run on a fixture repository, through the run manager as the daemon wires it, on the
+# org's own runner (scripts/session-check.ts): the launch.sh and settings.json it writes are checked
+# against what test/session-loads.test.ts expects of files made from code, and the launch script
+# runs headless against no API, so shogun-flow's hooks must reach the run's spool and the worktree's
+# own must not run. On a pull request that touches what a session is made of.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "bin/**"
+      - "roles/**"
+      - "scripts/session-check.ts"
+      - "scripts/session-expect.ts"
+      - ".github/workflows/session.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: session-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  session:
+    runs-on: onflow
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm session:check --launch
