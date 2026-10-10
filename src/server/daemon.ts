@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { agentsInUse, makeAgents } from "../adapters/agents.ts";
-import type { ClaudeAgent } from "../adapters/claude.ts";
+import { type ClaudeAgent, sandboxFingerprint } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
@@ -108,7 +108,10 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const node = shq(process.execPath);
   const gauge = await machineGauge();
   const startedAt = Date.now();
-  const probe = new SandboxProbe(db);
+  // Proven again only when what decides it changed: the sandbox settings with every Claude Code project's hosts among them.
+  const probe = new SandboxProbe(db, {
+    sandbox: () => sandboxFingerprint([...served.values()].filter((s) => agentsInUse(s.config.agent.kind, s.roles()).includes("claude")).flatMap((s) => s.config.agent.hosts ?? [])),
+  });
 
   // ---- live updates ----
   const listeners = new Set<() => void>();
@@ -328,11 +331,11 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   }
 
   /**
-   * The sandbox probe in a throwaway session, when one is due (`SandboxProbe.due`): for `project`, or
+   * The sandbox probe in a throwaway session, when one is due (`SandboxProbe.due`) or the owner asked (`force`): for `project`, or
    * the first project whose roles run on Claude Code, with its sandbox settings.
    */
-  const probeEagerly = (project?: string) => {
-    if (!probe.due()) return;
+  const probeEagerly = (project?: string, force = false) => {
+    if (force ? probe.running() : !probe.due()) return;
     const p = [...served.values()].find((s) => (!project || s.project === project) && agentsInUse(s.config.agent.kind, s.roles()).includes("claude"));
     if (!p) return;
     const data = repoPaths(p.repo).data;
@@ -353,6 +356,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
           },
           out,
         ),
+        force,
       )
       .then(() => changed())
       .catch(() => {});
@@ -409,7 +413,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       void dispatch();
     },
     changed,
-    probe: { running: () => probe.running(), now: (project) => probeEagerly(project) },
+    probe: { running: () => probe.running(), now: (project, force) => probeEagerly(project, force) },
     listeners,
     devOrigin: process.env.SHOGUN_DEV_ORIGIN,
     startedAt,
