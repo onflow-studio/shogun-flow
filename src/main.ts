@@ -17,6 +17,7 @@ import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
+import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
 
@@ -43,27 +44,6 @@ options
   -v, --version            print the version
 `;
 
-const PERMISSIONS_HELP = `
-how may agents act? there is no default: this is yours to choose.
-
-  a  prompts off
-     agents act on their own. a guard refuses known dangerous commands
-     (merging, force-pushing, sudo, reading credentials), but it is not a
-     sandbox: a command can reach anything else your user can. claude code's
-     file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh,
-     ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or
-     ~/.config/systemd, nor read claude code's credentials and settings, nor
-     change ~/.claude or the run's own settings. codex runs without its
-     sandbox: the guard refuses its commands and edits that name those paths.
-     this is the mode shogun-flow is built for.
-
-  b  prompts on
-     agents edit files freely, and every command they want to run becomes a
-     card in your inbox. safer, and much slower: expect many cards.
-
-you can change this later in the board's settings.
-`;
-
 export const version = packageVersion;
 
 function flag(args: string[], name: string): string | undefined {
@@ -73,7 +53,7 @@ function flag(args: string[], name: string): string | undefined {
 
 async function askPermissions(): Promise<"auto" | "ask"> {
   if (!process.stdin.isTTY) throw new Error("setup needs an answer: pass --permissions auto or --permissions ask");
-  console.log(PERMISSIONS_HELP);
+  console.log(permissionsPrompt());
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     for (;;) {

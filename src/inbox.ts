@@ -1,4 +1,5 @@
 import { type Card, LIVE, type Run } from "./core/types.ts";
+import { SECOND_CHANGES } from "./trust.ts";
 
 /** What the owner is asked to do, as the inbox's chip says it. */
 export type Verb = "ANSWER" | "ALLOW" | "MERGE" | "DECIDE" | "APPLY" | "RETRY" | "UNBLOCK";
@@ -139,7 +140,7 @@ export function inboxItem(card: InboxCard): InboxItem {
       const needs = hold
         ? `Merge it. Auto-merge held it because ${hold}.`
         : asks
-          ? `The ${asks[1]} asks for changes: merge it anyway, or leave it.`
+          ? `The ${asks[1]} asks for changes; ${SECOND_CHANGES}. Merge it anyway, or leave it.`
           : /^reviewed, nothing must change$/.test(said)
             ? "Merge it. The reviewer passed it and auto-merge is off."
             : `Merge it, or leave it: ${words(said, 120)}.`;

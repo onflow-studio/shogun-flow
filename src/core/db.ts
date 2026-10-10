@@ -409,6 +409,11 @@ export class Db {
     return (rows as Row[]).map(card);
   }
 
+  /** An open card's detail, written again. */
+  updateCardDetail(id: number, detail: string): void {
+    this.db.prepare("UPDATE cards SET detail = ? WHERE id = ? AND status = 'open'").run(detail, id);
+  }
+
   closeCard(id: number, status: "answered" | "dismissed", answer: string | null): void {
     this.db.prepare("UPDATE cards SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status = 'open'").run(status, answer, Date.now(), id);
   }

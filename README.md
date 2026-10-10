@@ -12,7 +12,7 @@ Status: early. It runs from source; it is not on npm yet.
 2. Shogun Flow starts a Claude Code (or Codex) session on it, in a worktree and on a branch of its own.
 3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
-5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; after that the pull request comes to you whatever the review says, with the findings on the card.
+5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; a second `REVIEW CHANGES` hands the pull request to you and never merges, with the findings on the card.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
 7. While the pull request waits for you, Shogun Flow keeps an eye on it. If its checks turn red or it no longer merges cleanly, a third agent, the CI fixer, brings the branch up to date, fixes what fails and hands it over again.
 
@@ -93,11 +93,16 @@ Everything else (issues from Linear and its key, the labels that keep an issue f
 
 ## Upgrade
 
-Installed from a release, run its `npm install -g` line again. Inside the shogun-flow clone, pull and build again (once it is on npm: `npm install -g shogun-flow@latest`):
+Inside the shogun-flow clone, pull and build again:
 
 ```
 git pull && pnpm install && pnpm build
 ```
+
+<!--
+Once a release is published, this follows: installed from a release, run its `npm install -g` line again
+(once it is on npm: `npm install -g shogun-flow@latest`).
+-->
 
 Then restart the daemon so it runs the new build:
 
@@ -115,7 +120,11 @@ shogun-flow remove <path>    # take a repository off the list
 shogun-flow stop             # stop the daemon, if it still runs from a terminal
 ```
 
-Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. To unlink the command from source: `pnpm uninstall --global shogun-flow` (from a release or npm: `npm uninstall -g shogun-flow`).
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. Then unlink the command, from source: `pnpm uninstall --global shogun-flow`.
+
+<!--
+Once a release is published, this follows: installed from a release or npm, `npm uninstall -g shogun-flow`.
+-->
 
 What stays behind, and how to remove it:
 
@@ -129,6 +138,7 @@ One daemon serves every repository on your list, with one database and one inbox
 
 ```
 shogun-flow                 # inside a repository: set it up, add it, open the board; elsewhere: open the board to add one
+shogun-flow init            # set the repository up and add it to the list, without opening the board
 shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
@@ -137,7 +147,11 @@ shogun-flow status          # whether the daemon runs, on which port, what it se
 shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 shogun-flow install         # keep the daemon running: at login, and again after a crash
 shogun-flow uninstall       # stop keeping it running
+shogun-flow doctor          # check what shogun-flow needs
+shogun-flow --version
 ```
+
+Options: `--permissions auto|ask` answers how agents may act during setup instead of being asked (`auto` is prompts off), `--port <n>` sets the board's port (4700 by default, or `port` in `~/.shogun/config.json`), and `--no-open` does not open the browser.
 
 To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun-flow stop` from anywhere. Either way, agent sessions keep going in tmux: `shogun-flow start` watches them again, and a run is stopped from its panel on the board.
 
@@ -163,38 +177,55 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 ## How agents may act
 
+You choose on each machine, during setup (in the terminal, or on the setup page's agent step), and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
+
+- **Prompts off.** Agents act on their own, and a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). This is the mode Shogun Flow is built for.
+- **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
+
+### What you trust
+
 Agents' shells run in Claude Code's (or Codex's) sandbox, where gh and git have no login and the board's port is closed. Only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. Everything else runs inside, where it can't act as you.
 
 Two things break it: a GitHub token in the project's environment file (`GH_TOKEN`, `GITHUB_TOKEN`), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and `shogun-flow doctor` show as a warning naming it. On Codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.
 
-You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
+The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your base branch: require a pull request before merging and block force pushes. Setup and `doctor` warn when it does neither.
 
-- **Prompts off.** Agents act on their own. A guard refuses known dangerous commands:
+### The guard
 
-  - merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api
-  - pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)
-  - adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels
-  - every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file
-  - sudo and doas
-  - rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)
-  - reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file
-  - reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
-  - running a download: piped into a shell, or saved and then run with sh, bash, source or ./
-  - gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command
-  - git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global
-  - with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead
+A guard refuses known dangerous commands:
 
-  gh runs outside the sandbox, so the guard is its only boundary, and goes by an allowlist. What gh may do:
+- merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api
+- pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)
+- adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels
+- every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file
+- sudo and doas
+- rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)
+- reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file
+- reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service
+- running a download: piped into a shell, or saved and then run with sh, bash, source or ./
+- gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command
+- git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global
+- with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead
 
-  - gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own
-  - gh issue view, list, status, comment, create, and edit (no labels)
-  - gh run view, list, watch, and rerun of a run on the run's own branch
-  - gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version
-  - gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only
+gh runs outside the sandbox, so the guard is its only boundary, and goes by an allowlist. What gh may do:
 
-  The guard is a second layer, for what a sandbox cannot tell apart (which branch a push goes to, which gh call merges). The boundary is the agent's own sandbox, below. This is the mode Shogun Flow is built for.
+- gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own
+- gh issue view, list, status, comment, create, and edit (no labels)
+- gh run view, list, watch, and rerun of a run on the run's own branch
+- gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version
+- gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only
 
-  The sandbox and the guard keep agents in their worktree and off shogun-flow; an agent still runs as you, with your gh login, so protect your main branch: require a pull request before merging and block force pushes. Setup and `shogun-flow doctor` warn when the base branch does neither. A private repository on GitHub Free can't have branch protection or rulesets; there they say so, and the sandbox and the guard are the boundary until the repository is public or the plan is upgraded.
+The guard is a second layer, for what a sandbox cannot tell apart (which branch a push goes to, which gh call merges). A private repository on GitHub Free can't have branch protection or rulesets; there setup and `doctor` say so, and the sandbox and the guard are the boundary until the repository is public or the plan is upgraded.
+
+### The sandbox
+
+Every shell command a session runs, in either mode, runs in the agent's own OS sandbox (Seatbelt on macOS, bubblewrap on Linux), whatever way the command is spelled:
+
+- Writes only in the worktree, the repository's git folder (but its `config` and `hooks`, and the worktree's `.git` pointer), the run's folder (but its `settings.json`, `launch.sh` and the rest of Shogun Flow's own files), the temp directories and the package managers' caches (`~/.npm`, `~/.cache`, `~/Library/Caches`, the pnpm store and the like). Shell profiles, `~/.claude`, `~/.shogun` and Shogun Flow's own package are not writable.
+- No reads of the paths closed to the file tools below, nor of the run's secret, nor of the keychains (`~/Library/Keychains`).
+- Network to GitHub and the package registries only (npm, Yarn, PyPI, crates.io, Go's proxy, RubyGems), plus the hosts in `agent.hosts`. Nothing on this machine: `localhost`, `127.0.0.1` and the rest are refused, so the daemon's port is out of reach however it is written. On macOS a test that listens on a local port fails inside a session (letting it listen would let it reach the daemon too); on Linux each command has a network of its own, so it works.
+
+With Claude Code, the sandbox is on with `failIfUnavailable`: a machine where it cannot run (Linux without `bubblewrap` and `socat`, which `shogun-flow doctor` checks) stops the session at start, and the agent cannot ask to leave it. gh, git's remote commands (`push`, `fetch`, `pull`, `ls-remote`) and `git commit` run outside it, because they need gh's login and the key a commit is signed with; only a line that is one of them alone does, and gh or git named by a path, or in a line with `;`, `&&`, a pipe, a redirection or `$(…)`, runs inside. Out there, git runs only the hooks in the repository's own git folder, never a `core.hooksPath` in the worktree (so husky's hooks do not run in agents' commits; CI still runs its checks), and no file system monitor or submodule check. With commit signing on, only `git commit` signs, so the roles bring the base in with `git merge --no-commit --no-ff origin/<base>` and then `git commit --no-edit`. Codex runs every command in its sandbox, under a permission profile passed on the command line; gh reads its login from inside it, and a commit that signs with a key in `~/.ssh` or `~/.gnupg` fails there.
 
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 
@@ -204,23 +235,13 @@ What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either 
 
 The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules, so the guard takes the same list and refuses its file edits (`apply_patch`) that name one of those paths.
 
-Every shell command a session runs, in either mode, runs in the agent's own OS sandbox (Seatbelt on macOS, bubblewrap on Linux), whatever way the command is spelled:
-
-- Writes only in the worktree, the repository's git folder (but its `config` and `hooks`, and the worktree's `.git` pointer), the run's folder (but its `settings.json`, `launch.sh` and the rest of Shogun Flow's own files), the temp directories and the package managers' caches (`~/.npm`, `~/.cache`, `~/Library/Caches`, the pnpm store and the like). Shell profiles, `~/.claude`, `~/.shogun` and Shogun Flow's own package are not writable.
-- No reads of the paths closed to the file tools above, nor of the run's secret.
-- Network to GitHub and the package registries only (npm, Yarn, PyPI, crates.io, Go's proxy, RubyGems), plus the hosts in `agent.hosts`. Nothing on this machine: `localhost`, `127.0.0.1` and the rest are refused, so the daemon's port is out of reach however it is written. On macOS this also means a test that listens on a local port fails inside a session (letting it listen would let it reach the daemon too); on Linux each command has a network of its own, so it works.
-
-With Claude Code, `settings.json` turns the sandbox on with `failIfUnavailable`, so a machine where it cannot run (Linux without `bubblewrap` and `socat`, which `shogun-flow doctor` checks) stops the session at start rather than running its shell unconfined, and the agent cannot ask to leave it. gh and git's remote commands (`push`, `fetch`, `pull`, `ls-remote`) and `git commit` run outside it, behind the guard, because they need what the sandbox closes: gh's login and the key a commit is signed with. Claude Code does that only for a line that is one of them alone; a line with `;`, `&&`, a pipe, a redirection or `$(…)` runs in the sandbox whole, and so do gh and git named by a path (`/opt/homebrew/bin/gh`, `/usr/bin/git push`): the guard checks those as it checks them bare. gh's config folder is closed in the sandbox, so gh there finds no login (tested: `gh api user` and `/opt/homebrew/bin/gh api user` fail, and so does gh pointed at an empty config folder). On macOS that was not enough: gh keeps its token in the keychain, and git's osxkeychain helper the github.com password, and Claude Code's sandbox always lets a command ask the keychain's daemon. Tested from a session, `security find-generic-password -s gh:github.com -w` printed gh's token and `/usr/bin/git push --dry-run` authenticated. So the sandbox now closes `~/Library/Keychains` too, and the guard refuses `security`'s reads, `git credential` and `secret-tool lookup`. Checked from a run's own session since (Claude Code 2.1, macOS): gh by name and by path, gh with a config folder of the session's own, the keychain, git's credential helpers and a push by path all find no login. Every machine checks for itself, before any run: at daemon start (and when a project goes live, if it has not run since), a short throwaway Claude Code session runs the probe (`bin/shogun-probe.sh`) inside a run's sandbox, in a folder of its own in `/tmp`, never the repository, with no role and no file tools; failing that, and again when Claude Code's version changes, the first Claude Code run runs it before the role's work (either way the guard puts it in front of the session's first command that names neither gh nor git, and its output goes to a file, not to the agent): gh's login by name, by path and with a config of its own, the keychain, git's credential helpers, `~/.ssh`, a write outside the worktree and the daemon's port. The setup page's checks and `shogun-flow doctor` say the last result (`sandbox probe, 2 h ago: gh's login closed, keychain closed, ~/.ssh closed, writes outside the worktree closed, port closed`), a session that could not run says why (Claude Code not logged in, no sandbox), and going live while the probe failed asks first. A check that found something open is a warning naming it: on such a machine the guard's refusals (`security`'s reads, `git credential`, gh's and git's commands) are what stand between a session and that login. `true && bash bin/shogun-probe.sh`, run from a session by hand, says the same. The guard refuses what they could run or read out there: git's `--upload-pack`, `--receive-pack` and `--exec`, its options before the subcommand, a remote that is not one of the repository's, gh's aliases, extensions, config, clones and downloads, a file flag (`--body-file`, `-F`) outside the worktree and the run's own temp folder, a variable. For them, git runs only the hooks in the repository's own git folder, which a session cannot change, never a `core.hooksPath` in the worktree (so hooks a project keeps in its tree, such as husky's, do not run in agents' commits; CI still runs its checks), and no file system monitor or submodule check, which a folder in the worktree could point at a git folder of the session's making; the daemon runs git in a worktree the same way. In the git folder a session writes only what a commit changes: never its config, its hooks or the worktree's pointers to it. With commit signing on (`commit.gpgsign`), only `git commit` signs: `git merge`, `cherry-pick`, `revert`, `rebase` and `am` commit inside the sandbox, where the key and its agent are closed, so the roles bring the base in with `git merge --no-commit --no-ff origin/<base>` and then `git commit --no-edit`, and the guard answers one that would commit with that way instead. Runs keep the owner's signing; `shogun-flow doctor` and setup say when it is on. Codex runs every command in its sandbox, under a permission profile passed on the command line; gh reads its login from inside it, and a commit that signs with a key in `~/.ssh` or `~/.gnupg` fails there.
-
 A session's environment holds nothing worth taking: its run's secret, which its hooks send to the daemon, is in a file in the run's folder (mode 600) that only the hooks read.
 
-- **Prompts on.** Agents edit files freely, and every command they want to run becomes a card in your inbox. Safer, and much slower.
+### The board's port
 
-The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and only when a browser opens the page itself (it sends `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`): a plain `curl` of the page gets the page and no cookie. The CLI reads the token from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. A session's shell can neither read the token nor reach the port, and the guard refuses commands that name either.
+The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and only when a browser opens the page itself (it sends `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`): a plain `curl` of the page gets the page and no cookie. The CLI reads the token from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. The token stops other websites open in your browser and a casual call from a local process; a local process set on faking a browser's headers is not stopped, since anything running as you can send them. Keeping agents off the port is the sandbox's job: a session's shell can neither read the token nor reach the port, and the guard refuses commands that name either.
 
-What the token stops: other websites open in your browser, and a casual call from a local process or an agent. What it does not stop: a local process set on faking a browser's headers, since anything running as you can send them. Keeping agents off the port altogether is the sandbox's job, not the token's.
-
-That is the boundary: the agent's sandbox for its shell, the file rules for its own tools, the guard for what a push or a gh call means, and the token. Its limits should be plain too: what runs outside the sandbox (gh, git's remote commands, a commit) is held by the guard alone. Running agents in a container or as a separate user is the stronger boundary still, for later.
+Running agents in a container or as a separate user is the stronger boundary still, for later. How each part of this was checked is in the appendix, [How it was checked](#how-it-was-checked).
 
 ## Working with others
 
@@ -411,6 +432,14 @@ pnpm build
 ```
 
 Part of [onflow.studio](https://onflow.studio): software that works your way, not the other way round. Make it yours.
+
+## How it was checked
+
+**The probe.** Every machine proves its sandbox before any run. At daemon start (and when a project goes live, if it has not run since), a short throwaway Claude Code session runs `bin/shogun-probe.sh` inside a run's sandbox, in a folder of its own in `/tmp`, never the repository, with no role and no file tools. Failing that, and again when Claude Code's version changes, the first Claude Code run runs it before the role's work: the guard puts it in front of the session's first command that names neither gh nor git, and its output goes to a file, not to the agent. It checks gh's login by name, by path and with a config folder of its own, the keychain, git's credential helpers, `~/.ssh`, a write outside the worktree and the daemon's port. The setup page's checks and `shogun-flow doctor` say the last result (`sandbox probe, 2 h ago: gh's login closed, keychain closed, ~/.ssh closed, writes outside the worktree closed, port closed`), a session that could not run says why (Claude Code not logged in, no sandbox), and going live while the probe failed asks first. A check that found something open is a warning naming it: on such a machine the guard's refusals are what stand between a session and that login. `true && bash bin/shogun-probe.sh`, run from a session by hand, says the same.
+
+**The keychain.** On macOS, gh keeps its token in the keychain and git's osxkeychain helper the github.com password, and Claude Code's sandbox always lets a command ask the keychain's daemon. So the sandbox closes `~/Library/Keychains`, and the guard refuses `security`'s reads, `git credential` and `secret-tool lookup`. Checked from a run's own session (Claude Code 2.1, macOS): gh by name and by path, gh with a config folder of the session's own, the keychain, git's credential helpers and a push by path all find no login.
+
+**Signing.** With `commit.gpgsign` on, the key and its agent are closed inside the sandbox, so only `git commit`, which runs outside it, signs. `git merge`, `cherry-pick`, `revert`, `rebase` and `am` would commit inside it, so the guard answers one that would commit with how to commit through `git commit` instead. Runs keep the owner's signing; `shogun-flow doctor` and setup say when it is on.
 
 ## License
 

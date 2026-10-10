@@ -3,6 +3,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CLOSED, CLOSED_WRITE } from "../src/adapters/claude.ts";
+import { permissionsPrompt } from "../src/trust.ts";
 import { Help } from "../src/web/Help.tsx";
 import { docs, type HelpSection, helpShortcuts, TRUST, TRUST_BREAKS } from "../src/web/help.ts";
 import { DocsLink } from "../src/web/ui.tsx";
@@ -37,7 +38,7 @@ describe("help", () => {
   it("names every path closed to a session's file tools in the help, the README and the setup question", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    const cli = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const cli = permissionsPrompt().replace(/\s+/g, " ");
     const paths = [...CLOSED, ...CLOSED_WRITE].map((p) => p.replace(/\/\*\*$/, "")).filter((p) => !/^~\/\.(zshrc|zprofile|bashrc|profile|bash_profile)$/.test(p) && p !== "~/.claude.json");
     for (const p of paths) {
       expect(html, p).toContain(p);

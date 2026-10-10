@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { GH_MAY, REFUSED, refusal } from "../bin/shogun-guard.mjs";
 import { GH_MAY as HELP_GH_MAY, GUARD } from "../src/web/help.ts";
 import { agentsInUse } from "../src/adapters/agents.ts";
-import { ClaudeAgent, closedPaths, gitWritable, hooksPinned, sandboxSettings, toolSummary } from "../src/adapters/claude.ts";
+import { ClaudeAgent, closedPaths, lastAssistantText, gitWritable, hooksPinned, sandboxSettings, toolSummary } from "../src/adapters/claude.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
@@ -661,7 +661,7 @@ describe("guard", () => {
     expect(HELP_GH_MAY).toEqual(GH_MAY);
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const listed = readme.split("What gh may do:\n\n")[1]?.split("\n\n")[0] ?? "";
-    expect(listed.split("\n").map((l) => l.replace(/^  - /, ""))).toEqual(GH_MAY);
+    expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GH_MAY);
   });
 
   it("refuses every row of what the guard refuses", () => {
@@ -713,7 +713,7 @@ describe("guard", () => {
     expect(GUARD).toEqual(Object.values(REFUSED));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const listed = readme.split("A guard refuses known dangerous commands:\n\n")[1]?.split("\n\n")[0] ?? "";
-    expect(listed.split("\n").map((l) => l.replace(/^  - /, ""))).toEqual(GUARD);
+    expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GUARD);
   });
 
   it("goes by the project's own labels and repository", () => {
@@ -907,6 +907,28 @@ describe("adapters and config", () => {
     expect(unset).toContain("CLAUDE_CODE_MESSAGING_TOKEN");
     expect(unset).not.toMatch(/CLAUDE_CONFIG_DIR|ANTHROPIC|USE_BEDROCK/);
     expect(launch.script.indexOf("unset ")).toBeLessThan(launch.script.indexOf("exec claude"));
+  });
+
+  it("reads every block of the last message from a Claude Code transcript", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-claude-")), "session.jsonl");
+    const line = (id: string, content: unknown[]) => JSON.stringify({ type: "assistant", message: { id, role: "assistant", content } });
+    writeFileSync(
+      file,
+      [
+        line("msg_1", [{ type: "text", text: "An earlier message." }]),
+        JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", content: "ok" }] } }),
+        line("msg_2", [{ type: "text", text: "## Plan\n\n**Backend service:** a new services/review.ts." }]),
+        line("msg_2", [{ type: "tool_use", name: "Read", input: {} }]),
+        line("msg_2", [{ type: "text", text: "PLAN READY" }]),
+      ].join("\n") + "\n{\"partial",
+    );
+    const whole = "## Plan\n\n**Backend service:** a new services/review.ts.\n\nPLAN READY";
+    expect(lastAssistantText(file)).toBe(whole);
+    const agent = new ClaudeAgent();
+    expect(agent.signals("Stop", { last_assistant_message: "PLAN READY", transcript_path: file })).toEqual([{ kind: "turn-end", message: whole }]);
+    // A transcript that lags behind the hook leaves the hook's message as it is.
+    expect(agent.signals("Stop", { last_assistant_message: "READY PR 12", transcript_path: file })).toEqual([{ kind: "turn-end", message: "READY PR 12" }]);
+    expect(lastAssistantText("/nowhere.jsonl")).toBe("");
   });
 
   it("tells a working Claude Code screen from one waiting for input", () => {

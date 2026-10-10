@@ -211,9 +211,12 @@ export function makeApi(d: ApiDeps): Hono {
   const unprotectedRefusal = async (p: Served, acknowledged: boolean, by: "owner" | "hr"): Promise<string | null> => {
     if (unprotectedAcknowledged(db, p.project) || !unprotected(await cachedChecks(p))) return null;
     if (!acknowledged || by !== "owner") return by === "owner" ? UNPROTECTED_ASK : "auto-merge with no branch protection needs the owner's say-so: turn it on in settings";
+    acknowledgeUnprotected(p);
+    return null;
+  };
+  const acknowledgeUnprotected = (p: Served) => {
     db.setSetting(`${p.project}:merge.unprotected`, "yes");
     db.addEvent(p.project, null, "owner", "settings", "on this machine: auto-merge with no branch protection, the owner said yes");
-    return null;
   };
 
   /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
@@ -573,6 +576,19 @@ export function makeApi(d: ApiDeps): Hono {
     // Turning it on makes the hold label, as Settings does.
     if (on) await p.codeHost.setup().catch(() => {});
     d.changed();
+    return c.json(await setup(p));
+  });
+
+  /**
+   * The owner's yes to auto-merge already on with no branch protection: a project that went live before
+   * it was asked keeps merging, and the standing line on Settings and setup goes quiet.
+   */
+  app.post("/api/p/:project/setup/unprotected", async (c) => {
+    const p = served(c);
+    if (!unprotectedAcknowledged(db, p.project)) {
+      acknowledgeUnprotected(p);
+      d.changed();
+    }
     return c.json(await setup(p));
   });
 

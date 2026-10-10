@@ -211,22 +211,49 @@ export function toolSummary(tool: string, input: Record<string, unknown>): strin
   return detail ? `${tool}: ${detail.replace(/\s+/g, " ").slice(0, 300)}` : tool;
 }
 
-/** The last thing the assistant said, read from the session's transcript when the hook does not carry it. */
+/**
+ * The last thing the assistant said, read from the session's transcript. Claude Code writes one line
+ * per block of a message, so every line that shares the last message's id is read and their text
+ * blocks joined in order: a long plan comes whole, not as its last block.
+ */
 export function lastAssistantText(path: unknown): string {
   if (typeof path !== "string" || !existsSync(path)) return "";
   const lines = readFileSync(path, "utf8").trimEnd().split("\n");
-  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 400; i--) {
+  type Line = { type?: string; message?: { id?: string; content?: unknown } };
+  const textOf = (e: Line) => {
+    const c = e.message?.content;
+    return Array.isArray(c) ? c.filter((x: { type?: string }) => x.type === "text").map((x: { text?: string }) => x.text ?? "").join("\n") : typeof c === "string" ? c : "";
+  };
+  const parts: string[] = [];
+  let id: string | undefined;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 2000; i--) {
+    let e: Line;
     try {
-      const e = JSON.parse(lines[i]!) as { type?: string; message?: { content?: unknown } };
-      if (e.type !== "assistant") continue;
-      const c = e.message?.content;
-      const text = Array.isArray(c) ? c.filter((x: { type?: string }) => x.type === "text").map((x: { text?: string }) => x.text ?? "").join("\n") : typeof c === "string" ? c : "";
-      if (text.trim()) return text;
+      e = JSON.parse(lines[i]!) as Line;
     } catch {
-      /* a partial line */
+      continue; /* a partial line */
     }
+    if (e.type !== "assistant") continue;
+    const text = textOf(e);
+    if (!parts.length) {
+      if (!text.trim()) continue;
+      parts.push(text);
+      id = e.message?.id;
+      if (!id) break;
+    } else if (e.message?.id !== id) break;
+    else if (text.trim()) parts.unshift(text);
   }
-  return "";
+  return parts.join("\n\n");
+}
+
+/**
+ * The message a turn ended on. Claude Code's Stop hook carries only the message's last block, so the
+ * transcript's whole message wins when it holds that block; the hook's text, when the transcript lags.
+ */
+export function turnEndText(hook: unknown, path: unknown): string {
+  const said = typeof hook === "string" ? hook : "";
+  const whole = lastAssistantText(path);
+  return !said || (whole && whole.includes(said.trim())) ? whole || said : said;
 }
 
 /**
@@ -383,7 +410,7 @@ export class ClaudeAgent implements Agent {
       case "Notification":
         return /permission/i.test(String(p.message ?? "")) ? [{ kind: "permission", message: String(p.message) }] : [];
       case "Stop":
-        return [{ kind: "turn-end", message: (typeof p.last_assistant_message === "string" && p.last_assistant_message) || lastAssistantText(p.transcript_path) }];
+        return [{ kind: "turn-end", message: turnEndText(p.last_assistant_message, p.transcript_path) }];
       case "SessionEnd":
         return [{ kind: "ended", reason: String(p.reason ?? "") }];
       default:
