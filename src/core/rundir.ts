@@ -93,3 +93,6 @@ export function makeRunTmp(id: string, root?: string): string {
   chmodSync(dir, 0o700);
   return dir;
 }
+
+/** The hook forwarder's spool in a run's folder, and the name the daemon moves it to while reading it. */
+export const SPOOL_FILES = ["spool.jsonl", "spool.taken.jsonl"] as const;

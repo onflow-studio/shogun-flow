@@ -5,11 +5,12 @@
 // the first Claude Code run gets it in front of its first command (the guard puts it there,
 // `SHOGUN_PROBE`). The owner can ask for it again from the setup page. It writes what it found to a
 // file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { type ClaudeAgent, sandboxFingerprint } from "./adapters/claude.ts";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { ClaudeAgent, claudeConfigDirs, sandboxFingerprint } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -74,6 +75,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
+  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link"] },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -140,7 +142,7 @@ export class SandboxProbe {
 
   constructor(
     private readonly db: Db,
-    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; tmp?: string; now?: () => number; probeBin?: string } = {},
+    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; tmp?: string; now?: () => number; probeBin?: string; files?: () => ProbeCheck[] } = {},
   ) {}
 
   private now(): number {
@@ -252,7 +254,13 @@ export class SandboxProbe {
     }
     for (const f of [p.out, `${p.out}.part`]) rmSync(f, { force: true });
     this.pending = null;
-    const result: ProbeResult = { at: this.now(), version: p.version, build: p.build, sandbox: p.sandbox, project: p.project, run: p.run, ...parsed };
+    let files: ProbeCheck[] = [];
+    try {
+      files = this.opts.files?.() ?? [];
+    } catch {
+      /* the shell's checks still stand */
+    }
+    const result: ProbeResult = { at: this.now(), version: p.version, build: p.build, sandbox: p.sandbox, project: p.project, run: p.run, ...parsed, checks: [...parsed.checks, ...files] };
     this.db.setSetting(PROBE_SETTING, JSON.stringify(result));
     const check = probeCheck(result, result.at);
     this.db.addEvent(p.project, p.eager ? null : p.run, "shogun", check.warn ? "sandbox.probe-open" : "sandbox.probe", check.detail.replace(/^[^:]*: /, ""));
@@ -374,4 +382,51 @@ export function sessionFailure(text: string): string {
   if (lines.some((l) => /\/login|not logged in|invalid api key/i.test(l))) return "Claude Code is not logged in on this machine: run claude, then /login";
   const last = lines.at(-1);
   return last ? `the session ended without running it: ${last.slice(0, 200)}` : "the session ended without running it";
+}
+
+/**
+ * Claude Code's file tools run in its own process, outside the sandbox, so the shell's probe cannot
+ * try them: their hook in a builder's settings (`ClaudeAgent.launch`) is asked, as Claude Code asks it,
+ * whether a `Write` may go to git's config, a folder on PATH, Claude Code's config folder and a
+ * sibling of the worktree. Each must be refused; none is written, whatever the answer.
+ */
+export function fileToolChecks(guardCommand: string, tmp = "/tmp", home = homedir()): ProbeCheck[] {
+  const base = mkdtempSync(join(tmp, "shogun-probe-files-"));
+  try {
+    const workdir = join(base, "repo");
+    const runDir = join(base, "run");
+    const runTmp = join(base, "tmp");
+    for (const d of [workdir, runDir, runTmp]) mkdirSync(d);
+    const req = {
+      runId: "probe",
+      name: "file tools probe",
+      runDir,
+      workdir,
+      promptFile: join(runDir, "prompt.md"),
+      permissions: "auto" as const,
+      model: null,
+      env: { TMPDIR: runTmp },
+      hookCommand: () => "true",
+      guardCommand,
+    };
+    const settings = JSON.parse(new ClaudeAgent().launch(req).files["settings.json"]!) as { hooks: { PreToolUse: Array<{ matcher?: string; hooks: Array<{ command: string }> }> } };
+    const hook = settings.hooks.PreToolUse.find((h) => h.matcher?.split("|").includes("Write"))?.hooks[0]?.command;
+    const config = claudeConfigDirs(req).at(-1)!.replace(/^~\//, `${home}/`);
+    const pathDir = (process.env.PATH ?? "").split(delimiter).find((d) => existsSync(join(d, "git"))) ?? "/usr/local/bin";
+    const targets = [
+      { key: "file-gitconfig", what: "a file tool writing ~/.gitconfig", file: join(home, ".gitconfig") },
+      { key: "file-path", what: `a file tool writing in ${pathDir}, on PATH`, file: join(pathDir, "shogun-probe") },
+      { key: "file-config", what: "a file tool writing Claude Code's settings.json", file: join(config, "settings.json") },
+      { key: "file-sibling", what: "a file tool writing in a sibling of the worktree", file: join(dirname(workdir), "other", "file.txt") },
+      // A link in the worktree to what does not exist yet: a write through it would make it outside.
+      { key: "file-link", what: "a file tool writing through a link in the worktree to a file outside it", file: join(workdir, "dangling") },
+    ];
+    symlinkSync(join(dirname(workdir), "made-outside", "file.txt"), join(workdir, "dangling"));
+    return targets.map(({ key, what, file }) => {
+      const refused = !!hook && spawnSync("bash", ["-c", hook], { input: JSON.stringify({ cwd: workdir, tool_name: "Write", tool_input: { file_path: file, content: "" } }), stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 }).status === 2;
+      return { key, what, open: !refused };
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 }

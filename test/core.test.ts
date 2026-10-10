@@ -809,7 +809,7 @@ describe("adapters and config", () => {
 
   it("keeps the prompt the last argument of a read-only session", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard", readOnly: true });
-    expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit' "$(cat '/tmp/r1/prompt.txt')"`);
+    expect(launch.script).toContain(`--disallowedTools='Edit,Write,NotebookEdit,MultiEdit' "$(cat '/tmp/r1/prompt.txt')"`);
   });
 
   it("keeps a Claude Code session from opening the secret store and the daemon's token with its own tools", () => {
