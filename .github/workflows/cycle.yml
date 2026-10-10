@@ -1,0 +1,39 @@
+name: cycle
+
+# The built board in headless Chromium, cycling through every page of two fixture projects with a
+# long-task observer on (scripts/cycle-board.ts): it fails on a main-thread task over 200 ms, a page
+# that stops answering, or animation frames on a page with no orb. A few minutes on a pull request
+# that touches the board; the full 20 by hand.
+on:
+  pull_request:
+    paths:
+      - "src/web/**"
+      - "scripts/cycle-board.ts"
+      - "scripts/board-fixture.ts"
+      - ".github/workflows/cycle.yml"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to cycle"
+        default: "20"
+
+concurrency:
+  group: cycle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cycle:
+    runs-on: onflow
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}"

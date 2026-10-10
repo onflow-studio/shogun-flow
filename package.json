@@ -26,7 +26,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build",
-    "pack:check": "node scripts/pack-check.mjs"
+    "pack:check": "node scripts/pack-check.mjs",
+    "cycle": "node --no-warnings --import tsx scripts/cycle-board.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.1",
