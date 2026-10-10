@@ -267,6 +267,7 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
         </div>
         {env?.error && <div className="verbatim text-12 text-danger">{env.error}</div>}
         {env && env.ignored.length > 0 && <div className="text-12 text-warning">ignored, shogun-flow sets these itself: {env.ignored.join(" ")}</div>}
+        {env && env.logins.length > 0 && <div className="text-12 text-warning">{env.logins.join(", ")} in the environment file would give agents your GitHub login inside the sandbox; {env.logins.length === 1 ? "it's" : "they're"} not passed to sessions</div>}
         <div className="text-12 text-muted">
           {env ? (
             <>

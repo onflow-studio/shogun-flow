@@ -2,12 +2,17 @@
 // shogun-env <file> [name…]: prints a project's environment file as `export` lines a launch script
 // evals, so a session starts with its variables without the values being written to disk. The file
 // is dotenv: `KEY=value` lines, `#` comments, optional quotes. A file others can read is refused, as
-// the secret store is. Shogun's own variables (`SHOGUN_*`) and the names given after the file are
-// never taken from it. Errors name lines and variables, never values.
+// the secret store is. Shogun's own variables (`SHOGUN_*`), the names given after the file and a
+// GitHub login (`LOGINS`) are never taken from it. Errors name lines and variables, never values.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/**
+ * What would give gh or git a login inside the sandbox, which has none on purpose: a token, another
+ * gh config, an ssh agent, key or command, an askpass helper. Never passed to a session.
+ */
+export const LOGINS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GIT_SSH", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK", "GIT_ASKPASS", "SSH_ASKPASS"];
 const ESCAPES = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\", $: "$" };
 
 /** The variables in a dotenv text, in order, and what could not be read, by line. */
@@ -49,6 +54,7 @@ export function modeRefusal(file) {
 /**
  * Reads an environment file for sessions. Throws, with what to do, when it is missing, readable by
  * others or does not parse. `reserved`: names besides `SHOGUN_*` it may not set; they are ignored.
+ * `logins`: the names in `LOGINS` it sets, dropped too.
  */
 export function readEnvFile(file, reserved = []) {
   let refusal;
@@ -62,11 +68,13 @@ export function readEnvFile(file, reserved = []) {
   if (errors.length) throw new Error(`${file}: ${errors.join("; ")}`);
   const out = {};
   const ignored = [];
+  const logins = [];
   for (const [k, v] of vars) {
     if (k.startsWith("SHOGUN_") || reserved.includes(k)) ignored.push(k);
+    else if (LOGINS.includes(k)) logins.push(k);
     else out[k] = v;
   }
-  return { vars: out, ignored: [...new Set(ignored)] };
+  return { vars: out, ignored: [...new Set(ignored)], logins: [...new Set(logins)] };
 }
 
 const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;

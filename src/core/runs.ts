@@ -49,7 +49,7 @@ export interface RunDeps {
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
   secretCommand?(name: string): string;
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
-  envFile?(): { path: string; command: string } | null;
+  envFile?(): { path: string; command: string; logins?: string[] } | null;
   env(runId: string): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
@@ -486,6 +486,7 @@ export class RunManager {
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
     const envFile = this.d.envFile?.() ?? null;
+    if (envFile?.logins?.length) this.d.db.addEvent(this.d.project, run.id, "shogun", "env.logins-dropped", `not passed to the session: ${envFile.logins.join(", ")}, a GitHub login inside the sandbox`);
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     const launch = agent.launch({
@@ -501,7 +502,7 @@ export class RunManager {
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
-      ...(envFile ? { envFile } : {}),
+      ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
       readOnly,
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],

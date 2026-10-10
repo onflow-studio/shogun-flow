@@ -177,6 +177,8 @@ export interface EnvFileView {
   file: string;
   names: string[];
   ignored: string[];
+  /** Names that would give gh or git a login inside the sandbox: never passed to a session. */
+  logins: string[];
   error: string | null;
 }
 

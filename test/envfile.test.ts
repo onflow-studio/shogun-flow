@@ -9,6 +9,7 @@ import { parseEnv, readEnvFile } from "../bin/shogun-env.mjs";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
+import { runChecks } from "../src/checks.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -53,7 +54,7 @@ describe("an environment file", () => {
 
   it("never sets shogun-flow's own variables or a session marker", () => {
     const file = envFile("SHOGUN_PROJECT=other/repo\nCLAUDECODE=1\nAWS_PROFILE=widgets-agent\n");
-    expect(readEnvFile(file, ["CLAUDECODE"])).toEqual({ vars: { AWS_PROFILE: "widgets-agent" }, ignored: ["SHOGUN_PROJECT", "CLAUDECODE"] });
+    expect(readEnvFile(file, ["CLAUDECODE"])).toEqual({ vars: { AWS_PROFILE: "widgets-agent" }, ignored: ["SHOGUN_PROJECT", "CLAUDECODE"], logins: [] });
   });
 
   it("takes ~ as the home directory and must stay outside the repository", () => {
@@ -67,8 +68,41 @@ describe("an environment file", () => {
     const repo = tmp();
     const file = envFile("AWS_PROFILE=widgets-agent\nTOKEN=sample-secret-value\nSHOGUN_RUN_ID=x\n");
     const view = envFileView(file, repo);
-    expect(view).toEqual({ path: file, file, names: ["AWS_PROFILE", "TOKEN"], ignored: ["SHOGUN_RUN_ID"], error: null });
+    expect(view).toEqual({ path: file, file, names: ["AWS_PROFILE", "TOKEN"], ignored: ["SHOGUN_RUN_ID"], logins: [], error: null });
     expect(JSON.stringify(view)).not.toContain("sample-secret-value");
+  });
+});
+
+describe("a GitHub login in the environment file", () => {
+  const LOGIN_FILE = "AWS_PROFILE=widgets-agent\nGH_TOKEN=sample-gh-token\nGITHUB_TOKEN=sample-github-token\nGIT_SSH_COMMAND=ssh -i ~/.ssh/sample\n";
+
+  it("is never taken from it, and is named, never shown", () => {
+    const file = envFile(LOGIN_FILE);
+    expect(readEnvFile(file)).toEqual({ vars: { AWS_PROFILE: "widgets-agent" }, ignored: [], logins: ["GH_TOKEN", "GITHUB_TOKEN", "GIT_SSH_COMMAND"] });
+    const view = envFileView(file, tmp());
+    expect(view).toMatchObject({ names: ["AWS_PROFILE"], logins: ["GH_TOKEN", "GITHUB_TOKEN", "GIT_SSH_COMMAND"], error: null });
+    expect(JSON.stringify(view)).not.toMatch(/sample-gh-token|sample-github-token/);
+  });
+
+  it("warns on setup's checks and doctor", async () => {
+    const file = envFile(LOGIN_FILE);
+    const config = ConfigSchema.parse({ agent: { permissions: "auto", envFile: file } });
+    const run = async () => ({ code: 1, stdout: "", stderr: "" });
+    const checks = await runChecks(tmp(), ["claude"], config, { get: () => undefined } as never, "darwin", run);
+    const check = checks.find((c) => c.name === "environment file");
+    expect(check).toMatchObject({ ok: true, warn: true, detail: "GH_TOKEN, GITHUB_TOKEN, GIT_SSH_COMMAND in the environment file would give agents your GitHub login inside the sandbox; they're not passed to sessions" });
+    expect(JSON.stringify(checks)).not.toMatch(/sample-gh-token|sample-github-token/);
+  });
+
+  it("does not reach a session, and the run's events say so", async () => {
+    const p = project("acme/widgets", envFile(LOGIN_FILE));
+    await p.runs.start(ISSUE, "owner");
+    const env = sessionEnv(p.scripts[0]!);
+    expect(env.AWS_PROFILE).toBe("widgets-agent");
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_SSH_COMMAND"]) expect(env[name], name).toBeUndefined();
+    const events = p.db.events(100, "acme/widgets");
+    expect(events.find((e) => e.type === "env.logins-dropped")?.summary).toBe("not passed to the session: GH_TOKEN, GITHUB_TOKEN, GIT_SSH_COMMAND, a GitHub login inside the sandbox");
+    expect(JSON.stringify(events)).not.toMatch(/sample-gh-token|sample-github-token/);
   });
 });
 
