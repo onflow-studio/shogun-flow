@@ -3,7 +3,7 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
 import { type Card, ON_BACKGROUND, type Run } from "./core/types.ts";
-import { holdOf, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
+import { holdOf, mergedLine, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
 export interface NeedItem {
@@ -253,6 +253,17 @@ export function projectPipeline(home: AttentionView & { stages: PipelineStage[] 
   return { needs: home.needs.length, stopped: home.stopped.length, held: home.held.length, first, stoppedItems: home.stopped, stages: home.stages.map(({ items: _, ...s }) => s), next: home.next, recent: home.recent };
 }
 
+const EVERY = (n: number, state: StageSummary["state"]) => `in ${n} projects${state === "held" ? " · all held" : ""}`;
+
+/** Merged's figures added up: today's is said unless today is every project's whole window. */
+function merge(each: StageSummary[]): StageSummary["figures"] {
+  const all = each.filter((s) => s.figures);
+  if (!all.length) return undefined;
+  // A project younger than a day merged all of its count today.
+  const day = all.some((s) => s.figures!.day != null) ? all.reduce((n, s) => n + (s.figures!.day ?? s.count), 0) : null;
+  return { day, auto: all.reduce((n, s) => n + s.figures!.auto, 0) };
+}
+
 /** `project` names a row, for recent across projects. */
 export function combinePipelines(rows: Array<ProjectPipeline & { project?: string }>): CombinedPipeline {
   const needs = rows.reduce((n, r) => n + r.needs, 0);
@@ -266,11 +277,12 @@ export function combinePipelines(rows: Array<ProjectPipeline & { project?: strin
     const count = each.reduce((n, s) => n + s.count, 0);
     const busy = each.filter((s) => s.count);
     const state = !count ? "empty" : busy.some((s) => s.state === "moving") ? "moving" : "held";
-    const detail = !count ? (each[0]!.detail) : busy.length === 1 ? busy[0]!.detail : `in ${busy.length} projects${state === "held" ? " · all held" : ""}`;
     // Merged names its window once: every project's, or the week when they differ.
     const windows = new Set(each.map((s) => s.window).filter((w) => w != null));
     const window = windows.size ? (windows.size === 1 ? [...windows][0] : "this week") : undefined;
-    stages.push({ key, count, detail, state, ...(window ? { window } : {}) });
+    const figures = merge(each);
+    const detail = !count ? each[0]!.detail : busy.length === 1 ? busy[0]!.detail : figures && window ? mergedLine(figures.day, figures.auto, window) || EVERY(busy.length, state) : EVERY(busy.length, state);
+    stages.push({ key, count, detail, state, ...(window ? { window } : {}), ...(figures ? { figures } : {}) });
   }
   const recent = rows
     .flatMap((r) => r.recent.map((x) => ({ ...x, ...(r.project ? { project: r.project } : {}) })))

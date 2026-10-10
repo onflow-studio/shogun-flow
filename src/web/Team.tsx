@@ -4,7 +4,7 @@ import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
 import { usePoll } from "./poll.ts";
-import { filterFeed, foldItems, kindClass, readFeedShown, togglePick, writeFeedShown } from "./team.ts";
+import { filterFeed, foldItems, kindClass, readFeedShown, threadFeed, togglePick, writeFeedShown } from "./team.ts";
 import { docs } from "./help.ts";
 import { Ago, Empty, Orb, RoleSquare, RunMark, roleHue, roleOrb, runOrb } from "./ui.tsx";
 
@@ -177,9 +177,13 @@ export function RoleSetup({ role }: { role: RoleCard }) {
   );
 }
 
-/** One run in the feed: its role, issue and title, a live orb while it works, and its lines, the older ones folded. */
-export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; now?: number }) {
+/**
+ * One run in the feed: its role, issue and title, a live orb while it works, and its lines, the older ones folded.
+ * With `earlier`, the same role's older runs on the issue: "4 runs" opens them under it.
+ */
+export function FeedGroup({ entry, hue, now, earlier = [] }: { entry: FeedRun; hue: number; now?: number; earlier?: FeedRun[] }) {
   const [open, setOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const { run, items } = entry;
   const ending = entry.ending ? { label: entry.ending, color: endingHue(entry.ending) } : null;
   const { shown, folded } = foldItems(items, open);
@@ -187,7 +191,8 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
   const working = run.ended_at === null && runOrb(run) !== null;
   return (
     <li className={`border-b border-border px-3 py-2 ${working ? "flow-edge" : "edge-hue"}`} style={{ "--hue": roleHue(hue) } as CSSProperties} data-live={working || undefined}>
-      <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 items-center gap-2 no-underline">
+      <div className="flex min-w-0 items-center gap-2">
+      <a href={link(`/${runPage(run)}/${run.id}`)} className="flex min-w-0 flex-1 items-center gap-2 no-underline">
         <span className="flex w-5 flex-none justify-center">
           <RunMark run={run} />
         </span>
@@ -202,6 +207,12 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
         )}
         <span className="flex-none text-11 text-muted">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
       </a>
+        {earlier.length > 0 && (
+          <button type="button" className="flex-none text-11 text-muted hover:text-text" aria-expanded={runsOpen} title={`${runsOpen ? "hide" : "show"} the ${run.role}'s earlier runs on ${issueRef(run.issue)}`} onClick={() => setRunsOpen(!runsOpen)} data-runs={earlier.length + 1}>
+            {earlier.length + 1} runs {runsOpen ? "▴" : "▾"}
+          </button>
+        )}
+      </div>
       {shown.length ? (
         <ul className="mt-1 pl-7">
           {shown.map((e) => (
@@ -225,6 +236,13 @@ export function FeedGroup({ entry, hue, now }: { entry: FeedRun; hue: number; no
         </ul>
       ) : (
         <div className="mt-1 pl-7 text-12 text-muted">no update yet</div>
+      )}
+      {runsOpen && (
+        <ol className="mt-2 ml-7 border-t border-border" aria-label={`earlier ${run.role} runs on ${issueRef(run.issue)}`}>
+          {earlier.map((e) => (
+            <FeedGroup key={e.run.id} entry={e} hue={hue} now={now} />
+          ))}
+        </ol>
       )}
     </li>
   );
@@ -255,8 +273,8 @@ function Feed({ feed, roles }: { feed: FeedRun[]; roles: RoleCard[] }) {
         <Empty title="nothing yet" hint="what a run says, the tools it uses, its questions and pull requests show here while it works, and for a day after" docs="roles" />
       ) : (
         <ol aria-live="polite" aria-relevant="additions">
-          {shown.map((entry) => (
-            <FeedGroup key={entry.run.id} entry={entry} hue={hue(entry.run.role)} />
+          {threadFeed(shown).map(([entry, ...earlier]) => (
+            <FeedGroup key={entry!.run.id} entry={entry!} earlier={earlier} hue={hue(entry!.run.role)} />
           ))}
         </ol>
       )}

@@ -34,10 +34,12 @@ export interface PipelineItem {
 export interface PipelineStage {
   key: StageKey;
   count: number;
-  /** One line: what is in it and, when it is held, why; merged's has a line per figure. */
+  /** One line: what is in it and, when it is held, why; merged's names each figure with its window. */
   detail: string;
   /** Merged only: the window its count covers, named once in its head (`this week`, `since the project started, 4 days`). */
   window?: string;
+  /** Merged only: today's count (null when today is the whole window) and how many merged on their own in the window, for the overview to add up. */
+  figures?: { day: number | null; auto: number };
   /** `held`: nothing in it moves. */
   state: "empty" | "moving" | "held";
   items: PipelineItem[];
@@ -81,9 +83,13 @@ const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocke
 /** The window merged's count covers: this week, or on a project younger than a week its whole life. */
 const mergedWindow = (since: number | null, now: number): string => (coversAll(7, since, now) ? `since the project started, ${ageText(since!, now)}` : "this week");
 
-/** Merged's lines under its count: today's (unless today is the whole window) and how many merged on their own. */
-function mergedLines(day: number, auto: number, since: number | null, now: number): string {
-  return [coversAll(1, since, now) ? "" : `${day} today`, auto ? `${auto} on their own` : ""].filter(Boolean).join("\n");
+/**
+ * Merged's line under its count, each figure with its window so none reads as a part of another: today's (null when
+ * today is the whole window) and how many merged on their own in the window: `58 today · 90 on their own this week`.
+ */
+export function mergedLine(day: number | null, auto: number, window: string): string {
+  const own = auto ? `${auto} on their own${day == null ? "" : window === "this week" ? " this week" : " since the start"}` : "";
+  return [day == null ? "" : `${day} today`, own].filter(Boolean).join(" · ");
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -174,6 +180,8 @@ export function pipelineView(i: PipelineInput): PipelineView {
   const day = merged.filter((m) => m.at! >= i.now - DAY).length;
   const own = new Set(i.autoMerged ?? []);
   const auto = merged.filter((m) => m.pr != null && own.has(m.pr)).length;
+  const window = mergedWindow(i.since ?? null, i.now);
+  const today = coversAll(1, i.since ?? null, i.now) ? null : day;
 
   // An issue that waits for issues on no stage is stuck: nothing moves it until the owner queues them.
   const onTheWay = new Set([...waiting, ...planning, ...building, ...reviewing, ...ready].map((x) => x.issue));
@@ -200,9 +208,9 @@ export function pipelineView(i: PipelineInput): PipelineView {
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
     stage("ready", ready, (n) => [inLine.length ? `${inLine.length} in line` : "", n > inLine.length ? `${n - inLine.length} ${i.config.merge.auto ? "kept for you" : "for you to merge"}` : ""].filter(Boolean).join(" · ")),
-    stage("merged", merged, () => mergedLines(day, auto, i.since ?? null, i.now)),
+    stage("merged", merged, () => mergedLine(today, auto, window)),
   ];
-  stages.at(-1)!.window = mergedWindow(i.since ?? null, i.now);
+  Object.assign(stages.at(-1)!, { window, figures: { day: today, auto } });
   return { stages, merged: { day, week: merged.length, auto } };
 }
 

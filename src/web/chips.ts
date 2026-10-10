@@ -35,6 +35,9 @@ export type ChipKind =
   | "example"
   | "held-by-you"
   | "auto-merge"
+  | "merged:auto"
+  | "touches"
+  | "tokens"
   | "trigger-label"
   | `line:${LineState}`
   | `ending:${Ending}`
@@ -77,6 +80,9 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   revert: { means: "This pull request undoes a merged one, made at your request.", next: `${YOURS}only your click merges a revert.`, help: "merging-from-the-board" },
   example: { means: "An example card, to show what one looks like. It is counted nowhere and its buttons send nothing.", next: "Nothing to do: close it when you've seen it.", help: "the-board" },
   "auto-merge": { means: "Auto-merge is on for this project: a pull request the reviewer passed, green and without conflicts, merges with no one in the loop.", next: `${YOURS}Settings, Roles turns it off.`, help: "merging-from-the-board" },
+  "merged:auto": { means: "Auto-merge merged this pull request on its own, with no one in the loop: the reviewer passed it, it was green and without conflicts.", next: `${YOURS}revert it here if it should not have gone in.`, help: "merging-from-the-board" },
+  touches: { means: "How often you stepped in on the runs behind this pull request: an answer or a reply to a card, a card dismissed, keys sent to a screen, or a stop.", next: `${NOTHING}fewer is better; it counts what a run could not do alone.`, help: "the-board" },
+  tokens: { means: "The tokens every run that led to this pull request used: in is the uncached input, out the output; the cache is counted apart.", next: `${NOTHING}it tells what the pull request cost.`, help: "the-board" },
   "trigger-label": { means: "The label that queues an issue to build: an issue that carries it starts once there is a free place.", next: `${YOURS}put it on an issue that says when it is done.`, help: "the-board" },
   "held-by-you": { means: "Issues kept from starting by a label you put on them, like a skip label.", next: `${YOURS}take the label off when you want them to start; nothing happens until then.`, help: "the-board" },
 
