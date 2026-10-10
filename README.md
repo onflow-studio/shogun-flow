@@ -163,6 +163,10 @@ Moving from a daemon per repository: stop the old one (a repository it still ser
 
 ## How agents may act
 
+Agents' shells run in Claude Code's (or Codex's) sandbox, where gh and git have no login and the board's port is closed. Only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. Everything else runs inside, where it can't act as you.
+
+Two things break it: a GitHub token in the project's environment file (`GH_TOKEN`, `GITHUB_TOKEN`), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and `shogun-flow doctor` show as a warning naming it. On Codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.
+
 You choose during setup on each machine, and can change it in the board's settings. The choice is written to `shogun.config.json`, but a machine acts on it only once it is chosen there: on a fresh clone, setup shows the committed answer as a suggestion and asks again (see Working with others).
 
 - **Prompts off.** Agents act on their own. A guard refuses known dangerous commands:
