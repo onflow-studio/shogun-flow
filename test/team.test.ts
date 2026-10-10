@@ -3,7 +3,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import type { Run } from "../src/core/types.ts";
-import { FEED_PER_RUN, FEED_TYPES, feedItems, feedView, groupOf, sumTools, teamView, whenText } from "../src/team.ts";
+import { FEED_PER_RUN, FEED_TYPES, feedItems, feedView, groupOf, modelName, modelText, sumTools, teamView, whenText } from "../src/team.ts";
 import { filterFeed, foldItems, togglePick } from "../src/web/team.ts";
 
 const P = "acme/widgets";
@@ -39,6 +39,20 @@ function fixture() {
   return db;
 }
 
+describe("model names", () => {
+  it("says a model by its short name, the default with what ran", () => {
+    expect(modelName("claude-opus-4-1-20250805")).toBe("opus 4.1");
+    expect(modelName("claude-sonnet-4-5")).toBe("sonnet 4.5");
+    expect(modelName("claude-opus-5-5[1m]")).toBe("opus 5.5[1m]");
+    expect(modelName("claude-3-5-sonnet-latest")).toBe("sonnet 3.5");
+    expect(modelName("opus")).toBe("opus");
+    expect(modelName("gpt-5-codex")).toBe("gpt-5-codex");
+    expect(modelText("claude-haiku-4-5-20251001", "claude-opus-4-1")).toBe("haiku 4.5");
+    expect(modelText(null, "claude-opus-4-1-20250805")).toBe("default (opus 4.1)");
+    expect(modelText(null, null)).toBe("default");
+  });
+});
+
 describe("teamView", () => {
   const config = ConfigSchema.parse({});
 
@@ -46,9 +60,9 @@ describe("teamView", () => {
     const db = fixture();
     const team = teamView({ roles: ROLES, off: ["notes"], config, stats: db.roleStats(P) });
     const card = (name: string) => team.groups.flatMap((g) => g.roles).find((r) => r.name === name)!;
-    expect(card("builder")).toMatchObject({ live: 1, runs: 4, finished: 3, success: 2 / 3, touchesPerRun: 3 / 4, agent: "claude", model: "sonnet" });
+    expect(card("builder")).toMatchObject({ live: 1, runs: 4, finished: 3, success: 2 / 3, touchesPerRun: 3 / 4, agent: "claude", model: "default (sonnet)" });
     expect(card("reviewer")).toMatchObject({ live: 0, runs: 1, finished: 1, success: 0, touchesPerRun: 0, model: "opus" });
-    expect(card("planner")).toMatchObject({ live: 0, runs: 0, success: null, touchesPerRun: null, model: null });
+    expect(card("planner")).toMatchObject({ live: 0, runs: 0, success: null, touchesPerRun: null, model: "default" });
     expect(card("audit")).toMatchObject({ agent: "codex", when: "every hour", on: "every 1h" });
     expect(card("notes").off).toBe(true);
     expect(card("builder").off).toBe(false);

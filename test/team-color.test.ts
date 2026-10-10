@@ -13,7 +13,7 @@ import { HUES, roleOrb, runOrb } from "../src/web/ui.tsx";
 
 const card = (over: Partial<RoleCard> = {}): RoleCard => ({
   name: "reviewer", title: "Reviewer", description: "", index: 2, when: "after the builder", on: "after-build", off: false, error: null, source: "built-in",
-  version: "v1", prompt: "", placeholders: [], placeholderWarnings: [], agent: "claude", model: null, live: 0, runs: 3, finished: 3, success: 1, touchesPerRun: 0, ...over,
+  version: "v1", prompt: "", placeholders: [], placeholderWarnings: [], agent: "claude", model: "default", live: 0, runs: 3, finished: 3, success: 1, touchesPerRun: 0, ...over,
 });
 
 const entry = (over: Partial<FeedRun["run"]> = {}): FeedRun =>
