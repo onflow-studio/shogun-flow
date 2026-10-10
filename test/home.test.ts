@@ -339,6 +339,14 @@ describe("the overview's pipeline across projects", () => {
     expect(combinePipelines([young, row(0, 0, [merged("this week")])]).stages[0]).toMatchObject({ window: "this week" });
     expect(combinePipelines([row(0, 0, [st("building", 1)])]).stages[0]).not.toHaveProperty("window");
   });
+
+  it("adds merged's figures up and says each with its window, so none reads as a part of another", () => {
+    const merged = (count: number, day: number | null, auto: number, window = "this week") => row(0, 0, [{ ...st("merged", count), window, figures: { day, auto } }]);
+    expect(combinePipelines([merged(100, 40, 60), merged(41, 18, 30)]).stages[0]).toMatchObject({ count: 141, detail: "58 today · 90 on their own this week", figures: { day: 58, auto: 90 } });
+    // A project younger than a day merged its whole count today.
+    expect(combinePipelines([merged(10, 4, 0), merged(3, null, 1, "since the project started, 5 hours")]).stages[0]).toMatchObject({ detail: "7 today · 1 on their own this week" });
+    expect(combinePipelines([merged(2, null, 1, "since the project started, 5 hours"), merged(1, null, 0, "since the project started, 5 hours")]).stages[0]).toMatchObject({ detail: "1 on their own" });
+  });
 });
 
 describe("addresses that open no page of their own", () => {

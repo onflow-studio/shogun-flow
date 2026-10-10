@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { get, issueRef, link, scoped, tokens, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
+import { Explain } from "./Explain.tsx";
 import { stageHue } from "./hues.ts";
 import { RevertButton } from "./Revert.tsx";
 import { Ago, Empty, Section } from "./ui.tsx";
@@ -75,12 +76,20 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
           `pr ${item.pr}`
         )}
       </span>
-      <span className={`w-24 flex-none text-right text-12 ${item.touches ? "text-text" : "text-muted"}`} title={TOUCH}>{plural(item.touches, "touch", "touches")}</span>
-      <span className={`w-28 flex-none text-right text-12 max-md:hidden text-muted`} title={`${TOKENS}: cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`}>
-        {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
+      <span className="w-24 flex-none text-right">
+        <Explain kind="touches" className={`text-12 ${item.touches ? "text-text" : "text-muted"}`} data-chip="touches">{plural(item.touches, "touch", "touches")}</Explain>
       </span>
-      <span className="w-20 flex-none text-right text-11 text-muted max-md:hidden" title={item.auto ? "auto-merge merged it on its own" : "merged by you"}>
-        {item.auto ? "auto-merge" : ""}
+      <span className="w-28 flex-none text-right max-md:hidden">
+        <Explain kind="tokens" facts={used ? [`cache ${tokens(item.cacheRead)} read · ${tokens(item.cacheWrite)} written`] : []} className="text-12 text-muted" data-chip="tokens">
+          {used ? `${tokens(item.input)} in · ${tokens(item.output)} out` : "no tokens"}
+        </Explain>
+      </span>
+      <span className="w-20 flex-none text-right max-md:hidden">
+        {item.auto ? (
+          <Explain kind="merged:auto" className="text-11 text-muted" data-chip="auto-merge">
+            auto-merge
+          </Explain>
+        ) : null}
       </span>
       <span className="w-20 flex-none whitespace-nowrap text-right text-11 text-muted max-md:hidden" title="merged">
         <Ago ts={item.merged_at} now={now} /> ago
