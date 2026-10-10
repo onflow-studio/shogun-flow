@@ -330,8 +330,11 @@ function linkRefusal(words, { cwd = "", worktree = cwd, moved = false, home = ho
   } else if (name === "cp") {
     if (!short("l") && !args.includes("--link")) return null;
   } else if (name !== "link") return null;
-  const files = positionals(args.filter((a) => a !== "--"), LINK_VALUED);
-  const toDir = args.some((a) => a === "-t" || a.startsWith("--target-directory"));
+  // A short cluster ending in t or S takes the next word as GNU reads it (`-ft .`, `-fS bak`); one with
+  // a t anywhere names the target folder, so every other positional is a source (`ln -ft . ~/.gitconfig`).
+  const valued = new Set([...LINK_VALUED, ...args.filter((a) => /^-[A-Za-z]*[tS]$/.test(a))]);
+  const files = positionals(args.filter((a) => a !== "--"), valued);
+  const toDir = args.some((a) => /^-[A-Za-z]*t[A-Za-z]*$/.test(a) || a.startsWith("--target-directory"));
   const sources = toDir || files.length < 2 ? files : files.slice(0, -1);
   for (const s of sources) {
     if (/[$`]/.test(s)) return LINK_LIVE;
