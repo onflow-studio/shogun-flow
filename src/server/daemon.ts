@@ -362,7 +362,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
 
-  const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now());
+  const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   const timers = [
     setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
     setInterval(() => {

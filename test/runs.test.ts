@@ -499,15 +499,16 @@ describe("a run", () => {
   it("gives runs a grace window after the machine slept, and writes the sleep down once", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const watch = new SleepWatch(15_000, Date.now());
+      const watch = new SleepWatch(15_000, Date.now(), 0);
       const run = await runs.start(ISSUE, "dispatcher");
       await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
       sessions.screen = "────\n❯ \n────\n";
       // The lid closes mid-turn; the loop fires again six hours later.
       vi.setSystemTime(Date.now() + 6 * 3_600_000);
-      const slept = watch.tick(Date.now());
+      // The process's own clock stood still while the machine slept.
+      const slept = watch.tick(Date.now(), 0);
       expect(slept).toBeGreaterThan(5 * 3_600_000);
-      expect(watch.tick(Date.now() + 15_000)).toBeNull();
+      expect(watch.tick(Date.now() + 15_000, 15_000)).toBeNull();
       runs.woke(Date.now(), slept!);
       await runs.monitor();
       expect(db.openCards()).toEqual([]);
@@ -927,6 +928,33 @@ describe("a planner", () => {
     const [card] = db.openCards();
     expect(card!.detail).toContain("## Plan\n\n**Add a version service:**");
     expect(card!.detail!.length).toBeGreaterThan(plan.length);
+  });
+
+  it("reads a plan Claude Code wrote in several blocks whole, on its card and on the run", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    const head = `## Plan\n\n**Add a version service:** a new services/version.ts.\n\n${"A step of the plan, in a sentence.\n\n".repeat(150)}`;
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-transcript-")), "session.jsonl");
+    const block = (text: string) => JSON.stringify({ type: "assistant", message: { id: "msg_9", role: "assistant", content: [{ type: "text", text }] } });
+    writeFileSync(file, `${block(head)}\n${block("PLAN READY")}\n`);
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "PLAN READY" });
+    const [card] = db.openCards();
+    expect(card!.detail).toContain("## Plan\n\n**Add a version service:**");
+    expect(card!.detail).toContain("PLAN READY");
+    expect(db.getRun(run.id)!.last_message).toBe(`${head}\n\nPLAN READY`);
+  });
+
+  it("reads an open plan card's plan again from the transcript at start", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "the last block of a long plan.\n\nPLAN READY");
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-transcript-")), "session.jsonl");
+    const block = (text: string) => JSON.stringify({ type: "assistant", message: { id: "msg_9", role: "assistant", content: [{ type: "text", text }] } });
+    writeFileSync(file, `${block("## Plan\n\n**Add a version service:** a new services/version.ts.")}\n${block("the last block of a long plan.\n\nPLAN READY")}\n`);
+    writeFileSync(join(deps.dataDir, "runs", run.id, "transcript"), file);
+    await new RunManager(deps).monitor();
+    const [card] = db.openCards();
+    expect(card!.detail).toContain("## Plan\n\n**Add a version service:**");
+    expect(card!.detail).toContain("the last block of a long plan.");
+    expect(db.runEvents(run.id).map((e) => e.type)).toContain("plan.reread");
   });
 
   it("writes an event for each tracker write, with who made it", async () => {
