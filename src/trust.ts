@@ -17,7 +17,7 @@ export const BOUNDARY = "the sandbox and the guard keep agents in their worktree
 
 /** What a Claude Code session's file tools cannot reach, in every mode. */
 export const CLOSED_FILES =
-  "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
+  "claude code's file tools write only in the worktree, the run's folder (not its own settings and launch script) and its temp folder, so never git's config, a folder on PATH or claude code's config folder (~/.claude, or the one CLAUDE_CONFIG_DIR names); they cannot read ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor claude code's credentials and settings.";
 
 /** The two answers to how agents may act. */
 export const PROMPTS_OFF = "agents act on their own, and a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). this is the mode shogun-flow is built for.";

@@ -25,7 +25,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
-import { probeSession, SandboxProbe } from "../probe.ts";
+import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
@@ -111,6 +111,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   // Proven again only when what decides it changed: the sandbox settings with every Claude Code project's hosts among them.
   const probe = new SandboxProbe(db, {
     sandbox: () => sandboxFingerprint([...served.values()].filter((s) => agentsInUse(s.config.agent.kind, s.roles()).includes("claude")).flatMap((s) => s.config.agent.hosts ?? [])),
+    files: () => fileToolChecks(`${node} ${shq(GUARD_BIN)}`),
   });
 
   // ---- live updates ----

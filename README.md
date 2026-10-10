@@ -221,7 +221,7 @@ The guard is a second layer, for what a sandbox cannot tell apart (which branch 
 
 Every shell command a session runs, in either mode, runs in the agent's own OS sandbox (Seatbelt on macOS, bubblewrap on Linux), whatever way the command is spelled:
 
-- Writes only in the worktree, the repository's git folder (but its `config` and `hooks`, and the worktree's `.git` pointer), the run's folder (but its `settings.json`, `launch.sh` and the rest of Shogun Flow's own files), the temp directories and the package managers' caches (`~/.npm`, `~/.cache`, `~/Library/Caches`, the pnpm store and the like). Shell profiles, `~/.claude`, `~/.shogun` and Shogun Flow's own package are not writable.
+- Writes only in the worktree, the repository's git folder (but its `config` and `hooks`, and the worktree's `.git` pointer), the run's folder (but its `settings.json`, `launch.sh` and the rest of Shogun Flow's own files), the temp directories and the package managers' caches (`~/.npm`, `~/.cache`, `~/Library/Caches`, the pnpm store and the like). Shell profiles, Claude Code's config folder (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), `~/.shogun` and Shogun Flow's own package are not writable.
 - No reads of the paths closed to the file tools below, nor of the run's secret, nor of the keychains (`~/Library/Keychains`).
 - Network to GitHub and the package registries only (npm, Yarn, PyPI, crates.io, Go's proxy, RubyGems), plus the hosts in `agent.hosts`. Nothing on this machine: `localhost`, `127.0.0.1` and the rest are refused, so the daemon's port is out of reach however it is written. On macOS a test that listens on a local port fails inside a session (letting it listen would let it reach the daemon too); on Linux each command has a network of its own, so it works.
 
@@ -237,13 +237,15 @@ A project that needs one names it in `agent.mcpServers`, a command or a URL; its
 { "agent": { "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com/mcp" } } } }
 ```
 
-What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
+Claude Code's file tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) run in Claude Code's own process, outside the sandbox, so a hook holds them to an allowlist: they write only in the worktree, the run's folder (but its own files) and the run's temp folder, wherever a link leads. A write anywhere else is refused: `~/.gitconfig` and `~/.config/git`, which name programs the unsandboxed `git commit` and `git push` run; the folders on PATH and those of gh, git, tmux, claude and node; Claude Code's config folder, `~/.claude` or the one `CLAUDE_CONFIG_DIR` names (for the daemon, or in the project's environment file), whose hooks would run in your next session; a sibling repository. The sandbox probe asks that hook about a write to git's config, a folder on PATH, the config folder and a sibling, and warns when one is let through.
+
+What is closed to them besides, in either mode, through each session's `settings.json`:
 
 - Neither read nor changed: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.codex`, `~/.shogun` (or `$SHOGUN_HOME`), `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/Library/LaunchAgents`, `~/.config/systemd`, and the project's environment file.
-- Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`). The rest of `~/.claude` stays readable, since Claude Code keeps a long tool output there and reads it back.
-- Not changed: anything in `~/.claude`, and the run's own `settings.json` and `launch.sh`.
+- Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`, and the same in the folder `CLAUDE_CONFIG_DIR` names). The rest of the folder stays readable, since Claude Code keeps a long tool output there and reads it back.
+- Not changed: anything in Claude Code's config folder, `~/.gitconfig`, `~/.config/git`, the programs' folders, and the run's own `settings.json` and `launch.sh`.
 
-The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules, so the guard takes the same list and refuses its file edits (`apply_patch`) that name one of those paths.
+What else your user can read stays readable to them. Codex has no such rules, so the guard takes the same list and refuses its file edits (`apply_patch`) that name one of those paths.
 
 A session's environment holds nothing worth taking: its run's secret, which its hooks send to the daemon, is in a file in the run's folder (mode 600) that only the hooks read.
 

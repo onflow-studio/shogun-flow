@@ -949,6 +949,58 @@ export function closedIn(text, closed, home = homedir()) {
   return closed.find((c) => pathIn(text, c.replace(/\/\*\*$/, ""), home)) ?? null;
 }
 
+/** A path with its links followed: the longest part that exists, made real, and the rest as named. */
+function realOf(path) {
+  let head = path;
+  const rest = [];
+  for (;;) {
+    try {
+      return join(realpathSync(head), ...rest.reverse());
+    } catch {
+      const up = dirname(head);
+      if (up === head) return path;
+      rest.push(basename(head));
+      head = up;
+    }
+  }
+}
+
+/** Whether a path is a pattern's: `dir/**` the folder and all in it, `*` one name, else the path itself. */
+function matches(path, pattern) {
+  const folder = pattern.endsWith("/**");
+  const base = folder ? pattern.slice(0, -3) : pattern;
+  if (folder && path.startsWith(`${base}/`)) return true;
+  if (!base.includes("*")) return path === base;
+  return new RegExp(`^${esc(base).replace(/\\\*/g, "[^/]*")}${folder ? "(/.*)?" : ""}$`).test(path);
+}
+
+/**
+ * Why a file tool may not write where it is about to, or null: Claude Code's file tools run in its own
+ * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's folder, its
+ * temp folder), wherever links lead, and never to a `closed` path there (the run's own files).
+ */
+export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), home = homedir() }) {
+  const named = [input?.file_path, input?.notebook_path].filter((f) => typeof f === "string");
+  if (!named.length) return "a file tool without a path is refused";
+  const abs = (p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p);
+  const roots = allow.filter(Boolean).flatMap((r) => [resolve(abs(r)), realOf(resolve(abs(r)))]);
+  const shut = closed.flatMap((c) => {
+    const p = abs(c);
+    const glob = p.indexOf("*");
+    const fixed = glob < 0 ? p : p.slice(0, glob).replace(/\/[^/]*$/, "");
+    return [p, realOf(fixed) + p.slice(fixed.length)];
+  });
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(`${r}${sep}`));
+  for (const file of named) {
+    if (file.startsWith("~")) return "name the file by its full path";
+    const path = resolve(cwd, file);
+    const real = realOf(path);
+    if (!inside(path) || !inside(real)) return `file tools write only in the worktree, the run's folder and its temp folder, not ${file}`;
+    if (shut.some((c) => matches(path, c) || matches(real, c))) return "that path is closed to agents";
+  }
+  return null;
+}
+
 /** One argument of a `shogun-hr` command: a plain word, or single-quoted text on one line, which the shell takes as it is. */
 const HR_ARG = String.raw`(?:[A-Za-z0-9@%._/:=,+-]+|'[^'\n]*')`;
 const HR_COMMAND = new RegExp(String.raw`^shogun-hr(?:[ \t]+${HR_ARG})*(?:[ \t]+<<[ \t]*'([A-Za-z_]+)'\n([\s\S]*)\n\1)?$`);
@@ -1072,7 +1124,10 @@ if (direct) {
     const at = process.argv.indexOf("--closed");
     const closed = at > 0 ? JSON.parse(process.argv[at + 1] ?? "[]") : [];
     const named = (text) => (closedIn(text, closed) ? "that path is closed to agents" : null);
-    if (process.argv.includes("--files")) why = named(JSON.stringify(payload?.tool_input ?? ""));
+    // `--allow <json>`: with `--files`, the folders a file tool may write in (Claude Code's file tools).
+    const allowAt = process.argv.indexOf("--allow");
+    const allow = allowAt > 0 ? JSON.parse(process.argv[allowAt + 1] ?? "[]") : null;
+    if (process.argv.includes("--files")) why = allow ? fileRefusal(payload?.tool_input, { allow, closed, cwd: typeof payload?.cwd === "string" ? payload.cwd : process.cwd() }) : named(JSON.stringify(payload?.tool_input ?? ""));
     else {
       // Claude Code hands the command over as a string; Codex may as an argv list.
       const command = payload?.tool_input?.command;
@@ -1094,6 +1149,8 @@ if (direct) {
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
     if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
+    // Nor a file write held to an allowlist: it may write only where it was shown to.
+    if (process.argv.includes("--allow")) why = "the file tool's call could not be read";
   }
   if (why) {
     console.error(`shogun-flow refused this command: ${why}.`);
