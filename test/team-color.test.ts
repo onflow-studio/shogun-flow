@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FeedRun, HrView, RoleCard } from "../src/web/api.ts";
 import { Hr } from "../src/web/Hr.tsx";
-import { kindClass } from "../src/web/team.ts";
+import { kindClass, threadFeed } from "../src/web/team.ts";
 import { Card, FeedGroup } from "../src/web/Team.tsx";
 import { HUES, roleOrb, runOrb } from "../src/web/ui.tsx";
 
@@ -53,6 +53,36 @@ describe("the feed", () => {
     expect(html).not.toContain("flow-edge");
     expect(html).toContain("edge-hue");
     expect(runOrb({ status: "done", role: "builder" })).toBeNull();
+  });
+
+  it("keeps one row per issue per role, its newest run on top, and opens the others on a click", () => {
+    const feed = [
+      entry({ id: "rv4", role: "reviewer", issue: "12", status: "done", ended_at: 4 }),
+      entry({ id: "b1", role: "builder", issue: "13" }),
+      entry({ id: "cf2", role: "ci-fixer", issue: "12", status: "done", ended_at: 3 }),
+      entry({ id: "rv3", role: "reviewer", issue: "12", status: "done", ended_at: 2 }),
+      entry({ id: "cf1", role: "ci-fixer", issue: "12", status: "done", ended_at: 1 }),
+      entry({ id: "rv2", role: "reviewer", issue: "12", status: "done", ended_at: 1 }),
+      entry({ id: "rv1", role: "reviewer", issue: "12", status: "done", ended_at: 0 }),
+    ];
+    const threads = threadFeed(feed);
+    expect(threads.map((t) => t.map((f) => f.run.id))).toEqual([["rv4", "rv3", "rv2", "rv1"], ["b1"], ["cf2", "cf1"]]);
+
+    const el = document.createElement("ol");
+    document.body.append(el);
+    const root = createRoot(el);
+    const [first, ...earlier] = threads[0]!;
+    act(() => root.render(h(FeedGroup, { entry: first!, earlier, hue: 1, now: Date.now() })));
+    const button = el.querySelector("[data-runs]") as HTMLButtonElement;
+    expect(button.textContent).toContain("4 runs");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelectorAll("li[class*='edge']").length).toBe(1);
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(el.querySelectorAll("li[class*='edge']").length).toBe(4);
+    act(() => root.unmount());
+    el.remove();
+    expect(renderToStaticMarkup(h(FeedGroup, { entry: entry(), hue: 1 }))).not.toContain("data-runs");
   });
 
   it("colors merged green, sent back in info and passed in accent", () => {
