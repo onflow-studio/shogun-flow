@@ -4,11 +4,11 @@ import { dirname, join } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ClaudeAgent, MCP_DENY } from "../src/adapters/claude.ts";
+import { BUILD_TOOLS, ClaudeAgent, MCP_DENY, READ_ONLY_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
-import { mcpLeak, parseProbe, probeCheck, probeSession } from "../src/probe.ts";
+import { listedTools, mcpLeak, parseProbe, probeCheck, probeSession, toolLeak, toolsLine } from "../src/probe.ts";
 import { MCP_WARNING } from "../src/trust.ts";
 import { McpServers } from "../src/web/Settings.tsx";
 // @ts-expect-error: a plain script, without types
@@ -117,8 +117,48 @@ describe("the probe's MCP check", () => {
       expect(probeText).toContain(line);
       const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(probeText)! };
       const check = probeCheck(result, 0);
-      if (tools.length === 1) expect(check.detail).toBe("0 s ago: ~/.ssh closed, MCP tools: none");
+      if (tools.length === 1) expect(check.detail).toBe("0 s ago: ~/.ssh closed, MCP tools: none, no tool outside the role's list");
       else expect(check).toMatchObject({ warn: true, detail: expect.stringContaining("MCP tools: mcp__github__push_files") });
+    }
+  });
+});
+
+describe("the probe's tools check", () => {
+  const init = (tools: string[]) => `${JSON.stringify({ type: "system", subtype: "init", tools })}\n${JSON.stringify({ type: "result", result: "DONE" })}\n`;
+
+  it("fails on any tool outside the role's list, in-process ones and ones a newer version adds alike", () => {
+    expect(listedTools(init(["Bash", "Read"]))).toEqual(["Bash", "Read"]);
+    expect(listedTools("not a stream")).toBeNull();
+    expect(toolLeak(["Bash", "Glob", "Grep", "Read"])).toEqual([]);
+    expect(toolLeak(["Bash", "Monitor", "Workflow", "EnterWorktree", "NewThing"])).toEqual(["Monitor", "Workflow", "EnterWorktree", "NewThing"]);
+    // An MCP tool has its own line.
+    expect(toolLeak(["Bash", "mcp__github__push_files"])).toEqual([]);
+    expect(toolLeak(["Bash", "Edit"], BUILD_TOOLS)).toEqual([]);
+    expect(toolLeak(["Bash", "Edit"], READ_ONLY_TOOLS)).toEqual(["Edit"]);
+    expect(toolsLine(["Bash", "Glob", "Grep", "Read"])).toBe("closed  tools           the session's tools: Bash, Glob, Grep, Read, all on the role's list");
+    expect(toolsLine([])).toBe("closed  tools           the session's tools: none");
+    expect(toolsLine(["Bash", "Monitor", "Workflow"])).toBe("OPEN    tools           tools outside the role's list: Monitor, Workflow");
+  });
+
+  it("is written after the session, and named on the setup page", async () => {
+    for (const [tools, line, detail] of [
+      [["Bash", "Read"], "closed  tools           the session's tools: Bash, Read, all on the role's list", "0 s ago: ~/.ssh closed, MCP tools: none, no tool outside the role's list"],
+      [["Bash", "Monitor"], "OPEN    tools           tools outside the role's list: Monitor", "0 s ago: open in the sandbox: tools outside the role's list: Monitor"],
+    ] as const) {
+      const base = tmp();
+      // The session as its stream shows it: the guard's mark in its folder, and the probe's lines in its one tool result, up to the nonce.
+      const run = async (cmd: string, args: string[]) => {
+        if (cmd !== "bash") return { code: 0, stdout: "", stderr: "" };
+        writeFileSync(join(dirname(args[0]!), "probe.asked"), JSON.stringify({ nonce: "n0nce" }));
+        const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `closed  ssh             reading ~/.ssh\ndone\n${probeEnd("n0nce")}\n` }] } });
+        return { code: 0, stdout: init([...tools]).replace("\n", `\n${result}\n`), stderr: "" };
+      };
+      const outcome = await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run });
+      expect(outcome).toHaveProperty("text");
+      const probeText = (outcome as { text: string }).text;
+      expect(probeText).toContain(line);
+      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(probeText)! };
+      expect(probeCheck(result, 0).detail).toBe(detail);
     }
   });
 });

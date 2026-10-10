@@ -1126,6 +1126,16 @@ export function hrRefusal(command) {
   return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
 }
 
+/**
+ * Why a command tool other than Bash is refused: `Monitor` runs a command in the same shell
+ * environment as Bash under another name (its `ws` form opens a WebSocket from Claude Code's own
+ * process), so a session's commands go through Bash, where the sandbox and the guard see them. A
+ * second layer: a session's tools are an allowlist without it, and it is denied by name.
+ */
+export function toolRefusal(toolName) {
+  return toolName === "Monitor" ? "Monitor runs commands under another name than Bash: run them with Bash" : null;
+}
+
 /** The run's repository's remotes, which only its config (closed to a session) names; undefined when they cannot be read. */
 function remotesOf(worktree) {
   try {
@@ -1278,7 +1288,7 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      why = env.SHOGUN_HR === "1" ? hrRefusal(text) : (refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
+      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.

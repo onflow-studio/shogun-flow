@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, sandboxFingerprint } from "./adapters/claude.ts";
+import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -107,6 +107,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
+  { name: "tools", keys: ["tools"], closed: "no tool outside the role's list" },
   { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"] },
 ];
 
@@ -382,7 +383,9 @@ export async function probeSession(o: ProbeSessionOptions): Promise<ProbeSession
       // The probe's own script cannot see the session's tools; the session's first line lists them.
       const leak = mcpLeak(r.stdout);
       const mcp = leak ? `\n${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}` : "";
-      return { text: `${own}${mcp}\n` };
+      const tools = listedTools(r.stdout);
+      const listed = tools ? `\n${toolsLine(tools)}` : "";
+      return { text: `${own}${mcp}${listed}\n` };
     }
     return { error: sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`) };
   } finally {
@@ -419,8 +422,31 @@ function streamStrings(stdout: string): string[] {
  * every tool): any `mcp__` one is a leak, none should be there. Null when the stream has no such line.
  */
 export function mcpLeak(stdout: string): string[] | null {
+  const tools = listedTools(stdout);
+  return tools ? tools.filter((t) => t.startsWith("mcp__")) : null;
+}
+
+/** The tools a throwaway session listed in its stream's first line, or null when the stream has no such line. */
+export function listedTools(stdout: string): string[] | null {
   const init = streamLines(stdout).find((e) => e.type === "system" && e.subtype === "init" && Array.isArray(e.tools));
-  return init ? (init.tools as unknown[]).filter((t): t is string => typeof t === "string" && t.startsWith("mcp__")) : null;
+  return init ? (init.tools as unknown[]).filter((t): t is string => typeof t === "string") : null;
+}
+
+/**
+ * The tools a session listed that are outside its role's list (`READ_ONLY_TOOLS` for the probe's session,
+ * which reads only): `Monitor`, `Workflow` and the other in-process tools, or one a newer Claude Code
+ * added. An `mcp__` one has its own line (`mcpLeak`).
+ */
+export function toolLeak(tools: string[], allowed: readonly string[] = READ_ONLY_TOOLS): string[] {
+  return tools.filter((t) => !allowed.includes(t) && !t.startsWith("mcp__"));
+}
+
+/** The probe's line for the session's tools: the list it had, or the ones outside its role's list. */
+export function toolsLine(tools: string[], allowed: readonly string[] = READ_ONLY_TOOLS): string {
+  const leak = toolLeak(tools, allowed);
+  const some = (l: string[]) => `${l.slice(0, 8).join(", ")}${l.length > 8 ? ", …" : ""}`;
+  const own = tools.filter((t) => !t.startsWith("mcp__"));
+  return leak.length ? `OPEN    tools           tools outside the role's list: ${some(leak)}` : `closed  tools           the session's tools: ${own.length ? `${some(own)}, all on the role's list` : "none"}`;
 }
 
 /** What a session's stream said in words: its lines that are not JSON, and its result. */
