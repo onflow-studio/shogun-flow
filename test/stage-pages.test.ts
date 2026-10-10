@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Run } from "../src/core/types.ts";
 import type { MergeItem, MergedPr } from "../src/web/api.ts";
 import { LiveRow } from "../src/web/Development.tsx";
-import { MergedRow } from "../src/web/Done.tsx";
+import { DONE_PAGE, MergedList, MergedRow } from "../src/web/Done.tsx";
 import { ENDINGS as OUTCOMES } from "../src/core/outcome.ts";
 import { EndedRow, IssueRow } from "../src/web/History.tsx";
 import { historyIssues, outcomeChip } from "../src/web/history.ts";
@@ -119,6 +119,16 @@ describe("merge", () => {
 
 describe("done", () => {
   const pr = (mergedAgo: number): MergedPr => ({ project: "acme/widgets", issue: "7", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", pr: 12, merged_at: NOW - mergedAgo, run_id: "r1", touches: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, auto: false, reverts: null, reverted_by: null });
+
+  it("shows the merged pull requests a page at a time, older on request", () => {
+    const many = Array.from({ length: DONE_PAGE + 3 }, (_, i) => ({ ...pr(120_000 + i), pr: 100 + i }));
+    const first = renderToStaticMarkup(h(MergedList, { prs: many }));
+    expect(first.match(/class="row /g)).toHaveLength(DONE_PAGE);
+    expect(first).toContain(">older<");
+    const few = renderToStaticMarkup(h(MergedList, { prs: many.slice(0, 3) }));
+    expect(few.match(/class="row /g)).toHaveLength(3);
+    expect(few).not.toContain(">older<");
+  });
 
   it("marks a merged row green, and a merge in the last minute glows", () => {
     const fresh = renderToStaticMarkup(h(MergedRow, { item: pr(10_000), now: NOW }));

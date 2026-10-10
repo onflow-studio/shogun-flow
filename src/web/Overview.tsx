@@ -92,22 +92,33 @@ function HeadFigure({ name, value, line, className, title, href }: { name: strin
 export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stages: StageSummary[]; projects: ProjectRow[]; inInbox(project: string): number; needs: number; stopped: number }) {
   const columns = `max-content repeat(${stages.length}, minmax(7.5rem, 1fr)) repeat(3, minmax(6.5rem, auto)) max-content`;
   const pinned = "sticky left-0 z-10 bg-surface";
+  const head = "sticky top-0 z-20 grid bg-surface";
   const names = railNames(projects.map((r) => r.project));
   const cards = projects.reduce((n, r) => n + inInbox(r.project), 0);
   const days = projects[0]?.touches.days ?? 30;
   const touches = projects.reduce((t, r) => ({ days, merged: t.merged + r.touches.merged, touches: t.touches + r.touches.touches }), { days, merged: 0, touches: 0 });
   const cell = "flex items-center justify-end bg-surface px-page py-1.5 text-12 no-underline";
   return (
-    <div className="overflow-x-auto border-b border-border" data-grid>
+    // Scrolls both ways inside its own box, so the head row stays on top (sticky) as the rows go under it.
+    <div className="isolate max-h-[70dvh] overflow-auto overscroll-contain border-b border-border" data-grid>
       <div className="grid min-w-min gap-px bg-border" style={{ gridTemplateColumns: columns }}>
-        <div className={`${pinned} flex items-end px-page py-3 text-12 text-muted`}>all projects</div>
+        <div className="sticky top-0 left-0 z-30 flex items-end bg-surface px-page py-3 text-12 text-muted" data-head>all projects</div>
         {stages.map((s) => (
-          <StagePane key={s.key} s={s} href={stageLink(s.key, null)} />
+          // On a phone the head keeps the name and the count, so it stays short while it sticks; the popover says the rest.
+          <div key={s.key} className={`${head} max-md:[&_[data-detail]]:hidden`} data-head>
+            <StagePane s={s} href={stageLink(s.key, null)} />
+          </div>
         ))}
-        <HeadFigure name="needs you" value={needs} line={cards ? `${plural(cards, "card", "cards")} in the inbox` : "no card open"} className={needs ? "pulse-signal text-signal" : "text-muted"} title="open cards and pull requests handed over to you, in every project" href="#/inbox" />
-        <HeadFigure name="stopped" value={stopped} line={stopped ? "each listed below" : "all moving"} className={stopped ? "text-warning" : "text-muted"} title="what quietly stopped moving, in every project" />
-        <HeadFigure name="per pr" value={ratio(touches)} line={`touches, ${days} days`} className="text-muted" title={touchesText(touches)} />
-        <div className="bg-surface" />
+        <div className={head} data-head>
+          <HeadFigure name="needs you" value={needs} line={cards ? `${plural(cards, "card", "cards")} in the inbox` : "no card open"} className={needs ? "pulse-signal text-signal" : "text-muted"} title="open cards and pull requests handed over to you, in every project" href="#/inbox" />
+        </div>
+        <div className={head} data-head>
+          <HeadFigure name="stopped" value={stopped} line={stopped ? "each listed below" : "all moving"} className={stopped ? "text-warning" : "text-muted"} title="what quietly stopped moving, in every project" />
+        </div>
+        <div className={head} data-head>
+          <HeadFigure name="per pr" value={ratio(touches)} line={`touches, ${days} days`} className="text-muted" title={touchesText(touches)} />
+        </div>
+        <div className={head} data-head />
         {projects.map((row) => {
           const inbox = inInbox(row.project);
           const { needs, stopped } = row.pipeline;

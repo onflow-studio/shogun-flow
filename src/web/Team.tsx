@@ -70,7 +70,7 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
             <dt className="sr-only">agent and model</dt>
             <dd className="verbatim break-words text-11 text-muted">
               {role.agent}
-              {` · ${role.model ?? "default"}`}
+              {` · ${role.model}`}
             </dd>
           </div>
         </dl>
@@ -125,7 +125,7 @@ export function RoleSetup({ role }: { role: RoleCard }) {
     ["when", role.when],
     ["on", role.on],
     ["agent", role.agent],
-    ["model", role.model ?? "the agent's default"],
+    ["model", role.model],
     ["uses", role.placeholders.length ? role.placeholders.map((p) => `{{${p}}}`).join(" ") : "no placeholders"],
     ["version", role.version],
     ["from", role.source === "built-in" ? "built in" : "this repository's .shogun/roles/"],

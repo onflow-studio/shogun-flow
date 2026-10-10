@@ -30,8 +30,8 @@ export interface RoleCard {
   placeholders: string[];
   placeholderWarnings: string[];
   agent: string;
-  /** The role's own model, else the configuration's, else what its latest run reported; null when none says. */
-  model: string | null;
+  /** The model said one way (`modelText`): the role's own or the configuration's by its short name, else `default (<what its latest run reported>)`, else `default`. */
+  model: string;
   live: number;
   runs: number;
   /** Runs that ended: done, failed or stopped. */
@@ -66,6 +66,20 @@ const PLACE_WORDS: Record<Place, string> = {
   "after-merge": "after merge",
 };
 
+/** A model's short name: `claude-opus-4-1-20250805` is `opus 4.1`, `claude-3-5-sonnet-latest` is `sonnet 3.5`; an alias or another vendor's id stays as written. */
+export function modelName(id: string): string {
+  const m = id.replace(/-(\d{8}|latest)(?=$|\[)/, "").match(/^claude-(?:([a-z]+)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d{1,2}))?-([a-z]+))(\[.*\])?$/);
+  if (!m) return id;
+  const [family, major, minor] = m[1] ? [m[1], m[2], m[3]] : [m[6], m[4], m[5]];
+  return `${family} ${major}${minor ? `.${minor}` : ""}${m[7] ?? ""}`;
+}
+
+/** The model a role runs, said one way: the one chosen (the role's or the configuration's) by its short name; none chosen, `default`, with what its latest run reported in brackets when one did. */
+export function modelText(chosen: string | null, reported: string | null): string {
+  if (chosen) return modelName(chosen);
+  return reported ? `default (${modelName(reported)})` : "default";
+}
+
 /** When a role runs, in plain words; a role with no trigger runs only when asked. */
 export function whenText(t: Trigger | null): string {
   if (!t) return "on demand";
@@ -97,7 +111,7 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
       placeholders: placeholdersIn(r.prompt),
       placeholderWarnings: placeholderWarnings(r.prompt, r.trigger),
       agent: r.agent ?? config.agent.kind,
-      model: r.model ?? config.agent.model ?? s?.model ?? null,
+      model: modelText(r.model ?? config.agent.model ?? null, s?.model ?? null),
       live: s?.live ?? 0,
       runs: s?.runs ?? 0,
       finished,
