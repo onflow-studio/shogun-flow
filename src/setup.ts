@@ -48,9 +48,9 @@ export interface SetupView {
   /**
    * The sandbox probe's verdict, said before Start: `proven` (everything closed), `failed` (open,
    * unsandboxed or could not run: Start asks first, `SANDBOX_ASK`), or neither (not run yet, running).
-   * Null when no Claude Code session runs here.
+   * `running`: one runs now. Null when no Claude Code session runs here.
    */
-  probe: { proven: boolean; failed: boolean; detail: string } | null;
+  probe: { proven: boolean; failed: boolean; running: boolean; detail: string } | null;
   /** What starting now would do, from the latest dry run. */
   preview: { builds: string[]; plans: string[]; waiting: number; error: string | null };
 }
@@ -77,6 +77,8 @@ export interface SetupInput {
   unprotectedAcknowledged?: boolean;
   /** The machine's last sandbox probe (`probeCheck`), when a Claude Code session runs here. Left out, none. */
   probe?: Check;
+  /** A probe runs now. Left out, none. */
+  probeRunning?: boolean;
 }
 
 /**
@@ -160,12 +162,12 @@ function tools(checks: Check[]): string[] {
 const AGENT_NAMES: Record<string, string> = { claude: "claude code", codex: "codex" };
 
 /** The probe's line before Start: `sandbox proven 2 min ago: …`, what failed, or that it has not run. */
-function probeVerdict(probe: Check | undefined): SetupView["probe"] {
+function probeVerdict(probe: Check | undefined, running = false): SetupView["probe"] {
   if (!probe) return null;
-  if (probe.warn) return { proven: false, failed: true, detail: `${probe.name}, ${probe.detail}` };
+  if (probe.warn) return { proven: false, failed: true, running, detail: `${probe.name}, ${probe.detail}` };
   // A probe that ran says when: `2 min ago: …`; one not run yet, or running, says so.
   const ran = /^\S+ \S+ ago: /.test(probe.detail);
-  return { proven: ran, failed: false, detail: ran ? `sandbox proven ${probe.detail}` : `${probe.name}, ${probe.detail}` };
+  return { proven: ran, failed: false, running, detail: ran ? `sandbox proven ${probe.detail}` : `${probe.name}, ${probe.detail}` };
 }
 
 export function setupView(i: SetupInput): SetupView {
@@ -239,5 +241,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, probe: probeVerdict(i.probe), phone: { machine: machine.set, on: machine.on, project }, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, probe: probeVerdict(i.probe, i.probeRunning), phone: { machine: machine.set, on: machine.on, project }, preview };
 }

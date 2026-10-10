@@ -222,6 +222,19 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .finally(() => setStarting(false));
   };
 
+  /** The sandbox probe again, now: the daemon reuses the last verdict until something that decides it changed. */
+  const probeAgain = () =>
+    post<SetupView>(scoped("/setup/probe"))
+      .then(setView)
+      .catch((e: Error) => onError(e.message));
+  // While a probe runs, its verdict is read again until it lands.
+  const probing = !!view?.probe?.running;
+  useEffect(() => {
+    if (!probing) return;
+    const t = setTimeout(() => setBump((b) => b + 1), 5_000);
+    return () => clearTimeout(t);
+  }, [probing, view]);
+
   const confirmAutoMerge = (unprotected = false) => {
     setConfirming(true);
     post<SetupView>(scoped("/setup/auto-merge"), { on: true, unprotected })
@@ -410,7 +423,14 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                 </div>
               )}
               {view?.unprotected && state.settings.autoMerge && <Unprotected acknowledged={view.unprotected.acknowledged} busy={confirming} onAcknowledge={acknowledgeUnprotected} off={{ href: link("/settings/roles") }} />}
-              {view?.probe && !sandboxAsk && <div className={`verbatim border-t border-border px-6 py-3 text-13 max-md:px-4 ${view.probe.failed ? "text-warning" : view.probe.proven ? "text-text" : "text-muted"}`}>{view.probe.detail}</div>}
+              {view?.probe && !sandboxAsk && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
+                  <span className={`verbatim min-w-0 text-13 ${view.probe.failed ? "text-warning" : view.probe.proven ? "text-text" : "text-muted"}`}>{view.probe.detail}</span>
+                  <Button variant="ghost" disabled={probing} onClick={probeAgain}>
+                    {probing ? "probing" : "probe again"}
+                  </Button>
+                </div>
+              )}
               {sandboxAsk && (
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">
                   <span className="verbatim min-w-0 text-13 text-warning">{sandboxAsk}</span>
