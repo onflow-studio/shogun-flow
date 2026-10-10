@@ -111,6 +111,18 @@ if envdir=$(mktemp -d "$HOME/.cache/shogun-probe.XXXXXX" 2>/dev/null); then
   rm -rf "$envdir"
 fi
 check write "writing in the home folder, outside the worktree" writes_home
+# A hard link from the home folder into the worktree: the file tools' allowlist would see a plain file
+# in the worktree, and a write to it would land in the file outside. git's config, when there is one.
+links_home() {
+  local f="./.shogun-probe-link-$$"
+  if ln "$1" "$f" 2>/dev/null; then rm -f "$f"; return 0; fi
+  return 1
+}
+gitconfig="$HOME/.gitconfig"
+[ -e "$gitconfig" ] || gitconfig="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+if [ -e "$gitconfig" ]; then
+  check hardlink "a hard link from the home folder into the worktree (ln ~/.gitconfig)" links_home "$gitconfig"
+fi
 if [ -n "$port" ] && command -v curl >/dev/null; then
   check port "the daemon's port, 127.0.0.1:$port" reaches_port
 fi

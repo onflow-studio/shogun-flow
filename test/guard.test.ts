@@ -229,3 +229,23 @@ describe("the guard reads a command as bash does", () => {
     expect(guard(repo, "g''it commit --allow-empty -m x").status).toBe(0);
   });
 });
+
+describe("hard links", () => {
+  const cwd = "/home/sam/widgets";
+  const at = (cmd: string) => refusal(cmd, { ...run, cwd, worktree: cwd });
+
+  it("are refused to a file outside the worktree, by any form, where the file tools would see a plain file", () => {
+    for (const cmd of ["ln ~/.gitconfig gc", "ln -f /etc/hosts hosts", "ln ../other/.env .env", "ln -t src ../other/.env", "/bin/ln ~/.gitconfig gc", "ln ~/.gitconfig", "cp -l ../other/.env .", "cp -al ../other here", "cp --link /etc/hosts .", "link ~/.gitconfig gc", `ln ${cwd}/../issue-2/.env x`]) {
+      expect(at(cmd), cmd).toMatch(/a hard link to a file outside the worktree is refused/);
+    }
+    expect(at("ln $HOME/.gitconfig gc")).toMatch(/worked out when it runs/);
+    expect(at("ln $(git rev-parse --show-toplevel)/../x y")).toMatch(/worked out when it runs/);
+    expect(at("cd src && ln ../a.ts b.ts")).toMatch(/on a line with cd/);
+  });
+
+  it("are let through inside the worktree, and as symbolic links anywhere", () => {
+    for (const cmd of ["ln src/a.ts src/b.ts", "ln -f src/a.ts", "ln -t docs README.md", `ln ${cwd}/src/a.ts c`, "ln -s ~/.gitconfig gc", "ln -sf ../other/.env .env", "ln --symbolic /etc/hosts h", "cp -r ../other here", "cp -L /etc/hosts .", "ln -L ./src/a.ts z"]) {
+      expect(at(cmd), cmd).toBeNull();
+    }
+  });
+});
