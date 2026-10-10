@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
-import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, worktreeGitDir } from "./claude.ts";
+import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -223,7 +223,7 @@ export class CodexAgent implements Agent {
       `export ${Object.entries(req.env)
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
-      `unset ${SESSION_MARKERS.join(" ")}`,
+      `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       // An exported OPENAI_API_KEY wins; otherwise one set on the board, read at launch and never written here.
       ...(req.secretCommand ? [`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(${req.secretCommand("OPENAI_API_KEY")})"; [ -z "$k" ] || export OPENAI_API_KEY="$k"; unset k; }`] : []),
       ...workdirLines(req.workdir),

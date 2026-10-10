@@ -237,11 +237,18 @@ A project that needs one names it in `agent.mcpServers`, a command or a URL; its
 { "agent": { "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com/mcp" } } } }
 ```
 
+### Other ways around the sandbox
+
+- `WebFetch` and `WebSearch` run in Claude Code's own process, where the sandbox's network rules do not hold, so every Claude Code session is denied both; a session that needs a host reaches it from its shell, through `agent.hosts`.
+- A branch can carry `.claude/settings.json` or `settings.local.json`, with hooks that would run in the next session on it (a reviewer's, a resumed builder's) before you see the pull request. Claude Code starts with `--setting-sources ''`, so it loads no settings file but Shogun Flow's own: not the worktree's, nor your user settings and the plugins they enable. It also starts with `--disable-slash-commands`, so no command or skill from the branch or from you loads.
+- A session sits in a tmux pane, and `tmux run-shell` would run a command outside the sandbox. Sessions start without `TMUX` and `TMUX_PANE`, the sandbox refuses the socket, and the probe checks that no tmux server of yours answers (`tmux closed`).
+- The run's spool and the file naming its transcript, which the daemon reads, are closed to the session, so it cannot forge a signal or point the daemon at another file.
+
 What is closed to Claude Code's file tools (`Read`, `Edit`, `Write`), in either mode, through each session's `settings.json`:
 
 - Neither read nor changed: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.codex`, `~/.shogun` (or `$SHOGUN_HOME`), `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/Library/LaunchAgents`, `~/.config/systemd`, and the project's environment file.
 - Not read: Claude Code's credentials and settings (`~/.claude/*.json`, `~/.claude.json`). The rest of `~/.claude` stays readable, since Claude Code keeps a long tool output there and reads it back.
-- Not changed: anything in `~/.claude`, and the run's own `settings.json` and `launch.sh`.
+- Not changed: anything in `~/.claude`, and the run's own `settings.json`, `launch.sh`, spool and `transcript`.
 
 The worktree, the run's folder and everything else your user can reach stay open to them. Codex has no such rules, so the guard takes the same list and refuses its file edits (`apply_patch`) that name one of those paths.
 

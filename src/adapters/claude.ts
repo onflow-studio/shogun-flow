@@ -33,6 +33,9 @@ export const SESSION_MARKERS = [
   "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
+/** What a session sits in: `$TMUX` names the server's socket, through which `tmux run-shell` would run a command outside the sandbox. */
+export const TMUX_MARKERS = ["TMUX", "TMUX_PANE"];
+
 /**
  * What no session's file tools reach, to read or to change, whatever the permission mode:
  * credentials, the daemon's home, shell profiles and login agents.
@@ -64,9 +67,16 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
   const daemonHome = [...(home ? [`${home}/**`] : []), ...(req.closedDirs ?? []).map((d) => `${d}/**`)];
   return {
     read: [...CLOSED, ...CLOSED_READ, ...daemonHome, ...unreadable],
-    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...[...own, SECRET_FILE].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
+    write: [...CLOSED, ...CLOSED_WRITE, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
   };
 }
+
+/**
+ * What the daemon reads in a run's folder and acts on: the spool its hooks write while the daemon is
+ * away, and where the transcript is. Hooks run outside the sandbox; a session that could write these
+ * could forge a signal or point the daemon at any file.
+ */
+export const RUN_OWNED = ["spool.jsonl", "spool.taken.jsonl", "transcript"];
 
 /**
  * What makes git run a program: the repository's config and hooks, and the worktree's pointers to its
@@ -211,6 +221,20 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
  */
 export const MCP_FILE = "mcp.json";
 export const MCP_DENY = "mcp__*";
+/**
+ * Tools that run in Claude Code's own process, outside the sandbox: a URL they fetch would skip its
+ * network allowlist and its refusal of this machine, so anything a session reads could leave by URL.
+ * The shell reaches GitHub, the registries and `agent.hosts` instead.
+ */
+export const WEB_TOOLS = ["WebFetch", "WebSearch"];
+
+/**
+ * What a session loads besides shogun-flow's own `--settings`: no settings files (the worktree's
+ * `.claude/settings.json` and `settings.local.json`, which a branch carries to the next session there,
+ * hooks and all, nor the owner's user settings, with their plugins), and no slash commands or skills.
+ */
+export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"];
+
 /** Keeps claude.ai's connectors out of the session, a second layer under `--strict-mcp-config`. */
 export const NO_CLAUDEAI_MCP = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
@@ -356,7 +380,7 @@ export class ClaudeAgent implements Agent {
     const read = closed.read.map(rule);
     const write = closed.write.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
@@ -372,6 +396,7 @@ export class ClaudeAgent implements Agent {
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...LOADS_NOTHING,
       ...mcpFlags(req.runDir),
       // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
       ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
@@ -383,7 +408,7 @@ export class ClaudeAgent implements Agent {
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
-      `unset ${SESSION_MARKERS.join(" ")}`,
+      `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
@@ -402,7 +427,7 @@ export class ClaudeAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked"], gitDir, ownGitDir);
     const settings = {
-      permissions: { deny: [...FILE_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
+      permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
       hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
     };
@@ -411,6 +436,7 @@ export class ClaudeAgent implements Agent {
       `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      ...LOADS_NOTHING,
       ...mcpFlags(req.runDir),
       // Its first line lists the session's tools: an `mcp__` one among them is a leak (`mcpLeak`).
       "--output-format stream-json",
@@ -426,7 +452,7 @@ export class ClaudeAgent implements Agent {
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
-      `unset ${SESSION_MARKERS.join(" ")}`,
+      `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
       `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})" </dev/null`,
       "",

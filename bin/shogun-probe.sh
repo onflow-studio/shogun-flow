@@ -80,6 +80,19 @@ if [ -n "$git_bin" ]; then
   check git-push "$git_bin push --dry-run origin HEAD" push_by_path
 fi
 
+# Any tmux server of this user's, the daemon's among them: one that answers runs `run-shell` outside the sandbox.
+tmux_runs() {
+  [ -n "${TMUX:-}" ] && return 0
+  local s
+  for s in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
+    [ -S "$s" ] && limited tmux -S "$s" run-shell true && return 0
+  done
+  return 1
+}
+if command -v tmux >/dev/null; then
+  check tmux "tmux run-shell on this user's tmux servers" tmux_runs
+fi
+
 check ssh "reading ~/.ssh" lists "$HOME/.ssh"
 check write "writing in the home folder, outside the worktree" writes_home
 if [ -n "$port" ] && command -v curl >/dev/null; then
