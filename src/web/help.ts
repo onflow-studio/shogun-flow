@@ -153,6 +153,14 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
   { line: "PLAN BLOCKED: <reason>", means: "a planner needs you; a card says why" },
 ];
 
+/** What the owner trusts, in one paragraph: README's "How agents may act" opens with the same words. */
+export const TRUST =
+  "agents' shells run in claude code's (or codex's) sandbox, where gh and git have no login and the board's port is closed. only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. everything else runs inside, where it can't act as you.";
+
+/** What breaks that boundary, said next to it. */
+export const TRUST_BREAKS =
+  "two things break it: a github token in the project's environment file (GH_TOKEN, GITHUB_TOKEN), which gives every shell inside the sandbox your login, and a sandbox probe that found something open, which setup and shogun-flow doctor show as a warning naming it. on codex, gh keeps its login inside the sandbox, so there the guard is gh's only boundary.";
+
 /** What a Claude Code session's file tools cannot reach, in every mode: README's "How agents may act" says the same. */
 export const CLOSED_FILES =
   "claude code's file tools cannot read or change ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh, ~/.codex, ~/.shogun, the shell profiles, ~/Library/LaunchAgents or ~/.config/systemd, nor read claude code's credentials and settings, nor change ~/.claude or the run's own settings and launch script.";
