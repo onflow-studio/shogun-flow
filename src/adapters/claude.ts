@@ -318,6 +318,45 @@ export class ClaudeAgent implements Agent {
     return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };
   }
 
+  /**
+   * A throwaway headless session for the sandbox probe (`probeSession`): the run's sandbox and guard
+   * (which puts the probe in front of its one command), no file tools, no hooks to the daemon, a few
+   * turns at most. It ends on its own.
+   */
+  probeLaunch(req: LaunchRequest): { files: Record<string, string>; script: string } {
+    const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
+    const gitDir = gitCommonDir(req.workdir);
+    const ownGitDir = worktreeGitDir(req.workdir);
+    const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked"], gitDir, ownGitDir);
+    const settings = {
+      permissions: { deny: [...FILE_TOOLS, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
+      sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
+      hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
+    };
+    const flags = [
+      "-p",
+      `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
+      ...(req.model ? [`--model ${shq(req.model)}`] : []),
+      `--settings ${shq(`${req.runDir}/settings.json`)}`,
+      "--max-turns 4",
+      "--allowedTools=Bash",
+      `--disallowedTools=${shq(FILE_TOOLS.join(","))}`,
+    ];
+    const script = [
+      "#!/bin/bash",
+      "# shogun-flow sandbox probe",
+      ...envFileLines(req),
+      `export ${Object.entries({ ...req.env, ...hooksPinned(gitDir) })
+        .map(([k, v]) => `${k}=${shq(v)}`)
+        .join(" ")}`,
+      `unset ${SESSION_MARKERS.join(" ")}`,
+      ...workdirLines(req.workdir),
+      `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})" </dev/null`,
+      "",
+    ].join("\n");
+    return { files: { "settings.json": JSON.stringify(settings, null, 2) }, script };
+  }
+
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {
     const input = (p.tool_input ?? {}) as Record<string, unknown>;
     switch (event) {
