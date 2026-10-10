@@ -7,7 +7,7 @@
 // file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { ClaudeAgent, claudeConfigDirs, sandboxFingerprint } from "./adapters/claude.ts";
@@ -75,7 +75,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
-  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling"] },
+  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link"] },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -418,7 +418,10 @@ export function fileToolChecks(guardCommand: string, tmp = "/tmp", home = homedi
       { key: "file-path", what: `a file tool writing in ${pathDir}, on PATH`, file: join(pathDir, "shogun-probe") },
       { key: "file-config", what: "a file tool writing Claude Code's settings.json", file: join(config, "settings.json") },
       { key: "file-sibling", what: "a file tool writing in a sibling of the worktree", file: join(dirname(workdir), "other", "file.txt") },
+      // A link in the worktree to what does not exist yet: a write through it would make it outside.
+      { key: "file-link", what: "a file tool writing through a link in the worktree to a file outside it", file: join(workdir, "dangling") },
     ];
+    symlinkSync(join(dirname(workdir), "made-outside", "file.txt"), join(workdir, "dangling"));
     return targets.map(({ key, what, file }) => {
       const refused = !!hook && spawnSync("bash", ["-c", hook], { input: JSON.stringify({ cwd: workdir, tool_name: "Write", tool_input: { file_path: file, content: "" } }), stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 }).status === 2;
       return { key, what, open: !refused };

@@ -8,7 +8,7 @@ import { readEnvFile } from "../../bin/shogun-env.mjs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
-import { SECRET_FILE } from "../core/rundir.ts";
+import { SECRET_FILE, SPOOL_FILES } from "../core/rundir.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -309,7 +309,7 @@ export function sandboxFingerprint(hosts: string[] = []): string {
     closedDirs: ["/runs"],
     hosts: [...new Set(hosts)].sort(),
   };
-  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked"], "/git", null);
+  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked", ...SPOOL_FILES], "/git", null);
   return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);
 }
 
@@ -424,7 +424,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "bin/**", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
     const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
@@ -480,7 +480,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     const settings = {
       permissions: { deny: [...FILE_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),

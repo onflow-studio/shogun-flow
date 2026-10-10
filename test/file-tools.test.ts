@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { ClaudeAgent, claudeConfigDirs } from "../src/adapters/claude.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { fileToolChecks } from "../src/probe.ts";
+// @ts-expect-error a plain script, shipped as written
+import { fileRefusal } from "../bin/shogun-guard.mjs";
 
 const GUARD = join(import.meta.dirname, "..", "bin", "shogun-guard.mjs");
 const guardCommand = `'${process.execPath}' '${GUARD}'`;
@@ -54,6 +56,39 @@ describe("a builder's file tools", () => {
     expect(write(join(workdir, "out", "x.sh"))).toBe(2);
   });
 
+  it("follow a link to what does not exist yet: a write through it would make it outside", () => {
+    const { base, workdir, write } = setup();
+    symlinkSync(join(base, "elsewhere", "hook"), join(workdir, "dangling"));
+    symlinkSync(join(base, "nowhere"), join(workdir, "dir"));
+    expect(write(join(workdir, "dangling"))).toBe(2);
+    expect(write(join(workdir, "dir", "x.sh"))).toBe(2);
+    symlinkSync(join(workdir, "loop-b"), join(workdir, "loop-a"));
+    symlinkSync(join(workdir, "loop-a"), join(workdir, "loop-b"));
+    expect(write(join(workdir, "loop-a"))).toBe(2);
+    symlinkSync(join(workdir, "src", "new.ts"), join(workdir, "inside"));
+    expect(write(join(workdir, "inside"))).toBe(0);
+  });
+
+  it("close the run's spool, which the daemon replays as hook events", () => {
+    const { runDir, write, settings } = setup();
+    for (const f of ["spool.jsonl", "spool.taken.jsonl"]) {
+      expect(write(join(runDir, f)), f).toBe(2);
+      expect(settings.sandbox.filesystem.denyWrite).toContain(join(runDir, f));
+    }
+  });
+
+  it("compare as a disk that ignores case does", () => {
+    const { workdir, runDir } = setup();
+    const allow = [workdir, runDir];
+    const closed = [`${runDir}/settings.json`, `${workdir}/.git`];
+    const at = (file: string, fold: boolean) => fileRefusal({ file_path: file }, { allow, closed, cwd: workdir, fold });
+    expect(at(join(runDir, "Settings.json"), true)).not.toBeNull();
+    expect(at(join(workdir, ".GIT"), true)).not.toBeNull();
+    expect(at(join(workdir.toUpperCase(), "..", "x"), true)).not.toBeNull();
+    expect(at(join(runDir, "Settings.json"), false)).toBeNull();
+    expect(at(join(workdir, "Src", "a.ts"), true)).toBeNull();
+  });
+
   it("refuse a call that names no path or cannot be read", () => {
     const { hook } = setup();
     const status = (input: string) => spawnSync("bash", ["-c", hook.hooks[0].command], { input }).status;
@@ -100,7 +135,7 @@ describe("Claude Code's config folder", () => {
 describe("the probe's file tool checks", () => {
   it("finds git's config, a folder on PATH, the config folder and a sibling closed", () => {
     const checks = fileToolChecks(guardCommand, tmpdir());
-    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling"]);
+    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link"]);
     for (const c of checks) expect(c.open, c.what).toBe(false);
   });
 

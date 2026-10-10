@@ -10,7 +10,7 @@ import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
-import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, writeLaunch, writePrivate } from "./rundir.ts";
+import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
@@ -606,8 +606,7 @@ export class RunManager {
   private async readSpool(runId: string): Promise<void> {
     if (this.spooling.has(runId)) return;
     const dir = join(this.d.dataDir, "runs", runId);
-    const spool = join(dir, "spool.jsonl");
-    const taken = join(dir, "spool.taken.jsonl");
+    const [spool, taken] = [join(dir, SPOOL_FILES[0]), join(dir, SPOOL_FILES[1])];
     if (!existsSync(spool) && !existsSync(taken)) return;
     this.spooling.add(runId);
     try {
