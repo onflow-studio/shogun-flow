@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { IssuesPanel } from "./Issues.tsx";
 import { PhonePanel } from "./Machine.tsx";
+import { usePoll } from "./poll.ts";
 import { type Head, OnOff, Panel, type SectionControls, Settings, TAB_HUES, Unprotected } from "./Settings.tsx";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
@@ -227,13 +228,17 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
     post<SetupView>(scoped("/setup/probe"))
       .then(setView)
       .catch((e: Error) => onError(e.message));
-  // While a probe runs, its verdict is read again until it lands.
+  // While a probe runs, its verdict is read again every 5 s until it lands; a failed read backs off.
   const probing = !!view?.probe?.running;
-  useEffect(() => {
-    if (!probing) return;
-    const t = setTimeout(() => setBump((b) => b + 1), 5_000);
-    return () => clearTimeout(t);
-  }, [probing, view]);
+  usePoll<SetupView | null>(
+    `${state.project}:${probing}`,
+    (signal) => (probing ? get<SetupView>(scoped("/setup"), signal) : Promise.resolve(null)),
+    {
+      every: () => (probing ? 5_000 : null),
+      onValue: (v) => v && setView(v),
+    },
+    [],
+  );
 
   const confirmAutoMerge = (unprotected = false) => {
     setConfirming(true);
