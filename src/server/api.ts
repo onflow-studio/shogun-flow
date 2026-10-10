@@ -119,18 +119,16 @@ export function makeApi(d: ApiDeps): Hono {
   // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (the
   // board's in its cookie, the CLI's in the header; a session's hooks carry their run's secret
   // instead, good for that run only), no request a browser marks as coming from another site, same
-  // origin, JSON bodies only (no form posts).
+  // origin on every method, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
     if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
     const site = c.req.header("sec-fetch-site");
     if (c.req.path.startsWith("/api/") && site && site !== "same-origin" && site !== "none") return c.json({ error: NOT_ALLOWED }, 403);
+    const origin = c.req.header("origin");
+    if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
-    if (c.req.method !== "GET") {
-      const origin = c.req.header("origin");
-      if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
-      if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: NOT_ALLOWED }, 415);
-    }
+    if (c.req.method !== "GET" && !(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: NOT_ALLOWED }, 415);
     await next();
   });
   /** The token, in the board's cookie or the CLI's header, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). */

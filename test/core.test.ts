@@ -213,7 +213,7 @@ describe("screen and names", () => {
 });
 
 describe("guard", () => {
-  const run = { baseBranch: "main", branch: "shogun/1-x", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700 };
+  const run = { baseBranch: "main", branch: "shogun/1-x", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700, tmp: "/tmp/shogun-run1" };
 
   // Every command the guard refuses, by the row of what it refuses that help and the README list.
   const REFUSES: Array<[keyof typeof REFUSED, string]> = [
@@ -442,6 +442,11 @@ describe("guard", () => {
     "git fetch ext::sh",
     "git fetch elsewhere",
     "git commit -F /etc/hosts",
+    "git commit -F /tmp/other/x",
+    "git commit -F /tmp/msg.txt",
+    "git commit -F /tmp/shogun-run10/msg.txt",
+    "git commit -F /var/folders/ab/T/msg.txt",
+    "gh pr comment 4 --body-file /tmp/other/x",
     "git commit --file=../x",
     "git commit -aF ~/.zprofile",
     "git commit -t /home/sam/notes.txt",
@@ -498,7 +503,8 @@ describe("guard", () => {
       "git -C . status",
       "git log --grep commit",
       "git commit -am 'fix: x'",
-      "git commit -F /tmp/msg.txt",
+      "git commit -F /tmp/shogun-run1/msg.txt",
+      "git commit -F $TMPDIR/msg.txt",
       "git commit -F msg.txt",
       'git commit -m "costs $5"',
       "git commit -m \"$(cat <<'EOF'\nfix: x, see $HOME\nEOF\n)\"",
@@ -601,7 +607,7 @@ describe("guard", () => {
   it("lets the roles' own gh use through: the pull request, comments, checks, the plan's issues", () => {
     const opts = { ...run, project: "acme/widgets", remotes: ["origin"], ownRepo: true, runBranch: (id: string) => (id === "7" ? "shogun/1-x" : "main") };
     for (const cmd of [
-      "gh pr create --base main --title 'Add a health endpoint' --body-file /tmp/pr.md",
+      "gh pr create --base main --title 'Add a health endpoint' --body-file /tmp/shogun-run1/pr.md",
       "gh pr create --repo acme/widgets --title x --body y",
       "gh pr view 4",
       "gh pr view 4 --comments",
@@ -611,15 +617,15 @@ describe("guard", () => {
       "gh pr checks 4 --watch",
       "gh pr list --head shogun/1-x",
       "gh pr comment 4 --body done",
-      "gh pr edit 4 --title 'Better title' --body-file /tmp/pr.md",
+      "gh pr edit 4 --title 'Better title' --body-file /tmp/shogun-run1/pr.md",
       "gh pr ready 4",
-      "gh pr review 4 --comment --body-file /tmp/review.md",
+      "gh pr review 4 --comment --body-file /tmp/shogun-run1/review.md",
       "gh pr close",
       "gh issue view 9 --comments",
       "gh issue list --label ready",
       "gh issue comment 9 --body 'see the plan'",
-      "gh issue create --title 'Part one' --body-file /tmp/one.md",
-      "gh issue edit 9 --body-file /tmp/plan.md",
+      "gh issue create --title 'Part one' --body-file /tmp/shogun-run1/one.md",
+      "gh issue edit 9 --body-file /tmp/shogun-run1/plan.md",
       "gh run list --branch shogun/1-x",
       "gh run view 7 --log-failed",
       "gh run watch 7",
@@ -734,7 +740,7 @@ describe("guard", () => {
 
   it("refuses every push from a session that only reads", () => {
     expect(refusal("git push -u origin shogun/1-x", { ...run, readOnly: true })).toContain("only reads");
-    expect(refusal("gh pr review 4 --comment --body-file /tmp/review.md", { ...run, readOnly: true })).toBeNull();
+    expect(refusal("gh pr review 4 --comment --body-file /tmp/shogun-run1/review.md", { ...run, readOnly: true })).toBeNull();
   });
 
   it("lets ordinary work through", () => {
@@ -764,7 +770,7 @@ describe("guard", () => {
       "curl -fsSL https://example.com/data.json -o data.json && jq . data.json",
       "tmux -L dev ls",
       "cat .shogun/roles/builder.md",
-      "gh pr review 4 --comment --body-file /tmp/review.md",
+      "gh pr review 4 --comment --body-file /tmp/shogun-run1/review.md",
       "gh issue create --title x --body y --label bug",
       "gh label list",
       "gh pr close",
