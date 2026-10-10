@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudeAgent, INSTRUCTIONS_FILE, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -77,6 +77,41 @@ describe("what a Claude Code session loads", () => {
     }
     const codex = new CodexAgent().launch(req());
     for (const f of RUN_OWNED) expect(codex.files["permissions.toml"]).toContain(`"/tmp/r1/${f}"="read"`);
+  });
+});
+
+describe("a session's tools", () => {
+  const settingsOf = (launch: { files: Record<string, string> }) => JSON.parse(launch.files["settings.json"]!) as { permissions: { deny: string[] }; hooks: { PreToolUse: Array<{ matcher?: string; hooks: Array<{ command: string }> }> } };
+
+  it("are exactly the role's list: the file tools for a builder, none for a role that reads, fresh or resumed", () => {
+    expect(READ_TOOLS).toEqual(["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"]);
+    expect(BUILD_TOOLS).toEqual([...READ_TOOLS, "Edit", "Write", "NotebookEdit", "MultiEdit"]);
+    for (const r of [req(), req({ resume: { sessionId: "s1" } })]) expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${BUILD_TOOLS.join(",")}' `);
+    for (const r of [req({ readOnly: true }), req({ readOnly: true, resume: { sessionId: "s1" } })]) {
+      expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${READ_TOOLS.join(",")}' --disallowedTools=`);
+    }
+    for (const t of IN_PROCESS_TOOLS) {
+      expect(READ_TOOLS).not.toContain(t);
+      expect(WEB_TOOLS).not.toContain(t);
+    }
+  });
+
+  it("deny Monitor and the other in-process tools by name, and the Bash guard takes Monitor too", () => {
+    for (const r of [req(), req({ readOnly: true }), req({ mcpServers: { docs: { type: "http", url: "https://docs.example.com/mcp" } } })]) {
+      const settings = settingsOf(new ClaudeAgent().launch(r));
+      for (const t of ["Monitor", "Workflow", "Artifact", "ArtifactComments", "ArtifactData", "CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger", "EnterWorktree", "PushNotification", "SendMessage"]) expect(settings.permissions.deny).toContain(t);
+      const guard = settings.hooks.PreToolUse.find((h) => h.hooks[0]?.command === "guard");
+      expect(guard?.matcher).toBe("Bash|Monitor");
+    }
+  });
+
+  it("hold for the probe's session, which reads only", () => {
+    const dir = tmp();
+    const probe = new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir, readOnly: true }));
+    expect(probe.script).toContain(` --tools='${READ_TOOLS.join(",")}' --allowedTools=Bash `);
+    const settings = settingsOf(probe);
+    for (const t of IN_PROCESS_TOOLS) expect(settings.permissions.deny).toContain(t);
+    expect(settings.hooks.PreToolUse[0]?.matcher).toBe("Bash|Monitor");
   });
 });
 

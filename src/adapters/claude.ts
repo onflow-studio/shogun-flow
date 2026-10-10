@@ -19,6 +19,44 @@ const RESUMED = "Your session ended unexpectedly and was started again. Check gi
 const FILE_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
 
 /**
+ * Exactly the tools a session gets (`--tools`, an allowlist from Claude Code's built-in set): a
+ * role that reads only (reviewer, planner, HR, the probe) gets `READ_TOOLS`, one that builds gets
+ * the file tools too. A tool a newer version adds never appears unannounced; a name a version does
+ * not know, it drops. The probe checks that a session lists nothing outside its list (`toolLeak`).
+ */
+export const READ_TOOLS = ["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"];
+export const BUILD_TOOLS = [...READ_TOOLS, ...FILE_TOOLS];
+export const sessionTools = (readOnly: boolean): string[] => (readOnly ? READ_TOOLS : BUILD_TOOLS);
+
+/**
+ * Tools that run commands, or act on this machine or the network, in Claude Code's own process under
+ * another name than Bash, where neither the sandbox nor the guard sees them: `Monitor` runs in the
+ * same shell environment as Bash (and opens a WebSocket from Claude Code's process), `EnterWorktree`
+ * runs `git worktree add`, the others schedule, publish, message or orchestrate. A second layer under
+ * the allowlist: denied by name, and the Bash guard's matcher takes `Monitor` too (`GUARDED`).
+ */
+export const IN_PROCESS_TOOLS = [
+  "Monitor",
+  "Workflow",
+  "Artifact",
+  "ArtifactComments",
+  "ArtifactData",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "ScheduleWakeup",
+  "RemoteTrigger",
+  "EnterWorktree",
+  "ExitWorktree",
+  "PushNotification",
+  "SendMessage",
+  "ListAgents",
+  "TaskStop",
+];
+/** The tools the command guard is asked about: Bash, and Monitor, which runs a command as Bash does. */
+export const GUARDED = "Bash|Monitor";
+
+/**
  * What a Claude Code session sets for the processes it runs. When shogun-flow is started from
  * inside one, its agents would inherit them: no transcripts (so no resume), and a channel back to
  * that session. Settings such as CLAUDE_CONFIG_DIR or CLAUDE_CODE_USE_BEDROCK are kept.
@@ -531,7 +569,7 @@ export class ClaudeAgent implements Agent {
     const instructions = repoInstructions(req.workdir);
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
@@ -540,7 +578,7 @@ export class ClaudeAgent implements Agent {
         // With prompts on, every tool is noted so a permission card can say what is being asked.
         PreToolUse: [
           hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"),
-          { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
+          { matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
           // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell.
           { matcher: "Read|Grep", hooks: [{ type: "command", command: secretsGuard(req), timeout: 5 }] },
           ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),
@@ -556,7 +594,8 @@ export class ClaudeAgent implements Agent {
       ...LOADS_NOTHING,
       ...(instructions ? [`--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`] : []),
       ...mcpFlags(req.runDir),
-      // `=`: the flag takes a list, and with a space it would swallow the prompt that follows.
+      // `=`: these flags take a list, and with a space they would swallow the prompt that follows.
+      `--tools=${shq(sessionTools(!!req.readOnly).join(","))}`,
       ...(req.readOnly ? [`--disallowedTools=${shq(FILE_TOOLS.join(","))}`] : []),
     ];
     const script = [
@@ -585,9 +624,9 @@ export class ClaudeAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
     const settings = {
-      permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
+      permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
-      hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
+      hooks: { PreToolUse: [{ matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
     };
     const flags = [
       "-p",
@@ -596,10 +635,11 @@ export class ClaudeAgent implements Agent {
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
       ...LOADS_NOTHING,
       ...mcpFlags(req.runDir),
-      // Its first line lists the session's tools: an `mcp__` one among them is a leak (`mcpLeak`).
+      // Its first line lists the session's tools: one outside a reading role's list (`toolLeak`), or an `mcp__` one (`mcpLeak`), is a leak.
       "--output-format stream-json",
       "--verbose",
       "--max-turns 4",
+      `--tools=${shq(READ_TOOLS.join(","))}`,
       "--allowedTools=Bash",
       `--disallowedTools=${shq(FILE_TOOLS.join(","))}`,
     ];
