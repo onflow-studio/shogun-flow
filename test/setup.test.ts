@@ -196,7 +196,7 @@ describe("whether a project was started", () => {
 describe("the setup page through the API", () => {
   beforeEach(() => vi.mocked(runChecks).mockReset().mockResolvedValue(CHECKS));
 
-  function setup(configIn: unknown = { agent: { permissions: "auto" } }, o: { fresh?: boolean; working?: string[] } = {}) {
+  function setup(configIn: unknown = { agent: { permissions: "auto" } }, o: { fresh?: boolean; working?: string[]; probe?: { running(): boolean; now(project: string, force?: boolean): void } } = {}) {
     const home = tmp();
     const repo = tmp();
     const db = new Db(":memory:");
@@ -240,6 +240,7 @@ describe("the setup page through the API", () => {
       reload: async () => {},
       changed: () => {},
       listeners: new Set(),
+      ...(o.probe ? { probe: o.probe } : {}),
     });
     const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const answers: string[] = [];
@@ -312,10 +313,10 @@ describe("the setup page through the API", () => {
 
   it("shows the sandbox probe's verdict before Start, and asks first when it found a leak", async () => {
     const { db, get, post, p, mode } = setup({ agent: { permissions: "auto" } });
-    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: false, detail: "sandbox probe, not run yet: it runs at daemon start, in a short sandboxed session" });
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: false, running: false, detail: "sandbox probe, not run yet: it runs at daemon start, in a short sandboxed session" });
     const at = Date.now() - 120_000;
     db.setSetting(PROBE_SETTING, JSON.stringify({ at, version: null, project: "acme/widgets", run: "eager", unsandboxed: false, checks: [{ key: "keychain", what: "gh's token in the keychain", open: true }] }));
-    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: true, detail: "sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain" });
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: false, failed: true, running: false, detail: "sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain" });
     const refused = await post(`${p}/setup/start`);
     expect(refused.status).toBe(400);
     expect(refused.body).toEqual({ error: `${SANDBOX_ASK} sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain`, ask: "sandbox" });
@@ -325,7 +326,25 @@ describe("the setup page through the API", () => {
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("started with the sandbox probe failing: sandbox probe, 2 min ago: open in the sandbox: gh's token in the keychain");
 
     db.setSetting(PROBE_SETTING, JSON.stringify({ at, version: null, project: "acme/widgets", run: "eager", unsandboxed: false, checks: [{ key: "keychain", what: "gh's token in the keychain", open: false }] }));
-    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: true, failed: false, detail: "sandbox proven 2 min ago: keychain closed" });
+    expect(((await get(`${p}/setup`)).body as SetupView).probe).toEqual({ proven: true, failed: false, running: false, detail: "sandbox proven 2 min ago: keychain closed" });
+  });
+
+  it("probes again when the owner asks, once at a time, and says it runs meanwhile", async () => {
+    let running = false;
+    const asked: Array<[string, boolean | undefined]> = [];
+    const { db, post, p } = setup({ agent: { permissions: "auto" } }, { probe: { running: () => running, now: (project, force) => void (asked.push([project, force]), (running = true)) } });
+    const r = await post(`${p}/setup/probe`);
+    expect(r.status).toBe(200);
+    expect((r.body as SetupView).probe).toMatchObject({ running: true });
+    expect(asked).toEqual([["acme/widgets", true]]);
+    expect((await post(`${p}/setup/probe`)).status).toBe(200);
+    expect(asked).toHaveLength(1);
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toEqual(expect.arrayContaining(["asked for the sandbox probe again"]));
+  });
+
+  it("refuses to probe a project with no Claude Code session", async () => {
+    const { post, p } = setup({ agent: { permissions: "auto", kind: "codex" } }, { probe: { running: () => false, now: () => {} } });
+    expect((await post(`${p}/setup/probe`)).status).toBe(400);
   });
 
   it("shows the issues step from the latest plan, without reading every open issue", async () => {

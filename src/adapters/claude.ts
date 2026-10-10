@@ -1,5 +1,6 @@
 // Claude Code as the agent: it starts with the role's prompt, and reports through its hooks.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findPr } from "../core/outcome.ts";
@@ -200,6 +201,30 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
       allowLocalBinding: false,
     },
   };
+}
+
+/**
+ * The sandbox a probe session gets, as a short hash: the settings for placeholder paths and `hosts`.
+ * A change to its rules (the closed paths, the caches, the hosts) is a sandbox the probe has not proven.
+ */
+export function sandboxFingerprint(hosts: string[] = []): string {
+  const req: LaunchRequest = {
+    runId: "probe",
+    name: "sandbox probe",
+    runDir: "/run",
+    workdir: "/workdir",
+    promptFile: "/run/prompt.md",
+    permissions: "auto",
+    model: null,
+    env: { SHOGUN_PORT_FILE: "/home/port.json" },
+    hookCommand: () => "true",
+    guardCommand: "guard",
+    readOnly: true,
+    closedDirs: ["/runs"],
+    hosts: [...new Set(hosts)].sort(),
+  };
+  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked"], "/git", null);
+  return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);
 }
 
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];

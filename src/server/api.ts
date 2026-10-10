@@ -85,8 +85,8 @@ export interface ApiDeps {
   /** Reads the list of projects again. */
   reload(): Promise<void>;
   changed(): void;
-  /** The machine's sandbox probe: whether one runs now, and running one in a throwaway session for a project going live, when one is due. */
-  probe?: { running(): boolean; now(project: string): void };
+  /** The machine's sandbox probe: whether one runs now, and running one in a throwaway session for a project going live, when one is due, or with `force` whenever none runs. */
+  probe?: { running(): boolean; now(project: string, force?: boolean): void };
   listeners: Set<() => void>;
   /** The board's origin while it runs from vite. */
   devOrigin?: string;
@@ -201,7 +201,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
     const machine = d.home().phone;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
   };
 
   /**
@@ -556,6 +556,18 @@ export function makeApi(d: ApiDeps): Hono {
     d.probe?.now(p.project);
     void d.dispatch();
     d.changed();
+    return c.json(await setup(p));
+  });
+
+  /** The owner's "probe again": the sandbox probe in a throwaway session now, though nothing that decides it changed. */
+  app.post("/api/p/:project/setup/probe", async (c) => {
+    const p = served(c);
+    if (!probeOf(p).probe) throw new Error("no Claude Code session runs for this project: there is no sandbox to probe");
+    if (!d.probe?.running()) {
+      db.addEvent(p.project, null, "owner", "setup", "asked for the sandbox probe again");
+      d.probe?.now(p.project, true);
+      d.changed();
+    }
     return c.json(await setup(p));
   });
 
