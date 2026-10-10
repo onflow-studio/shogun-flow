@@ -100,6 +100,8 @@ const WAITING_FOR_INPUT = "the session is waiting for input";
 const BACKGROUND_CEILING_MS = 2 * 3_600_000;
 /** How many delivered signal ids are remembered, so one read again from the spool is not applied twice. */
 const HEARD_MAX = 2000;
+/** How much of a run's last message it keeps: enough for a whole plan on the run's page. */
+const LAST_MESSAGE_MAX = 20_000;
 /** Times a builder is sent back to fix its pull request before the owner is asked. */
 const MAX_NUDGES = 2;
 /** Times a run whose session died gets a new one before it fails. */
@@ -648,12 +650,36 @@ export class RunManager {
       return;
     }
     const message = (path && agent.lastMessage?.(path)) || "";
-    if (!message.trim() || message.slice(-4000) === run.last_message) return;
+    if (!message.trim() || message.slice(-LAST_MESSAGE_MAX) === run.last_message) return;
     const place = this.placeOfRun(run);
     const outcome = place === "after-build" ? classifyReview(message) : place === "plan" ? classifyPlan(message) : classifyMessage(message).kind === "none" ? null : classifyMessage(message);
     if (!outcome) return;
     this.event(run, "shogun", "turn.recovered", "the turn ended while the daemon was away: its outcome is read from the transcript");
     await this.onSignal(run, { kind: "turn-end", message });
+  }
+
+  /**
+   * After a start of the daemon: an open plan card shows its plan read again from the planner's
+   * transcript, so one written before plans were read whole shows whole.
+   */
+  private rereadPlans(): void {
+    for (const card of this.d.db.openCards(undefined, this.d.project)) {
+      if (card.kind !== "plan") continue;
+      const run = this.d.db.getRun(card.run_id);
+      if (!run) continue;
+      let path: string;
+      try {
+        path = readFileSync(join(this.d.dataDir, "runs", run.id, "transcript"), "utf8").trim();
+      } catch {
+        continue;
+      }
+      const message = (path && this.agentOf(run.agent).lastMessage?.(path)) || "";
+      const detail = `${run.url}\n\n${message}`.trim();
+      if (classifyPlan(message)?.kind !== "ready" || detail.length <= (card.detail ?? "").length) continue;
+      this.d.db.updateCardDetail(card.id, detail);
+      this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
+      this.event(run, "shogun", "plan.reread", "the plan on its card is read again from the transcript, whole");
+    }
   }
 
   async onSignal(run: Run, s: AgentSignal): Promise<void> {
@@ -742,8 +768,8 @@ export class RunManager {
   }
 
   private async onTurnEnd(run: Run, message: string): Promise<void> {
-    this.d.db.updateRun(run.id, { last_message: message.slice(-4000) });
-    run.last_message = message.slice(-4000);
+    this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
+    run.last_message = message.slice(-LAST_MESSAGE_MAX);
     const place = this.placeOfRun(run);
     const outcome = classifyMessage(message);
     const review = place === "after-build" ? classifyReview(message) : null;
@@ -2075,6 +2101,7 @@ export class RunManager {
     for (const run of this.d.db.uncleanedRuns(this.d.project)) if (now - (run.ended_at ?? 0) >= this.cleanupDelay()) await this.tidy(run);
     const first = !this.caughtUp;
     this.caughtUp = true;
+    if (first) this.rereadPlans();
     // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
     const waking = now - this.wokeAt < WAKE_GRACE_MS;
     for (const listed of this.d.db.liveRuns(this.d.project)) {
