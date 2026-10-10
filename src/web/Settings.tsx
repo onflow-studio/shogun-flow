@@ -111,6 +111,33 @@ export function Line({ label, hint, error, children }: { label: string; hint?: R
   );
 }
 
+/** What auto-merge with no branch protection says while it is on: the boundary in plain words, until the owner says yes on this machine; quiet after. */
+export const UNPROTECTED_LINE = "auto-merge is on with no branch protection: the guard and the sandbox are the boundary";
+
+/** The standing line on Settings and setup while auto-merge is on with no branch protection. */
+export function Unprotected({ acknowledged, busy, onAcknowledge, off, className = "border-t" }: { acknowledged: boolean; busy: boolean; onAcknowledge(): void; off: { href: string } | { onClick(): void }; className?: string }) {
+  if (acknowledged) return <div className={`${className} border-border px-6 py-3 text-12 text-muted max-md:px-4`} data-unprotected="quiet">{UNPROTECTED_LINE}; you said yes on this machine</div>;
+  return (
+    <div className={`${className} flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-border px-6 py-3 max-md:px-4`} data-unprotected="ask">
+      <span className="min-w-0 text-13 text-warning">{UNPROTECTED_LINE}</span>
+      <span className="flex flex-wrap items-center gap-3">
+        {"href" in off ? (
+          <a href={off.href} className="text-13">
+            turn auto-merge off →
+          </a>
+        ) : (
+          <Button variant="ghost" disabled={busy} onClick={off.onClick}>
+            turn auto-merge off
+          </Button>
+        )}
+        <Button variant="secondary" disabled={busy} onClick={onAcknowledge}>
+          {busy ? "saving" : "got it"}
+        </Button>
+      </span>
+    </div>
+  );
+}
+
 /** One of a few values, as joined buttons. */
 function Choice<T extends string | boolean>({ value, options, onChange, label, className = "" }: { value: T; options: ReadonlyArray<readonly [T, string]>; onChange(next: T): void; label: string; className?: string }) {
   return (
@@ -515,6 +542,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [drift, setDrift] = useState<Uncommitted | null>(null);
   /** The daemon's question before auto-merge goes on with no branch protection. */
   const [unprotectedAsk, setUnprotectedAsk] = useState<string | null>(null);
+  const [unprotectedBusy, setUnprotectedBusy] = useState(false);
 
   const load = () => {
     Promise.all([get<ConfigView>(scoped("/config")), get<{ secrets: SecretView[] }>("/api/secrets")])
@@ -654,6 +682,27 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     } finally {
       setSaving(null);
     }
+  };
+
+  /** The owner's yes, on this machine, to auto-merge already on with no branch protection: the line goes quiet. */
+  const acknowledgeUnprotected = () => {
+    setUnprotectedBusy(true);
+    post(scoped("/setup/unprotected"))
+      .then(() => setView((v) => (v ? { ...v, unprotectedAcknowledged: true } : v)))
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setUnprotectedBusy(false));
+  };
+  /** Auto-merge off at once, without the rest of the section's unsaved changes. */
+  const turnAutoMergeOff = () => {
+    setUnprotectedBusy(true);
+    post<{ config: Config }>(scoped("/config"), { patch: { merge: { auto: false } } })
+      .then((r) => {
+        setView((v) => (v ? { ...v, config: r.config } : v));
+        set("merge.auto", false);
+        onSaved?.();
+      })
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setUnprotectedBusy(false));
   };
 
   /** The foot of a section: what it is about or its own actions at left, its note and save at right. */
@@ -849,8 +898,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
               </Button>
             </span>
           </div>
-        ) : saved.merge.auto && view.unprotectedAcknowledged && checks?.some((c) => c.name === "branch protection" && c.ok && c.warn) ? (
-          <div className="border-b border-border px-6 py-3 text-12 text-muted max-md:px-4">on with no branch protection: you said yes on this machine</div>
+        ) : saved.merge.auto && checks?.some((c) => c.name === "branch protection" && c.ok && c.warn) ? (
+          <Unprotected className="border-b" acknowledged={view.unprotectedAcknowledged} busy={unprotectedBusy} onAcknowledge={acknowledgeUnprotected} off={{ onClick: turnAutoMergeOff }} />
         ) : null}
         <Line label="merge method" hint={<>how a pull request is merged <Def value={defaults.merge.method} /></>}>
           <Choice label="merge method" value={d("merge.method") as string} options={METHODS.map((m) => [m, m] as const)} onChange={(m) => set("merge.method", m)} />
