@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -60,6 +60,29 @@ describe("what a Claude Code session loads", () => {
     expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
   });
 
+  it("passes nothing read through a link that leaves the worktree: .claude as a link to the owner's folder", () => {
+    const owner = tmp();
+    mkdirSync(join(owner, ".claude-owner"));
+    writeFileSync(join(owner, ".claude-owner", "CLAUDE.md"), "the owner's private instructions");
+    const dir = tmp();
+    symlinkSync(join(owner, ".claude-owner"), join(dir, ".claude"));
+    expect(insideWorktree(dir, ".claude/CLAUDE.md")).toBeNull();
+    const linked = new ClaudeAgent().launch(req({ workdir: dir }));
+    expect(linked.script).not.toContain("--append-system-prompt-file");
+    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    // A link that stays inside the worktree is the repository's own.
+    unlinkSync(join(dir, ".claude"));
+    mkdirSync(join(dir, "docs", "claude"), { recursive: true });
+    writeFileSync(join(dir, "docs", "claude", "CLAUDE.md"), "Sentence case.\n");
+    symlinkSync(join(dir, "docs", "claude"), join(dir, ".claude"));
+    expect(insideWorktree(dir, ".claude/CLAUDE.md")).toBe(join(dir, "docs", "claude", "CLAUDE.md"));
+    expect(new ClaudeAgent().launch(req({ workdir: dir })).files[INSTRUCTIONS_FILE]).toContain("# .claude/CLAUDE.md\n\nSentence case.");
+    // A worktree reached through a link of its own still reads its files.
+    const via = join(owner, "via");
+    symlinkSync(dir, via);
+    expect(insideWorktree(via, ".claude/CLAUDE.md")).toBe(join(dir, "docs", "claude", "CLAUDE.md"));
+  });
+
   it("starts outside tmux's reach: TMUX and TMUX_PANE unset, for Codex too, and no environment file sets them", () => {
     for (const script of [new ClaudeAgent().launch(req()).script, new CodexAgent().launch(req()).script]) {
       const unset = script.split("\n").find((l) => l.startsWith("unset "))!;
@@ -84,14 +107,14 @@ describe("a session's tools", () => {
   const settingsOf = (launch: { files: Record<string, string> }) => JSON.parse(launch.files["settings.json"]!) as { permissions: { deny: string[] }; hooks: { PreToolUse: Array<{ matcher?: string; hooks: Array<{ command: string }> }> } };
 
   it("are exactly the role's list: the file tools for a builder, none for a role that reads, fresh or resumed", () => {
-    expect(READ_TOOLS).toEqual(["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"]);
-    expect(BUILD_TOOLS).toEqual([...READ_TOOLS, "Edit", "Write", "NotebookEdit", "MultiEdit"]);
+    expect(READ_ONLY_TOOLS).toEqual(["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"]);
+    expect(BUILD_TOOLS).toEqual([...READ_ONLY_TOOLS, "Edit", "Write", "NotebookEdit", "MultiEdit"]);
     for (const r of [req(), req({ resume: { sessionId: "s1" } })]) expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${BUILD_TOOLS.join(",")}' `);
     for (const r of [req({ readOnly: true }), req({ readOnly: true, resume: { sessionId: "s1" } })]) {
-      expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${READ_TOOLS.join(",")}' --disallowedTools=`);
+      expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${READ_ONLY_TOOLS.join(",")}' --disallowedTools=`);
     }
     for (const t of IN_PROCESS_TOOLS) {
-      expect(READ_TOOLS).not.toContain(t);
+      expect(READ_ONLY_TOOLS).not.toContain(t);
       expect(WEB_TOOLS).not.toContain(t);
     }
   });
@@ -108,7 +131,7 @@ describe("a session's tools", () => {
   it("hold for the probe's session, which reads only", () => {
     const dir = tmp();
     const probe = new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir, readOnly: true }));
-    expect(probe.script).toContain(` --tools='${READ_TOOLS.join(",")}' --allowedTools=Bash `);
+    expect(probe.script).toContain(` --tools='${READ_ONLY_TOOLS.join(",")}' --allowedTools=Bash `);
     const settings = settingsOf(probe);
     for (const t of IN_PROCESS_TOOLS) expect(settings.permissions.deny).toContain(t);
     expect(settings.hooks.PreToolUse[0]?.matcher).toBe("Bash|Monitor");

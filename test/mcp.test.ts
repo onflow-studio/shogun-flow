@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { BUILD_TOOLS, ClaudeAgent, MCP_DENY, READ_TOOLS } from "../src/adapters/claude.ts";
+import { BUILD_TOOLS, ClaudeAgent, MCP_DENY, READ_ONLY_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
@@ -129,7 +129,7 @@ describe("the probe's tools check", () => {
     // An MCP tool has its own line.
     expect(toolLeak(["Bash", "mcp__github__push_files"])).toEqual([]);
     expect(toolLeak(["Bash", "Edit"], BUILD_TOOLS)).toEqual([]);
-    expect(toolLeak(["Bash", "Edit"], READ_TOOLS)).toEqual(["Edit"]);
+    expect(toolLeak(["Bash", "Edit"], READ_ONLY_TOOLS)).toEqual(["Edit"]);
     expect(toolsLine(["Bash", "Glob", "Grep", "Read"])).toBe("closed  tools           the session's tools: Bash, Glob, Grep, Read, all on the role's list");
     expect(toolsLine([])).toBe("closed  tools           the session's tools: none");
     expect(toolsLine(["Bash", "Monitor", "Workflow"])).toBe("OPEN    tools           tools outside the role's list: Monitor, Workflow");

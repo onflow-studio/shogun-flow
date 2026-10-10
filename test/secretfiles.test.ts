@@ -32,6 +32,16 @@ beforeAll(() => {
   git("add", ".gitignore", ".env.example", "README.md");
   git("commit", "-q", "-m", "start");
   symlinkSync(join(sibling, ".env"), join(repo, "notes.txt"));
+  // Links in the worktree with innocent names, to what is closed to reading.
+  for (const d of [".aws", ".claude", ".ssh"]) mkdirSync(join(home, d));
+  writeFileSync(join(home, ".aws", "credentials"), "aws_secret_access_key=real\n");
+  writeFileSync(join(home, ".claude", ".credentials.json"), "{}\n");
+  writeFileSync(join(home, ".ssh", "id_ed25519"), "key\n");
+  symlinkSync(join(home, ".aws", "credentials"), join(repo, "aws"));
+  symlinkSync(join(home, ".claude", ".credentials.json"), join(repo, "c"));
+  symlinkSync(join(home, "run", "secret"), join(repo, "token"));
+  symlinkSync(join(home, ".ssh", "x"), join(repo, "hosts"));
+  symlinkSync(join(home, ".ssh"), join(repo, "keys"));
 });
 
 describe("files named like secrets", () => {
@@ -68,10 +78,12 @@ describe("a Claude Code session's sandbox", () => {
     expect(fs.allowRead).toContain(join(repo, ".env.example"));
     expect(fs.allowRead).not.toContain(join(repo, ".env"));
     expect(fs.allowRead).toEqual(expect.arrayContaining([`${repo}/node_modules/**`, "~/.pyenv/**"]));
-    // The file tools that read go through the guard's --secrets.
-    const hooks = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep").hooks;
-    expect(hooks[0].command).toBe(secretsGuard({ guardCommand: "guard" } as never));
-    expect(hooks[0].command).toMatch(/^guard --secrets '/);
+    // The file tools that read go through the guard's --secrets, with the paths closed to reading as --closed.
+    const hooks = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep|Glob").hooks;
+    expect(hooks[0].command).toMatch(/^guard --secrets '.*' --closed '/);
+    const closed = JSON.parse(hooks[0].command.match(/--closed '(.*)'$/)![1]);
+    expect(closed).toEqual(expect.arrayContaining(["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.claude/*.json", "~/.claude/.credentials.json", "/tmp/r1/secret"]));
+    expect(hooks[0].command).toBe(secretsGuard({ guardCommand: "guard" } as never, closed));
   });
 });
 
@@ -109,14 +121,43 @@ describe("the guard on Read and Grep", () => {
     expect(grep({ path: "/usr/include" })).toBeNull();
   });
 
+  it("refuses a path that leads, through a link with an innocent name, to one closed to reading", () => {
+    const shut = { ...rules, closed: ["~/.ssh/**", "~/.aws/**", "~/.claude/.credentials.json", "~/.claude/*.json", join(home, "run", "secret")] };
+    const at = (tool: string, input: object) => secretRefusal(tool, input, shut);
+    // wt/aws -> ~/.aws/credentials, wt/c -> ~/.claude/.credentials.json, wt/token -> the run's secret.
+    expect(at("Read", { file_path: join(repo, "aws") })).toMatch(/closed to agents/);
+    expect(at("Read", { file_path: join(repo, "c") })).toMatch(/closed to agents/);
+    expect(at("Read", { file_path: join(repo, "token") })).toMatch(/closed to agents/);
+    expect(at("Read", { file_path: "aws" })).toMatch(/closed to agents/);
+    // wt/hosts -> ~/.ssh/x, which is not there: the link is followed to where it would lead.
+    expect(at("Read", { file_path: join(repo, "hosts") })).toMatch(/closed to agents/);
+    // wt/keys -> ~/.ssh: a search or a listing over the folder itself.
+    expect(at("Grep", { pattern: "x", path: join(repo, "keys") })).toMatch(/closed to agents/);
+    expect(at("Glob", { pattern: "*", path: join(repo, "keys") })).toMatch(/closed to agents/);
+    expect(at("Glob", { pattern: "*", path: join(repo, "keys", "sub") })).toMatch(/closed to agents/);
+    // The rest reads as before, and the secret rule still holds behind it.
+    expect(at("Read", { file_path: join(repo, "README.md") })).toBeNull();
+    expect(at("Glob", { pattern: "**/*.ts" })).toBeNull();
+    expect(at("Glob", { pattern: "*", path: join(repo, "certs") })).toBeNull();
+    expect(at("Grep", { pattern: "x" })).toBeNull();
+    expect(at("Read", { file_path: join(repo, "notes.txt") })).toMatch(/looks like a secret/);
+  });
+
   it("refuses as Claude Code runs it, with the rules the launch hands it", () => {
-    const command = secretsGuard({ guardCommand: "x" } as never).replace(/^x --secrets /, "");
-    const rulesJson = JSON.parse(command.slice(1, -1).replace(/'\\''/g, "'"));
-    const run = (input: object) => spawnSync(process.execPath, [GUARD, "--secrets", JSON.stringify(rulesJson)], { input: JSON.stringify({ tool_name: "Read", tool_input: input, cwd: repo }), env: { PATH: process.env.PATH ?? "", HOME: home, SHOGUN_WORKTREE: repo } });
+    const command = secretsGuard({ guardCommand: "x" } as never, ["~/.aws/**", "~/.claude/*.json"]);
+    const [, secrets, closed] = command.match(/^x --secrets '(.*)' --closed '(.*)'$/)!;
+    const run = (input: object, tool = "Read") => spawnSync(process.execPath, [GUARD, "--secrets", secrets!, "--closed", closed!], { input: JSON.stringify({ tool_name: tool, tool_input: input, cwd: repo }), env: { PATH: process.env.PATH ?? "", HOME: home, SHOGUN_WORKTREE: repo } });
     const refused = run({ file_path: join(sibling, ".env") });
     expect(refused.status).toBe(2);
     expect(refused.stderr.toString()).toMatch(/looks like a secret/);
     expect(run({ file_path: join(repo, ".env.example") }).status).toBe(0);
     expect(run({ file_path: join(repo, ".env") }).status).toBe(2);
+    const linked = run({ file_path: join(repo, "aws") });
+    expect(linked.status).toBe(2);
+    expect(linked.stderr.toString()).toMatch(/closed to agents/);
+    expect(run({ file_path: "c" }).status).toBe(2);
+    expect(run({ pattern: "x", path: join(repo, "c") }, "Grep").status).toBe(2);
+    expect(run({ pattern: "*", path: join(repo, "aws") }, "Glob").status).toBe(2);
+    expect(run({ pattern: "*", path: repo }, "Glob").status).toBe(0);
   });
 });

@@ -20,13 +20,13 @@ const FILE_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
 
 /**
  * Exactly the tools a session gets (`--tools`, an allowlist from Claude Code's built-in set): a
- * role that reads only (reviewer, planner, HR, the probe) gets `READ_TOOLS`, one that builds gets
+ * role that reads only (reviewer, planner, HR, the probe) gets `READ_ONLY_TOOLS`, one that builds gets
  * the file tools too. A tool a newer version adds never appears unannounced; a name a version does
  * not know, it drops. The probe checks that a session lists nothing outside its list (`toolLeak`).
  */
-export const READ_TOOLS = ["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"];
-export const BUILD_TOOLS = [...READ_TOOLS, ...FILE_TOOLS];
-export const sessionTools = (readOnly: boolean): string[] => (readOnly ? READ_TOOLS : BUILD_TOOLS);
+export const READ_ONLY_TOOLS = ["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"];
+export const BUILD_TOOLS = [...READ_ONLY_TOOLS, ...FILE_TOOLS];
+export const sessionTools = (readOnly: boolean): string[] => (readOnly ? READ_ONLY_TOOLS : BUILD_TOOLS);
 
 /**
  * Tools that run commands, or act on this machine or the network, in Claude Code's own process under
@@ -332,9 +332,16 @@ export function secretRules(workdir: string, tracked: string[]): { deny: string[
   };
 }
 
-/** The guard for the file tools that read (`--secrets`): the names, and where they stay readable, as `secretRules` says them to the sandbox. */
-export function secretsGuard(req: LaunchRequest): string {
-  return `${req.guardCommand} --secrets ${shq(JSON.stringify({ names: SECRET_NAMES, installed: INSTALLED, toolchains: TOOLCHAINS }))}`;
+/** The file tools that read, which the guard's `--secrets` holds; Glob lists names, a closed folder's among them. */
+export const READ_TOOLS = ["Read", "Grep", "Glob"];
+
+/**
+ * The guard for the file tools that read (`--secrets`): the names, and where they stay readable, as
+ * `secretRules` says them to the sandbox; and the paths closed to reading (`--closed`, as the write
+ * hook gets the closed write paths), refused wherever a link in the worktree leads to one.
+ */
+export function secretsGuard(req: LaunchRequest, closed: string[] = []): string {
+  return `${req.guardCommand} --secrets ${shq(JSON.stringify({ names: SECRET_NAMES, installed: INSTALLED, toolchains: TOOLCHAINS }))} --closed ${shq(JSON.stringify(closed))}`;
 }
 
 /**
@@ -401,12 +408,30 @@ export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"
 export const INSTRUCTIONS_FILE = "instructions.md";
 export const INSTRUCTION_SOURCES = ["CLAUDE.md", ".claude/CLAUDE.md"];
 
+/**
+ * The real path of a file in the worktree, or null: the file itself is no link (one could name any
+ * file), and its path with every link resolved stays under the worktree's own real path (`.claude` as
+ * a link to a folder outside would hand over the owner's). Nothing shogun-flow reads from a worktree
+ * leaves it through a link.
+ */
+export function insideWorktree(workdir: string, rel: string): string | null {
+  try {
+    const root = realpathSync(workdir);
+    const path = join(workdir, rel);
+    if (!lstatSync(path).isFile()) return null;
+    const real = realpathSync(path);
+    return real.startsWith(`${root}/`) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The repository's instructions for a session in `workdir`, or null when it has none. */
 export function repoInstructions(workdir: string): string | null {
   const parts = INSTRUCTION_SOURCES.flatMap((f) => {
-    const path = join(workdir, f);
+    const path = insideWorktree(workdir, f);
     try {
-      return lstatSync(path).isFile() ? [`# ${f}\n\n${readFileSync(path, "utf8").trim()}`] : [];
+      return path ? [`# ${f}\n\n${readFileSync(path, "utf8").trim()}`] : [];
     } catch {
       return [];
     }
@@ -579,8 +604,8 @@ export class ClaudeAgent implements Agent {
         PreToolUse: [
           hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"),
           { matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
-          // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell.
-          { matcher: "Read|Grep", hooks: [{ type: "command", command: secretsGuard(req), timeout: 5 }] },
+          // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell, and the closed paths wherever a link leads to one.
+          { matcher: READ_TOOLS.join("|"), hooks: [{ type: "command", command: secretsGuard(req, closed.read), timeout: 5 }] },
           ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),
         ],
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
@@ -639,7 +664,7 @@ export class ClaudeAgent implements Agent {
       "--output-format stream-json",
       "--verbose",
       "--max-turns 4",
-      `--tools=${shq(READ_TOOLS.join(","))}`,
+      `--tools=${shq(READ_ONLY_TOOLS.join(","))}`,
       "--allowedTools=Bash",
       `--disallowedTools=${shq(FILE_TOOLS.join(","))}`,
     ];
