@@ -407,6 +407,23 @@ describe("the setup page through the API", () => {
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: auto-merge with no branch protection, the owner said yes");
   });
 
+  it("lets the owner say yes to auto-merge already on with no branch protection, from before it was asked", async () => {
+    vi.mocked(runChecks).mockResolvedValue([...CHECKS, { name: "branch protection", ok: true, warn: true, detail: "main isn't protected" }]);
+    const { db, get, post, p } = setup({ agent: { permissions: "auto" }, merge: { auto: true } });
+    db.setSetting("acme/widgets:merge.auto", "on");
+    expect(((await get(`${p}/setup`)).body as SetupView).unprotected).toEqual({ acknowledged: false });
+    expect((await get(`${p}/config`)).body.unprotectedAcknowledged).toBe(false);
+    const said = await post(`${p}/setup/unprotected`);
+    expect(said.status).toBe(200);
+    expect((said.body as SetupView).unprotected).toEqual({ acknowledged: true });
+    expect(db.setting("acme/widgets:merge.unprotected")).toBe("yes");
+    expect(db.setting("acme/widgets:merge.auto")).toBe("on");
+    expect((await get(`${p}/config`)).body.unprotectedAcknowledged).toBe(true);
+    // Said once: a second click writes no second event.
+    await post(`${p}/setup/unprotected`);
+    expect(db.events(20, "acme/widgets").filter((e) => e.summary === "on this machine: auto-merge with no branch protection, the owner said yes")).toHaveLength(1);
+  });
+
   it("asks nothing extra when the base branch is protected", async () => {
     vi.mocked(runChecks).mockResolvedValue([...CHECKS, { name: "branch protection", ok: true, detail: "main requires a pull request and refuses force pushes" }]);
     const { db, post, p } = setup({ agent: { permissions: "auto" } });
