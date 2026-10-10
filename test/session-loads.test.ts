@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudeAgent, INSTRUCTIONS_FILE, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { ClaudeAgent, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -58,6 +58,29 @@ describe("what a Claude Code session loads", () => {
     const linked = new ClaudeAgent().launch(req({ workdir: dir }));
     expect(linked.script).not.toContain("--append-system-prompt-file");
     expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+  });
+
+  it("passes nothing read through a link that leaves the worktree: .claude as a link to the owner's folder", () => {
+    const owner = tmp();
+    mkdirSync(join(owner, ".claude-owner"));
+    writeFileSync(join(owner, ".claude-owner", "CLAUDE.md"), "the owner's private instructions");
+    const dir = tmp();
+    symlinkSync(join(owner, ".claude-owner"), join(dir, ".claude"));
+    expect(insideWorktree(dir, ".claude/CLAUDE.md")).toBeNull();
+    const linked = new ClaudeAgent().launch(req({ workdir: dir }));
+    expect(linked.script).not.toContain("--append-system-prompt-file");
+    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    // A link that stays inside the worktree is the repository's own.
+    unlinkSync(join(dir, ".claude"));
+    mkdirSync(join(dir, "docs", "claude"), { recursive: true });
+    writeFileSync(join(dir, "docs", "claude", "CLAUDE.md"), "Sentence case.\n");
+    symlinkSync(join(dir, "docs", "claude"), join(dir, ".claude"));
+    expect(insideWorktree(dir, ".claude/CLAUDE.md")).toBe(join(dir, "docs", "claude", "CLAUDE.md"));
+    expect(new ClaudeAgent().launch(req({ workdir: dir })).files[INSTRUCTIONS_FILE]).toContain("# .claude/CLAUDE.md\n\nSentence case.");
+    // A worktree reached through a link of its own still reads its files.
+    const via = join(owner, "via");
+    symlinkSync(dir, via);
+    expect(insideWorktree(via, ".claude/CLAUDE.md")).toBe(join(dir, "docs", "claude", "CLAUDE.md"));
   });
 
   it("starts outside tmux's reach: TMUX and TMUX_PANE unset, for Codex too, and no environment file sets them", () => {

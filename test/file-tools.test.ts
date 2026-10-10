@@ -133,9 +133,9 @@ describe("Claude Code's config folder", () => {
 });
 
 describe("the probe's file tool checks", () => {
-  it("finds git's config, a folder on PATH, the config folder and a sibling closed", () => {
+  it("finds git's config, a folder on PATH, the config folder, a sibling and the reads through a link to the run's secret and ~/.ssh closed", () => {
     const checks = fileToolChecks(guardCommand, tmpdir());
-    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link"]);
+    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"]);
     for (const c of checks) expect(c.open, c.what).toBe(false);
   });
 
