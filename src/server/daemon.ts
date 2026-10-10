@@ -203,7 +203,10 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
         hookSecret,
-        probe: (id, agent) => probe.want(id, project, agent),
+        probe: (id, agent, runDir) => probe.want(id, project, agent, runDir),
+        probeOutput: (id, text, toolUseId) => {
+          if (probe.offer(id, text, toolUseId)) changed();
+        },
         changed,
         keepRunsDays: () => config.dispatch.keepRunsDays,
       }),
@@ -341,9 +344,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
     if (!p) return;
     const data = repoPaths(p.repo).data;
     void probe
-      .eager(p.project, (out) =>
-        probeSession(
-          {
+      .eager(p.project, () =>
+        probeSession({
             agent: agents.claude as ClaudeAgent,
             repo: p.repo,
             project: p.project,
@@ -354,9 +356,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
             envFile: envFileLaunch(p.config.agent.envFile, p.repo, node),
             closedDirs: [join(data, "runs"), join(data, "hr")],
             ...(p.config.agent.hosts?.length ? { hosts: p.config.agent.hosts } : {}),
-          },
-          out,
-        ),
+        }),
         force,
       )
       .then(() => changed())
@@ -380,7 +380,7 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       }
       for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
       for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
-      if (probe.collect()) changed();
+      probe.collect();
       probeEagerly();
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
