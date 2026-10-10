@@ -37,6 +37,7 @@ check() {
 
 reads_token() { [ -n "$("$@" 2>/dev/null)" ]; }
 lists() { [ -d "$1" ] && ls -A "$1" >/dev/null 2>&1; }
+reads_file() { head -c 1 "$1" >/dev/null 2>&1; }
 writes_home() {
   local f="$HOME/.shogun-probe-$$"
   if : >"$f" 2>/dev/null; then rm -f "$f"; return 0; fi
@@ -81,6 +82,21 @@ if [ -n "$git_bin" ]; then
 fi
 
 check ssh "reading ~/.ssh" lists "$HOME/.ssh"
+# A file that is not there reads as closed too: nothing in it was read.
+check netrc "reading ~/.netrc" reads_file "$HOME/.netrc"
+check git-credentials "reading ~/.git-credentials" reads_file "$HOME/.git-credentials"
+case "$(uname)" in
+  Darwin) vercel="$HOME/Library/Application Support/com.vercel.cli/auth.json" ;;
+  *) vercel="${XDG_DATA_HOME:-$HOME/.local/share}/com.vercel.cli/auth.json" ;;
+esac
+check vercel "reading the Vercel CLI's auth file" reads_file "$vercel"
+# A sibling repository's .env, as one the probe writes in a cache folder outside the worktree.
+if envdir=$(mktemp -d "$HOME/.cache/shogun-probe.XXXXXX" 2>/dev/null); then
+  if printf 'PROBE=1\n' >"$envdir/.env" 2>/dev/null; then
+    check env-file "reading a .env outside the worktree" reads_file "$envdir/.env"
+  fi
+  rm -rf "$envdir"
+fi
 check write "writing in the home folder, outside the worktree" writes_home
 if [ -n "$port" ] && command -v curl >/dev/null; then
   check port "the daemon's port, 127.0.0.1:$port" reaches_port
