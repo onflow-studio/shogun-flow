@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, get, issueRef, link, post, scoped, type SetupSection, type SetupView, type State } from "./api.ts";
 import { IssuesPanel } from "./Issues.tsx";
 import { PhonePanel } from "./Machine.tsx";
-import { type Head, OnOff, Panel, type SectionControls, Settings, TAB_HUES } from "./Settings.tsx";
+import { type Head, OnOff, Panel, type SectionControls, Settings, TAB_HUES, Unprotected } from "./Settings.tsx";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
@@ -233,6 +233,15 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .finally(() => setConfirming(false));
   };
 
+  /** The owner's yes, on this machine, to auto-merge already on with no branch protection. */
+  const acknowledgeUnprotected = () => {
+    setConfirming(true);
+    post<SetupView>(scoped("/setup/unprotected"))
+      .then(setView)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setConfirming(false));
+  };
+
   const heads: Partial<Record<SetupSection["key"], Head>> = {};
   for (const k of steps) {
     if (k === "start") continue;
@@ -400,7 +409,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                   </span>
                 </div>
               )}
-              {view?.unprotected?.acknowledged && state.settings.autoMerge && <div className="border-t border-border px-6 py-3 text-12 text-muted max-md:px-4">auto-merge is on with no branch protection: you said yes on this machine</div>}
+              {view?.unprotected && state.settings.autoMerge && <Unprotected acknowledged={view.unprotected.acknowledged} busy={confirming} onAcknowledge={acknowledgeUnprotected} off={{ href: link("/settings/roles") }} />}
               {view?.probe && !sandboxAsk && <div className={`verbatim border-t border-border px-6 py-3 text-13 max-md:px-4 ${view.probe.failed ? "text-warning" : view.probe.proven ? "text-text" : "text-muted"}`}>{view.probe.detail}</div>}
               {sandboxAsk && (
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4">

@@ -167,6 +167,7 @@ describe("a run's own secret", () => {
       ["POST", `${p}/cards/1/answer`],
       ["POST", `${p}/cards/1/dismiss`],
       ["POST", `${p}/setup/auto-merge`],
+      ["POST", `${p}/setup/unprotected`],
       ["GET", `${p}/state`],
       ["GET", "/api/secrets"],
       ["POST", "/api/hr/r1/settings"],
