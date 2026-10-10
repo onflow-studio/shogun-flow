@@ -22,7 +22,7 @@ export interface SetupSection {
   notes?: string[];
   /** What the owner should know that blocks nothing: the base branch is not protected. Left out, none. */
   warnings?: string[];
-  /** Plain lines to know about the choice made: what prompts off leaves outside the sandbox. Left out, none. */
+  /** Plain lines to know: the sandbox probe's verdict. Left out, none. */
   lines?: string[];
 }
 
@@ -118,8 +118,6 @@ export function autoMergeHere(db: Db, project: string, config: Config): boolean 
 export const UNPROTECTED_ASK = "auto-merge with no branch protection: the guard is all that keeps an agent off main. Turn it on anyway?";
 /** What going live with a failed sandbox probe asks first. */
 export const SANDBOX_ASK = "the sandbox probe failed on this machine: a session may reach what the sandbox should keep closed. Start anyway?";
-/** What prompts off leaves outside the sandbox, said under it on the setup page. */
-export const OUTSIDE_SANDBOX = "gh and git's remote commands run outside the sandbox, as you; the guard decides what they may do.";
 
 /** The base branch has no protection, or the plan offers none: the branch protection check warns. */
 export const unprotected = (checks: Check[]): boolean => checks.some((c) => c.name === "branch protection" && c.ok && c.warn);
@@ -206,7 +204,6 @@ export function setupView(i: SetupInput): SetupView {
   else section("agent", "todo", "choose how agents may act");
   const differences = agentDifferences(config.agent.kind);
   if (differences.length) sections.at(-1)!.notes = differences;
-  if (i.permissions === "auto") sections.at(-1)!.lines = [OUTSIDE_SANDBOX];
 
   // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
   // An issue kept out by a skip label, or one that already has a run, is not queued.

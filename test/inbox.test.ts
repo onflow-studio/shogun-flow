@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
+import { SECOND_CHANGES } from "../src/trust.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 import { parseRoute } from "../src/web/route.ts";
 
@@ -58,6 +59,11 @@ const every = [
 ];
 
 describe("the inbox's items", () => {
+  it("says the one round of changes on a reviewer's second ask: it is the owner's, never merged", () => {
+    const item = inboxItem(card("report", "#52 Add a health endpoint: pull request #218 is ready, the reviewer asks for changes: make the test assert the body", { run: done }));
+    expect(item.needs).toBe(`The reviewer asks for changes; ${SECOND_CHANGES}. Merge it anyway, or leave it.`);
+  });
+
   it("gives every kind its verb, the issue's own title and a sentence saying what it needs", () => {
     const items = every.map(inboxItem);
     expect(items.map((i) => i.verb)).toEqual(["RETRY", "MERGE", "DECIDE", "APPLY", "ALLOW", "ANSWER", "UNBLOCK"]);
