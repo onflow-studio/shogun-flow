@@ -66,6 +66,7 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
           <Section title="what you trust" {...mark("how-agents-may-act")}>
             <p className="text-muted">{TRUST}</p>
             <p className="mt-1 text-muted">{TRUST_BREAKS}</p>
+            <p className="mt-1 text-muted">{BOUNDARY}</p>
           </Section>
           <Section title="the guard refuses">
             {GUARD.map((g) => (
@@ -82,7 +83,6 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
             <p className="mt-1 text-muted">a second layer, for what a push or a gh call means. with prompts on, every command becomes a card instead.</p>
             <p className="mt-1 text-muted">{CLOSED_FILES}</p>
             <p className="mt-1 text-muted">{SANDBOX}</p>
-            <p className="mt-1 text-muted">{BOUNDARY}</p>
           </Section>
           <Section title="stopping">
             {STOPPING.map((s) => (

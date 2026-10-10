@@ -134,8 +134,8 @@ describe("what is chosen per machine", () => {
     expect(v.blockers).toEqual([{ section: "agent", detail: "the shared config says prompts off: choose how agents may act on this machine" }]);
   });
 
-  it("says under prompts off what runs outside the sandbox", () => {
-    expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent").lines).toEqual(["gh and git's remote commands run outside the sandbox, as you; the guard decides what they may do."]);
+  it("leaves what runs outside the sandbox to the agent step's trust text, never a line of its own", () => {
+    expect(section(setupView(input({ configIn: { agent: { permissions: "auto" } } })), "agent").lines).toBeUndefined();
     expect(section(setupView(input({ configIn: { agent: { permissions: "ask" } } })), "agent").lines).toBeUndefined();
   });
 

@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { BOUNDARY, CLOSED_FILES } from "./help.ts";
+import { BOUNDARY, CLOSED_FILES, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 const MODES = [
-  { value: "auto", title: "prompts off", text: `agents act on their own. their shell commands run in the agent's sandbox (writes only in the worktree, no credentials, no network but github and the registries), and a guard refuses known dangerous commands (merging, force-pushing, sudo). ${BOUNDARY}` },
-  { value: "ask", title: "prompts on", text: "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower." },
+  { value: "auto", title: "prompts off", text: PROMPTS_OFF },
+  { value: "ask", title: "prompts on", text: PROMPTS_ON },
 ] as const;
 
 /** What prompts on means for codex: its own sandbox, not a card per command. */
@@ -777,6 +777,12 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
               </button>
             ))}
           </div>
+          <div className="mt-4 grid gap-1 text-13 leading-relaxed text-muted" data-trust>
+            <span className="text-text">either way</span>
+            <span>{TRUST}</span>
+            <span>{TRUST_BREAKS}</span>
+            <span>{BOUNDARY}</span>
+          </div>
         </div>
         <Footer section="agent">{hint("applies to runs that start after it")}</Footer>
       </Panel>
@@ -817,7 +823,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           label="merge on its own"
           hint={
             <>
-              once the reviewer said <span className="verbatim">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim">{saved.tracker.holdLabel}</span> keeps a pull request for you; agents never merge <Def value="off" />
+              once the reviewer said <span className="verbatim">REVIEW OK</span>, its checks are green and it merges cleanly. the label <span className="verbatim">{saved.tracker.holdLabel}</span> keeps a pull request for you; {SECOND_CHANGES}; agents never merge <Def value="off" />
             </>
           }
         >
