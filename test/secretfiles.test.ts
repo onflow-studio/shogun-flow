@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ClaudeAgent, secretsGuard } from "../src/adapters/claude.ts";
+import { ClaudeAgent, projectSlug, secretsGuard } from "../src/adapters/claude.ts";
+import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { ignoredSecrets, INSTALLED, looksSecret, SECRET_NAMES, TOOLCHAINS, trackedSecrets } from "../src/secretfiles.ts";
 import { secretFilesLine, setupView } from "../src/setup.ts";
@@ -42,6 +43,13 @@ beforeAll(() => {
   symlinkSync(join(home, "run", "secret"), join(repo, "token"));
   symlinkSync(join(home, ".ssh", "x"), join(repo, "hosts"));
   symlinkSync(join(home, ".ssh"), join(repo, "keys"));
+  // Claude Code's project folders: the run's own (-w), with a long tool output, and another project's transcript.
+  for (const d of [join(home, ".claude", "projects", "-w", "s1", "tool-results"), join(home, ".claude", "projects", "-other")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(home, ".claude", "projects", "-w", "s1", "tool-results", "out.txt"), "long output\n");
+  writeFileSync(join(home, ".claude", "projects", "-other", "s2.jsonl"), "{}\n");
+  writeFileSync(join(home, ".claude", "history.jsonl"), "{}\n");
+  symlinkSync(join(home, ".claude", "projects", "-other", "s2.jsonl"), join(home, ".claude", "projects", "-w", "peek.jsonl"));
+  symlinkSync(join(home, ".claude", "projects", "-w", "s1", "tool-results", "out.txt"), join(repo, "out"));
 });
 
 describe("files named like secrets", () => {
@@ -80,10 +88,35 @@ describe("a Claude Code session's sandbox", () => {
     expect(fs.allowRead).toEqual(expect.arrayContaining([`${repo}/node_modules/**`, "~/.pyenv/**"]));
     // The file tools that read go through the guard's --secrets, with the paths closed to reading as --closed.
     const hooks = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep|Glob").hooks;
-    expect(hooks[0].command).toMatch(/^guard --secrets '.*' --closed '/);
-    const closed = JSON.parse(hooks[0].command.match(/--closed '(.*)'$/)![1]);
+    expect(hooks[0].command).toMatch(/^guard --secrets '.*' --closed '.*' --open '/);
+    const [, closedText, openText] = hooks[0].command.match(/--closed '(.*)' --open '(.*)'$/)!;
+    const closed = JSON.parse(closedText!);
+    const open = JSON.parse(openText!);
     expect(closed).toEqual(expect.arrayContaining(["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.claude/*.json", "~/.claude/.credentials.json", "/tmp/r1/secret"]));
-    expect(hooks[0].command).toBe(secretsGuard({ guardCommand: "guard" } as never, closed));
+    expect(hooks[0].command).toBe(secretsGuard({ guardCommand: "guard" } as never, closed, open));
+  });
+
+  it("closes what Claude Code's other sessions leave in its config folder, but the run's own project folder", () => {
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: repo, promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard" });
+    const settings = JSON.parse(launch.files["settings.json"]!);
+    const fs = settings.sandbox.filesystem;
+    const deny: string[] = settings.permissions.deny;
+    // The transcripts, the prompts typed, the todos and the copies of changed files: closed to the shell and the file tools.
+    for (const p of ["~/.claude/projects/**", "~/.claude/history.jsonl", "~/.claude/todos/**", "~/.claude/file-history/**"]) expect(fs.denyRead, p).toContain(p);
+    for (const p of ["~/.claude/history.jsonl", "~/.claude/todos/**", "~/.claude/file-history/**", "~/.claude/shell-snapshots/**"]) expect(deny, p).toContain(`Read(${p})`);
+    // The run's own project folder stays readable: Claude Code keeps a long tool output there. A rule could not spare it, so the hook closes the rest.
+    const own = `~/.claude/projects/${projectSlug(repo)}/**`;
+    expect(fs.allowRead).toContain(own);
+    expect(deny).not.toContain("Read(~/.claude/projects/**)");
+    const hooks = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep|Glob").hooks;
+    const [, closedText, openText] = hooks[0].command.match(/--closed '(.*)' --open '(.*)'$/)!;
+    expect(JSON.parse(closedText!)).toEqual(expect.arrayContaining(["~/.claude/projects/**", "~/.claude/history.jsonl", "~/.claude/shell-snapshots/**"]));
+    expect(JSON.parse(openText!)).toContain(own);
+    // The shell sources its own snapshot inside the sandbox at every command: the snapshots stay open to it.
+    expect(fs.denyRead).not.toContain("~/.claude/shell-snapshots/**");
+    // Codex: no snapshot of Claude Code's to source, so its shell gets them closed too.
+    const profile = new CodexAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: repo, promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard" }).files["permissions.toml"]!;
+    for (const p of ["~/.claude/projects", "~/.claude/history.jsonl", "~/.claude/shell-snapshots", "~/.codex"]) expect(profile, p).toContain(`"${p}"="deny"`);
   });
 });
 
@@ -141,6 +174,21 @@ describe("the guard on Read and Grep", () => {
     expect(at("Glob", { pattern: "*", path: join(repo, "certs") })).toBeNull();
     expect(at("Grep", { pattern: "x" })).toBeNull();
     expect(at("Read", { file_path: join(repo, "notes.txt") })).toMatch(/looks like a secret/);
+  });
+
+  it("keeps the run's own project folder in Claude Code's readable, and the other projects' transcripts and history closed", () => {
+    const shut = { ...rules, closed: ["~/.claude/projects/**", "~/.claude/history.jsonl"], open: ["~/.claude/projects/-w/**"] };
+    const at = (tool: string, input: object) => secretRefusal(tool, input, shut);
+    const projects = join(home, ".claude", "projects");
+    expect(at("Read", { file_path: join(projects, "-w", "s1", "tool-results", "out.txt") })).toBeNull();
+    expect(at("Glob", { pattern: "*", path: join(projects, "-w", "s1") })).toBeNull();
+    expect(at("Read", { file_path: join(projects, "-other", "s2.jsonl") })).toMatch(/closed to agents/);
+    expect(at("Read", { file_path: join(home, ".claude", "history.jsonl") })).toMatch(/closed to agents/);
+    expect(at("Glob", { pattern: "*", path: projects })).toMatch(/closed to agents/);
+    // A link from the own folder to another project's transcript leads out of it.
+    expect(at("Read", { file_path: join(projects, "-w", "peek.jsonl") })).toMatch(/closed to agents/);
+    // A link in the worktree into the own folder is let through as the folder is.
+    expect(at("Read", { file_path: join(repo, "out") })).toBeNull();
   });
 
   it("refuses as Claude Code runs it, with the rules the launch hands it", () => {

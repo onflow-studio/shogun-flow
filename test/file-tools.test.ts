@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudeAgent, claudeConfigDirs } from "../src/adapters/claude.ts";
+import { ClaudeAgent, claudeConfigDirs, projectSlug } from "../src/adapters/claude.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { fileToolChecks } from "../src/probe.ts";
 // @ts-expect-error a plain script, shipped as written
@@ -130,12 +130,23 @@ describe("Claude Code's config folder", () => {
     expect(settings.sandbox.filesystem.denyWrite).toContain("/srv/claude-widgets/**");
     expect(settings.sandbox.filesystem.denyRead).toContain("/srv/claude-widgets/.credentials.json");
   });
+
+  it("closes the other sessions' transcripts and history in it too, but the run's own project folder", () => {
+    const { settings, workdir } = setup({ CLAUDE_CONFIG_DIR: "/srv/claude-widgets" });
+    const deny: string[] = settings.permissions.deny;
+    const fs = settings.sandbox.filesystem;
+    for (const d of ["~/.claude", "/srv/claude-widgets"]) {
+      for (const f of ["projects/**", "history.jsonl", "todos/**", "file-history/**"]) expect(fs.denyRead, `${d}/${f}`).toContain(`${d}/${f}`);
+      expect(deny).toContain(`Read(${d.replace(/^\//, "//")}/history.jsonl)`);
+      expect(fs.allowRead).toContain(`${d}/projects/${projectSlug(workdir)}/**`);
+    }
+  });
 });
 
 describe("the probe's file tool checks", () => {
   it("finds git's config, a folder on PATH, the config folder, a sibling and the reads through a link to the run's secret and ~/.ssh closed", () => {
     const checks = fileToolChecks(guardCommand, tmpdir());
-    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"]);
+    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh", "read-history", "read-transcript"]);
     for (const c of checks) expect(c.open, c.what).toBe(false);
   });
 

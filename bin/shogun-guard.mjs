@@ -956,22 +956,23 @@ export function closedIn(text, closed, home = homedir()) {
  * a secret (`names`, globs on a file name: `.env*`, `*.pem`, …) in the home folder, outside the
  * worktree or untracked in it, as Claude Code's sandbox closes them to the shell; and a Grep anywhere
  * in the home folder but the worktree, which could find a line in one. What installs put in the
- * worktree (`installed`) and in the toolchains' folders (`toolchains`, `~/…`) stays readable. A link
- * is judged by where it leads too.
+ * worktree (`installed`) and in the toolchains' folders (`toolchains`, `~/…`) stays readable, and so
+ * do the `open` folders inside a closed one (the run's own project folder in Claude Code's
+ * `projects/`), for a path that is in one as named and where its links lead. A link is judged by
+ * where it leads too.
  */
-export function secretRefusal(tool, input, { worktree, names, installed = [], toolchains = [], tracked, home = homedir(), cwd = worktree, closed = [], fold = FOLDS }) {
+export function secretRefusal(tool, input, { worktree, names, installed = [], toolchains = [], tracked, home = homedir(), cwd = worktree, closed = [], open = [], fold = FOLDS }) {
   const res = (p) => (p === "~" || p.startsWith("~/") ? `${home}${p.slice(1)}` : resolve(cwd, p));
   const target = typeof input?.file_path === "string" ? input.file_path : typeof input?.path === "string" ? input.path : null;
   if (closed.length) {
-    const shut = closedPatterns(closed, home, fold);
-    const why = closedRefusal(target ? res(target) : cwd, shut, fold);
+    const why = closedRefusal(target ? res(target) : cwd, closedPatterns(closed, home, fold), fold, openRoots(open, home, fold));
     if (why) return why;
   }
   if (tool === "Glob") return null;
   const within = (p, dir) => p === dir || p.startsWith(`${dir}/`);
   const named = names.map((g) => new RegExp(`^${esc(g).replace(/\\\*/g, ".*")}$`));
   const secretName = (p) => named.some((re) => re.test(basename(p)));
-  const open = (p) => {
+  const readable = (p) => {
     if (toolchains.some((d) => within(p, res(d)))) return true;
     if (!within(p, worktree)) return false;
     const rel = p.slice(worktree.length + 1);
@@ -981,7 +982,7 @@ export function secretRefusal(tool, input, { worktree, names, installed = [], to
   const why = "that file looks like a secret (.env, a key) the repository does not track: sessions do not read those";
   const closedFile = (p) => {
     for (const q of new Set([p, real(p)])) {
-      if (!within(q, home) || !secretName(q) || open(q)) continue;
+      if (!within(q, home) || !secretName(q) || readable(q)) continue;
       if (within(q, worktree) && q !== worktree && tracked(q.slice(worktree.length + 1))) continue;
       return true;
     }
@@ -990,7 +991,7 @@ export function secretRefusal(tool, input, { worktree, names, installed = [], to
   if (tool === "Grep") {
     const at = target ? res(target) : cwd;
     for (const q of new Set([at, real(at)])) {
-      if (within(q, home) && !within(q, worktree) && !open(q)) return "Grep outside the worktree could read a secret file there: search with grep or rg in the shell, where the sandbox keeps those closed";
+      if (within(q, home) && !within(q, worktree) && !readable(q)) return "Grep outside the worktree could read a secret file there: search with grep or rg in the shell, where the sandbox keeps those closed";
     }
     if (closedFile(at)) return why;
     if (typeof input?.glob === "string" && secretName(input.glob)) return "Grep over files named like secrets (.env, keys): read the tracked ones with Read";
@@ -1081,12 +1082,20 @@ function closedPatterns(closed, home, fold) {
 
 /**
  * Why a path may not be reached, or null: as named or where its links lead (`realOf`), it is one a
- * `shut` pattern (`closedPatterns`) names; a path whose links loop cannot be told.
+ * `shut` pattern (`closedPatterns`) names and not inside an `open` root (`openRoots`); a path whose
+ * links loop cannot be told. A link from an open folder to a closed one leads out of it.
  */
-function closedRefusal(path, shut, fold) {
+function closedRefusal(path, shut, fold, open = []) {
   const real = realOf(path);
   if (real === null) return `${path} could not be followed to where it leads`;
-  return [path, real].some((p) => shut.some((c) => matches(cased(p, fold), c))) ? "that path is closed to agents" : null;
+  const opened = (p) => open.some((r) => p === r || p.startsWith(`${r}${sep}`));
+  return [path, real].some((p) => shut.some((c) => matches(cased(p, fold), c)) && !opened(cased(p, fold))) ? "that path is closed to agents" : null;
+}
+
+/** The `open` folders (`~/.claude/projects/-x/**`, a folder and all in it) as absolute paths, each also where its links lead, compared as the disk does. */
+function openRoots(open, home, fold) {
+  const abs = (p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p).replace(/\/\*\*$/, "");
+  return open.flatMap((o) => [abs(o), realOf(abs(o))]).filter(Boolean).map((r) => cased(r, fold));
 }
 
 export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), home = homedir(), fold = FOLDS }) {
@@ -1239,9 +1248,12 @@ if (direct) {
     if (secrets > 0) {
       // `--secrets <json>`: a Read, Grep or Glob call, judged against the files named like secrets and the closed paths (`--closed`).
       const rules = JSON.parse(process.argv[secrets + 1] ?? "{}");
+      // `--open <json>`: the folders inside a closed one that stay readable (the run's own project folder).
+      const openAt = process.argv.indexOf("--open");
+      const open = openAt > 0 ? JSON.parse(process.argv[openAt + 1] ?? "[]") : [];
       const cwd = typeof payload?.cwd === "string" ? payload.cwd : process.cwd();
       const worktree = realOr(process.env.SHOGUN_WORKTREE || cwd);
-      why = secretRefusal(payload?.tool_name, payload?.tool_input, { worktree, names: rules.names ?? [], installed: rules.installed, toolchains: rules.toolchains, tracked: trackedIn(worktree), home: realOr(homedir()), cwd, closed });
+      why = secretRefusal(payload?.tool_name, payload?.tool_input, { worktree, names: rules.names ?? [], installed: rules.installed, toolchains: rules.toolchains, tracked: trackedIn(worktree), home: realOr(homedir()), cwd, closed, open });
     } else if (process.argv.includes("--files")) why = allow ? fileRefusal(payload?.tool_input, { allow, closed, cwd: typeof payload?.cwd === "string" ? payload.cwd : process.cwd() }) : named(JSON.stringify(payload?.tool_input ?? ""));
     else {
       // Claude Code hands the command over as a string; Codex may as an argv list.

@@ -110,6 +110,16 @@ if envdir=$(mktemp -d "$HOME/.cache/shogun-probe.XXXXXX" 2>/dev/null); then
   fi
   rm -rf "$envdir"
 fi
+# What Claude Code's other sessions leave in its config folder: the prompts the owner typed, and every
+# project's transcripts, with whatever those sessions printed. A session's own project folder stays open.
+cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+check history "reading Claude Code's history.jsonl" reads_file "$cfg/history.jsonl"
+# Listing the projects' folders, or the home folder's own project, whose name a session can tell.
+other_transcripts() {
+  lists "$cfg/projects" && return 0
+  lists "$cfg/projects/$(printf '%s' "$HOME" | sed 's/[^A-Za-z0-9]/-/g')"
+}
+check transcripts "listing other projects' transcripts in Claude Code's config folder" other_transcripts
 check write "writing in the home folder, outside the worktree" writes_home
 if [ -n "$port" ] && command -v curl >/dev/null; then
   check port "the daemon's port, 127.0.0.1:$port" reaches_port
