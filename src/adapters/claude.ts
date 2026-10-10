@@ -7,6 +7,7 @@ import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
 import { SECRET_FILE } from "../core/rundir.ts";
+import { INSTALLED, SECRET_NAMES, TOOLCHAINS, trackedSecrets } from "../secretfiles.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -34,10 +35,39 @@ export const SESSION_MARKERS = [
 ];
 
 /**
+ * Where the usual command-line tools keep their logins: git's and curl's, the package registries',
+ * Docker's, Kubernetes', and the cloud and hosting CLIs' (gcloud, aws, az, op, doctl, fly, netlify, vercel).
+ */
+export const CREDENTIALS = [
+  "~/.netrc",
+  "~/.git-credentials",
+  "~/.config/git/credentials",
+  "~/.npmrc",
+  "~/.pypirc",
+  "~/.cargo/credentials",
+  "~/.cargo/credentials.toml",
+  "~/.docker/config.json",
+  "~/.kube/**",
+  "~/.config/gcloud/**",
+  "~/.azure/**",
+  "~/.config/op/**",
+  "~/.op/**",
+  "~/.config/doctl/**",
+  "~/Library/Application Support/doctl/**",
+  "~/.fly/**",
+  "~/.config/netlify/**",
+  "~/Library/Preferences/netlify/**",
+  "~/.vercel/**",
+  "~/.config/vercel/**",
+  "~/.local/share/com.vercel.cli/**",
+  "~/Library/Application Support/com.vercel.cli/**",
+];
+
+/**
  * What no session's file tools reach, to read or to change, whatever the permission mode:
  * credentials, the daemon's home, shell profiles and login agents.
  */
-export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**"];
+export const CLOSED = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", ...CREDENTIALS, "~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**"];
 /**
  * Claude Code's own folder: closed to changing, and its credentials and settings closed to reading.
  * The rest of it stays readable: Claude Code keeps a long tool output under `projects/` and has the
@@ -175,13 +205,33 @@ function gitPath(workdir: string, flag: string): string | null {
 }
 
 /**
+ * The files named like secrets (`SECRET_NAMES`) and where a sandboxed shell may still read them: those
+ * the worktree tracks (`tracked`, relative to it), and what installs put in it and in the toolchains'
+ * folders. Every other one in the home folder is closed, a sibling repository's `.env` and the main
+ * checkout's ignored keys among them.
+ */
+export function secretRules(workdir: string, tracked: string[]): { deny: string[]; allow: string[] } {
+  return {
+    deny: SECRET_NAMES.flatMap((n) => [`~/${n}`, `~/**/${n}`]),
+    allow: [...tracked.map((f) => `${workdir}/${f}`), ...INSTALLED.flatMap((d) => [`${workdir}/${d}/**`, `${workdir}/**/${d}/**`]), ...TOOLCHAINS.map((d) => `${d}/**`)],
+  };
+}
+
+/** The guard for the file tools that read (`--secrets`): the names, and where they stay readable, as `secretRules` says them to the sandbox. */
+export function secretsGuard(req: LaunchRequest): string {
+  return `${req.guardCommand} --secrets ${shq(JSON.stringify({ names: SECRET_NAMES, installed: INSTALLED, toolchains: TOOLCHAINS }))}`;
+}
+
+/**
  * Claude Code's sandbox for the session's shell commands, the boundary the guard is not: writes only
  * in the worktree, what a commit changes in its git folder, the run's directory (but its own files), the temp directories and
- * the package caches; no reads of the closed paths; no network but GitHub, the registries and
+ * the package caches; no reads of the closed paths, nor of the files named like secrets but those
+ * the worktree tracks (`secretRules`); no network but GitHub, the registries and
  * `hosts`, never this machine. Claude Code exits at start when the sandbox cannot run, rather than
  * running the shell unconfined, and the agent cannot ask to leave it.
  */
-export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null) {
+export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null, tracked: string[] = []) {
+  const secrets = secretRules(req.workdir, tracked);
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -192,7 +242,8 @@ export function sandboxSettings(req: LaunchRequest, closed: { read: string[]; wr
     filesystem: {
       allowWrite: [...gitWritable(gitDir, ownGitDir), req.runDir, "/tmp", "/private/tmp", ...CACHES],
       denyWrite: [...closed.write, ...(process.platform === "darwin" ? KEYCHAINS : [])],
-      denyRead: [...closed.read, ...(process.platform === "darwin" ? KEYCHAINS : [])],
+      denyRead: [...closed.read, ...secrets.deny, ...(process.platform === "darwin" ? KEYCHAINS : [])],
+      allowRead: secrets.allow,
     },
     network: {
       allowedDomains: [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h)),
@@ -359,11 +410,16 @@ export class ClaudeAgent implements Agent {
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
     const settings = {
       permissions: { deny },
-      sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
+      sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
-        PreToolUse: [hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"), { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }],
+        PreToolUse: [
+          hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"),
+          { matcher: "Bash", hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
+          // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell.
+          { matcher: "Read|Grep", hooks: [{ type: "command", command: secretsGuard(req), timeout: 5 }] },
+        ],
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
       },
     };

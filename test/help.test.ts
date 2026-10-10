@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { CLOSED, CLOSED_WRITE } from "../src/adapters/claude.ts";
+import { CLOSED, CLOSED_WRITE, CREDENTIALS } from "../src/adapters/claude.ts";
 import { permissionsPrompt } from "../src/trust.ts";
 import { Help } from "../src/web/Help.tsx";
 import { docs, type HelpSection, helpShortcuts, TRUST, TRUST_BREAKS } from "../src/web/help.ts";
@@ -39,7 +39,13 @@ describe("help", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const cli = permissionsPrompt().replace(/\s+/g, " ");
-    const paths = [...CLOSED, ...CLOSED_WRITE].map((p) => p.replace(/\/\*\*$/, "")).filter((p) => !/^~\/\.(zshrc|zprofile|bashrc|profile|bash_profile)$/.test(p) && p !== "~/.claude.json");
+    // The usual tools' logins are named one by one in the README, and as a few in the help and the setup question.
+    const paths = [...CLOSED, ...CLOSED_WRITE].map((p) => p.replace(/\/\*\*$/, "")).filter((p) => !/^~\/\.(zshrc|zprofile|bashrc|profile|bash_profile)$/.test(p) && p !== "~/.claude.json" && !CREDENTIALS.includes(p) && !CREDENTIALS.includes(`${p}/**`));
+    for (const p of CREDENTIALS.map((c) => c.replace(/\/\*\*$/, ""))) expect(readme, p).toContain(`\`${p}\``);
+    for (const p of ["~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.docker/config.json", "~/.kube"]) {
+      expect(html, p).toContain(p);
+      expect(cli, p).toContain(p);
+    }
     for (const p of paths) {
       expect(html, p).toContain(p);
       expect(cli, p).toContain(p);

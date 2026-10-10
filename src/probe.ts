@@ -71,6 +71,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
   { name: "keychain", keys: ["keychain", "git-keychain"] },
   { name: "~/.ssh", keys: ["ssh"] },
+  { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
   { name: "writes outside the worktree", keys: ["write"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },

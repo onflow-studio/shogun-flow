@@ -31,6 +31,7 @@ import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { lastProbe, probeCheck } from "../probe.ts";
+import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
 import { pipelineView } from "../pipeline.ts";
@@ -190,6 +191,14 @@ export function makeApi(d: ApiDeps): Hono {
   };
   /** The machine's last sandbox probe, for a project whose roles run on Claude Code: the one agent it runs in. */
   const probeOf = (p: Served): { probe?: Check } => (agentsInUse(p.config.agent.kind, p.roles()).includes("claude") ? { probe: probeCheck(lastProbe(db), Date.now(), d.probe?.running() ?? false) } : {});
+  /** The ignored files that look like secrets, which Claude Code's sandbox keeps from a session: kept as long as the checks. */
+  const secretsCache = new Map<string, { at: number; files: Promise<string[]> }>();
+  const secretFilesOf = async (p: Served, fresh = false): Promise<{ secretFiles?: string[] }> => {
+    if (!agentsInUse(p.config.agent.kind, p.roles()).includes("claude")) return {};
+    const hit = secretsCache.get(p.project);
+    if (fresh || !hit || Date.now() - hit.at >= CHECKS_TTL_MS) secretsCache.set(p.project, { at: Date.now(), files: ignoredSecrets(p.repo) });
+    return { secretFiles: await secretsCache.get(p.project)!.files };
+  };
   const setup = async (p: Served, fresh = false) => {
     let linearKey = { set: false, error: null as string | null };
     if (p.config.tracker.kind === "linear") {
@@ -201,7 +210,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
     const machine = d.home().phone;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), ...(await secretFilesOf(p, fresh)), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
   };
 
   /**
