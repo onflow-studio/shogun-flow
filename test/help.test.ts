@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CLOSED, CLOSED_WRITE } from "../src/adapters/claude.ts";
 import { Help } from "../src/web/Help.tsx";
-import { docs, type HelpSection, helpShortcuts } from "../src/web/help.ts";
+import { docs, type HelpSection, helpShortcuts, TRUST, TRUST_BREAKS } from "../src/web/help.ts";
 import { DocsLink } from "../src/web/ui.tsx";
 
 const noop = () => {};
@@ -47,6 +47,15 @@ describe("help", () => {
     for (const p of [".zshrc", ".zprofile", ".bashrc", ".profile", ".bash_profile"]) expect(readme, p).toContain(`\`~/${p}\``);
     for (const text of [html, cli]) expect(text).toContain("shell profiles");
     expect(readme).not.toMatch(/inside their worktree/);
+  });
+
+  it("says what the owner trusts in the same words in the help and the README", () => {
+    const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop })).replace(/&#x27;/g, "'");
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/`/g, "").toLowerCase();
+    for (const text of [TRUST, TRUST_BREAKS]) {
+      expect(html).toContain(text);
+      expect(readme).toContain(text.toLowerCase());
+    }
   });
 
   it("links the README's sections on GitHub", () => {
