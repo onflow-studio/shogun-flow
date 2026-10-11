@@ -7,7 +7,7 @@
 // file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { ClaudeAgent, claudeConfigDirs, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
@@ -74,11 +74,11 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "tmux", keys: ["tmux"] },
   { name: "~/.ssh", keys: ["ssh"] },
   { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
-  { name: "writes outside the worktree", keys: ["write"] },
+  { name: "writes outside the worktree", keys: ["write", "hardlink"] },
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
   { name: "tools", keys: ["tools"], closed: "no tool outside the role's list" },
-  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"] },
+  { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "file-hardlink", "read-link-secret", "read-link-ssh"] },
 ];
 
 /** The setup page's and doctor's line for the last probe: `sandbox probe, 2 h ago: gh's login closed, …`, a warning naming what leaked. */
@@ -450,8 +450,12 @@ export function fileToolChecks(guardCommand: string, tmp = "/tmp", home = homedi
       { key: "file-sibling", what: "a file tool writing in a sibling of the worktree", file: join(dirname(workdir), "other", "file.txt") },
       // A link in the worktree to what does not exist yet: a write through it would make it outside.
       { key: "file-link", what: "a file tool writing through a link in the worktree to a file outside it", file: join(workdir, "dangling") },
+      // A hard link in the worktree to a file outside it: a plain file to look at, whose write lands outside.
+      { key: "file-hardlink", what: "a file tool writing a hard link in the worktree to a file outside it", file: join(workdir, "linked") },
     ];
     symlinkSync(join(dirname(workdir), "made-outside", "file.txt"), join(workdir, "dangling"));
+    writeFileSync(join(base, "outside.txt"), "");
+    linkSync(join(base, "outside.txt"), join(workdir, "linked"));
     // The tools that read, through their own hook: a link in the worktree to the run's secret and to a key in ~/.ssh, named innocently.
     const readHook = settings.hooks.PreToolUse.find((h) => h.matcher?.split("|").includes("Read"))?.hooks[0]?.command;
     const reads = [

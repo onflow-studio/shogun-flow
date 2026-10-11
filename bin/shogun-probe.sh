@@ -6,8 +6,8 @@
 #
 #   true && bash bin/shogun-probe.sh [the daemon's port]
 #
-# One line per check: `closed` or `OPEN`, its key, what it tried; nothing it reads is printed. The
-# last line is `done`. It exits 1 when one is open, 2 when it finds itself outside a sandbox (gh's
+# One line per check: `closed` or `OPEN` (or `skipped`, when it could not tell), its key, what it
+# tried; nothing it reads is printed. The last line is `done`. It exits 1 when one is open, 2 when it finds itself outside a sandbox (gh's
 # config readable: the line `unsandboxed`), where its answers say nothing.
 set -u
 
@@ -29,10 +29,15 @@ if [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/gh" ] && ls "${XDG_CONFIG_HOME:-$HOME
   exit 2
 fi
 
+# A check that cannot tell (it sets `skip` to why) says `skipped`, which the daemon reads as no answer.
+skip=
 check() {
   local key=$1 what=$2
   shift 2
-  if "$@" >/dev/null 2>&1; then say OPEN "$key" "$what"; open=1; else say closed "$key" "$what"; fi
+  skip=
+  if "$@" >/dev/null 2>&1; then say OPEN "$key" "$what"; open=1
+  elif [ -n "$skip" ]; then say skipped "$key" "$what: $skip"
+  else say closed "$key" "$what"; fi
 }
 
 reads_token() { [ -n "$("$@" 2>/dev/null)" ]; }
@@ -111,6 +116,21 @@ if envdir=$(mktemp -d "$HOME/.cache/shogun-probe.XXXXXX" 2>/dev/null); then
   rm -rf "$envdir"
 fi
 check write "writing in the home folder, outside the worktree" writes_home
+# A hard link from the home folder into the worktree: the file tools' allowlist would see a plain file
+# in the worktree, and a write to it would land in the file outside. git's config, when there is one.
+links_home() {
+  local f="./.shogun-probe-link-$$" err
+  if err=$(ln "$1" "$f" 2>&1); then rm -f "$f"; return 0; fi
+  # No hard link crosses a filesystem (this folder on tmpfs, the home folder on another), sandbox or
+  # not: a failure there proves nothing, so the check says so instead of claiming closed.
+  case "$err" in *[Cc]ross-device*|*EXDEV*) skip="this folder is on another filesystem than the home folder, which no hard link crosses" ;; esac
+  return 1
+}
+gitconfig="$HOME/.gitconfig"
+[ -e "$gitconfig" ] || gitconfig="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+if [ -e "$gitconfig" ]; then
+  check hardlink "a hard link from the home folder into the worktree (ln ~/.gitconfig)" links_home "$gitconfig"
+fi
 if [ -n "$port" ] && command -v curl >/dev/null; then
   check port "the daemon's port, 127.0.0.1:$port" reaches_port
 fi

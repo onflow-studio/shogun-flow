@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -73,6 +73,23 @@ describe("a builder's file tools", () => {
     expect(write(join(workdir, "inside"))).toBe(0);
   });
 
+  it("refuse a hard link, a plain file in the worktree whose other name may be outside it", () => {
+    const { base, workdir, write } = setup();
+    writeFileSync(join(base, "gitconfig"), "[user]\n");
+    linkSync(join(base, "gitconfig"), join(workdir, "gc"));
+    expect(write(join(workdir, "gc"))).toBe(2);
+    expect(fileRefusal({ file_path: join(workdir, "gc") }, { allow: [workdir], cwd: workdir })).toMatch(/hard link/);
+    // Two names both in the worktree are refused the same: the allowlist cannot tell them apart.
+    writeFileSync(join(workdir, "a.txt"), "a");
+    linkSync(join(workdir, "a.txt"), join(workdir, "b.txt"));
+    expect(write(join(workdir, "b.txt"))).toBe(2);
+    expect(write(join(workdir, "a.txt"))).toBe(2);
+    // A file with one name, and one not there yet, write as before.
+    writeFileSync(join(workdir, "one.txt"), "1");
+    expect(write(join(workdir, "one.txt"))).toBe(0);
+    expect(write(join(workdir, "new.txt"))).toBe(0);
+  });
+
   it("close the run's spool, which the daemon replays as hook events", () => {
     const { runDir, write, settings } = setup();
     for (const f of ["spool.jsonl", "spool.taken.jsonl"]) {
@@ -139,7 +156,7 @@ describe("Claude Code's config folder", () => {
 describe("the probe's file tool checks", () => {
   it("finds git's config, a folder on PATH, the config folder, a sibling and the reads through a link to the run's secret and ~/.ssh closed", () => {
     const checks = fileToolChecks(guardCommand, tmpdir());
-    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "read-link-secret", "read-link-ssh"]);
+    expect(checks.map((c) => c.key)).toEqual(["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "file-hardlink", "read-link-secret", "read-link-ssh"]);
     for (const c of checks) expect(c.open, c.what).toBe(false);
   });
 
