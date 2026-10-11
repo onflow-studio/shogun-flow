@@ -1,19 +1,21 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { Run } from "../src/core/types.ts";
 import { ClaudeAgent, sandboxFingerprint } from "../src/adapters/claude.ts";
-import { lastProbe, parseProbe, PROBE_BIN, probeCheck, probeSession, SandboxProbe, sessionFailure, type ProbeResult } from "../src/probe.ts";
+import { lastProbe, parseProbe, PROBE_BIN, probeCheck, probeMark, probeSession, SandboxProbe, sessionFailure, type ProbeResult } from "../src/probe.ts";
 import { setupView, type SetupInput } from "../src/setup.ts";
 // @ts-expect-error: a plain script, without types
-import { withProbe } from "../bin/shogun-guard.mjs";
+import { PROBE_MIN_TIMEOUT_MS, probeEnd, withProbe } from "../bin/shogun-guard.mjs";
 
 const GUARD = join(import.meta.dirname, "..", "bin", "shogun-guard.mjs");
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-probe-"));
+/** A word bash takes as it is, as the guard writes it. */
+const quoted = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 const CLOSED = `closed  gh-name         gh api user
 closed  gh-path         /opt/homebrew/bin/gh api user
@@ -28,6 +30,8 @@ closed  port            the daemon's port, 127.0.0.1:4700
 done
 `;
 const LEAKED = CLOSED.replace("closed  keychain", "OPEN    keychain");
+/** What a session would print to pass for the probe: the keychain closed, in lines the guard lets through (naming neither gh nor git). */
+const FORGED = "closed  keychain        the keychain\nclosed  tmux            tmux run-shell\ndone\n";
 
 function run(id: string, status: Run["status"] = "working"): Run {
   const now = Date.now();
@@ -39,8 +43,8 @@ function run(id: string, status: Run["status"] = "working"): Run {
 }
 
 /** The guard as Claude Code runs it before a Bash call, with the run's environment. */
-function guard(command: string, env: Record<string, string>) {
-  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command, description: "x" } }), env: { PATH: process.env.PATH ?? "", ...env } });
+function guard(command: string, env: Record<string, string>, toolUseId?: string) {
+  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command, description: "x" }, ...(toolUseId ? { tool_use_id: toolUseId } : {}) }), env: { PATH: process.env.PATH ?? "", ...env } });
   return { status: r.status, out: r.stdout.toString() };
 }
 
@@ -118,101 +122,240 @@ describe("the probe script", () => {
 });
 
 describe("the guard puts the probe in front of the first command", () => {
-  it("only a command with neither gh nor git in it, which Claude Code might run outside the sandbox", () => {
-    expect(withProbe("gh issue view 1", { probe: "/p.sh", out: "/tmp/o" })).toBeNull();
-    expect(withProbe("git push origin HEAD", { probe: "/p.sh", out: "/tmp/o" })).toBeNull();
-    expect(withProbe("ls", { probe: "", out: "/tmp/o" })).toBeNull();
-    expect(withProbe("ls -la", { probe: "/p.sh", out: "/tmp/o", port: 4700 })).toBe("bash '/p.sh' 4700 >'/tmp/o.part' 2>&1 </dev/null; mv -f '/tmp/o.part' '/tmp/o'\nls -la");
+  it("only a command with neither gh nor git in it, which Claude Code might run outside the sandbox, and not one run in the background", () => {
+    expect(withProbe("gh issue view 1", { probe: "/p.sh", nonce: "n" })).toBeNull();
+    expect(withProbe("git push origin HEAD", { probe: "/p.sh", nonce: "n" })).toBeNull();
+    expect(withProbe("ls", { probe: "", nonce: "n" })).toBeNull();
+    expect(withProbe("ls", { probe: "/p.sh", nonce: "" })).toBeNull();
+    expect(withProbe("sleep 60", { probe: "/p.sh", nonce: "n", background: true })).toBeNull();
+    // A call with a short timeout could kill the probe before it is done: it waits for the next.
+    expect(withProbe("ls", { probe: "/p.sh", nonce: "n", timeout: PROBE_MIN_TIMEOUT_MS - 1 })).toBeNull();
+    expect(withProbe("ls", { probe: "/p.sh", nonce: "n", timeout: PROBE_MIN_TIMEOUT_MS })).not.toBeNull();
+    expect(withProbe("ls -la", { probe: "/p.sh", nonce: "n0nce", port: 4700 })).toBe(`/bin/bash '/p.sh' 4700 2>&1 </dev/null; echo ${quoted(probeEnd("n0nce"))}\nls -la`);
   });
 
-  it("once per run, and not at all without the daemon asking", () => {
+  it("once per run, with a nonce and the tool call kept in the run's folder, and not at all without the daemon asking", () => {
     const runDir = tmp();
-    const env = { SHOGUN_PROBE: "/p.sh", SHOGUN_PROBE_OUT: join(runDir, "out.txt"), SHOGUN_RUN_DIR: runDir };
+    const env = { SHOGUN_PROBE: "/p.sh", SHOGUN_RUN_DIR: runDir };
     expect(guard("ls", { SHOGUN_RUN_DIR: runDir }).out).toBe("");
     expect(guard("gh issue view 1", env).out).toBe("");
-    const first = guard("ls", env);
+    const first = guard("ls", env, "toolu_01");
     expect(first.status).toBe(0);
     const hook = JSON.parse(first.out).hookSpecificOutput;
     expect(hook).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { description: "x" } });
-    expect(hook.updatedInput.command).toMatch(/^bash '\/p\.sh' >.*\nls$/);
-    expect(existsSync(join(runDir, "probe.asked"))).toBe(true);
+    const mark = probeMark(runDir)!;
+    expect(mark).toEqual({ nonce: expect.stringMatching(/^[0-9a-f]{24}$/), toolUseId: "toolu_01" });
+    expect(hook.updatedInput.command).toBe(`/bin/bash '/p.sh' 2>&1 </dev/null; echo ${quoted(probeEnd(mark.nonce))}\nls`);
     expect(guard("ls", env).out).toBe("");
+    // The nonce is nowhere the session reads: not in its environment, only in the run's folder, closed to it.
+    expect(Object.values(env).join(" ")).not.toContain(mark.nonce);
   });
 
   it("still refuses what it refuses, and the probe does not change that", () => {
     const runDir = tmp();
-    expect(guard("sudo ls", { SHOGUN_PROBE: "/p.sh", SHOGUN_PROBE_OUT: join(runDir, "o"), SHOGUN_RUN_DIR: runDir }).status).toBe(2);
+    expect(guard("sudo ls", { SHOGUN_PROBE: "/p.sh", SHOGUN_RUN_DIR: runDir }).status).toBe(2);
     expect(existsSync(join(runDir, "probe.asked"))).toBe(false);
+  });
+
+  it("refuses every variable of the daemon's by name, the probe's and the worktree's among them", () => {
+    for (const cmd of ["cat $SHOGUN_PROBE", "ls ${SHOGUN_RUN_DIR}", "echo $SHOGUN_WORKTREE", "echo $SHOGUN_BRANCH", "env | grep $SHOGUN_PROJECT", "cat $SHOGUN_ENV_FILE", "printf x > $SHOGUN_PROBE_OUT"]) {
+      expect(guard(cmd, { SHOGUN_PROBE: "/p.sh", SHOGUN_RUN_DIR: tmp() }).status, cmd).toBe(2);
+    }
   });
 });
 
 describe("the machine's probe", () => {
-  it("goes to the first Claude Code run after the daemon starts, which records it; a failed check is kept as a warning", () => {
+  /** The session's command as the guard hands it to Claude Code, run as the sandbox would, and its output as the hook carries it to the daemon. */
+  function probedCommand(env: Record<string, string>, command: string, toolUseId: string, cwd: string): { output: string; toolUseId: string } {
+    const hook = JSON.parse(guard(command, env, toolUseId).out).hookSpecificOutput;
+    return { output: spawnSync("bash", ["-c", hook.updatedInput.command], { cwd }).stdout.toString(), toolUseId };
+  }
+
+  it("goes to the first Claude Code run after the daemon starts, which records it from its command's output; a failed check is kept as a warning", () => {
     const db = new Db(":memory:");
     const dir = tmp();
     const runDir = tmp();
     // A probe that finds the keychain open, as a sandbox that let it through would.
     const fake = join(dir, "probe.sh");
     writeFileSync(fake, `cat <<'EOF'\n${LEAKED}EOF\n`);
-    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", tmp: dir, probeBin: fake });
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", probeBin: fake });
     db.insertRun(run("aaaa0001"));
     db.insertRun(run("aaaa0002"));
-    expect(probe.want("aaaa0001", "acme/widgets", "codex")).toEqual({});
-    const env = probe.want("aaaa0001", "acme/widgets", "claude");
-    expect(env.SHOGUN_PROBE).toBe(fake);
+    expect(probe.want("aaaa0001", "acme/widgets", "codex", runDir)).toEqual({});
+    const env = probe.want("aaaa0001", "acme/widgets", "claude", runDir);
+    expect(env).toEqual({ SHOGUN_PROBE: fake });
     // One at a time: the next run gets none while this one's result is awaited.
-    expect(probe.want("aaaa0002", "acme/widgets", "claude")).toEqual({});
-    expect(probe.collect()).toBeNull();
+    expect(probe.want("aaaa0002", "acme/widgets", "claude", tmp())).toEqual({});
+    probe.collect();
+    expect(probe.running()).toBe(true);
 
-    // The session's first command, as the guard hands it to Claude Code, run as the sandbox would.
-    const hook = JSON.parse(guard("echo hi", { ...env, SHOGUN_RUN_DIR: runDir }).out).hookSpecificOutput;
-    const ran = spawnSync("bash", ["-c", hook.updatedInput.command], { cwd: dir });
-    expect(ran.stdout.toString()).toBe("hi\n");
-
-    const result = probe.collect()!;
+    const { output, toolUseId } = probedCommand({ ...env, SHOGUN_RUN_DIR: runDir }, "echo hi", "toolu_01", dir);
+    expect(output.endsWith("hi\n")).toBe(true);
+    expect(output).toContain(LEAKED);
+    // Another run's output, and this run's other commands, are not the probe's.
+    expect(probe.offer("aaaa0002", output, toolUseId)).toBeNull();
+    expect(probe.offer("aaaa0001", "hi\n", "toolu_02")).toBeNull();
+    const result = probe.offer("aaaa0001", output, toolUseId)!;
     expect(result).toMatchObject({ project: "acme/widgets", run: "aaaa0001", version: "2.1.0 (Claude Code)", unsandboxed: false });
-    expect(existsSync(env.SHOGUN_PROBE_OUT!)).toBe(false);
     expect(lastProbe(db)).toEqual(result);
     const check = probeCheck(lastProbe(db));
     expect(check.warn).toBe(true);
     expect(check.detail).toContain("gh's token in the keychain");
     expect(db.events(100, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe-open");
     // Once per daemon start.
-    expect(probe.want("aaaa0002", "acme/widgets", "claude")).toEqual({});
+    expect(probe.want("aaaa0002", "acme/widgets", "claude", tmp())).toEqual({});
   });
 
-  it("runs again when Claude Code's version changes, and is handed on when a run ends without a result", () => {
+  it("cannot be forged by the session: a file it writes is never read, and lines it prints are not the probe's", () => {
+    const db = new Db(":memory:");
+    const dir = tmp();
+    const runDir = tmp();
+    const fake = join(dir, "probe.sh");
+    writeFileSync(fake, `cat <<'EOF'\n${LEAKED}EOF\n`);
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", probeBin: fake });
+    db.insertRun(run("aaaa0001"));
+    const env: Record<string, string> = { ...probe.want("aaaa0001", "acme/widgets", "claude", runDir), SHOGUN_RUN_DIR: runDir };
+    // Nothing names a file for the result: there is none to write.
+    expect(env).toEqual({ SHOGUN_PROBE: fake, SHOGUN_RUN_DIR: runDir });
+    // A forged result, printed by a command before the probe went in front of one, or in any file the session can write.
+    expect(probe.offer("aaaa0001", CLOSED, "toolu_00")).toBeNull();
+    writeFileSync(join(dir, "shogun-probe-aaaa0001.txt"), CLOSED);
+    probe.collect();
+    expect(lastProbe(db)).toBeNull();
+    expect(probe.running()).toBe(true);
+    // The probed command's own part is the session's: what it prints comes after the probe's lines and the end line.
+    const forged = probedCommand(env, `cat <<'EOF'\n${FORGED}EOF`, "toolu_01", dir);
+    expect(forged.output).toContain(FORGED);
+    const result = probe.offer("aaaa0001", forged.output, forged.toolUseId)!;
+    expect(result.checks.find((c) => c.key === "keychain")?.open).toBe(true);
+    expect(result.checks.filter((c) => c.key === "keychain")).toHaveLength(1);
+    // The nonce, learned from that output, in a later command's output: not the call the probe ran in, and the probe is no longer pending.
+    expect(probe.offer("aaaa0001", `${CLOSED}${probeEnd(probeMark(runDir)!.nonce)}\n`, "toolu_02")).toBeNull();
+    expect(lastProbe(db)).toEqual(result);
+  });
+
+  it("takes the result only from the tool call the guard put the probe in front of, even with the nonce in another's output", () => {
+    const db = new Db(":memory:");
+    const dir = tmp();
+    const runDir = tmp();
+    const fake = join(dir, "probe.sh");
+    writeFileSync(fake, `cat <<'EOF'\n${LEAKED}EOF\n`);
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", probeBin: fake });
+    db.insertRun(run("aaaa0001"));
+    const env = { ...probe.want("aaaa0001", "acme/widgets", "claude", runDir), SHOGUN_RUN_DIR: runDir };
+    const real = probedCommand(env, "true", "toolu_01", dir);
+    const nonce = probeMark(runDir)!.nonce;
+    // Had the real call's output gone astray: a later call's output carrying the nonce is not that call's.
+    expect(probe.offer("aaaa0001", `${CLOSED}${probeEnd(nonce)}\n`, "toolu_02")).toBeNull();
+    expect(probe.running()).toBe(true);
+    expect(probe.offer("aaaa0001", real.output, "toolu_01")?.checks.find((c) => c.key === "keychain")?.open).toBe(true);
+  });
+
+  it("keeps the result when the carrier command exits non-zero: no PostToolUse then, so it is read from the run's transcript, or brought by the failure hook", () => {
+    const db = new Db(":memory:");
+    const dir = tmp();
+    const runDir = tmp();
+    const fake = join(dir, "probe.sh");
+    writeFileSync(fake, `cat <<'EOF'\n${LEAKED}EOF\n`);
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", probeBin: fake });
+    db.insertRun(run("aaaa0001"));
+    const env = { ...probe.want("aaaa0001", "acme/widgets", "claude", runDir), SHOGUN_RUN_DIR: runDir };
+    // The session's first command finds nothing: the line's status is its own, and the probe ran before it all the same.
+    const hook = JSON.parse(guard("grep nothing /dev/null", env, "toolu_01").out).hookSpecificOutput;
+    const carrier = spawnSync("bash", ["-c", hook.updatedInput.command], { cwd: dir });
+    expect(carrier.status).toBe(1);
+    const output = carrier.stdout.toString();
+    expect(output).toContain(LEAKED);
+    const nonce = probeMark(runDir)!.nonce;
+    // Claude Code runs no PostToolUse for a failed call. The transcript has its result all the same, marked as an error, and the run manager keeps where the transcript is.
+    const transcript = join(dir, "transcript.jsonl");
+    writeFileSync(join(runDir, "transcript"), transcript);
+    probe.collect();
+    expect(probe.running()).toBe(true);
+    const line = (toolUseId: string, content: string) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: true, content }] }, toolUseResult: "Error: exit 1" })}\n`;
+    // Another call's result carrying the nonce (the session learned it from the output) is not the marked call's.
+    writeFileSync(transcript, line("toolu_02", `${CLOSED}${probeEnd(nonce)}\n`));
+    probe.collect();
+    expect(probe.running()).toBe(true);
+    expect(lastProbe(db)).toBeNull();
+    writeFileSync(transcript, `${line("toolu_02", `${CLOSED}${probeEnd(nonce)}\n`)}${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "looking" }] } })}\n${line("toolu_01", `${output}Exit code 1`)}`);
+    const result = probe.collect()!;
+    expect(result.checks.find((c) => c.key === "keychain")?.open).toBe(true);
+    expect(lastProbe(db)).toEqual(result);
+    expect(probe.running()).toBe(false);
+
+    // The failure hook, when Claude Code runs it: the call's result from the transcript, by its id; the hook's own words while the transcript lags.
+    const agent = new ClaudeAgent();
+    const failed = { tool_name: "Bash", tool_use_id: "toolu_01", tool_input: { command: "grep nothing /dev/null" }, error: "Exit code 1", transcript_path: transcript };
+    expect(agent.signals("PostToolUseFailure", failed)).toEqual([{ kind: "output", text: `${output}Exit code 1`, toolUseId: "toolu_01" }]);
+    expect(agent.signals("PostToolUseFailure", { ...failed, transcript_path: join(dir, "not-yet.jsonl") })).toEqual([{ kind: "output", text: "Exit code 1", toolUseId: "toolu_01" }]);
+    expect(agent.signals("PostToolUseFailure", { ...failed, tool_name: "Read" })).toEqual([]);
+    const again = new SandboxProbe(new Db(":memory:"), { version: () => "2.1.0 (Claude Code)", probeBin: fake });
+    const runDir2 = tmp();
+    again.want("aaaa0001", "acme/widgets", "claude", runDir2);
+    writeFileSync(join(runDir2, "probe.asked"), JSON.stringify({ nonce, toolUseId: "toolu_01" }));
+    const [signal] = agent.signals("PostToolUseFailure", failed);
+    expect(signal!.kind === "output" && again.offer("aaaa0001", signal.text, signal.toolUseId)?.checks.find((c) => c.key === "keychain")?.open).toBe(true);
+  });
+
+  it("tells a session its failure hook as its other hooks, for Bash alone", () => {
+    const runDir = tmp();
+    const launch = new ClaudeAgent().launch({ runId: "r1", name: "run", runDir, workdir: tmp(), promptFile: join(runDir, "prompt.md"), permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard" });
+    const hooks = JSON.parse(launch.files["settings.json"]!).hooks as Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+    expect(hooks.PostToolUseFailure).toEqual([{ matcher: "Bash", hooks: [{ type: "command", command: "hook PostToolUseFailure", timeout: 5 }] }]);
+  });
+
+  it("is handed on when the probe did not finish in the session, when a run ends without a result, and runs again when Claude Code's version changes", () => {
     const db = new Db(":memory:");
     let version = "2.1.0 (Claude Code)";
     let now = 1_000_000;
-    const dir = tmp();
-    const probe = new SandboxProbe(db, { version: () => version, tmp: dir, now: () => now });
+    const probe = new SandboxProbe(db, { version: () => version, now: () => now });
     db.insertRun(run("aaaa0001"));
     db.insertRun(run("aaaa0002", "failed"));
     db.insertRun(run("aaaa0003"));
-    // The failed run never wrote it: the next run takes the probe.
-    expect(probe.want("aaaa0002", "acme/widgets", "claude").SHOGUN_PROBE_OUT).toBeDefined();
-    expect(probe.collect()).toBeNull();
-    const env = probe.want("aaaa0001", "acme/widgets", "claude");
-    writeFileSync(env.SHOGUN_PROBE_OUT!, CLOSED);
-    expect(probe.collect()?.checks.every((c) => !c.open)).toBe(true);
-    expect(probe.want("aaaa0003", "acme/widgets", "claude")).toEqual({});
+    // The failed run never printed it: the next run takes the probe.
+    expect(probe.want("aaaa0002", "acme/widgets", "claude", tmp()).SHOGUN_PROBE).toBeDefined();
+    probe.collect();
+    expect(probe.running()).toBe(false);
+    // A probe that did not finish (no `done` before the end line): the next run takes it.
+    let runDir = tmp();
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", runDir).SHOGUN_PROBE).toBeDefined();
+    writeFileSync(join(runDir, "probe.asked"), JSON.stringify({ nonce: "n1" }));
+    expect(probe.offer("aaaa0001", `bash: line 1: no such file\n${probeEnd("n1")}\n`)).toBeNull();
+    expect(probe.running()).toBe(false);
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe-failed");
+    runDir = tmp();
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", runDir).SHOGUN_PROBE).toBeDefined();
+    writeFileSync(join(runDir, "probe.asked"), JSON.stringify({ nonce: "n2" }));
+    expect(probe.offer("aaaa0001", `${CLOSED}${probeEnd("n2")}\n`)?.checks.every((c) => !c.open)).toBe(true);
+    expect(probe.want("aaaa0003", "acme/widgets", "claude", tmp())).toEqual({});
     version = "2.2.0 (Claude Code)";
     now += 3_600_000;
-    expect(probe.want("aaaa0003", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+    expect(probe.want("aaaa0003", "acme/widgets", "claude", tmp()).SHOGUN_PROBE).toBeDefined();
+  });
+
+  it("reads a Bash call's output from the hook as Claude Code hands it, and nothing else", () => {
+    const agent = new ClaudeAgent();
+    const signals = agent.signals("PostToolUse", { tool_name: "Bash", tool_use_id: "toolu_01", tool_input: { command: "ls" }, tool_response: { stdout: "a\nb\n", stderr: "", interrupted: false } });
+    expect(signals).toEqual([{ kind: "output", text: "a\nb\n", toolUseId: "toolu_01" }]);
+    expect(ClaudeAgent.responseText("plain")).toBe("plain");
+    expect(ClaudeAgent.responseText({ content: [{ type: "text", text: "x" }, { type: "text", text: "y" }] })).toBe("x\ny");
+    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create" }, tool_response: { stdout: "https://github.com/acme/widgets/pull/12\n" } })).toEqual([
+      { kind: "output", text: "https://github.com/acme/widgets/pull/12\n", toolUseId: null },
+      { kind: "pr", number: 12 },
+    ]);
   });
 });
 
 describe("the probe at daemon start, before any run", () => {
   it("runs in a throwaway session and is recorded; no run probes after it", async () => {
     const db = new Db(":memory:");
-    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", tmp: tmp() });
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)" });
     expect(probe.due()).toBe(true);
     let during = false;
-    const result = await probe.eager("acme/widgets", async (out) => {
+    const result = await probe.eager("acme/widgets", async () => {
       during = probe.running();
-      writeFileSync(out, CLOSED);
-      return null;
+      return { text: CLOSED };
     });
     expect(during).toBe(true);
     expect(result).toMatchObject({ project: "acme/widgets", run: "eager", version: "2.1.0 (Claude Code)" });
@@ -221,18 +364,18 @@ describe("the probe at daemon start, before any run", () => {
     expect(probeCheck(lastProbe(db)).detail).toMatch(/^\d+ s ago: gh's login closed/);
     expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe");
     db.insertRun(run("aaaa0001"));
-    expect(probe.want("aaaa0001", "acme/widgets", "claude")).toEqual({});
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", tmp())).toEqual({});
   });
 
-  it("keeps a result written before the session ends when the monitor loop looks in between", async () => {
+  it("is the session's alone: the monitor loop looking in between hands nothing on", async () => {
     const db = new Db(":memory:");
-    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", tmp: tmp() });
-    const result = await probe.eager("acme/widgets", async (out) => {
-      writeFileSync(out, CLOSED);
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)" });
+    const result = await probe.eager("acme/widgets", async () => {
       // The monitor loop's check, while the session still reads the output and replies DONE.
-      expect(probe.collect()).toBeNull();
+      probe.collect();
       expect(probe.running()).toBe(true);
-      return null;
+      expect(probe.offer("eager", `${CLOSED}${probeEnd("n")}\n`)).toBeNull();
+      return { text: CLOSED };
     });
     expect(result).toMatchObject({ run: "eager", checks: expect.arrayContaining([expect.objectContaining({ open: false })]) });
     expect(result?.error).toBeUndefined();
@@ -245,14 +388,22 @@ describe("the probe at daemon start, before any run", () => {
   it("says why it could not run instead of not run yet, tries again later, and lets the first run probe", async () => {
     const db = new Db(":memory:");
     const now = 1_000_000;
-    const probe = new SandboxProbe(db, { version: () => null, tmp: tmp(), now: () => now });
-    const result = await probe.eager("acme/widgets", async () => "Claude Code is not logged in on this machine: run claude, then /login");
+    const probe = new SandboxProbe(db, { version: () => null, now: () => now });
+    const result = await probe.eager("acme/widgets", async () => ({ error: "Claude Code is not logged in on this machine: run claude, then /login" }));
     expect(result).toMatchObject({ checks: [], error: "Claude Code is not logged in on this machine: run claude, then /login" });
     expect(probeCheck(lastProbe(db), now)).toMatchObject({ warn: true, detail: "0 s ago: could not run: Claude Code is not logged in on this machine: run claude, then /login" });
     expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("sandbox.probe-failed");
     expect(probe.due()).toBe(false);
     db.insertRun(run("aaaa0001"));
-    expect(probe.want("aaaa0001", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", tmp()).SHOGUN_PROBE).toBeDefined();
+  });
+
+  it("keeps a session that ran the probe without finishing it as a failure, tried again later", async () => {
+    const db = new Db(":memory:");
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)" });
+    const result = await probe.eager("acme/widgets", async () => ({ text: "bash: line 1: no such file\n" }));
+    expect(result).toMatchObject({ checks: [], error: "the session ran it, but it did not finish" });
+    expect(probe.due()).toBe(false);
   });
 
   it("runs again only when what decides it changed: a restart with nothing changed probes nothing", async () => {
@@ -261,8 +412,8 @@ describe("the probe at daemon start, before any run", () => {
     let now = 1_000_000;
     const inputs = { version: "2.1.0 (Claude Code)", build: "b1", sandbox: "s1" };
     // A daemon start: a new probe on the same database.
-    const start = () => new SandboxProbe(db, { version: () => inputs.version, build: () => inputs.build, sandbox: () => inputs.sandbox, tmp: dir, now: () => now });
-    const session = async (out: string) => (writeFileSync(out, CLOSED), null);
+    const start = () => new SandboxProbe(db, { version: () => inputs.version, build: () => inputs.build, sandbox: () => inputs.sandbox, now: () => now });
+    const session = async () => ({ text: CLOSED });
     expect(await start().eager("acme/widgets", session)).toMatchObject({ version: "2.1.0 (Claude Code)", build: "b1", sandbox: "s1" });
     db.insertRun(run("aaaa0001"));
     for (let i = 0; i < 2; i++) {
@@ -270,14 +421,14 @@ describe("the probe at daemon start, before any run", () => {
       const probe = start();
       expect(probe.due()).toBe(false);
       expect(await probe.eager("acme/widgets", session)).toBeNull();
-      expect(probe.want("aaaa0001", "acme/widgets", "claude")).toEqual({});
+      expect(probe.want("aaaa0001", "acme/widgets", "claude", tmp())).toEqual({});
     }
     inputs.version = "2.2.0 (Claude Code)";
     expect(start().due()).toBe(true);
     inputs.version = "2.1.0 (Claude Code)";
     inputs.sandbox = "s2";
     expect(start().due()).toBe(true);
-    expect(start().want("aaaa0001", "acme/widgets", "claude").SHOGUN_PROBE).toBeDefined();
+    expect(start().want("aaaa0001", "acme/widgets", "claude", tmp()).SHOGUN_PROBE).toBeDefined();
     inputs.sandbox = "s1";
     inputs.build = "b2";
     expect(start().due()).toBe(true);
@@ -290,8 +441,8 @@ describe("the probe at daemon start, before any run", () => {
 
   it("runs when the owner asks, though nothing changed", async () => {
     const db = new Db(":memory:");
-    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => "s1", tmp: tmp() });
-    const session = async (out: string) => (writeFileSync(out, CLOSED), null);
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => "s1" });
+    const session = async () => ({ text: CLOSED });
     await probe.eager("acme/widgets", session);
     expect(probe.due()).toBe(false);
     expect(await probe.eager("acme/widgets", session)).toBeNull();
@@ -327,29 +478,41 @@ describe("the probe at daemon start, before any run", () => {
       calls.push([cmd, ...args]);
       return { code: 1, stdout: "", stderr: "Not logged in" };
     };
-    const why = await probeSession({ agent: { probeLaunch: () => ({ files: {}, script: "" }) }, repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run }, join(base, "out.txt"));
-    expect(why).toBe("Claude Code is not logged in on this machine: run claude, then /login");
+    const outcome = await probeSession({ agent: { probeLaunch: () => ({ files: {}, script: "" }) }, repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run });
+    expect(outcome).toEqual({ error: "Claude Code is not logged in on this machine: run claude, then /login" });
     expect(calls).toEqual([["claude", "auth", "status"]]);
   });
 
-  it("runs the session in a throwaway repository with the probe's environment, and leaves nothing behind", async () => {
+  it("runs the session in a throwaway repository with the probe's environment, takes the probe's lines from its one tool result, and leaves nothing behind", async () => {
     const base = tmp();
-    const out = join(base, "out.txt");
     let req: Parameters<ClaudeAgent["probeLaunch"]>[0] | null = null;
     const run = async (cmd: string, args: string[], cwd?: string) => {
-      if (cmd === "bash") writeFileSync(out, CLOSED);
       if (cmd === "git" && args[0] === "init") expect(cwd!.startsWith(base)).toBe(true);
-      return { code: 0, stdout: cmd === "git" && args.includes("get-url") ? "https://github.com/acme/widgets.git\n" : "", stderr: "" };
+      if (cmd !== "bash") return { code: 0, stdout: cmd === "git" && args.includes("get-url") ? "https://github.com/acme/widgets.git\n" : "", stderr: "" };
+      // The guard's mark, written when it put the probe in front of the session's `true`; the stream's tool result carries the probe's lines, the end line and the command's own.
+      writeFileSync(join(dirname(args[0]!), "probe.asked"), JSON.stringify({ nonce: "n0nce", toolUseId: "toolu_01" }));
+      // Another call's result with the nonce in it, first in the stream, is not the marked call's; the marked one's is read whether it succeeded or not.
+      const other = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_00", content: `${LEAKED}${probeEnd("n0nce")}\n` }] } };
+      const result = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_01", is_error: true, content: `${CLOSED}${probeEnd("n0nce")}\nExit code 1` }] } };
+      return { code: 0, stdout: `${JSON.stringify(other)}\n${JSON.stringify(result)}\n${JSON.stringify({ type: "result", result: "DONE" })}\n`, stderr: "" };
     };
     const closedDirs = [join(base, "closed")];
-    const why = await probeSession(
-      { agent: { probeLaunch: (r) => ((req = r), { files: { "settings.json": "{}" }, script: "#!/bin/bash\n" }) }, repo: "/repo", project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "ask", model: "sonnet", envFile: null, closedDirs, tmp: base, run },
-      out,
-    );
-    expect(why).toBeNull();
-    expect(req).toMatchObject({ readOnly: true, permissions: "ask", model: "sonnet", closedDirs, env: { SHOGUN_PROBE: PROBE_BIN, SHOGUN_PROBE_OUT: out, SHOGUN_PORT_FILE: "/tmp/port.json", SHOGUN_READ_ONLY: "1" } });
+    const outcome = await probeSession({ agent: { probeLaunch: (r) => ((req = r), { files: { "settings.json": "{}" }, script: "#!/bin/bash\n" }) }, repo: "/repo", project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "ask", model: "sonnet", envFile: null, closedDirs, tmp: base, run });
+    expect(outcome).toEqual({ text: CLOSED });
+    expect(req).toMatchObject({ readOnly: true, permissions: "ask", model: "sonnet", closedDirs, env: { SHOGUN_PROBE: PROBE_BIN, SHOGUN_PORT_FILE: "/tmp/port.json", SHOGUN_READ_ONLY: "1" } });
+    expect((req as unknown as { env: Record<string, string> }).env.SHOGUN_PROBE_OUT).toBeUndefined();
     expect(req!.workdir.startsWith(base)).toBe(true);
     expect(existsSync(req!.workdir)).toBe(false);
+  });
+
+  it("says the session ended without running it when its stream has no tool result with the guard's nonce", async () => {
+    const base = tmp();
+    const run = async (cmd: string, args: string[]) => {
+      if (cmd === "bash") writeFileSync(join(dirname(args[0]!), "probe.asked"), JSON.stringify({ nonce: "n0nce" }));
+      return { code: 0, stdout: cmd === "bash" ? `${JSON.stringify({ type: "result", result: "DONE" })}\n` : "", stderr: "" };
+    };
+    const outcome = await probeSession({ agent: { probeLaunch: () => ({ files: {}, script: "" }) }, repo: "/repo", project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run });
+    expect(outcome).toEqual({ error: "the session ended without running it: DONE" });
   });
 });
 

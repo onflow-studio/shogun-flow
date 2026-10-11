@@ -3,14 +3,17 @@
 // package's build, the sandbox settings) or that one is a week old: at daemon start and when a project
 // goes live, a throwaway headless session runs it (`SandboxProbe.eager`, `probeSession`); failing that,
 // the first Claude Code run gets it in front of its first command (the guard puts it there,
-// `SHOGUN_PROBE`). The owner can ask for it again from the setup page. It writes what it found to a
-// file the daemon reads, keeps (the setting `PROBE_SETTING`) and shows on the setup page and in doctor.
+// `SHOGUN_PROBE`). The owner can ask for it again from the setup page. What it found travels in that
+// command's own output, which the session's hooks carry outside the sandbox, up to a line with a nonce
+// the guard kept in the run's folder (`probe.asked`, closed to the session): a file the session writes
+// cannot pass for it. The daemon keeps the result (the setting `PROBE_SETTING`) and shows it on the
+// setup page and in doctor.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { ClaudeAgent, claudeConfigDirs, projectSlug, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
+import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, projectSlug, READ_ONLY_TOOLS, sandboxFingerprint, toolResultText, transcriptToolResult } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -53,6 +56,46 @@ export interface ProbeResult {
   unsandboxed: boolean;
   /** Why the throwaway session could not run the probe (not logged in, no sandbox); no checks then. */
   error?: string;
+}
+
+/** The guard's mark in a run's folder (`PROBE_ASKED`): the nonce that ends the probe's output, and the tool call it went in front of. */
+export interface ProbeMark {
+  nonce: string;
+  toolUseId?: string;
+}
+
+/**
+ * The guard's mark in a run's folder, or null when the probe was not put in front of a command there
+ * yet. A run live across an upgrade may hold the old mark, a timestamp alone: null too, and the probe
+ * is handed on when that run ends (`collect`).
+ */
+export function probeMark(runDir: string): ProbeMark | null {
+  try {
+    const m = JSON.parse(readFileSync(join(runDir, PROBE_ASKED), "utf8")) as Partial<ProbeMark>;
+    return typeof m.nonce === "string" && m.nonce ? { nonce: m.nonce, ...(typeof m.toolUseId === "string" ? { toolUseId: m.toolUseId } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where a run's transcript is, as the run manager keeps it in the run's folder (run-owned: `RUN_OWNED`), or null before a hook said. */
+function transcriptPath(runDir: string): string | null {
+  try {
+    return readFileSync(join(runDir, "transcript"), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The probe's part of a command's output: the lines before the one carrying the nonce (`probeEnd` in
+ * the guard), or null when the nonce is not in it. The session learns the nonce only from this output,
+ * and its own command prints after the line: nothing it prints or writes can pass for the probe's.
+ */
+export function probeOutput(text: string, nonce: string): string | null {
+  const lines = text.split("\n");
+  const end = lines.findIndex((l) => l.includes(nonce));
+  return end < 0 ? null : lines.slice(0, end).join("\n");
 }
 
 /** What the probe wrote, or null when it is not finished (no `done` line). */
@@ -135,18 +178,21 @@ interface Fingerprint {
   sandbox: string;
 }
 
+/** What a throwaway session came back with: the probe's output, or why it could not run. */
+export type ProbeSessionResult = { text: string } | { error: string };
+
 /**
- * The machine's probe: which run takes it, and reading what it wrote. One for the daemon, shared by
- * every project.
+ * The machine's probe: which run takes it, and taking its result from that run's output. One for the
+ * daemon, shared by every project.
  */
 export class SandboxProbe {
-  private pending: ({ run: string; project: string; out: string; at: number; eager?: boolean } & Fingerprint) | null = null;
+  private pending: ({ run: string; project: string; runDir: string; at: number; eager?: boolean } & Fingerprint) | null = null;
   private version: { at: number; value: string | null } | null = null;
   private build: string | null = null;
 
   constructor(
     private readonly db: Db,
-    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; tmp?: string; now?: () => number; probeBin?: string; files?: () => ProbeCheck[] } = {},
+    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; now?: () => number; probeBin?: string; files?: () => ProbeCheck[] } = {},
   ) {}
 
   private now(): number {
@@ -184,14 +230,14 @@ export class SandboxProbe {
 
   /**
    * The environment a run's session gets when it is the one to probe, or none: a Claude Code run,
-   * none waiting on a result, and the last result no longer holds (`fresh`).
+   * none waiting on a result, and the last result no longer holds (`fresh`). The result comes back
+   * through `offer`, from the output of the command the guard put the probe in front of; the guard's
+   * mark in `runDir` says which one, and where its part of the output ends.
    */
-  want(run: string, project: string, agent: string): Record<string, string> {
+  want(run: string, project: string, agent: string, runDir: string): Record<string, string> {
     if (agent !== "claude" || this.pending || this.fresh()) return {};
-    // In /tmp, which the sandbox lets a session write, under a name nobody guesses.
-    const out = join(this.opts.tmp ?? "/tmp", `shogun-probe-${run}-${randomBytes(6).toString("hex")}.txt`);
-    this.pending = { run, project, out, ...this.fingerprint(), at: this.now() };
-    return { SHOGUN_PROBE: this.opts.probeBin ?? PROBE_BIN, SHOGUN_PROBE_OUT: out };
+    this.pending = { run, project, runDir, ...this.fingerprint(), at: this.now() };
+    return { SHOGUN_PROBE: this.opts.probeBin ?? PROBE_BIN };
   }
 
   /** A probe is under way: a throwaway session's, or a run's not yet written. */
@@ -205,58 +251,80 @@ export class SandboxProbe {
   }
 
   /**
-   * Probes now in a throwaway session (`session`, which runs the probe writing to `out` and says why
-   * it could not, or null), when `due`, or with `force` (the owner asked) whenever none is under way.
+   * Probes now in a throwaway session (`session`, which runs the probe and comes back with its output,
+   * or why it could not), when `due`, or with `force` (the owner asked) whenever none is under way.
    * A session that ends without a result is kept as the reason; the first run probes then, as before.
    */
-  async eager(project: string, session: (out: string) => Promise<string | null>, force = false): Promise<ProbeResult | null> {
+  async eager(project: string, session: () => Promise<ProbeSessionResult>, force = false): Promise<ProbeResult | null> {
     if (this.pending || (!force && !this.due())) return null;
-    const out = join(this.opts.tmp ?? "/tmp", `shogun-probe-eager-${randomBytes(6).toString("hex")}.txt`);
     const fingerprint = this.fingerprint();
-    this.pending = { run: "eager", project, out, ...fingerprint, at: this.now(), eager: true };
-    let why: string | null;
+    this.pending = { run: "eager", project, runDir: "", ...fingerprint, at: this.now(), eager: true };
+    let outcome: ProbeSessionResult;
     try {
-      why = await session(out);
+      outcome = await session();
     } catch (e) {
-      why = (e as Error).message;
+      outcome = { error: (e as Error).message };
     }
-    const result = this.read();
-    if (result) return result;
-    for (const f of [out, `${out}.part`]) rmSync(f, { force: true });
+    const parsed = "text" in outcome ? parseProbe(outcome.text) : null;
+    if (parsed) return this.record(this.pending, parsed);
     this.pending = null;
-    const failed: ProbeResult = { at: this.now(), ...fingerprint, project, run: "eager", checks: [], unsandboxed: false, error: why ?? "the session ended without running it" };
+    const failed: ProbeResult = { at: this.now(), ...fingerprint, project, run: "eager", checks: [], unsandboxed: false, error: "error" in outcome ? outcome.error : "the session ran it, but it did not finish" };
     this.db.setSetting(PROBE_SETTING, JSON.stringify(failed));
     this.db.addEvent(project, null, "shogun", "sandbox.probe-failed", `could not run: ${failed.error}`);
     return failed;
   }
 
   /**
-   * Reads a run's result once it is written, from the monitor loop; a run that ended without one, or
-   * waited too long, hands the probe on. A throwaway session's result is `eager`'s alone to read: read
-   * here before the session ends, `eager` would find nothing and record a failure over it.
+   * What a run's shell command printed, as its hook carried it out of the sandbox: the probe's result
+   * when this is the run that probes and the command the guard put it in front of, the one the guard's
+   * mark names (`probeMark`: its tool call, and the nonce that ends the probe's lines). The session
+   * learns the nonce only from this very output, and a later command with it is not that call; a
+   * file it writes is never read. A probe that did not finish there hands the probe on to the next run.
    */
-  collect(): ProbeResult | null {
-    if (this.pending?.eager) return null;
-    return this.read();
+  offer(run: string, text: string, toolUseId: string | null = null): ProbeResult | null {
+    const p = this.pending;
+    if (!p || p.eager || p.run !== run) return null;
+    const mark = probeMark(p.runDir);
+    if (!mark || (mark.toolUseId && mark.toolUseId !== toolUseId)) return null;
+    return this.take(p, mark.nonce, text);
   }
 
-  private read(): ProbeResult | null {
+  /** The probe's result from the marked call's output, or the probe handed on when it did not finish there. Null when the nonce is not in it. */
+  private take(p: NonNullable<SandboxProbe["pending"]>, nonce: string, text: string): ProbeResult | null {
+    const own = probeOutput(text, nonce);
+    if (own === null) return null;
+    const parsed = parseProbe(own);
+    if (parsed) return this.record(p, parsed);
+    this.pending = null;
+    this.db.addEvent(p.project, p.run, "shogun", "sandbox.probe-failed", "the probe did not finish in this run's session: the next run probes");
+    return null;
+  }
+
+  /**
+   * From the monitor loop: the marked call's result read from the run's transcript, when its hook did
+   * not bring it (`offer`): Claude Code runs PostToolUse only for a call that succeeded, and the
+   * carrier's exit status is the session's command's (a grep with no match, a red test run), so the
+   * transcript, run-owned and written outside the sandbox, is read for the call the mark names. Then a
+   * run that ended without a result, or waited too long, hands the probe on. A throwaway session's is
+   * `eager`'s alone.
+   */
+  collect(): ProbeResult | null {
     const p = this.pending;
-    if (!p) return null;
-    let text: string | null = null;
-    try {
-      if (existsSync(p.out)) text = readFileSync(p.out, "utf8");
-    } catch {
-      /* not readable yet */
+    if (!p || p.eager) return null;
+    const mark = probeMark(p.runDir);
+    if (mark?.toolUseId) {
+      const text = transcriptToolResult(transcriptPath(p.runDir), mark.toolUseId);
+      if (text !== null) {
+        const result = this.take(p, mark.nonce, text);
+        if (result || !this.pending) return result;
+      }
     }
-    const parsed = text === null ? null : parseProbe(text);
-    if (!parsed) {
-      if (p.eager) return null;
-      const run = this.db.getRun(p.run);
-      if (!run || !LIVE.includes(run.status) || this.now() - p.at > PROBE_WAIT_MS) this.pending = null;
-      return null;
-    }
-    for (const f of [p.out, `${p.out}.part`]) rmSync(f, { force: true });
+    const run = this.db.getRun(p.run);
+    if (!run || !LIVE.includes(run.status) || this.now() - p.at > PROBE_WAIT_MS) this.pending = null;
+    return null;
+  }
+
+  private record(p: NonNullable<SandboxProbe["pending"]>, parsed: NonNullable<ReturnType<typeof parseProbe>>): ProbeResult {
     this.pending = null;
     let files: ProbeCheck[] = [];
     try {
@@ -298,13 +366,15 @@ export interface ProbeSessionOptions {
  * The throwaway session that runs the probe (`SandboxProbe.eager`): Claude Code headless, with a
  * run's sandbox and guard, in a folder of its own in /tmp (a git repository with one empty commit and
  * the project's origin, so the push check means what it does in a run), never in the repository.
- * Says why it could not run (not installed, not logged in, no sandbox), or null.
+ * Comes back with the probe's output, read from the session's stream as the daemon reads a run's: the
+ * one tool result up to the nonce the guard kept in the session's folder; or why it could not run (not
+ * installed, not logged in, no sandbox).
  */
-export async function probeSession(o: ProbeSessionOptions, out: string): Promise<string | null> {
+export async function probeSession(o: ProbeSessionOptions): Promise<ProbeSessionResult> {
   const run = o.run ?? exec;
   const auth = await run("claude", ["auth", "status"], undefined, 20_000);
-  if (/ENOENT/.test(auth.stderr)) return "Claude Code is not installed: https://claude.com/claude-code";
-  if (auth.code !== 0) return "Claude Code is not logged in on this machine: run claude, then /login";
+  if (/ENOENT/.test(auth.stderr)) return { error: "Claude Code is not installed: https://claude.com/claude-code" };
+  if (auth.code !== 0) return { error: "Claude Code is not logged in on this machine: run claude, then /login" };
   const base = mkdtempSync(join(o.tmp ?? "/tmp", "shogun-probe-session-"));
   try {
     const workdir = join(base, "repo");
@@ -325,7 +395,7 @@ export async function probeSession(o: ProbeSessionOptions, out: string): Promise
       promptFile,
       permissions: o.permissions,
       model: o.model,
-      env: { SHOGUN_PORT_FILE: o.portFile, SHOGUN_PROBE: PROBE_BIN, SHOGUN_PROBE_OUT: out, SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: workdir, SHOGUN_READ_ONLY: "1", SHOGUN_PROJECT: o.project },
+      env: { SHOGUN_PORT_FILE: o.portFile, SHOGUN_PROBE: PROBE_BIN, SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: workdir, SHOGUN_READ_ONLY: "1", SHOGUN_PROJECT: o.project },
       hookCommand: () => "true",
       guardCommand: o.guardCommand,
       ...(o.envFile ? { envFile: o.envFile } : {}),
@@ -338,15 +408,20 @@ export async function probeSession(o: ProbeSessionOptions, out: string): Promise
     writeFileSync(script, launch.script);
     chmodSync(script, 0o700);
     const r = await run("bash", [script], workdir, SESSION_MS);
-    if (existsSync(out)) {
+    // The guard's mark, written outside the sandbox when it put the probe in front of the session's command:
+    // the result is that call's, as for a run (`SandboxProbe.offer`), whether it succeeded or not.
+    const mark = probeMark(runDir);
+    const result = mark ? toolResultText(streamLines(r.stdout), mark.toolUseId ?? null) : null;
+    const own = mark && result !== null ? probeOutput(result, mark.nonce) : null;
+    if (own !== null) {
       // The probe's own script cannot see the session's tools; the session's first line lists them.
       const leak = mcpLeak(r.stdout);
-      if (leak) appendFileSync(out, `${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}\n`);
+      const mcp = leak ? `\n${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}` : "";
       const tools = listedTools(r.stdout);
-      if (tools) appendFileSync(out, `${toolsLine(tools)}\n`);
-      return null;
+      const listed = tools ? `\n${toolsLine(tools)}` : "";
+      return { text: `${own}${mcp}${listed}\n` };
     }
-    return sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`);
+    return { error: sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`) };
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

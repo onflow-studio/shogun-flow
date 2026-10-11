@@ -54,7 +54,9 @@ export interface RunDeps {
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
   /** What a run's first session gets when it is the one to run the sandbox probe (`SandboxProbe.want`); none without it. */
-  probe?(runId: string, agent: string): Record<string, string>;
+  probe?(runId: string, agent: string, runDir: string): Record<string, string>;
+  /** What a shell command of a run's session printed, for the sandbox probe's result (`SandboxProbe.offer`). */
+  probeOutput?(runId: string, text: string, toolUseId: string | null): void;
   /** Called after anything the board shows has changed. */
   changed(): void;
   /** How long a finished run's session stays readable before it is cleaned up. */
@@ -500,7 +502,7 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
@@ -718,6 +720,11 @@ export class RunManager {
         this.lastTool.set(run.id, s.summary);
         // Kept for Team's feed; the board is not told, so a busy session never reloads it on every call.
         this.event(run, "agent", "tool", s.summary);
+        break;
+
+      case "output":
+        // The sandbox probe's result, when this is the command it ran in front of; nothing else is read from it.
+        this.d.probeOutput?.(run.id, s.text, s.toolUseId);
         break;
 
       case "permission": {
