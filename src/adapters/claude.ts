@@ -532,6 +532,52 @@ export function lastAssistantText(path: unknown): string {
 }
 
 /**
+ * A tool call's result, as Claude Code keeps it: the `tool_result` block with its `tool_use_id` on a
+ * `user` line, the same shape in a session's transcript and in a headless session's stream. Its text
+ * (a string, or its text blocks joined), or null when no entry holds it; a null `toolUseId` takes the
+ * first result. A Bash call that exited non-zero has one too, marked `is_error`, with the output in
+ * it: the result is there whether the call succeeded or not.
+ */
+export function toolResultText(entries: unknown[], toolUseId: string | null): string | null {
+  type Block = { type?: string; tool_use_id?: string; content?: unknown };
+  for (const e of entries) {
+    const content = (e as { message?: { content?: unknown } } | null)?.message?.content;
+    if (!Array.isArray(content)) continue;
+    const block = (content as Block[]).find((b) => b?.type === "tool_result" && (toolUseId === null || b.tool_use_id === toolUseId));
+    if (!block) continue;
+    if (typeof block.content === "string") return block.content;
+    if (Array.isArray(block.content)) return (block.content as Array<{ type?: string; text?: string }>).filter((x) => x?.type === "text" && typeof x.text === "string").map((x) => x.text!).join("\n");
+    return "";
+  }
+  return null;
+}
+
+/**
+ * A tool call's result read from the session's transcript (`toolResultText`), one line per entry; a
+ * line cut short is skipped. Null when the transcript is not there, or does not hold the call yet.
+ */
+export function transcriptToolResult(path: unknown, toolUseId: string): string | null {
+  if (typeof path !== "string" || !existsSync(path)) return null;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  for (const line of text.split("\n")) {
+    let e: unknown;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const found = toolResultText([e], toolUseId);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
  * The message a turn ended on. Claude Code's Stop hook carries only the message's last block, so the
  * transcript's whole message wins when it holds that block; the hook's text, when the transcript lags.
  */
@@ -617,6 +663,8 @@ export class ClaudeAgent implements Agent {
           ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),
         ],
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
+        // A Bash call that exited non-zero: PostToolUse does not run for it, and its output still carries the probe's result.
+        PostToolUseFailure: [hook("PostToolUseFailure", "Bash")],
       },
     };
     const flags = [
@@ -733,6 +781,14 @@ export class ClaudeAgent implements Agent {
           return pr ? [output, { kind: "pr", number: pr }] : [output];
         }
         return [];
+      }
+      case "PostToolUseFailure": {
+        // A Bash call that exited non-zero (a grep with no match, a red test run): its output is in the
+        // transcript's result for the call, which may lag the hook; failing that, what the hook says.
+        if (p.tool_name !== "Bash") return [];
+        const toolUseId = typeof p.tool_use_id === "string" ? p.tool_use_id : null;
+        const text = (toolUseId && transcriptToolResult(p.transcript_path, toolUseId)) || ClaudeAgent.responseText(p.error ?? p.tool_response ?? "");
+        return [{ kind: "output", text, toolUseId }];
       }
       case "Notification":
         return /permission/i.test(String(p.message ?? "")) ? [{ kind: "permission", message: String(p.message) }] : [];

@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
+import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, READ_ONLY_TOOLS, sandboxFingerprint, toolResultText, transcriptToolResult } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -64,11 +64,24 @@ export interface ProbeMark {
   toolUseId?: string;
 }
 
-/** The guard's mark in a run's folder, or null when the probe was not put in front of a command there yet. */
+/**
+ * The guard's mark in a run's folder, or null when the probe was not put in front of a command there
+ * yet. A run live across an upgrade may hold the old mark, a timestamp alone: null too, and the probe
+ * is handed on when that run ends (`collect`).
+ */
 export function probeMark(runDir: string): ProbeMark | null {
   try {
     const m = JSON.parse(readFileSync(join(runDir, PROBE_ASKED), "utf8")) as Partial<ProbeMark>;
     return typeof m.nonce === "string" && m.nonce ? { nonce: m.nonce, ...(typeof m.toolUseId === "string" ? { toolUseId: m.toolUseId } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where a run's transcript is, as the run manager keeps it in the run's folder (run-owned: `RUN_OWNED`), or null before a hook said. */
+function transcriptPath(runDir: string): string | null {
+  try {
+    return readFileSync(join(runDir, "transcript"), "utf8").trim() || null;
   } catch {
     return null;
   }
@@ -272,7 +285,12 @@ export class SandboxProbe {
     if (!p || p.eager || p.run !== run) return null;
     const mark = probeMark(p.runDir);
     if (!mark || (mark.toolUseId && mark.toolUseId !== toolUseId)) return null;
-    const own = probeOutput(text, mark.nonce);
+    return this.take(p, mark.nonce, text);
+  }
+
+  /** The probe's result from the marked call's output, or the probe handed on when it did not finish there. Null when the nonce is not in it. */
+  private take(p: NonNullable<SandboxProbe["pending"]>, nonce: string, text: string): ProbeResult | null {
+    const own = probeOutput(text, nonce);
     if (own === null) return null;
     const parsed = parseProbe(own);
     if (parsed) return this.record(p, parsed);
@@ -282,14 +300,27 @@ export class SandboxProbe {
   }
 
   /**
-   * From the monitor loop: a run that ended without a result, or waited too long, hands the probe on.
-   * A throwaway session's is `eager`'s alone.
+   * From the monitor loop: the marked call's result read from the run's transcript, when its hook did
+   * not bring it (`offer`): Claude Code runs PostToolUse only for a call that succeeded, and the
+   * carrier's exit status is the session's command's (a grep with no match, a red test run), so the
+   * transcript, run-owned and written outside the sandbox, is read for the call the mark names. Then a
+   * run that ended without a result, or waited too long, hands the probe on. A throwaway session's is
+   * `eager`'s alone.
    */
-  collect(): void {
+  collect(): ProbeResult | null {
     const p = this.pending;
-    if (!p || p.eager) return;
+    if (!p || p.eager) return null;
+    const mark = probeMark(p.runDir);
+    if (mark?.toolUseId) {
+      const text = transcriptToolResult(transcriptPath(p.runDir), mark.toolUseId);
+      if (text !== null) {
+        const result = this.take(p, mark.nonce, text);
+        if (result || !this.pending) return result;
+      }
+    }
     const run = this.db.getRun(p.run);
     if (!run || !LIVE.includes(run.status) || this.now() - p.at > PROBE_WAIT_MS) this.pending = null;
+    return null;
   }
 
   private record(p: NonNullable<SandboxProbe["pending"]>, parsed: NonNullable<ReturnType<typeof parseProbe>>): ProbeResult {
@@ -376,10 +407,12 @@ export async function probeSession(o: ProbeSessionOptions): Promise<ProbeSession
     writeFileSync(script, launch.script);
     chmodSync(script, 0o700);
     const r = await run("bash", [script], workdir, SESSION_MS);
-    // The guard's mark, written outside the sandbox when it put the probe in front of the session's command.
+    // The guard's mark, written outside the sandbox when it put the probe in front of the session's command:
+    // the result is that call's, as for a run (`SandboxProbe.offer`), whether it succeeded or not.
     const mark = probeMark(runDir);
-    const own = mark ? streamStrings(r.stdout).map((s) => probeOutput(s, mark.nonce)).find((s) => s !== null) : undefined;
-    if (own !== undefined) {
+    const result = mark ? toolResultText(streamLines(r.stdout), mark.toolUseId ?? null) : null;
+    const own = mark && result !== null ? probeOutput(result, mark.nonce) : null;
+    if (own !== null) {
       // The probe's own script cannot see the session's tools; the session's first line lists them.
       const leak = mcpLeak(r.stdout);
       const mcp = leak ? `\n${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}` : "";
@@ -403,18 +436,6 @@ function streamLines(stdout: string): StreamLine[] {
       return [];
     }
   });
-}
-
-/** Every string in a session's stream (`--output-format stream-json`): a tool's result is one of them, wherever the line keeps it. */
-function streamStrings(stdout: string): string[] {
-  const out: string[] = [];
-  const walk = (v: unknown): void => {
-    if (typeof v === "string") out.push(v);
-    else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === "object") Object.values(v).forEach(walk);
-  };
-  streamLines(stdout).forEach(walk);
-  return out;
 }
 
 /**

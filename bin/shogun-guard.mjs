@@ -1212,9 +1212,16 @@ const quoted = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
  * with the probe in front it would run inside, so the probe waits for the next; one run in the
  * background prints to a file, not to its own output, where the probe's result travels.
  */
-export function probeable(command, { probe, background = false }) {
+export function probeable(command, { probe, background = false, timeout = null }) {
+  if (typeof timeout === "number" && timeout < PROBE_MIN_TIMEOUT_MS) return false;
   return !!probe && !background && typeof command === "string" && !!command.trim() && !/\b(gh|git)\b/.test(command);
 }
+
+/**
+ * A Bash call's timeout (ms) covers the whole rewritten command, the probe first: one shorter than this
+ * could kill the probe before it is done (each of its checks may take 20 s), so it waits for the next.
+ */
+export const PROBE_MIN_TIMEOUT_MS = 60_000;
 
 /** The line that ends the probe's part of a command's output: the nonce the guard made for this run, which the session learns only from the output. */
 export const probeEnd = (nonce) => `shogun-probe-end ${nonce}: the lines above are the sandbox probe's, run before your command; your command's output follows`;
@@ -1225,10 +1232,13 @@ export const probeEnd = (nonce) => `shogun-probe-end ${nonce}: the lines above a
  * which the session's hooks carry to the daemon outside the sandbox, up to a line with a nonce the
  * guard made here (`probeEnd`, kept in `probe.asked`, which the session can neither read nor write):
  * a file the session writes cannot pass for it, and whatever its command prints comes after the line.
+ * The line's exit status is the command's own: when it is not zero, Claude Code reports the call as
+ * failed, and the daemon reads the result from the call's transcript entry instead (`SandboxProbe.collect`).
+ * `/bin/bash` by its path: the session's PATH never picks the interpreter the probe runs in.
  */
-export function withProbe(command, { probe, nonce, port = 0, background = false }) {
-  if (!nonce || !probeable(command, { probe, background })) return null;
-  return `bash ${quoted(probe)}${port ? ` ${port}` : ""} 2>&1 </dev/null; echo ${quoted(probeEnd(nonce))}\n${command}`;
+export function withProbe(command, { probe, nonce, port = 0, background = false, timeout = null }) {
+  if (!nonce || !probeable(command, { probe, background, timeout })) return null;
+  return `/bin/bash ${quoted(probe)}${port ? ` ${port}` : ""} 2>&1 </dev/null; echo ${quoted(probeEnd(nonce))}\n${command}`;
 }
 
 /**
@@ -1304,9 +1314,10 @@ if (direct) {
   const env = process.env;
   const command = payload?.tool_input?.command;
   const background = payload?.tool_input?.run_in_background === true;
-  if (!process.argv.includes("--files") && probeable(command, { probe: env.SHOGUN_PROBE, background })) {
+  const timeout = typeof payload?.tool_input?.timeout === "number" ? payload.tool_input.timeout : null;
+  if (!process.argv.includes("--files") && probeable(command, { probe: env.SHOGUN_PROBE, background, timeout })) {
     const nonce = probeOnce(env, typeof payload?.tool_use_id === "string" ? payload.tool_use_id : null);
-    const probed = nonce && withProbe(command, { probe: env.SHOGUN_PROBE, nonce, port: daemonPort(env.SHOGUN_PORT_FILE) });
+    const probed = nonce && withProbe(command, { probe: env.SHOGUN_PROBE, nonce, port: daemonPort(env.SHOGUN_PORT_FILE), timeout });
     if (probed) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "shogun-flow's sandbox probe runs first", updatedInput: { ...payload.tool_input, command: probed } } }));
   }
   process.exit(0);
