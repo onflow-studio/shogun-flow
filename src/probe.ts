@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { ClaudeAgent, claudeConfigDirs, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
+import { BACKGROUND_TOOLS, ClaudeAgent, claudeConfigDirs, READ_ONLY_TOOLS, sandboxFingerprint } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -387,12 +387,21 @@ export function toolLeak(tools: string[], allowed: readonly string[] = READ_ONLY
   return tools.filter((t) => !allowed.includes(t) && !t.startsWith("mcp__"));
 }
 
-/** The probe's line for the session's tools: the list it had, or the ones outside its role's list. */
+/**
+ * The background shell's tools a session listed (`BACKGROUND_TOOLS`, under the names this version of
+ * Claude Code has). None means a session cannot stop a command it started in the background.
+ */
+export function backgroundTools(tools: string[]): string[] {
+  return tools.filter((t) => BACKGROUND_TOOLS.includes(t));
+}
+
+/** The probe's line for the session's tools: the list it had, or the ones outside its role's list; and whether a background shell's are among them. */
 export function toolsLine(tools: string[], allowed: readonly string[] = READ_ONLY_TOOLS): string {
   const leak = toolLeak(tools, allowed);
   const some = (l: string[]) => `${l.slice(0, 8).join(", ")}${l.length > 8 ? ", …" : ""}`;
   const own = tools.filter((t) => !t.startsWith("mcp__"));
-  return leak.length ? `OPEN    tools           tools outside the role's list: ${some(leak)}` : `closed  tools           the session's tools: ${own.length ? `${some(own)}, all on the role's list` : "none"}`;
+  const background = own.length && !backgroundTools(own).length ? "; none of the background shell's" : "";
+  return leak.length ? `OPEN    tools           tools outside the role's list: ${some(leak)}` : `closed  tools           the session's tools: ${own.length ? `${some(own)}, all on the role's list${background}` : "none"}`;
 }
 
 /** What a session's stream said in words: its lines that are not JSON, and its result. */

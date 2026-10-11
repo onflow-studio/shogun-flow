@@ -823,6 +823,40 @@ describe("a review", () => {
     expect(workspace.log).toContain("release 7 review");
   });
 
+  it("that ends a turn without a verdict waits on its background shell, is nudged once, then hands over as no verdict, never as reviewed", async () => {
+    const reviewer = (await built()).next!;
+    // The suite it started runs behind the turn: the run waits on it, as Claude Code wakes the session when it ends.
+    sessions.screen = "❯ \n  1 shell still running\n";
+    await says(reviewer.id, "The full suite is still running. I'll wait for its summary before posting.");
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "working", stage: "waiting on its background job · 1 shell" });
+    expect(sessions.sent).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7"]);
+    // Nothing runs behind it and still no verdict: told once to finish.
+    sessions.screen = "────\n❯ \n────\n";
+    await says(reviewer.id, "Looked at the diff and the suite's output.");
+    expect(sessions.sent).toEqual(["text:Your turn ended without a verdict. Finish the review: if you started a command in the background, read its output file first. Then end with REVIEW OK or REVIEW CHANGES: <one sentence>."]);
+    expect(status(reviewer.id)).toBe("working");
+    expect(db.runEvents(reviewer.id).filter((e) => e.type === "nudge").map((e) => e.summary)).toEqual(["the turn ended without a verdict"]);
+    expect(tracker.log).toEqual(["claim 7"]);
+    // Still none: handed over as it is, and the card says so.
+    await says(reviewer.id, "Nothing more to add.");
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(sessions.sent).toHaveLength(1);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, no verdict from reviewer");
+    expect(db.openCards()[0]!.question).not.toContain("reviewed");
+  });
+
+  it("that gives its verdict once nudged is a review like any other", async () => {
+    const reviewer = (await built()).next!;
+    sessions.screen = "────\n❯ \n────\n";
+    await says(reviewer.id, "The suite passed.");
+    expect(sessions.sent).toHaveLength(1);
+    await says(reviewer.id, "The change does what the issue asks.\n\nREVIEW OK");
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
+  });
+
   it("that says REVIEW CHANGES starts one more builder run, and the next review hands over whatever it says", async () => {
     const first = await built();
     await says(first.next!.id, "The endpoint has no test.\n\nREVIEW CHANGES: add a test for GET /health");
@@ -2387,6 +2421,11 @@ describe("roles on a trigger", () => {
     // One issue, one place: the roles reading its pull request take no new one.
     expect(new Set(db.liveRuns().map((r) => r.issue)).size).toBe(1);
 
+    // A turn without a verdict is nudged once; the second without one is its report.
+    sessions.screen = "────\n❯ \n────\n";
+    await says(security!.id, "No secrets in the diff.");
+    expect(status(security!.id)).toBe("working");
+    expect(sessions.sent).toHaveLength(1);
     await says(security!.id, "No secrets in the diff.");
     expect(db.getRun(security!.id)).toMatchObject({ status: "done", outcome: "report" });
     expect(tracker.log).toEqual(["claim 7"]);
@@ -2407,14 +2446,17 @@ describe("roles on a trigger", () => {
     expect(prompt(builder!.id)).toContain("The key is in the code.");
   });
 
-  it("after-build: one that only reports hands over, and auto-merge leaves it to the owner", async () => {
+  it("after-build: one that ends without a verdict even once nudged hands over as no verdict, and auto-merge leaves it to the owner", async () => {
     merge = { auto: true, method: "squash" };
     extraRoles = [role("security", "after-build")];
     await built();
+    sessions.screen = "────\n❯ \n────\n";
+    await says(db.liveRuns()[0]!.id, "Looked at the diff, nothing to say.");
+    expect(tracker.log).toEqual(["claim 7"]);
     await says(db.liveRuns()[0]!.id, "Looked at the diff, nothing to say.");
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
-    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, read by security");
+    expect(db.openCards()[0]!.question).toContain("pull request #41 is ready, no verdict from security");
   });
 
   it("after-build: turned off in the project, it does not run", async () => {

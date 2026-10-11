@@ -8,7 +8,7 @@ import { BUILD_TOOLS, ClaudeAgent, MCP_DENY, READ_ONLY_TOOLS } from "../src/adap
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
-import { listedTools, mcpLeak, parseProbe, probeCheck, probeSession, toolLeak, toolsLine } from "../src/probe.ts";
+import { backgroundTools, listedTools, mcpLeak, parseProbe, probeCheck, probeSession, toolLeak, toolsLine } from "../src/probe.ts";
 import { MCP_WARNING } from "../src/trust.ts";
 import { McpServers } from "../src/web/Settings.tsx";
 
@@ -130,14 +130,21 @@ describe("the probe's tools check", () => {
     expect(toolLeak(["Bash", "mcp__github__push_files"])).toEqual([]);
     expect(toolLeak(["Bash", "Edit"], BUILD_TOOLS)).toEqual([]);
     expect(toolLeak(["Bash", "Edit"], READ_ONLY_TOOLS)).toEqual(["Edit"]);
-    expect(toolsLine(["Bash", "Glob", "Grep", "Read"])).toBe("closed  tools           the session's tools: Bash, Glob, Grep, Read, all on the role's list");
+    expect(toolsLine(["Bash", "Glob", "Grep", "Read", "TaskStop"])).toBe("closed  tools           the session's tools: Bash, Glob, Grep, Read, TaskStop, all on the role's list");
     expect(toolsLine([])).toBe("closed  tools           the session's tools: none");
     expect(toolsLine(["Bash", "Monitor", "Workflow"])).toBe("OPEN    tools           tools outside the role's list: Monitor, Workflow");
   });
 
+  it("says when the session lists none of the background shell's tools, under whichever name the version has", () => {
+    expect(backgroundTools(["Bash", "Read", "TaskStop"])).toEqual(["TaskStop"]);
+    expect(backgroundTools(["Bash", "Read", "BashOutput", "KillShell"])).toEqual(["BashOutput", "KillShell"]);
+    expect(backgroundTools(["Bash", "Read"])).toEqual([]);
+    expect(toolsLine(["Bash", "Glob", "Grep", "Read"])).toBe("closed  tools           the session's tools: Bash, Glob, Grep, Read, all on the role's list; none of the background shell's");
+  });
+
   it("is written after the session, and named on the setup page", async () => {
     for (const [tools, line, detail] of [
-      [["Bash", "Read"], "closed  tools           the session's tools: Bash, Read, all on the role's list", "0 s ago: ~/.ssh closed, MCP tools: none, no tool outside the role's list"],
+      [["Bash", "Read", "TaskStop"], "closed  tools           the session's tools: Bash, Read, TaskStop, all on the role's list", "0 s ago: ~/.ssh closed, MCP tools: none, no tool outside the role's list"],
       [["Bash", "Monitor"], "OPEN    tools           tools outside the role's list: Monitor", "0 s ago: open in the sandbox: tools outside the role's list: Monitor"],
     ] as const) {
       const base = tmp();

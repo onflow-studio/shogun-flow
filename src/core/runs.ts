@@ -110,6 +110,10 @@ const MAX_RESUMES = 2;
 const RESUME_LOST_MS = 30_000;
 /** Sent once to a session that stopped on an API error, when the API answers again. */
 const CARRY_ON = "The connection to the API is back. Carry on where you left off.";
+/** Sent once to an after-build role whose turn ended without its verdict, with nothing running behind it. */
+const VERDICT_NUDGE = "Your turn ended without a verdict. Finish the review: if you started a command in the background, read its output file first. Then end with REVIEW OK or REVIEW CHANGES: <one sentence>.";
+/** Why a pull request is handed over as it is: an after-build role ended without a verdict, even once nudged. */
+const NO_VERDICT = "the turn ended without a verdict";
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
@@ -795,7 +799,7 @@ export class RunManager {
     } else if (asks) {
       await this.asked(run, [asks]);
     } else if (reports && place === "after-build") {
-      await this.reviewed(run, null);
+      await this.noVerdict(run);
     } else if (reports) {
       await this.reported(run, place);
     } else {
@@ -1013,7 +1017,19 @@ export class RunManager {
   }
 
   /**
-   * An after-build role's verdict; null when it only reported. The pull request waits for every
+   * An after-build role's turn ended without its verdict. Its own background work comes first (a
+   * test suite it started: Claude Code wakes it when the shell ends, and the next turn says), then
+   * one nudge to finish, and only then is the pull request handed over as it is: never as reviewed.
+   */
+  private async noVerdict(run: Run): Promise<void> {
+    const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+    if (what) return this.waitOnBackground(run, what);
+    if (!this.nudges.has(run.id)) return this.nudge(run, VERDICT_NUDGE, NO_VERDICT);
+    return this.reviewed(run, null);
+  }
+
+  /**
+   * An after-build role's verdict; null when it ended without one. The pull request waits for every
    * after-build run on it, then the last one decides. Changes go back to a builder once per pull
    * request; the round after that is handed to the owner whatever it says, so agents never loop.
    */
@@ -1054,9 +1070,9 @@ export class RunManager {
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
     if (asks.length) return this.finishReady(run, pr, url, asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; "));
-    // Only a role that said REVIEW OK passes it: one that reported read it, and merging stays the owner's.
+    // Only a role that said REVIEW OK passes it: one that ended without a verdict did not review it, and merging stays the owner's.
     const passed = review?.kind === "ok" || round.some((r) => r.id !== run.id && r.outcome === "ok");
-    if (!passed) return this.finishReady(run, pr, url, `read by ${[...new Set(round.map((r) => r.role))].join(", ")}`);
+    if (!passed) return this.finishReady(run, pr, url, `no verdict from ${[...new Set(round.map((r) => r.role))].join(", ")}`);
     if (!this.d.settings().merge.auto) return this.finishReady(run, pr, url, REVIEWED);
     if (!state) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: the code host did not answer`);
