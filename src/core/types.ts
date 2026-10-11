@@ -129,6 +129,8 @@ export type AgentSignal =
   | { kind: "ask"; questions: AskQuestion[] }
   | { kind: "ask-answered" }
   | { kind: "tool"; summary: string }
+  /** What a shell command of the session printed, as its hook carried it out: the sandbox probe's result travels in it (`SandboxProbe.offer`). */
+  | { kind: "output"; text: string; toolUseId: string | null }
   | { kind: "permission"; message: string }
   | { kind: "progress"; stage: string }
   | { kind: "pr"; number: number }

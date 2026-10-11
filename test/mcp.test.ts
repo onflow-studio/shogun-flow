@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -11,6 +11,8 @@ import type { LaunchRequest } from "../src/core/types.ts";
 import { listedTools, mcpLeak, parseProbe, probeCheck, probeSession, toolLeak, toolsLine } from "../src/probe.ts";
 import { MCP_WARNING } from "../src/trust.ts";
 import { McpServers } from "../src/web/Settings.tsx";
+// @ts-expect-error: a plain script, without types
+import { probeEnd } from "../bin/shogun-guard.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-mcp-"));
 const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
@@ -102,15 +104,18 @@ describe("the probe's MCP check", () => {
       [["Bash", "mcp__github__push_files"], "OPEN    mcp             MCP tools: mcp__github__push_files"],
     ] as const) {
       const base = tmp();
-      const out = join(base, "out.txt");
-      const run = async (cmd: string) => {
-        if (cmd === "bash") writeFileSync(out, "closed  ssh             reading ~/.ssh\ndone\n");
-        return { code: 0, stdout: cmd === "bash" ? init([...tools]) : "", stderr: "" };
+      // The session as its stream shows it: the guard's mark in its folder, and the probe's lines in its one tool result, up to the nonce.
+      const run = async (cmd: string, args: string[]) => {
+        if (cmd !== "bash") return { code: 0, stdout: "", stderr: "" };
+        writeFileSync(join(dirname(args[0]!), "probe.asked"), JSON.stringify({ nonce: "n0nce" }));
+        const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `closed  ssh             reading ~/.ssh\ndone\n${probeEnd("n0nce")}\n` }] } });
+        return { code: 0, stdout: init([...tools]).replace("\n", `\n${result}\n`), stderr: "" };
       };
-      expect(await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run }, out)).toBeNull();
-      expect(existsSync(out)).toBe(true);
-      expect(readFileSync(out, "utf8")).toContain(line);
-      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(readFileSync(out, "utf8"))! };
+      const outcome = await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run });
+      expect(outcome).toHaveProperty("text");
+      const probeText = (outcome as { text: string }).text;
+      expect(probeText).toContain(line);
+      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(probeText)! };
       const check = probeCheck(result, 0);
       if (tools.length === 1) expect(check.detail).toBe("0 s ago: ~/.ssh closed, MCP tools: none, no tool outside the role's list");
       else expect(check).toMatchObject({ warn: true, detail: expect.stringContaining("MCP tools: mcp__github__push_files") });
@@ -141,14 +146,18 @@ describe("the probe's tools check", () => {
       [["Bash", "Monitor"], "OPEN    tools           tools outside the role's list: Monitor", "0 s ago: open in the sandbox: tools outside the role's list: Monitor"],
     ] as const) {
       const base = tmp();
-      const out = join(base, "out.txt");
-      const run = async (cmd: string) => {
-        if (cmd === "bash") writeFileSync(out, "closed  ssh             reading ~/.ssh\ndone\n");
-        return { code: 0, stdout: cmd === "bash" ? init([...tools]) : "", stderr: "" };
+      // The session as its stream shows it: the guard's mark in its folder, and the probe's lines in its one tool result, up to the nonce.
+      const run = async (cmd: string, args: string[]) => {
+        if (cmd !== "bash") return { code: 0, stdout: "", stderr: "" };
+        writeFileSync(join(dirname(args[0]!), "probe.asked"), JSON.stringify({ nonce: "n0nce" }));
+        const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `closed  ssh             reading ~/.ssh\ndone\n${probeEnd("n0nce")}\n` }] } });
+        return { code: 0, stdout: init([...tools]).replace("\n", `\n${result}\n`), stderr: "" };
       };
-      expect(await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run }, out)).toBeNull();
-      expect(readFileSync(out, "utf8")).toContain(line);
-      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(readFileSync(out, "utf8"))! };
+      const outcome = await probeSession({ agent: new ClaudeAgent(), repo: base, project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: base, run });
+      expect(outcome).toHaveProperty("text");
+      const probeText = (outcome as { text: string }).text;
+      expect(probeText).toContain(line);
+      const result = { at: 0, version: null, project: "acme/widgets", run: "eager", ...parseProbe(probeText)! };
       expect(probeCheck(result, 0).detail).toBe(detail);
     }
   });

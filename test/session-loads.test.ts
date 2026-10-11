@@ -100,7 +100,8 @@ describe("what a Claude Code session loads", () => {
       expect(settings.permissions.deny).toContain(`Edit(//tmp/r1/${f})`);
     }
     const codex = new CodexAgent().launch(req());
-    for (const f of RUN_OWNED) expect(codex.files["permissions.toml"]).toContain(`"/tmp/r1/${f}"="read"`);
+    // The probe's mark holds the nonce that ends the probe's output: closed to reading too.
+    for (const f of RUN_OWNED) expect(codex.files["permissions.toml"]).toContain(`"/tmp/r1/${f}"="${f === "probe.asked" ? "deny" : "read"}"`);
   });
 });
 
