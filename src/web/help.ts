@@ -166,6 +166,7 @@ export const GUARD: string[] = [
   "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   "sudo and doas",
   "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
+  "a hard link (ln without -s, cp -l, link) to a file outside the worktree, or to one worked out when it runs: a file tool's write to the link would reach the file outside",
   "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
