@@ -49,11 +49,14 @@ function setupInput(probe: SetupInput["probe"]): SetupInput {
 }
 
 describe("the sandbox probe's result", () => {
-  it("is read once it is finished, each check closed or open", () => {
+  it("is read once it is finished, each check closed or open; one skipped (a hard link that could not cross a filesystem) is no answer", () => {
     expect(parseProbe(CLOSED.replace("done\n", ""))).toBeNull();
     const r = parseProbe(LEAKED)!;
     expect(r.unsandboxed).toBe(false);
     expect(r.checks).toHaveLength(8);
+    const skipped = parseProbe(CLOSED.replace("done\n", "skipped hardlink        a hard link from the home folder into the worktree (ln ~/.gitconfig): this folder is on another filesystem than the home folder, which no hard link crosses\ndone\n"))!;
+    expect(skipped.checks).toHaveLength(8);
+    expect(skipped.checks.some((c) => c.key === "hardlink")).toBe(false);
     expect(r.checks.find((c) => c.key === "keychain")).toMatchObject({ open: true, what: "gh's token in the keychain (security find-generic-password)" });
     expect(parseProbe("unsandboxed: gh's config folder is readable\ndone\n")).toEqual({ checks: [], unsandboxed: true });
   });
@@ -90,6 +93,25 @@ describe("the probe script", () => {
     const r = spawnSync("bash", [PROBE_BIN], { env: { PATH: process.env.PATH ?? "", HOME: home } });
     expect(r.status).toBe(2);
     expect(parseProbe(r.stdout.toString())).toEqual({ checks: [], unsandboxed: true });
+  });
+
+  it("skips the hard-link check when the link fails for crossing a filesystem, which proves nothing, and says closed when the sandbox refused it", () => {
+    // Only a stand-in ln on PATH: every other check finds nothing to run and says closed at once.
+    const script = (stderr: string) => {
+      const home = tmp();
+      writeFileSync(join(home, ".gitconfig"), "[user]\n");
+      const bin = join(home, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "ln"), `#!/bin/sh\necho "${stderr}" >&2\nexit 1\n`, { mode: 0o755 });
+      const r = spawnSync("/bin/bash", [PROBE_BIN], { cwd: home, env: { PATH: bin, HOME: home } });
+      return r.stdout.toString();
+    };
+    const crossed = script("ln: failed to create hard link 'x' => 'y': Invalid cross-device link");
+    expect(crossed).toMatch(/^skipped hardlink\s+a hard link from the home folder into the worktree \(ln ~\/.gitconfig\): this folder is on another filesystem/m);
+    expect(parseProbe(crossed)!.checks.some((c) => c.key === "hardlink")).toBe(false);
+    const refused = script("ln: x: Operation not permitted");
+    expect(refused).toMatch(/^closed\s+hardlink\s+a hard link from the home folder/m);
+    expect(parseProbe(refused)!.checks.find((c) => c.key === "hardlink")).toMatchObject({ open: false });
   });
 });
 

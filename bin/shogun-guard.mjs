@@ -18,6 +18,7 @@ export const REFUSED = {
   gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
+  links: "a hard link (ln without -s, cp -l, link) to a file outside the worktree, or to one worked out when it runs: a file tool's write to the link would reach the file outside",
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
@@ -305,6 +306,51 @@ export function namesPath(command, file, home = homedir()) {
 export function names(command, file, home = homedir()) {
   if (namesPath(command, file, home)) return true;
   return new RegExp(`(^|[\\s/'"=<>])${esc(basename(file))}($|[\\s'";|&<>)])`).test(command);
+}
+
+/** ln's and cp's options that take their value as the next word. */
+const LINK_VALUED = new Set(["-t", "--target-directory", "-S", "--suffix"]);
+const LINK_OUTSIDE = "a hard link to a file outside the worktree is refused: a file tool's write to it would reach the file outside; use ln -s, or cp";
+const LINK_LIVE = "a hard link to a file worked out when it runs ($(…), backticks, a variable) is refused: write the path out, or use ln -s";
+const LINK_MOVED = "a hard link to a relative path on a line with cd is refused: name the file by its full path, or use ln -s";
+
+/**
+ * Why a command may not make a hard link, or null: `ln` without -s, `cp -l` (`--link`) and `link`
+ * with a source outside the worktree (`worktree`) would give a file out there a name inside it, where
+ * the file tools' allowlist sees a plain file in the worktree and a write would reach the file outside.
+ * The sandbox refuses the link too (the probe checks); the guard says why before it is tried. A source
+ * worked out when it runs, or a relative one on a line with cd, cannot be read, so it is refused.
+ * Relative sources resolve against `cwd`, and a source is judged by where it leads too.
+ */
+function linkRefusal(words, { cwd = "", worktree = cwd, moved = false, home = homedir() } = {}) {
+  const { name, args } = program(words);
+  const short = (letter) => args.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter));
+  if (name === "ln") {
+    if (short("s") || args.some((a) => /^--sym(b(o(l(ic?)?)?)?)?$/.test(a))) return null;
+  } else if (name === "cp") {
+    if (!short("l") && !args.includes("--link")) return null;
+  } else if (name !== "link") return null;
+  // A short cluster ending in t or S takes the next word as GNU reads it (`-ft .`, `-fS bak`); one with
+  // a t anywhere names the target folder, so every other positional is a source (`ln -ft . ~/.gitconfig`).
+  const valued = new Set([...LINK_VALUED, ...args.filter((a) => /^-[A-Za-z]*[tS]$/.test(a))]);
+  const files = positionals(args.filter((a) => a !== "--"), valued);
+  const toDir = args.some((a) => /^-[A-Za-z]*t[A-Za-z]*$/.test(a) || a.startsWith("--target-directory"));
+  const sources = toDir || files.length < 2 ? files : files.slice(0, -1);
+  for (const s of sources) {
+    if (/[$`]/.test(s)) return LINK_LIVE;
+    const abs = s === "~" || s.startsWith("~/") ? `${home}${s.slice(1)}` : s;
+    if (!isAbsolute(abs) && moved) return LINK_MOVED;
+    // With no worktree known (only in tests), what could lead outside is refused: an absolute path, `..`.
+    if (!worktree) {
+      if (isAbsolute(abs) || abs.split("/").includes("..")) return LINK_OUTSIDE;
+      continue;
+    }
+    const path = resolve(cwd || worktree, abs);
+    const root = realOf(worktree) ?? worktree;
+    const inside = (p) => p === worktree || p.startsWith(`${worktree}${sep}`) || p === root || p.startsWith(`${root}${sep}`);
+    if (!inside(path) || !inside(realOf(path) ?? "")) return LINK_OUTSIDE;
+  }
+  return null;
 }
 
 /** gh or git run by a path (`/opt/homebrew/bin/gh`, `./git`) or escaped (`\\gh`): the bare name, so every rule reads it as either. */
@@ -880,14 +926,14 @@ export function signingRefusal(command) {
  * no command may name. `branch`: the run's own branch, the only one it may push to. `daemonFile`:
  * shogun-flow's `daemon.json`, whose folder (its home) no command may name, nor its `port`. `labels`:
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
- * `cwd`: the worktree, and `tmp`: the run's own temp folder (`TMPDIR`), where a file read outside the
+ * `cwd`: where the command runs, `worktree`: the run's own (`cwd` when not named), and `tmp`: the run's own temp folder (`TMPDIR`), where a file read outside the
  * sandbox may be; `remotes`: the remotes a git command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
  * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -912,8 +958,10 @@ export function refusal(line, options = {}, depth = 0) {
   if (readOnly && texts.some((t) => /\bgit\b[^|;&]*\spush\b/.test(t))) return "this session only reads: pushing is refused";
   if (madeUpProgram(command)) return "a program name bash would make up from braces or wildcards is refused: write it out";
   const live = liveExpansions(command);
+  // After a cd on the same line, a relative path no longer resolves against `cwd`.
+  const moved = lines.some((words) => ["cd", "pushd"].includes(program(words).name));
   for (const words of lines) {
-    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words);
+    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
     if (why) return why;
   }
   return outsideRefusal(command, { cwd, tmp, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
@@ -1059,7 +1107,8 @@ function matches(path, pattern) {
 /**
  * Why a file tool may not write where it is about to, or null: Claude Code's file tools run in its own
  * process, outside the sandbox, so they write only inside `allow` (the worktree, the run's folder, its
- * temp folder), wherever links lead, and never to a `closed` path there (the run's own files).
+ * temp folder), wherever links lead, never to a `closed` path there (the run's own files), and never
+ * to a hard link (`hardLinked`), a file with another name the allowlist cannot see.
  */
 /** A disk that ignores case takes `Settings.json` for `settings.json`: compare as it does. */
 const cased = (p, fold) => (fold ? p.toLowerCase() : p);
@@ -1105,8 +1154,20 @@ export function fileRefusal(input, { allow, closed = [], cwd = process.cwd(), ho
     if (!inside(p) || !inside(r)) return `file tools write only in the worktree, the run's folder and its temp folder, not ${file}`;
     const why = closedRefusal(path, shut, fold);
     if (why) return why;
+    // A hard link is a plain file to lstat, but its other names may be anywhere: a write would reach them all.
+    if (hardLinked(real)) return `${file} is a hard link, a file with another name that may be outside the worktree: file tools do not write those; copy it (cp) and write the copy`;
   }
   return null;
+}
+
+/** Whether a path is a file with more than one name (a hard link); what is not there, or not a file, is not. */
+function hardLinked(path) {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && stat.nlink > 1;
+  } catch {
+    return false;
+  }
 }
 
 /** One argument of a `shogun-hr` command: a plain word, or single-quoted text on one line, which the shell takes as it is. */
@@ -1269,7 +1330,7 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
+      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
