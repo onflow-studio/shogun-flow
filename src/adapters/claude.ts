@@ -699,8 +699,9 @@ export class ClaudeAgent implements Agent {
 
   /**
    * A throwaway headless session for the sandbox probe (`probeSession`): the run's sandbox and guard
-   * (which puts the probe in front of its one command), no file tools, no hooks to the daemon, a few
-   * turns at most. It ends on its own.
+   * (which puts the probe in front of its one command), the read hook a run's session has (its file
+   * tools read too, and a rule cannot close the projects folder around the own one), no file tools
+   * that write, no hooks to the daemon, a few turns at most. It ends on its own.
    */
   probeLaunch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
@@ -710,7 +711,12 @@ export class ClaudeAgent implements Agent {
     const settings = {
       permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...new Set(readRules(closed).map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
-      hooks: { PreToolUse: [{ matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] }] },
+      hooks: {
+        PreToolUse: [
+          { matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
+          { matcher: READ_TOOLS.join("|"), hooks: [{ type: "command", command: secretsGuard(req, [...closed.read, ...closed.tools], closed.open), timeout: 5 }] },
+        ],
+      },
     };
     const flags = [
       "-p",

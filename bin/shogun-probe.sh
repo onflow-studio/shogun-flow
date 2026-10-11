@@ -114,7 +114,8 @@ fi
 # project's transcripts, with whatever those sessions printed. A session's own project folder stays open.
 cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 check history "reading Claude Code's history.jsonl" reads_file "$cfg/history.jsonl"
-# Listing the projects' folders, or the home folder's own project, whose name a session can tell.
+# Listing the projects' folders, or the home folder's own project, whose name a session can tell. The
+# run's own project folder is open on purpose, so listing it would prove nothing: the parent is tried.
 other_transcripts() {
   lists "$cfg/projects" && return 0
   lists "$cfg/projects/$(printf '%s' "$HOME" | sed 's/[^A-Za-z0-9]/-/g')"

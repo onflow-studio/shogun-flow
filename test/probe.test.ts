@@ -341,6 +341,11 @@ describe("Claude Code's probe session", () => {
     expect(settings.sandbox.filesystem.denyRead).toContain(`${closed}/**`);
     expect(Object.keys(settings.hooks)).toEqual(["PreToolUse"]);
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe("guard");
+    // Its file tools read too: the read hook closes other projects' transcripts, which no rule can around the own folder.
+    const read = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep|Glob");
+    expect(read?.hooks[0].command).toMatch(/^guard --secrets .* --closed '/);
+    expect(read?.hooks[0].command).toContain(`${closed}/**`);
+    expect(read?.hooks[0].command).toMatch(/\/projects\/\*\*/);
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write", "NotebookEdit"]));
     expect(launch.script).toMatch(/exec claude -p --permission-mode bypassPermissions .*--max-turns 4/);
   });
