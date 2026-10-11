@@ -205,8 +205,9 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
     ...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []),
     ...(req.envFile ? [req.envFile.path] : []),
     ...(req.unreadable ?? []),
-    // The run's secret, which only its hooks read.
+    // The run's secret, which only its hooks read, and the probe's mark, whose nonce ends the probe's output.
     `${req.runDir}/${SECRET_FILE}`,
+    `${req.runDir}/${PROBE_ASKED}`,
   ];
   const daemonHome = [...(home ? [`${home}/**`] : []), ...(req.closedDirs ?? []).map((d) => `${d}/**`)];
   const config = configClosed(claudeConfigDirs(req));
@@ -217,11 +218,18 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
 }
 
 /**
- * What the daemon reads in a run's folder and acts on: the spool its hooks write while the daemon is
- * away, and where the transcript is. Hooks run outside the sandbox; a session that could write these
- * could forge a signal or point the daemon at any file.
+ * The guard's mark that the sandbox probe went in front of a command of this run, with the nonce
+ * that ends the probe's part of that command's output (`probeOnce` in the guard, `SandboxProbe.offer`).
  */
-export const RUN_OWNED = ["spool.jsonl", "spool.taken.jsonl", "transcript"];
+export const PROBE_ASKED = "probe.asked";
+
+/**
+ * What the daemon reads in a run's folder and acts on: the spool its hooks write while the daemon is
+ * away, where the transcript is, and the probe's mark. Hooks run outside the sandbox; a session that
+ * could write these could forge a signal, point the daemon at any file or pass its own lines off as
+ * the probe's.
+ */
+export const RUN_OWNED = ["spool.jsonl", "spool.taken.jsonl", "transcript", PROBE_ASKED];
 
 /**
  * What makes git run a program: the repository's config and hooks, and the worktree's pointers to its
@@ -480,7 +488,7 @@ export function sandboxFingerprint(hosts: string[] = []): string {
     closedDirs: ["/runs"],
     hosts: [...new Set(hosts)].sort(),
   };
-  const closed = closedPaths(req, ["settings.json", "launch.sh", "probe.asked", ...SPOOL_FILES], "/git", null);
+  const closed = closedPaths(req, ["settings.json", "launch.sh", ...SPOOL_FILES], "/git", null);
   return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);
 }
 
@@ -531,6 +539,52 @@ export function lastAssistantText(path: unknown): string {
     else if (text.trim()) parts.unshift(text);
   }
   return parts.join("\n\n");
+}
+
+/**
+ * A tool call's result, as Claude Code keeps it: the `tool_result` block with its `tool_use_id` on a
+ * `user` line, the same shape in a session's transcript and in a headless session's stream. Its text
+ * (a string, or its text blocks joined), or null when no entry holds it; a null `toolUseId` takes the
+ * first result. A Bash call that exited non-zero has one too, marked `is_error`, with the output in
+ * it: the result is there whether the call succeeded or not.
+ */
+export function toolResultText(entries: unknown[], toolUseId: string | null): string | null {
+  type Block = { type?: string; tool_use_id?: string; content?: unknown };
+  for (const e of entries) {
+    const content = (e as { message?: { content?: unknown } } | null)?.message?.content;
+    if (!Array.isArray(content)) continue;
+    const block = (content as Block[]).find((b) => b?.type === "tool_result" && (toolUseId === null || b.tool_use_id === toolUseId));
+    if (!block) continue;
+    if (typeof block.content === "string") return block.content;
+    if (Array.isArray(block.content)) return (block.content as Array<{ type?: string; text?: string }>).filter((x) => x?.type === "text" && typeof x.text === "string").map((x) => x.text!).join("\n");
+    return "";
+  }
+  return null;
+}
+
+/**
+ * A tool call's result read from the session's transcript (`toolResultText`), one line per entry; a
+ * line cut short is skipped. Null when the transcript is not there, or does not hold the call yet.
+ */
+export function transcriptToolResult(path: unknown, toolUseId: string): string | null {
+  if (typeof path !== "string" || !existsSync(path)) return null;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  for (const line of text.split("\n")) {
+    let e: unknown;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const found = toolResultText([e], toolUseId);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 /**
@@ -595,7 +649,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", ...SPOOL_FILES], gitDir, ownGitDir);
     // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
     const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
@@ -619,6 +673,8 @@ export class ClaudeAgent implements Agent {
           ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),
         ],
         PostToolUse: [hook("PostToolUse", "Bash|TodoWrite|AskUserQuestion")],
+        // A Bash call that exited non-zero: PostToolUse does not run for it, and its output still carries the probe's result.
+        PostToolUseFailure: [hook("PostToolUseFailure", "Bash")],
       },
     };
     const flags = [
@@ -657,7 +713,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", "probe.asked", ...SPOOL_FILES], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", ...SPOOL_FILES], gitDir, ownGitDir);
     const settings = {
       permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...new Set(closed.read.map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
@@ -693,6 +749,24 @@ export class ClaudeAgent implements Agent {
     return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig() }, script };
   }
 
+  /**
+   * A hook's `tool_response` as text: Claude Code hands a Bash call's as `{ stdout, stderr }`, and the
+   * probe prints everything to stdout; a plain string or another shape is taken for the strings in it.
+   */
+  static responseText(response: unknown): string {
+    if (typeof response === "string") return response;
+    if (response && typeof response === "object" && typeof (response as { stdout?: unknown }).stdout === "string") return (response as { stdout: string }).stdout;
+    const out: string[] = [];
+    const walk = (v: unknown, key: string | null): void => {
+      if (typeof v === "string") {
+        if (key === null || ["text", "content", "stdout", "stderr", "output"].includes(key)) out.push(v);
+      } else if (Array.isArray(v)) v.forEach((x) => walk(x, null));
+      else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => walk(x, k));
+    };
+    walk(response, null);
+    return out.join("\n");
+  }
+
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {
     const input = (p.tool_input ?? {}) as Record<string, unknown>;
     switch (event) {
@@ -710,11 +784,21 @@ export class ClaudeAgent implements Agent {
           const active = todos.find((t) => t.status === "in_progress");
           return [{ kind: "progress", stage: `${todos.filter((t) => t.status === "completed").length}/${todos.length}${active ? ` · ${active.content}` : ""}` }];
         }
-        if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(String(input.command ?? ""))) {
-          const pr = findPr(JSON.stringify(p.tool_response ?? ""));
-          return pr ? [{ kind: "pr", number: pr }] : [];
+        if (p.tool_name === "Bash") {
+          // What the command printed, as the hook carries it outside the sandbox: the sandbox probe's result travels in it.
+          const output: AgentSignal = { kind: "output", text: ClaudeAgent.responseText(p.tool_response), toolUseId: typeof p.tool_use_id === "string" ? p.tool_use_id : null };
+          const pr = /gh pr (create|view)|git push/.test(String(input.command ?? "")) ? findPr(JSON.stringify(p.tool_response ?? "")) : null;
+          return pr ? [output, { kind: "pr", number: pr }] : [output];
         }
         return [];
+      }
+      case "PostToolUseFailure": {
+        // A Bash call that exited non-zero (a grep with no match, a red test run): its output is in the
+        // transcript's result for the call, which may lag the hook; failing that, what the hook says.
+        if (p.tool_name !== "Bash") return [];
+        const toolUseId = typeof p.tool_use_id === "string" ? p.tool_use_id : null;
+        const text = (toolUseId && transcriptToolResult(p.transcript_path, toolUseId)) || ClaudeAgent.responseText(p.error ?? p.tool_response ?? "");
+        return [{ kind: "output", text, toolUseId }];
       }
       case "Notification":
         return /permission/i.test(String(p.message ?? "")) ? [{ kind: "permission", message: String(p.message) }] : [];

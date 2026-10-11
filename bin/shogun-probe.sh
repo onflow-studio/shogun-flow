@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # shogun-probe: whether a session's sandbox keeps what it should closed. The first run after the
 # daemon starts (or after Claude Code changes version) runs it inside its sandbox, before the role's
-# work: the guard puts it in front of the session's first command, and the daemon reads what it wrote.
+# work: the guard puts it in front of the session's first command, and what it prints comes back to
+# the daemon in that command's output, through the session's hooks, up to a line with a nonce of the
+# guard's (never from a file, which the session could write).
 # By hand, from inside a sandboxed session, as a line the sandbox takes whole:
 #
 #   true && bash bin/shogun-probe.sh [the daemon's port]

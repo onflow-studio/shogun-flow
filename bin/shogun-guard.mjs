@@ -2,6 +2,7 @@
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -60,7 +61,8 @@ const RULES = [
   [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\b(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|-\S+))*\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
-  [/\$\{?SHOGUN_(HOME|PORT_FILE|DAEMON_FILE|HOOK_SECRET|RUN_DIR|TMUX_SOCKET)\b/, "reaching shogun-flow itself is refused", "shogun"],
+  // Every `$SHOGUN_*`: what the daemon sets a session names where it runs, its folder, the probe and its branch.
+  [/\$\{?SHOGUN_\w*/, "reaching shogun-flow itself is refused", "shogun"],
   [/\.shogun\/(runs|hr)\b|(^|[\s'"=/])(runs\/[0-9a-f]{8}|hr\/hr-[0-9a-f]{12})\b/, "the runs' folders hold their secrets: reaching them is refused", "shogun"],
   [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
@@ -1266,27 +1268,54 @@ function daemonPort(file) {
 const quoted = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 /**
- * The command with the sandbox probe in front of it (`SHOGUN_PROBE`, `bin/shogun-probe.sh`), or null
- * when this one should not carry it: a line naming gh or git may be one Claude Code runs outside the
- * sandbox, and with the probe in front it would run inside, so the probe waits for the next. The probe
- * writes to a file of its own; the command's output is the command's alone.
+ * Whether the sandbox probe may go in front of this command: the daemon asked (`SHOGUN_PROBE`), and
+ * it is a plain one. A line naming gh or git may be one Claude Code runs outside the sandbox, and
+ * with the probe in front it would run inside, so the probe waits for the next; one run in the
+ * background prints to a file, not to its own output, where the probe's result travels.
  */
-export function withProbe(command, { probe, out, port = 0 }) {
-  if (!probe || !out || typeof command !== "string" || !command.trim() || /\b(gh|git)\b/.test(command)) return null;
-  return `bash ${quoted(probe)}${port ? ` ${port}` : ""} >${quoted(`${out}.part`)} 2>&1 </dev/null; mv -f ${quoted(`${out}.part`)} ${quoted(out)}\n${command}`;
+export function probeable(command, { probe, background = false, timeout = null }) {
+  if (typeof timeout === "number" && timeout < PROBE_MIN_TIMEOUT_MS) return false;
+  return !!probe && !background && typeof command === "string" && !!command.trim() && !/\b(gh|git)\b/.test(command);
 }
 
 /**
- * Whether this session's first plain command is the probe's: the daemon asked (`SHOGUN_PROBE`), and
- * it was not put in front of one already (`probe.asked` in the run's folder, written here, outside the sandbox).
+ * A Bash call's timeout (ms) covers the whole rewritten command, the probe first: one shorter than this
+ * could kill the probe before it is done (each of its checks may take 20 s), so it waits for the next.
  */
-function probeOnce(env) {
-  if (!env.SHOGUN_PROBE || !env.SHOGUN_PROBE_OUT || !env.SHOGUN_RUN_DIR || env.SHOGUN_HR === "1") return false;
+export const PROBE_MIN_TIMEOUT_MS = 60_000;
+
+/** The line that ends the probe's part of a command's output: the nonce the guard made for this run, which the session learns only from the output. */
+export const probeEnd = (nonce) => `shogun-probe-end ${nonce}: the lines above are the sandbox probe's, run before your command; your command's output follows`;
+
+/**
+ * The command with the sandbox probe in front of it (`SHOGUN_PROBE`, `bin/shogun-probe.sh`), or null
+ * when this one should not carry it (`probeable`). The probe prints into the command's own output,
+ * which the session's hooks carry to the daemon outside the sandbox, up to a line with a nonce the
+ * guard made here (`probeEnd`, kept in `probe.asked`, which the session can neither read nor write):
+ * a file the session writes cannot pass for it, and whatever its command prints comes after the line.
+ * The line's exit status is the command's own: when it is not zero, Claude Code reports the call as
+ * failed, and the daemon reads the result from the call's transcript entry instead (`SandboxProbe.collect`).
+ * `/bin/bash` by its path: the session's PATH never picks the interpreter the probe runs in.
+ */
+export function withProbe(command, { probe, nonce, port = 0, background = false, timeout = null }) {
+  if (!nonce || !probeable(command, { probe, background, timeout })) return null;
+  return `/bin/bash ${quoted(probe)}${port ? ` ${port}` : ""} 2>&1 </dev/null; echo ${quoted(probeEnd(nonce))}\n${command}`;
+}
+
+/**
+ * This session's first plain command is the probe's: the daemon asked (`SHOGUN_PROBE`), and it was not
+ * put in front of one already. The nonce the output ends on, and the tool call it was put in front of,
+ * go to `probe.asked` in the run's folder, written here, outside the sandbox, once (`wx`): the daemon
+ * takes the probe's result from that call's output alone. Null when the probe went in front already.
+ */
+function probeOnce(env, toolUseId) {
+  if (!env.SHOGUN_PROBE || !env.SHOGUN_RUN_DIR || env.SHOGUN_HR === "1") return null;
+  const nonce = randomBytes(12).toString("hex");
   try {
-    writeFileSync(join(env.SHOGUN_RUN_DIR, "probe.asked"), `${Date.now()}\n`, { flag: "wx", mode: 0o600 });
-    return true;
+    writeFileSync(join(env.SHOGUN_RUN_DIR, "probe.asked"), `${JSON.stringify({ at: Date.now(), nonce, ...(toolUseId ? { toolUseId } : {}) })}\n`, { flag: "wx", mode: 0o600 });
+    return nonce;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1345,9 +1374,12 @@ if (direct) {
   // The probe runs in the sandbox as the command it is put in front of: Claude Code takes the new line.
   const env = process.env;
   const command = payload?.tool_input?.command;
-  const probed = withProbe(command, { probe: env.SHOGUN_PROBE, out: env.SHOGUN_PROBE_OUT, port: daemonPort(env.SHOGUN_PORT_FILE) });
-  if (probed && !process.argv.includes("--files") && probeOnce(env)) {
-    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "shogun-flow's sandbox probe runs first", updatedInput: { ...payload.tool_input, command: probed } } }));
+  const background = payload?.tool_input?.run_in_background === true;
+  const timeout = typeof payload?.tool_input?.timeout === "number" ? payload.tool_input.timeout : null;
+  if (!process.argv.includes("--files") && probeable(command, { probe: env.SHOGUN_PROBE, background, timeout })) {
+    const nonce = probeOnce(env, typeof payload?.tool_use_id === "string" ? payload.tool_use_id : null);
+    const probed = nonce && withProbe(command, { probe: env.SHOGUN_PROBE, nonce, port: daemonPort(env.SHOGUN_PORT_FILE), timeout });
+    if (probed) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "shogun-flow's sandbox probe runs first", updatedInput: { ...payload.tool_input, command: probed } } }));
   }
   process.exit(0);
 }
