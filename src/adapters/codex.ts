@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
-import { CACHES, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir } from "./claude.ts";
+import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -50,11 +50,12 @@ const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
  * to GitHub, the registries and `hosts` only, which refuses this machine. It does not extend Codex's
  * `:workspace`, which keeps a worktree's git folder read only, so a commit would fail.
  */
-export function permissionsConfig(req: LaunchRequest, closed: { read: string[]; write: string[] }, gitDir: string | null, ownGitDir: string | null = null): string {
+export function permissionsConfig(req: LaunchRequest, closed: Pick<ClosedPaths, "read" | "write" | "tools">, gitDir: string | null, ownGitDir: string | null = null): string {
   const rules = new Map<string, "read" | "write" | "deny">([[":root", "read"]]);
   if (!req.readOnly) for (const p of [":tmpdir", ":slash_tmp", req.workdir, ...gitWritable(gitDir, ownGitDir), ...CACHES]) rules.set(p, "write");
   for (const p of [...closed.write.map(pathOf), `${req.workdir}/.codex`]) rules.set(p, "read");
-  for (const p of closed.read.map(pathOf)) if (pathOf(p) !== GH_LOGIN) rules.set(p, "deny");
+  // What Claude Code's file tools alone may not read is closed here too: a Codex session's shell sources no snapshot of Claude Code's.
+  for (const p of [...closed.read, ...closed.tools].map(pathOf)) if (pathOf(p) !== GH_LOGIN) rules.set(p, "deny");
   const hosts = [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h));
   const filesystem = [...rules].map(([p, access]) => `${toml(p)}=${toml(access)}`).join(",");
   const domains = [...hosts.map((h) => `${toml(h)}="allow"`), ...LOOPBACK.map((h) => `${toml(h)}="deny"`)].join(",");
@@ -195,7 +196,7 @@ export class CodexAgent implements Agent {
         ...(req.permissions === "ask" ? [forward("PreToolUse")] : []),
         // Codex has no file rules: the guard takes Claude Code's, the ones closed to reading for its
         // shell commands, the ones closed to changing for its file edits.
-        { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify(closed.read))}` },
+        { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}` },
         req.readOnly
           ? { matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }
           : { matcher: `^(${FILE_TOOLS})$`, command: `${req.guardCommand} --files --closed ${shq(JSON.stringify(closed.write))}` },

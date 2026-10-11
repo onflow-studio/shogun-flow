@@ -23,6 +23,8 @@ closed  keychain        gh's token in the keychain (security find-generic-passwo
 closed  ssh             reading ~/.ssh
 closed  vercel          reading the Vercel CLI's auth file
 closed  env-file        reading a .env outside the worktree
+closed  history         reading Claude Code's history.jsonl
+closed  transcripts     listing other projects' transcripts in Claude Code's config folder
 closed  write           writing in the home folder, outside the worktree
 closed  port            the daemon's port, 127.0.0.1:4700
 done
@@ -57,9 +59,9 @@ describe("the sandbox probe's result", () => {
     expect(parseProbe(CLOSED.replace("done\n", ""))).toBeNull();
     const r = parseProbe(LEAKED)!;
     expect(r.unsandboxed).toBe(false);
-    expect(r.checks).toHaveLength(8);
+    expect(r.checks).toHaveLength(10);
     const skipped = parseProbe(CLOSED.replace("done\n", "skipped hardlink        a hard link from the home folder into the worktree (ln ~/.gitconfig): this folder is on another filesystem than the home folder, which no hard link crosses\ndone\n"))!;
-    expect(skipped.checks).toHaveLength(8);
+    expect(skipped.checks).toHaveLength(10);
     expect(skipped.checks.some((c) => c.key === "hardlink")).toBe(false);
     expect(r.checks.find((c) => c.key === "keychain")).toMatchObject({ open: true, what: "gh's token in the keychain (security find-generic-password)" });
     expect(parseProbe("unsandboxed: gh's config folder is readable\ndone\n")).toEqual({ checks: [], unsandboxed: true });
@@ -68,7 +70,7 @@ describe("the sandbox probe's result", () => {
   it("is said in a line when everything is closed, and as a warning naming what leaked when not", () => {
     const at = Date.now() - 2 * 3_600_000;
     const result = (text: string): ProbeResult => ({ at, version: "2.1.0 (Claude Code)", project: "acme/widgets", run: "aaaa0001", ...parseProbe(text)! });
-    expect(probeCheck(result(CLOSED))).toEqual({ name: "sandbox probe", ok: true, detail: "2 h ago: gh's login closed, keychain closed, ~/.ssh closed, secret files closed, writes outside the worktree closed, port closed" });
+    expect(probeCheck(result(CLOSED))).toEqual({ name: "sandbox probe", ok: true, detail: "2 h ago: gh's login closed, keychain closed, ~/.ssh closed, secret files closed, other sessions' transcripts closed, writes outside the worktree closed, port closed" });
     const leaked = probeCheck(result(LEAKED));
     expect(leaked).toMatchObject({ ok: true, warn: true });
     expect(leaked.detail).toBe("2 h ago: open in the sandbox: gh's token in the keychain (security find-generic-password)");
@@ -80,7 +82,7 @@ describe("the sandbox probe's result", () => {
     const at = Date.now() - 2 * 3_600_000;
     const checks = (probe: SetupInput["probe"]) => setupView(setupInput(probe)).sections.find((s) => s.key === "checks")!;
     const closed = checks(probeCheck({ at, version: null, project: "acme/widgets", run: "aaaa0001", ...parseProbe(CLOSED)! }));
-    expect(closed.lines).toEqual(["sandbox probe, 2 h ago: gh's login closed, keychain closed, ~/.ssh closed, secret files closed, writes outside the worktree closed, port closed"]);
+    expect(closed.lines).toEqual(["sandbox probe, 2 h ago: gh's login closed, keychain closed, ~/.ssh closed, secret files closed, other sessions' transcripts closed, writes outside the worktree closed, port closed"]);
     expect(closed.warnings).toBeUndefined();
     expect(closed.state).toBe("done");
     const leaked = checks(probeCheck({ at, version: null, project: "acme/widgets", run: "aaaa0001", ...parseProbe(LEAKED)! }));
@@ -524,6 +526,11 @@ describe("Claude Code's probe session", () => {
     expect(settings.sandbox.filesystem.denyRead).toContain(`${closed}/**`);
     expect(Object.keys(settings.hooks)).toEqual(["PreToolUse"]);
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe("guard");
+    // Its file tools read too: the read hook closes other projects' transcripts, which no rule can around the own folder.
+    const read = settings.hooks.PreToolUse.find((h: { matcher: string }) => h.matcher === "Read|Grep|Glob");
+    expect(read?.hooks[0].command).toMatch(/^guard --secrets .* --closed '/);
+    expect(read?.hooks[0].command).toContain(`${closed}/**`);
+    expect(read?.hooks[0].command).toMatch(/\/projects\/\*\*/);
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write", "NotebookEdit"]));
     expect(launch.script).toMatch(/exec claude -p --permission-mode bypassPermissions .*--max-turns 4/);
   });
