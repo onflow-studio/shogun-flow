@@ -123,7 +123,7 @@ export function inboxItem(card: InboxCard): InboxItem {
   const item = writtenItem(card);
   if (card.triage !== "question" || !card.before) return item;
   const lines = card.question.split("\n").filter(Boolean);
-  return { ...item, what: words(lines[0] ?? ""), needs: lines.join(" "), message: null, note: [card.before.question, item.message].filter(Boolean).join("\n\n") || null };
+  return { ...item, what: words(lines[0] ?? ""), needs: lines.join("\n"), message: null, note: [card.before.question, item.message].filter(Boolean).join("\n\n") || null };
 }
 
 /** The card as the agent wrote it (`before`, when triage rewrote it). */

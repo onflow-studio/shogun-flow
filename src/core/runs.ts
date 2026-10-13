@@ -24,7 +24,7 @@ import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type 
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalPattern, withRank } from "./proposals.ts";
-import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
+import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
@@ -1138,9 +1138,11 @@ export class RunManager {
       if (!card.run_id) continue;
       const run = this.d.db.getRun(card.run_id);
       if (!run) continue;
-      // A report triage failed on is read once more under this build's rules, its run over or not: its summary is what the owner reads first.
-      if (triage && card.kind === "report" && card.triage === "failed" && !this.d.db.runEvents(run.id).some((e) => e.type === "triage.again" && e.summary.includes(`card ${card.id}`)) && this.d.db.pendCard(card.id, true)) {
-        this.event(run, "triage", "triage.again", `${card.kind}: card ${card.id} read once more, triage failed on it before`);
+      // A report is read once more, its run over or not, when triage failed on it, or read it under older summary rules: its summary is what the owner reads first.
+      const again = this.d.db.runEvents(run.id).filter((e) => e.type === "triage.again" && e.summary.includes(`card ${card.id} `));
+      const why = card.kind !== "report" ? null : card.ts < REPORT_RULES.since && !again.some((e) => e.summary.includes(REPORT_RULES.tag)) ? `under the ${REPORT_RULES.tag}` : card.triage === "failed" && !again.length ? "triage failed on it before" : null;
+      if (triage && why && this.d.db.pendCard(card.id, true)) {
+        this.event(run, "triage", "triage.again", `${card.kind}: card ${card.id} read once more, ${why}`);
         this.d.changed();
         void this.triage(this.d.db.getCard(card.id)!, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${card.kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
         continue;

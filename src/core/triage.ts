@@ -17,6 +17,11 @@ export const TRIAGE_TIMEOUT_MS = 60_000;
 export const LINE_MAX = 160;
 /** A report's two lines (what changed, what is on the owner) are read on the board, not the phone: they may be longer. */
 export const REPORT_LINE_MAX = 240;
+/**
+ * When the report summaries' rules last changed: a report card opened before it is read once more after a start, so the
+ * owner's open cards read as new ones do. `tag` marks that read on its `triage.again` event.
+ */
+export const REPORT_RULES = { since: Date.parse("2026-10-14T00:00:00Z"), tag: "summary rules of 2026-10-14" };
 /** A choice is a short label. */
 const CHOICE_MAX = 40;
 /** Two or three choices on a question triage wrote. */

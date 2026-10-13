@@ -8,7 +8,7 @@ import { ntfyMessage } from "../src/adapters/ntfy.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles, parseRole, parseTrigger, placeholderWarnings, roleOnCards, triggerText } from "../src/core/roles.ts";
 import { RunManager, type RunDeps } from "../src/core/runs.ts";
-import { answersText, cardText, checksText, checkVerdict, feedText, fitted, parseVerdict, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
+import { answersText, cardText, checksText, checkVerdict, feedText, fitted, parseVerdict, REPORT_RULES, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
 import type { Card, CodeHost, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { inboxItem, inboxView, words } from "../src/inbox.ts";
 import { groupOf, whenText } from "../src/team.ts";
@@ -315,10 +315,28 @@ describe("triage on a card", () => {
     await new RunManager(deps).monitor();
     await triaged(card.id);
     expect(db.getCard(card.id)).toMatchObject({ triage: "question", question: "#7: a health endpoint answers on /health, reviewed with checks green.\nNothing is on you: merge it." });
-    expect(events("triage.again").map((e) => e.summary)).toEqual([`report: card ${card.id} read once more, triage failed on it before`]);
+    expect(events("triage.again").map((e) => e.summary)).toEqual([expect.stringMatching(new RegExp(`^report: card ${card.id} read once more, `))]);
     // Failed again, it is not read a third time on the next start.
     db.pendCard(card.id, true);
     db.triageCard(card.id, { triage: "failed" });
+    await new RunManager(deps).monitor();
+    expect(events("triage.again")).toHaveLength(1);
+  });
+
+  it("reads a report it rewrote under older summary rules once more, from the agent's own text", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { status: "done", pr: 41 });
+    const card = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "report", question: "#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change", detail: "https://github.com/acme/widgets/pull/41\n\nREVIEW OK" });
+    db.pendCard(card.id);
+    db.triageCard(card.id, { triage: "question", question: "#7: the helper is in PR #41, checks green.", before: { question: card.question, detail: card.detail, choices: [] } });
+    // Opened before the rules changed: read once more, from what the reviewer wrote, not from the old line.
+    (db as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db.prepare("UPDATE cards SET ts = ? WHERE id = ?").run(REPORT_RULES.since - 60_000, card.id);
+    verdict = async () => json({ verdict: "question", line: "The app now answers a health check, so the host can tell it is up.\nNothing is on you but the merge.", choices: [] });
+    await new RunManager(deps).monitor();
+    await triaged(card.id);
+    expect(prompts.at(-1)).toContain("pull request #41 is ready, reviewed, nothing must change");
+    expect(prompts.at(-1)).not.toContain("the helper is in PR #41");
+    expect(db.getCard(card.id)).toMatchObject({ triage: "question", question: "The app now answers a health check, so the host can tell it is up.\nNothing is on you but the merge.", before: { question: card.question } });
     await new RunManager(deps).monitor();
     expect(events("triage.again")).toHaveLength(1);
   });
@@ -365,7 +383,7 @@ describe("triage on a card", () => {
     expect(now).toMatchObject({ status: "open", triage: "question", question: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", choices: [] });
     expect(now.before!.question).toMatch(/^#7 Add a health endpoint: pull request #41 is ready, /);
     const item = inboxItem({ ...now, run: db.getRun(run.id) });
-    expect(item).toMatchObject({ verb: "MERGE", group: "merge", what: "The health endpoint is built, reviewed and green.", needs: "The health endpoint is built, reviewed and green. Nothing is on you but the merge.", prUrl: "https://github.com/acme/widgets/pull/41" });
+    expect(item).toMatchObject({ verb: "MERGE", group: "merge", what: "The health endpoint is built, reviewed and green.", needs: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", prUrl: "https://github.com/acme/widgets/pull/41" });
     expect(item.note).toMatch(/^#7 Add a health endpoint: pull request #41 is ready/);
     expect(ntfyMessage("topic", now, db.getRun(run.id)!)).toBeNull();
   });

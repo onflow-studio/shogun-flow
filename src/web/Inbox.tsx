@@ -291,7 +291,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
 
       <section className="mt-5">
         <div className="label-caps">needs you</div>
-        <p className="wrap-words verbatim measure mt-1 text-15 text-text" data-needs>
+        <p className="wrap-words verbatim measure mt-1 text-15 text-text whitespace-pre-line" data-needs>
           <Ticks text={item.needs} />
         </p>
       </section>
