@@ -67,6 +67,7 @@ class FakeTracker implements Tracker, CodeHost {
   markReady = async (n: string) => void this.log.push(`markReady ${n}`);
   open = async () => [ISSUE, OTHER];
   mark = async (n: string, as: string) => void this.log.push(`mark ${n} ${as}`);
+  close = async (n: string) => void this.log.push(`close ${n}`);
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
@@ -3053,6 +3054,74 @@ describe("roles on a trigger", () => {
     const builder = await runs.start(ISSUE, "dispatcher");
     await says(builder.id, "BLOCKED: x\nQUEUE TO PLAN: #90");
     expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
+  });
+
+  it("a role on the project that ends with PROPOSE lines opens one card per move; accept writes the tracker, reject moves nothing", async () => {
+    extraRoles = [role("product-manager", "every 6h")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    expect(pm).toMatchObject({ role: "product-manager" });
+    await says(pm!.id, "Read it all.\n\nPROPOSE next #12 at 1: it blocks the goal\nPROPOSE later #34: next quarter\nPROPOSE duplicate #56 of #12: the same bug\nPROPOSE split #78: A | B");
+    const cards = db.openCards().filter((c) => c.kind === "proposal");
+    expect(cards.map((c) => [c.issue, c.choices.map((x) => x.label)])).toEqual([
+      ["12", ["accept", "reject"]],
+      ["34", ["accept", "reject"]],
+      ["56", ["accept", "reject"]],
+      ["78", ["accept", "reject"]],
+    ]);
+    expect(cards[0]!.question).toBe("#12\nThe product manager proposes to move #12 to next, at 1.");
+    expect(runs.proposals().map((x) => x.proposal.what)).toEqual(["move #12 to next, at 1", "move #34 to later", "close #56 as a duplicate of #12", "split #78 into 2 issues"]);
+    expect(tracker.log.filter((l) => l.startsWith("mark ") || l.startsWith("close "))).toEqual([]);
+    expect(db.runEvents(pm!.id).filter((e) => e.type === "proposal")).toHaveLength(4);
+
+    db.setSetting("acme/widgets:next.rank", JSON.stringify(["20", "21"]));
+    await runs.acceptProposal(cards[0]!.id);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 next"]);
+    expect(JSON.parse(db.setting("acme/widgets:next.rank")!)).toEqual(["12", "20", "21"]);
+    expect(db.getCard(cards[0]!.id)).toMatchObject({ status: "answered", answer: "accept" });
+    expect(db.runEvents(pm!.id).find((e) => e.type === "proposal.accepted")!.summary).toBe("the owner accepted: move #12 to next, at 1");
+
+    runs.rejectProposal(cards[1]!.id);
+    expect(db.getCard(cards[1]!.id)).toMatchObject({ status: "dismissed", answer: "reject" });
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 next"]);
+
+    await runs.acceptProposal(cards[2]!.id);
+    expect(tracker.log.filter((l) => l.startsWith("close "))).toEqual(["close 56"]);
+    await runs.acceptProposal(cards[3]!.id);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 next", "mark 78 off"]);
+    expect(db.openCards().filter((c) => c.kind === "proposal")).toEqual([]);
+
+    // A second report on an issue replaces the open proposal on it.
+    db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
+    await runs.monitor();
+    const [again] = db.liveRuns();
+    await says(again!.id, "PROPOSE later #90: a\n");
+    db.updateRun(again!.id, { started_at: Date.now() - 7 * 3_600_000 });
+    await runs.monitor();
+    const [third] = db.liveRuns();
+    await says(third!.id, "PROPOSE wont-do #90: b");
+    const open = db.openCards().filter((c) => c.kind === "proposal");
+    expect(open).toHaveLength(1);
+    expect(runs.proposalOf(open[0]!)).toMatchObject({ move: "wont-do", issue: "90" });
+  });
+
+  it("accepts a move to next or later on its own after two hours, never a close, and not on a pattern the owner wants asked every time", async () => {
+    extraRoles = [role("product-manager", "every 6h")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    await says(pm!.id, "PROPOSE next #12 at 1: a\nPROPOSE later #34: b\nPROPOSE duplicate #56 of #12: c");
+    const cards = db.openCards().filter((c) => c.kind === "proposal");
+    const rule = db.addTriageRule({ project: "acme/widgets", kind: "proposal", pattern: "proposal: later", answer: "ask" });
+    db.updateTriageRule(rule.id, { status: "ask" });
+    // Too young: nothing moves. Three hours on (the monitor's clock): the harmless one goes, the asked-every-time and the close wait.
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("mark ") || l.startsWith("close "))).toEqual([]);
+    await runs.monitor(Date.now() + 3 * 3_600_000);
+    expect(tracker.log.filter((l) => l.startsWith("mark ") || l.startsWith("close "))).toEqual(["mark 12 next"]);
+    expect(db.getCard(cards[0]!.id)!.status).toBe("answered");
+    expect(db.getCard(cards[1]!.id)!.status).toBe("open");
+    expect(db.getCard(cards[2]!.id)!.status).toBe("open");
+    expect(db.runEvents(pm!.id).find((e) => e.type === "proposal.auto")!.summary).toBe("accepted after two hours: move #12 to next, at 1");
   });
 
   it("cooldown: not again within the window, whatever the period", async () => {

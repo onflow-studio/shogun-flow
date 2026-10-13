@@ -54,6 +54,8 @@ export interface Role {
   account: string | null;
   /** When the role runs; null when it says nothing it can be run on, or says it wrong (`error`). */
   trigger: Trigger | null;
+  /** `also: on issue.opened`: an event the role runs on besides its schedule; null for none. */
+  also: Extract<Trigger, { kind: "event" }> | null;
   /** Why the role is refused: it never runs. */
   error: string | null;
   /** `cooldown: 20m`: not again within the window after a start; null for none. */
@@ -116,8 +118,14 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
   let error: string | null = null;
   let cooldownMs: number | null = null;
   let only: Role["only"] = null;
+  let also: Role["also"] = null;
   try {
     if (meta.on) trigger = parseTrigger(meta.on);
+    if (meta.also) {
+      const t = parseTrigger(meta.also);
+      if (t.kind !== "event") throw new Error(`also: ${meta.also}: only an event goes beside a schedule (also: on issue.opened)`);
+      also = t;
+    }
     else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
     else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
     if (meta.cooldown) {
@@ -139,6 +147,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     agent: meta.agent || null,
     account: meta.account || null,
     trigger,
+    also,
     error,
     cooldownMs,
     once: meta.once === undefined ? true : !/^(false|no|off|0)$/i.test(meta.once),
@@ -246,6 +255,7 @@ export const PLACEHOLDERS = [
   { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },
   { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`)", filled: ON_AN_EVENT },
   { name: "issues", holds: "the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:`", filled: ON_THE_PROJECT },
+  { name: "goal", holds: "the project's goal as the owner wrote it on Planning (`<project>:goal`), one paragraph; `(no goal yet)` without one", filled: ON_THE_PROJECT },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 
 export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
@@ -259,13 +269,15 @@ export function placeholdersIn(prompt: string): string[] {
 }
 
 /** What is wrong with a role's placeholders: one that does not exist, or one its trigger leaves empty. */
-export function placeholderWarnings(prompt: string, trigger: Trigger | null): string[] {
+export function placeholderWarnings(prompt: string, trigger: Trigger | null, also: Role["also"] = null): string[] {
   const at: FilledAt | null = !trigger ? null : trigger.kind === "every" || trigger.kind === "at" ? "every" : trigger.kind === "event" ? "event" : trigger.kind === "card" ? "card" : trigger.place;
   const where = at === "every" ? "on a schedule" : at === "event" ? "on an event" : at === "card" ? "on a card" : `at ${at}`;
+  // A role on a schedule that also runs on an event (`also:`) fills the event's placeholders on that run and leaves them empty on the clock's: neither is a warning.
+  const filledAt = (p: (typeof PLACEHOLDERS)[number]) => (p.filled as readonly FilledAt[]).includes(at!) || (!!also && (p.filled as readonly FilledAt[]).includes("event"));
   return placeholdersIn(prompt).flatMap((name) => {
     const known = PLACEHOLDERS.find((p) => p.name === name);
     if (!known) return [`{{${name}}} is not a placeholder: it stays as written`];
-    if (at && !(known.filled as readonly FilledAt[]).includes(at)) return [`{{${name}}} is empty ${where}`];
+    if (at && !filledAt(known)) return [`{{${name}}} is empty ${where}`];
     return [];
   });
 }

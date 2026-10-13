@@ -94,6 +94,13 @@ export function fixtureApi(webDir?: string) {
   const db = new Db(":memory:");
   // widgets: five agents at work, three questions open and pull requests waiting; gadgets: everything merged, the last a moment ago; tools: never ran anything.
   seed(db, PROJECTS[0]!, 5, 200, 3);
+  // The product manager proposed two moves on widgets: chips on Planning, cards in the inbox.
+  db.setSetting(`${PROJECTS[0]}:goal`, "Ship the widget list redesign this month: ranking, filters and the export, nothing else.");
+  for (const [issue, move, rank, why] of [["99", "next", 1, "retrying a failed upload is the goal's first outcome"], ["100", "later", null, "explaining the filter serves next month's goal, not this one"]] as const) {
+    const what = move === "next" ? `move #${issue} to next, at ${rank}` : `move #${issue} to later`;
+    const card = db.openCard({ project: PROJECTS[0]!, run_id: null, issue, kind: "proposal", question: `#${issue} Sample issue ${issue}\nThe product manager proposes to ${what}.`, detail: why, choices: [{ label: "accept", description: "make the move the product manager proposes" }, { label: "reject", description: "leave the issue as it is" }], recommended: 0, replace: false });
+    db.setSetting(`${PROJECTS[0]}:hr.proposal:${card.id}`, JSON.stringify({ kind: "issue", move, issue, rank, of: null, titles: [], why, what }));
+  }
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   seed(db, PROJECTS[2]!, 0, 0);
   // Two accounts: one well into its window, one at its limit until the afternoon, so the rings differ.

@@ -4,6 +4,7 @@ import type { LineState } from "../core/runs.ts";
 import type { Verb } from "../inbox.ts";
 import type { StageKey } from "../pipeline.ts";
 import type { AuditIssue } from "../audit.ts";
+import type { Move } from "../core/proposals.ts";
 import { STAGE_MEANS } from "./define.ts";
 import type { HelpSection } from "./help.ts";
 import type { IssueState } from "./history.ts";
@@ -51,6 +52,7 @@ export type ChipKind =
   | `status:${Run["status"]}`
   | `flag:${AuditIssue["flags"][number]}`
   | `audit:${Exclude<AuditIssue["state"], "open">}`
+  | `proposal:${Move}`
   | `pulse:${Pulse}`;
 
 /** A line as a sentence: capitalised, with its full stop. */
@@ -147,6 +149,11 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "flag:parent": { means: "The issue has sub-issues; it waits until they are closed.", next: `${NOTHING}queue its sub-issues instead.`, help: "what-it-does" },
   "audit:ready": { means: "The issue carries the ready label: a builder starts on it when there is a free place.", next: `${NOTHING}it starts on its own.`, help: "what-it-does" },
   "audit:plan": { means: "The issue is queued to plan: a planner writes it up first.", next: `${NOTHING}a card asks you to build the plan.`, help: "what-it-does" },
+  "proposal:next": { means: "The product manager proposes to put the issue on the next list, at a rank.", next: `${YOURS}accept or reject it in the inbox; left two hours, it is accepted on its own.`, help: "the-board" },
+  "proposal:later": { means: "The product manager proposes to leave the issue for a later batch.", next: `${YOURS}accept or reject it in the inbox; left two hours, it is accepted on its own.`, help: "the-board" },
+  "proposal:wont-do": { means: "The product manager proposes not to do the issue.", next: `${YOURS}accept or reject it in the inbox; it waits for your click.`, help: "the-board" },
+  "proposal:duplicate": { means: "The product manager proposes to close the issue as a duplicate of another.", next: `${YOURS}accept or reject it in the inbox; it waits for your click.`, help: "the-board" },
+  "proposal:split": { means: "The product manager proposes to split the issue into smaller ones, named in the card.", next: `${YOURS}accept or reject it in the inbox; accepted, the pieces are a comment for you to file.`, help: "the-board" },
   "audit:next": { means: "The issue is on the next list: the pull queues it when the queue runs short, in the order you rank it on Planning.", next: `${NOTHING}with pull on, it joins the queue on its own.`, help: "what-it-does" },
   "audit:working": { means: "A run is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
   "audit:review": { means: "The issue's pull request is handed over to you.", next: `${YOURS}merge it on Merge.`, help: "merging-from-the-board" },

@@ -236,6 +236,20 @@ describe("the issues audit through the API", () => {
     expect(dispatched.n).toBe(1);
   });
 
+  it("keeps the project's goal, with an event, and clears it on an empty text", async () => {
+    const { db, get, post, p } = setup();
+    const goal = async () => (await get(`${p}/goal`)).body as unknown as { goal: string };
+    expect(await goal()).toEqual({ goal: "" });
+    const set = await post(`${p}/goal`, { goal: "  Ship the export this month.\nNothing else.  " });
+    expect(set.body as unknown).toEqual({ goal: "Ship the export this month.\nNothing else." });
+    expect(db.events(10, "acme/widgets")[0]!.summary).toBe("the goal: Ship the export this month.");
+    expect((await goal()).goal).toBe("Ship the export this month.\nNothing else.");
+    await post(`${p}/goal`, { goal: "" });
+    expect(db.setting("acme/widgets:goal")).toBeNull();
+    expect(db.events(10, "acme/widgets")[0]!.summary).toBe("the goal was cleared");
+    expect((await post(`${p}/goal`, { goal: "x".repeat(4001) })).status).toBe(400);
+  });
+
   it("takes issues off the queue, with an event of its own", async () => {
     const { db, post, p, marked, dispatched } = setup();
     const r = await post(`${p}/issues/mark`, { off: ["3"], plan: ["9"] });

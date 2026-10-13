@@ -3,6 +3,7 @@ import { BOUNDARY, CLOSED_FILES, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CH
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
+import { GoalEditor } from "./Goal.tsx";
 import { NotesEditor } from "./Notes.tsx";
 import { teamName, teamNames, teamsOf } from "../teams.ts";
 
@@ -1068,6 +1069,13 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
         <Text path="dispatch.keepRunsDays" value={d("dispatch.keepRunsDays")} error={errors["dispatch.keepRunsDays"]} onChange={set} label="keep run folders" hint="days a finished run's folder in .shogun/runs stays; its history stays on the board" def={defaults.dispatch.keepRunsDays} />
         <PullLine project={state.project} on={state.settings.pull} target={state.settings.pullTarget} onError={onError} />
+        <div className="flex items-start gap-4 px-page py-4" data-goal-row>
+          <div className="w-56 flex-none max-md:w-full">
+            <div className="text-15">goal</div>
+            <div className="text-13 text-muted">one paragraph the product manager reads the backlog against; also on Planning</div>
+          </div>
+          <GoalEditor project={state.project} goal={state.settings.goal} onError={onError} />
+        </div>
         <Text path="dispatch.pull" value={d("dispatch.pull")} error={errors["dispatch.pull"]} onChange={set} label="pull target" hint="issues the pull keeps queued ahead of the builders, to build or to plan; twice the cap when empty" def={state.settings.pullTarget} defOf="twice the cap," />
         <TeamLine project={state.project} onError={onError} />
         <Footer section="dispatch">{hint("a new base branch applies to runs that start after it")}</Footer>

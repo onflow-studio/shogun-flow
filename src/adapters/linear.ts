@@ -25,6 +25,9 @@ export interface LinearOptions {
   waiting: { state: string } | { label: string };
   /** The "next" list: a workflow state, or a label, whose issues are pulled into the queue as it empties. */
   next?: { state: string } | { label: string };
+  /** The product manager's accepted moves: a state each, or a label (made in the team when missing). */
+  later?: { state: string } | { label: string };
+  wontDo?: { state: string } | { label: string };
 }
 
 export const LINEAR_STATES = { working: "In Progress", review: "In Review" };
@@ -223,10 +226,23 @@ export class LinearTracker implements Tracker {
    * so a Linear issue marked to plan waits for that to change. Off: neither label and, when ready
    * means a state, the team's backlog (or another not started state).
    */
-  async mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void> {
+  async mark(issue: string, as: "ready" | "plan" | "off" | "waiting" | "next" | "later" | "wont-do", note: string): Promise<void> {
     const o = this.opts();
     const plan = o.plan ? [o.plan] : [];
     const waitingLabel = "label" in o.waiting ? [o.waiting.label] : [];
+    if (as === "next") {
+      const to = o.next ?? { label: "next" };
+      if ("label" in to) await this.ensureLabel(to.label, "#D8C8A0", "Lined up: shogun-flow pulls it into the queue as the queue empties");
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel] }, note);
+      return;
+    }
+    if (as === "later" || as === "wont-do") {
+      const to = as === "later" ? (o.later ?? { label: "later" }) : (o.wontDo ?? { label: "wont-do" });
+      const nextLabel = o.next && "label" in o.next ? [o.next.label] : [];
+      if ("label" in to) await this.ensureLabel(to.label, "#3F6674", as === "later" ? "Later: the product manager's move, accepted by the owner" : "Won't do: the product manager's move, accepted by the owner");
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...nextLabel] }, note);
+      return;
+    }
     if (as === "waiting") {
       if ("label" in o.waiting) await this.ensureLabel(o.waiting.label, "#7FB2C2", "Parked: waits for something outside the repository, probed by shogun-flow");
       await this.update(issue, { ...("state" in o.waiting ? { state: o.waiting.state } : { add: o.waiting.label }), remove: [...this.readyLabel(), ...plan] }, note);
@@ -299,6 +315,14 @@ export class LinearTracker implements Tracker {
 
   async claim(issue: string, note: string): Promise<void> {
     await this.update(issue, { state: this.opts().states.working, remove: this.readyLabel() }, note);
+  }
+
+  /** Closed as a duplicate: the team's duplicate state, else its cancelled one; the note always goes as a comment. */
+  async close(issue: string, note: string): Promise<void> {
+    const team = await this.team();
+    const state = team.states.nodes.find((s) => s.type === "duplicate") ?? team.states.nodes.find((s) => s.type === "canceled");
+    if (!state) throw new Error(`linear: the team ${team.key} has no duplicate or cancelled state to close an issue to`);
+    await this.update(issue, { state: state.name }, note, true);
   }
 
   async markReady(issue: string, note: string): Promise<void> {

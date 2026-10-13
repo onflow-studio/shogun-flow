@@ -86,7 +86,12 @@ export function modelText(chosen: string | null, reported: string | null): strin
 }
 
 /** When a role runs, in plain words; a role with no trigger runs only when asked. */
-export function whenText(t: Trigger | null): string {
+export function whenText(t: Trigger | null, also: Extract<Trigger, { kind: "event" }> | null = null): string {
+  const main = whenMain(t);
+  return also ? `${main}, and ${eventWords(also.type)}` : main;
+}
+
+function whenMain(t: Trigger | null): string {
   if (!t) return "on demand";
   if (t.kind === "place") return PLACE_WORDS[t.place];
   if (t.kind === "card") return "when a card opens, before you see it";
@@ -109,7 +114,7 @@ export function teamView({ roles, off, config, stats, rules = null }: { roles: R
       title: r.title,
       description: r.description,
       index,
-      when: whenText(r.trigger),
+      when: whenText(r.trigger, r.also),
       on: triggerText(r.trigger),
       off: !isOn(r, off) && !r.error && r.trigger !== null,
       error: r.error,
@@ -117,7 +122,7 @@ export function teamView({ roles, off, config, stats, rules = null }: { roles: R
       version: r.version,
       prompt: r.prompt,
       placeholders: placeholdersIn(r.prompt),
-      placeholderWarnings: placeholderWarnings(r.prompt, r.trigger),
+      placeholderWarnings: placeholderWarnings(r.prompt, r.trigger, r.also),
       agent: r.agent ?? config.agent.kind,
       model: modelText(r.model ?? config.agent.model ?? null, s?.model ?? null),
       live: s?.live ?? 0,
