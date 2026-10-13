@@ -2813,6 +2813,100 @@ describe("roles on a trigger", () => {
     expect(db.liveRuns().map((r) => r.role)).toEqual(["builder"]);
   });
 
+  it("at a time of day: runs once per slot, on the slot's day, and never makes up a missed day", async () => {
+    extraRoles = [role("digest", "at 08:30, 18:30")];
+    const at = (h: number, m: number, day = 13) => new Date(2026, 9, day, h, m).getTime();
+    await runs.monitor(at(8, 0));
+    expect(db.liveRuns()).toEqual([]);
+    await runs.monitor(at(8, 31));
+    const [first] = db.liveRuns();
+    expect(first).toMatchObject({ role: "digest", issue: "schedule-digest", branch: "main" });
+    expect(db.setting("acme/widgets:slot:digest")).toBe("2026-10-13 08:30");
+    await says(first!.id, "Shipped two things.");
+    // The same slot never starts twice; the evening one does.
+    await runs.monitor(at(12, 0));
+    expect(db.liveRuns()).toEqual([]);
+    await runs.monitor(at(18, 45));
+    expect(db.liveRuns()).toMatchObject([{ role: "digest" }]);
+    await says(db.liveRuns()[0]!.id, "Nothing new.");
+    // The next morning before the slot: nothing; after it: the new day's slot.
+    await runs.monitor(at(7, 0, 14));
+    expect(db.liveRuns()).toEqual([]);
+    await runs.monitor(at(9, 0, 14));
+    expect(db.setting("acme/widgets:slot:digest")).toBe("2026-10-14 08:30");
+  });
+
+  it("at a time of day with a day of the week, and once: a slot waits for a live run of the role to end", async () => {
+    extraRoles = [role("deps", "at 07:30 mon")];
+    const at = (h: number, m: number, day: number) => new Date(2026, 9, day, h, m).getTime();
+    await runs.monitor(at(8, 0, 13)); // Tuesday
+    expect(db.liveRuns()).toEqual([]);
+    await runs.monitor(at(8, 0, 19)); // Monday
+    expect(db.liveRuns()).toMatchObject([{ role: "deps" }]);
+    // A week later, while the first still runs: held.
+    await runs.monitor(at(8, 0, 26));
+    expect(db.liveRuns()).toHaveLength(1);
+  });
+
+  it("every N when idle: runs only while no builder is at work and nothing ready could start", async () => {
+    extraRoles = [role("gardener", "every 1h when idle")];
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.monitor();
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["builder"]);
+    await runs.stop(builder.id);
+    deps.idle = () => false;
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    deps.idle = () => true;
+    await runs.monitor();
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["gardener"]);
+  });
+
+  it("cooldown: not again within the window, whatever the period", async () => {
+    extraRoles = [parseRole("watch.md", "---\nname: watch\non: every 1h\ncooldown: 3h\n---\nWatch {{repo}}", "repository")];
+    await runs.monitor();
+    const [first] = db.liveRuns();
+    expect(first).toMatchObject({ role: "watch" });
+    await says(first!.id, "All quiet.");
+    db.updateRun(first!.id, { started_at: Date.now() - 2 * 3_600_000 });
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    db.updateRun(first!.id, { started_at: Date.now() - 4 * 3_600_000 });
+    await runs.monitor();
+    expect(db.liveRuns()).toMatchObject([{ role: "watch" }]);
+  });
+
+  it("only: starts when such issues exist, and lists them in {{issues}}", async () => {
+    extraRoles = [parseRole("triager.md", '---\nname: triager\non: every 1h\nonly: { label: "Bug report" }\n---\nTriage these:\n{{issues}}', "repository")];
+    tracker.open = async () => [ISSUE, OTHER];
+    await runs.monitor();
+    expect(db.liveRuns()).toEqual([]);
+    tracker.open = async () => [{ ...ISSUE, labels: ["Bug report"] }, OTHER];
+    await runs.monitor();
+    const [run] = db.liveRuns();
+    expect(run).toMatchObject({ role: "triager" });
+    expect(prompt(run!.id)).toBe(`Triage these:\n- 7 ${ISSUE.title} (${ISSUE.url})`);
+  });
+
+  it("on an event: starts on the event, with it in {{event}}, never on its own run's events nor on a trigger's", async () => {
+    extraRoles = [parseRole("oncall.md", "---\nname: oncall\non: on deploy.failed\n---\nLook at {{event}}", "repository")];
+    await runs.onEvent({ runId: null, actor: "code-host", type: "deploy.live", summary: "the deploy of #41 went live" });
+    expect(db.liveRuns()).toEqual([]);
+    await runs.onEvent({ runId: null, actor: "code-host", type: "deploy.failed", summary: "the deploy of #41 failed" });
+    const [run] = db.liveRuns();
+    expect(run).toMatchObject({ role: "oncall", issue: "schedule-oncall", branch: "main" });
+    expect(prompt(run!.id)).toBe("Look at deploy.failed: the deploy of #41 failed");
+    expect(db.runEvents(run!.id).find((e) => e.type === "trigger.start")!.summary).toBe("oncall runs on deploy.failed: the deploy of #41 failed");
+    // Once: a second event while it runs starts nothing; one its own run writes never does.
+    await runs.onEvent({ runId: null, actor: "code-host", type: "deploy.failed", summary: "again" });
+    expect(db.liveRuns()).toHaveLength(1);
+    await says(run!.id, "Filed one issue.");
+    await runs.onEvent({ runId: run!.id, actor: "shogun", type: "deploy.failed", summary: "written by the oncall run" });
+    expect(db.liveRuns()).toEqual([]);
+    await runs.onEvent({ runId: null, actor: "shogun", type: "trigger.start", summary: "x" });
+    expect(db.liveRuns()).toEqual([]);
+  });
+
   it("after-merge: runs once on a merged pull request, and not in a dry run", async () => {
     extraRoles = [role("notes", "after-merge")];
     await built();

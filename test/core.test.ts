@@ -1009,8 +1009,8 @@ describe("adapters and config", () => {
     const on = (trigger: string) => parseRole("audit.md", `---\nname: audit\non: ${trigger}\n---\nAudit`, "repository");
     expect(on("after-build").trigger).toEqual({ kind: "place", place: "after-build" });
     expect(on("After-Merge").trigger).toEqual({ kind: "place", place: "after-merge" });
-    expect(on("every 30m").trigger).toEqual({ kind: "every", ms: 1_800_000, text: "every 30m" });
-    expect(on("every 2 hours").trigger).toEqual({ kind: "every", ms: 7_200_000, text: "every 2h" });
+    expect(on("every 30m").trigger).toEqual({ kind: "every", ms: 1_800_000, text: "every 30m", idle: false });
+    expect(on("every 2 hours").trigger).toEqual({ kind: "every", ms: 7_200_000, text: "every 2h", idle: false });
     expect(triggerText(on("every 90 minutes").trigger)).toBe("every 90m");
     // A built-in role keeps its place when a repository file replacing it names none.
     expect(parseRole("reviewer.md", "---\nname: reviewer\n---\nReview", "repository").trigger).toEqual({ kind: "place", place: "after-build" });
@@ -1021,7 +1021,7 @@ describe("adapters and config", () => {
   it("refuses a role whose trigger it does not know, saying what it knows", () => {
     const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
     expect(role.trigger).toBeNull();
-    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, or a schedule (every 30m, every 2h)');
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
   });
 

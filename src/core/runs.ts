@@ -16,6 +16,7 @@ import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
@@ -49,6 +50,8 @@ export interface RunDeps {
   mayStart(): boolean;
   /** Whether the project is live, not a dry run, whatever the cap: a pull request waiting for the owner is kept up to date only then. True without it. */
   live?(): boolean;
+  /** Whether nothing ready could start now (the dispatcher's plan starts nothing): a role `when idle` runs only then, and while no builder is at work. True without it. */
+  idle?(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
@@ -443,7 +446,7 @@ export class RunManager {
    * Starts a run in a role. `after` is set when it follows another run on the same issue or pull
    * request, or works on what no run claimed (a merged pull request, the project): the issue is not claimed again.
    */
-  private async launch(issue: Issue, roleName: string, via: string, after?: { branch?: string; pr?: number; note?: string }): Promise<Run> {
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }): Promise<Run> {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
@@ -490,13 +493,13 @@ export class RunManager {
   }
 
   /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string }): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "" };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -2522,9 +2525,9 @@ export class RunManager {
   }
 
   /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged or turned red. */
-  async monitor(): Promise<void> {
+  /** `now`: the clock a test passes; the monitor loop passes nothing. */
+  async monitor(now = Date.now()): Promise<void> {
     const sessions = await this.d.sessions.list();
-    const now = Date.now();
     if (!this.followedAt) this.closeSettledReports();
     if (now - Number(this.d.db.setting(`${this.d.project}:swept`) ?? 0) >= SWEEP_EVERY_MS) {
       try {
@@ -2668,28 +2671,89 @@ export class RunManager {
   }
 
   /**
-   * A role on a schedule runs on the project as a whole once per period: when its last run started
-   * a period ago or more, and none is live. Like any other start, it waits in a dry run, at the cap
-   * and while the machine is held; a period missed is not made up twice.
+   * A role on a clock runs on the project as a whole: once per period (`every`: when its last run
+   * started a period ago or more; `when idle` only while no builder is at work and nothing ready
+   * could start), or once per time of day (`at`: the latest slot of today that has passed and was
+   * not started, kept as the setting `<project>:slot:<role>`; a slot missed by a day is not made
+   * up). Like any other start, it waits in a dry run, at the cap and while the machine is held, and
+   * for its cooldown, for a live run of it to end (`once`) and for an issue its `only:` matches.
    */
   private async scheduled(now: number): Promise<void> {
     const { off } = this.d.settings();
-    for (const role of this.d.roles().filter((r) => r.trigger?.kind === "every" && !r.error && !off.includes(r.name))) {
-      const period = (role.trigger as { ms: number }).ms;
+    for (const role of this.d.roles().filter((r) => onClock(r.trigger) && !r.error && !off.includes(r.name))) {
+      const trigger = role.trigger as Extract<Role["trigger"], { kind: "every" | "at" }>;
       const issue = scheduledIssue(role);
       const last = this.d.db.issueRuns(this.d.project, issue.id).at(-1);
-      if (last && (LIVE.includes(last.status) || now - last.started_at < period)) continue;
+      const slotKey = `${this.d.project}:slot:${role.name}`;
+      let due: string | null = null;
+      if (trigger.kind === "every") {
+        if (last && now - last.started_at < trigger.ms) continue;
+        if (trigger.idle && !this.idle()) continue;
+      } else {
+        due = dueSlot(trigger.slots, new Date(now), this.d.db.setting(slotKey) ?? null);
+        if (!due) continue;
+      }
       if (this.triggering.has(role.name) || !this.d.mayStart()) continue;
+      const why = await this.heldReason(role, now);
+      if (why) continue;
       this.triggering.add(role.name);
       try {
-        const run = await this.launch(issue, role.name, "schedule", { branch: this.d.baseBranch });
-        this.event(run, "shogun", "trigger.start", `${role.name} runs ${(role.trigger as { text: string }).text} on the project`);
+        const run = await this.launch(issue, role.name, "schedule", { branch: this.d.baseBranch, vars: { issues: await this.issuesFor(role) } });
+        if (due) this.d.db.setSetting(slotKey, due);
+        this.event(run, "shogun", "trigger.start", `${role.name} runs ${trigger.text} on the project`);
       } catch (e) {
         this.d.db.addEvent(this.d.project, null, "shogun", "trigger.error", `${role.name} did not start: ${(e as Error).message}`);
       } finally {
         this.triggering.delete(role.name);
       }
     }
+  }
+
+  /**
+   * An event written for the project starts the roles on it (`on <type>`): each in a run of its own
+   * on the project, the event in `{{event}}`, with the same waits as a schedule. An event a run of
+   * the role itself wrote never starts it again, nor does a trigger's own event. The daemon calls
+   * this from the database's event hook; the start is not awaited by the writer.
+   */
+  async onEvent(e: { runId: string | null; actor: string; type: string; summary: string }, now = Date.now()): Promise<void> {
+    if (e.type.startsWith("trigger.")) return;
+    const { off } = this.d.settings();
+    const roles = this.d.roles().filter((r) => r.trigger?.kind === "event" && r.trigger.type === e.type && !r.error && !off.includes(r.name));
+    if (!roles.length) return;
+    const by = e.runId ? this.d.db.getRun(e.runId) : null;
+    for (const role of roles) {
+      if (by && by.role === role.name) continue;
+      if (this.triggering.has(role.name) || !this.d.mayStart()) continue;
+      if (await this.heldReason(role, now)) continue;
+      this.triggering.add(role.name);
+      try {
+        const run = await this.launch(scheduledIssue(role), role.name, "event", { branch: this.d.baseBranch, vars: { event: `${e.type}: ${e.summary}`, issues: await this.issuesFor(role) } });
+        this.event(run, "shogun", "trigger.start", `${role.name} runs on ${e.type}: ${e.summary}`.slice(0, 300));
+      } catch (err) {
+        this.d.db.addEvent(this.d.project, null, "shogun", "trigger.error", `${role.name} did not start on ${e.type}: ${(err as Error).message}`);
+      } finally {
+        this.triggering.delete(role.name);
+      }
+    }
+  }
+
+  /** Whether the project is idle: no builder or ci-fixer at work, and nothing ready that could start. */
+  private idle(): boolean {
+    const building = this.d.db.liveRuns(this.d.project).some((r) => ["build", "red"].includes(this.placeOfRun(r) ?? ""));
+    return !building && (this.d.idle?.() ?? true);
+  }
+
+  /** Why a role on a clock or an event may not start now (`once`, `cooldown`, `only:`), or null. */
+  private async heldReason(role: Role, now: number): Promise<string | null> {
+    const runs = this.d.db.issueRuns(this.d.project, scheduledIssue(role).id);
+    const matching = role.only ? onlyIssues(await this.d.tracker.open().catch(() => []), role.only) : null;
+    return heldBy(role, { live: runs.some((r) => LIVE.includes(r.status)), lastStartedAt: runs.at(-1)?.started_at ?? null, matching }, now);
+  }
+
+  /** `{{issues}}` for a role with `only:`: the matching open issues; empty without `only:`. */
+  private async issuesFor(role: Role): Promise<string> {
+    if (!role.only) return "";
+    return issuesText(onlyIssues(await this.d.tracker.open().catch(() => []), role.only));
   }
 
   // ---- helpers ----
@@ -2825,6 +2889,8 @@ export class RunManager {
     const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     return {
       ask: this.agentOf(role.agent ?? null).ask,
+      event: "",
+      issues: "",
       number: run.issue,
       issue: issueRef(run.issue),
       title: issue?.title ?? run.title,

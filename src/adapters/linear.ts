@@ -40,7 +40,7 @@ interface LinearIssue {
 
 /** An issue as `open()` reads it: what blocks it, and its sub-issues, with whether each is still open. */
 interface LinearOpenIssue extends LinearIssue {
-  state: { type: string };
+  state: { type: string; name?: string };
   children: { nodes: Array<{ identifier: string; state: { type: string } }> };
   inverseRelations: { nodes: Array<{ type: string; issue: { identifier: string; state: { type: string } } }> };
 }
@@ -63,11 +63,14 @@ const LINKED = 25;
 const LINKED_FIELDS = "identifier state { type }";
 /** An issue's sub-issues and the relations on it, read with `ready()` and `open()`: what it waits for. */
 const LINKS = `children(first: ${LINKED}) { nodes { ${LINKED_FIELDS} } } inverseRelations(first: ${LINKED}) { nodes { type issue { ${LINKED_FIELDS} } } }`;
+/** What every issue is read with, past `ISSUE`: its state's type and name, and its links. */
+const WITH_STATE = `state { type name } ${LINKS}`;
 const isOpen = (s: { type: string }) => !DONE.has(s.type);
 /** An issue with what it waits for: the open issues that block it, and its open sub-issues. */
 function withLinks(i: LinearOpenIssue): Issue {
   return {
     ...toIssue(i),
+    ...(i.state.name ? { state: i.state.name } : {}),
     blockedBy: i.inverseRelations.nodes.filter((r) => r.type === "blocks" && isOpen(r.issue.state)).map((r) => r.issue.identifier),
     openChildren: i.children.nodes.filter((c) => isOpen(c.state)).map((c) => c.identifier),
   };
@@ -184,7 +187,7 @@ export class LinearTracker implements Tracker {
     if ("label" in o.ready) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.ready.label } }, state: OPEN });
     else filter.state = { name: { eqIgnoreCase: o.ready.state } };
     // The first 50 on purpose: the dispatcher starts a few at a time, and the rest wait for the next pass.
-    const d = await this.gql<{ issues: { nodes: LinearOpenIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} state { type } ${LINKS} } } }`, { filter });
+    const d = await this.gql<{ issues: { nodes: LinearOpenIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} ${WITH_STATE} } } }`, { filter });
     return d.issues.nodes.sort((a, b) => a.number - b.number).map(withLinks);
   }
 
@@ -194,7 +197,7 @@ export class LinearTracker implements Tracker {
    * from the blocked side) and for its open sub-issues; only the first 25 of each are read.
    */
   async open(): Promise<Issue[]> {
-    const query = `query Open($filter: IssueFilter, $after: String) { issues(filter: $filter, first: ${OPEN_PAGE}, after: $after) { nodes { ${ISSUE} state { type } ${LINKS} } pageInfo { hasNextPage endCursor } } }`;
+    const query = `query Open($filter: IssueFilter, $after: String) { issues(filter: $filter, first: ${OPEN_PAGE}, after: $after) { nodes { ${ISSUE} ${WITH_STATE} } pageInfo { hasNextPage endCursor } } }`;
     const filter = { team: { key: { eq: this.opts().team } }, state: OPEN };
     const found: LinearOpenIssue[] = [];
     let after: string | null = null;
