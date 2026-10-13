@@ -24,7 +24,7 @@ import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatc
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
-import { type MergeItem, type RunManager } from "../core/runs.ts";
+import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
@@ -316,7 +316,12 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every served project's open cards, oldest first. */
   const inbox = () => {
     const names = new Set(d.projects().map((p) => p.project));
-    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: card.run_id ? db.getRun(card.run_id) : null }));
+    return db.openCards().filter((card) => names.has(card.project)).map((card) => {
+      const run = card.run_id ? db.getRun(card.run_id) : null;
+      // A blocked card the agent opened with no choices, on a live run, offers the board's two: try again, or stop the run.
+      const choices = card.kind === "blocked" && !card.choices.length && !card.before && run && LIVE.includes(run.status) ? BLOCKED_CHOICES : card.choices;
+      return { ...card, choices, run };
+    });
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
 
@@ -371,7 +376,7 @@ export function makeApi(d: ApiDeps): Hono {
         started: isStarted(db, p.project),
         pipeline: pipelines.get(p.project),
         pulse: projectPulse(pulses[k]!, now),
-        roles: chartRoles({ roles: p.roles(), stats: db.roleStats(p.project), live: pulses[k]!.live }),
+        roles: chartRoles({ roles: p.roles(), stats: db.roleStats(p.project), live: pulses[k]!.live, held: db.openCards(undefined, p.project).flatMap((c) => (c.run_id ? [c.run_id] : [])) }),
         floor: floorView({ live: pulses[k]!.live.map((run) => ({ run, events: db.runEventsOf(run.id, FEED_TYPES, FEED_PER_RUN) })), stages: homes.get(p.project)!.stages, hours: pulseBins(db.eventsByHour(p.project, pulseSince(now), HOUR_MS)), needs: pulses[k]!.needs }),
       })),
       pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),

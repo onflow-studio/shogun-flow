@@ -15,11 +15,13 @@ describe("the chart's roles", () => {
   it("keeps the roles' order with each one's live runs, the ones waiting on the owner, its runs and success", () => {
     const roles = [{ name: "builder", title: "Builder" }, { name: "reviewer", title: "Reviewer" }];
     const stats = [stat("builder", { runs: 10, done: 7, failed: 2, stopped: 0 }), stat("reviewer", { runs: 4 })];
-    const live = [{ role: "builder", status: "working" as const }, { role: "builder", status: "waiting" as const }, { role: "builder", status: "done" as const }];
+    const live = [{ id: "r1", role: "builder", status: "working" as const }, { id: "r2", role: "builder", status: "waiting" as const }, { id: "r3", role: "builder", status: "done" as const }];
     const out = chartRoles({ roles, stats, live });
     expect(out.map((r) => r.name)).toEqual(["builder", "reviewer"]);
     expect(out[0]).toMatchObject({ index: 0, initials: "BU", live: 2, waiting: 1, runs: 10, success: 7 / 9 });
     expect(out[1]).toMatchObject({ index: 1, live: 0, waiting: 0, runs: 4, success: null });
+    // A run an open card waits on counts as waiting whatever its status: a builder idle on a blocked card.
+    expect(chartRoles({ roles, stats, live: [{ id: "r1", role: "builder", status: "idle" as const }], held: ["r1"] })[0]).toMatchObject({ live: 1, waiting: 1 });
   });
 
   it("lists a role that ran but has no file any more, after the ones that do", () => {

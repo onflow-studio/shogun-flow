@@ -482,6 +482,11 @@ export class Db {
    * Triage's verdict on a pending card, which opens it: rewritten (`question`), as written
    * (`failed`), or to be closed at once (`handled`, `note`). Null when it was no longer pending.
    */
+  /** An open card the role on cards never read goes back to pending for it; false when it is not open or was read. */
+  pendCard(id: number): boolean {
+    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND triage IS NULL").run(id).changes > 0;
+  }
+
   triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null }): Card | null {
     const r = this.db
       .prepare("UPDATE cards SET status = 'open', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ?, pattern = ? WHERE id = ? AND status = 'pending'")

@@ -65,21 +65,29 @@ function IdleRole({ role, project }: { role: ChartRole; project: string }) {
 }
 
 /** A project's node: its square, its name, what it is doing and its pulse dot; it opens the timeline. */
-function ProjectNode({ row, name, now }: { row: ProjectRow; name: string; now?: number }) {
+function ProjectNode({ row, name, cards, now }: { row: ProjectRow; name: string; cards: BoardCard[]; now?: number }) {
   const pulse = pulseOf(row);
   const last = row.pulse.lastActivity;
+  const questions = row.pulse.sentence.kind === "questions";
+  // What it is doing opens the question itself when there is one (the one card, or the inbox filtered to the project); the name opens the timeline.
+  const ask = questions ? (cards.length === 1 ? cardLink(cards[0]!) : `#/inbox?project=${encodeURIComponent(row.project)}`) : null;
+  const doing = <span className={`block truncate text-12 ${questions ? "text-signal" : row.pulse.sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-doing>{row.pulse.doing}</span>;
   return (
-    <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="card block px-3 py-2.5 no-underline hover:bg-top" data-pulse={pulse.label} data-project-node={row.project} title={row.project}>
-      <span className="flex items-center gap-2">
-        <span className={`dot ${pulse.live ? "glow" : ""}`} role="img" aria-label={pulse.label} style={{ ...(pulse.ring ? { boxShadow: `inset 0 0 0 1px ${pulse.hue}` } : { background: pulse.hue }), ["--hue" as string]: pulse.hue } as CSSProperties} />
+    <div className="card px-3 py-2.5" data-pulse={pulse.label} data-project-node={row.project}>
+      <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="flex items-center gap-2 no-underline" title={`${row.project}: open its timeline`}>
+        <span className={`dot flex-none ${pulse.live ? "glow" : ""}`} role="img" aria-label={pulse.label} style={{ ...(pulse.ring ? { boxShadow: `inset 0 0 0 1px ${pulse.hue}` } : { background: pulse.hue }), ["--hue" as string]: pulse.hue } as CSSProperties} />
         <RoleSquare index={projectIndex(row.project)} />
         <span className="verbatim min-w-0 flex-1 truncate text-15 font-semibold text-text">{name}</span>
         <span className="flex-none text-11 text-muted" data-last-activity>{last != null ? <><Ago ts={last} now={now} /> ago</> : "nothing yet"}</span>
-      </span>
-      <span className={`mt-1 block truncate text-12 ${row.pulse.sentence.kind === "questions" ? "text-signal" : row.pulse.sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-doing>
-        {row.pulse.doing}
-      </span>
-    </a>
+      </a>
+      {ask ? (
+        <a href={ask} className="mt-1 block no-underline hover:underline" title="open the question" data-ask>
+          {doing}
+        </a>
+      ) : (
+        <span className="mt-1 block">{doing}</span>
+      )}
+    </div>
   );
 }
 
@@ -107,7 +115,7 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
           <section key={row.project} role="listitem" aria-label={row.project} className="min-w-0" data-panel={row.project}>
             <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
             <div className={`rounded-pop ${row.roles.some((r) => r.live > 0 && r.waiting === 0) ? "spin-border" : ""}`} style={{ "--hue": "var(--color-accent)" } as CSSProperties} data-project-live={row.roles.some((r) => r.live > 0) || undefined}>
-              <ProjectNode row={row} name={names.get(row.project) ?? row.project} now={now} />
+              <ProjectNode row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
             </div>
             {row.started && row.roles.length > 0 && (
               <ul className="chart-spine ml-5 mt-3 flex flex-col gap-2 pl-3">

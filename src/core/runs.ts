@@ -82,6 +82,8 @@ export interface RunDeps {
 
 /** The sweep of old run folders and events runs once in this long. */
 const SWEEP_EVERY_MS = 86_400_000;
+/** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
+export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
 export const KEEP_EVENTS_DAYS = 180;
 /** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
@@ -845,6 +847,11 @@ export class RunManager {
       await this.planned(run, plan, message);
     } else if (outcome.kind === "ready" && !this.readOnly(run.role)) {
       await this.verify(run, outcome.pr);
+    } else if (outcome.kind === "blocked" && this.placeOfRun(run) === "build" && (await this.ownPr(run)) !== null) {
+      // A builder "blocked" with its pull request open and mergeable: what blocks it is the checks, which shogun-flow reads itself (a red base gets its own fixer, a red branch a ci-fixer). A ci-fixer's blocked is a dead end the owner reads.
+      const pr = (await this.ownPr(run))!;
+      this.event(run, "shogun", "blocked.pr", `the ${run.role} said blocked (${outcome.reason}), but pull request #${pr} is open: shogun-flow reads it itself`.slice(0, 300));
+      await this.verify(run, pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
@@ -923,6 +930,46 @@ export class RunManager {
   }
 
   /** The builder says its pull request is ready: the code host's view of the checks decides. */
+  /** The open pull request on the run's own branch: the one the run knows, or the one the code host finds on its branch; null without one. */
+  private async ownPr(run: Run): Promise<number | null> {
+    const known = run.pr ?? (await this.d.codeHost.prForBranch(run.branch).catch(() => null));
+    if (known == null) return null;
+    const pr = await this.d.codeHost.pr(known).catch(() => null);
+    return pr && pr.state === "open" && pr.branch === run.branch && pr.mergeable !== false ? pr.number : null;
+  }
+
+  /**
+   * On the first pass after a start, the open cards are read again under the rules of this build:
+   * a blocked or idle card on a run whose pull request is open is closed, and the pull request read
+   * (`verify`), as the run's end would be today; and a card the role on cards never read (opened
+   * before there was one, or while it was off) is read now. So a restart never leaves the owner
+   * with a question an older build asked and this one would have answered.
+   */
+  private async reconcileCards(): Promise<void> {
+    const role = roleOnCards(this.d.roles(), this.d.settings().off);
+    const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
+    for (const card of this.d.db.openCards(undefined, this.d.project)) {
+      if (!card.run_id) continue;
+      const run = this.d.db.getRun(card.run_id);
+      if (!run || !LIVE.includes(run.status)) continue;
+      if ((card.kind === "blocked" || card.kind === "idle") && this.placeOfRun(run) === "build") {
+        const pr = await this.ownPr(run);
+        if (pr !== null) {
+          this.d.db.closeCard(card.id, "dismissed", `pull request #${pr} is open: shogun-flow reads it itself`);
+          this.event(run, "shogun", "blocked.pr", `${card.kind} card closed: pull request #${pr} is open, shogun-flow reads it itself`);
+          this.d.changed();
+          await this.verify(run, pr);
+          continue;
+        }
+      }
+      if (triage && card.triage === null && TRIAGED.includes(card.kind) && this.d.db.pendCard(card.id)) {
+        this.event(run, "triage", "triage.again", `${card.kind}: read now, it was opened before triage could`);
+        this.d.changed();
+        void this.triage(this.d.db.getCard(card.id)!, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${card.kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+      }
+    }
+  }
+
   private async verify(run: Run, prNumber: number): Promise<void> {
     const pr = await this.d.codeHost.pr(prNumber).catch(() => null);
     if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
@@ -1189,7 +1236,7 @@ export class RunManager {
     this.nudges.set(run.id, n);
     if (n > MAX_NUDGES) {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", `${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message ? messageTail(run.last_message) : null, choices: [{ label: "try again" }, { label: "stop the run" }] });
+      await this.openCard(run, "blocked", `${why}, after ${MAX_NUDGES} attempts to fix it`, { detail: run.last_message ? messageTail(run.last_message) : null, choices: BLOCKED_CHOICES });
       return;
     }
     this.event(run, "shogun", "nudge", why);
@@ -1738,7 +1785,7 @@ export class RunManager {
     if (card.kind === "stuck") return this.answerStuck(card, a, by);
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
-    const label = a.option !== undefined ? (card.choices[a.option]?.label ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
     // Choices triage put on a card the agent gave none are the owner's words: the one chosen is typed to the session.
     if (a.option !== undefined && card.before && !card.before.choices.length && card.choices.length) a = { text: label };
     const close = () => {
@@ -1760,7 +1807,8 @@ export class RunManager {
       return;
     }
     if (!LIVE.includes(run.status)) return close();
-    if (card.kind === "blocked" && card.choices.length && a.option !== undefined) {
+    // A blocked card's choices, its own or the board's two (`BLOCKED_CHOICES`) on a card the agent opened with none and triage did not rewrite.
+    if (card.kind === "blocked" && (card.choices.length || !card.before) && a.option !== undefined) {
       close();
       if (a.option === 1) return this.stop(run.id, by);
       this.nudges.delete(run.id);
@@ -2475,6 +2523,7 @@ export class RunManager {
     const first = !this.caughtUp;
     this.caughtUp = true;
     if (first) this.rereadPlans();
+    if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
     // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
     const waking = now - this.wokeAt < WAKE_GRACE_MS;
     for (const listed of this.d.db.liveRuns(this.d.project)) {

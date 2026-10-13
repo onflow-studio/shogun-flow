@@ -914,6 +914,8 @@ describe("a card whose issue moved on", () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
     db.updateRun(run.id, { pr: 41 });
+    // A conflicting pull request: the builder's blocked is the owner's (a mergeable one would be read by shogun-flow itself).
+    tracker.mergeable = false;
     await says(run.id, "BLOCKED: the issue does not say which port");
     const [card] = db.openCards();
     await runs.monitor();
@@ -2984,6 +2986,33 @@ describe("a red base branch", () => {
   beforeEach(() => {
     review = true;
     tracker.base = { head: "deadbeef1234", checks: "red", failed: ["test", "lint"], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+  });
+
+  it("reads the pull request itself when a builder says blocked with one open: no card, the base's fixer starts", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.checks = "red";
+    tracker.failed = ["test"];
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Opened PR #41.\n\nBLOCKED: CI stays red on a test this branch did not touch" });
+    expect(db.openCards(undefined, undefined, true)).toEqual([]);
+    expect(db.getRun(run.id)).toMatchObject({ status: "checking", pr: 41 });
+    expect(db.runEvents(run.id).find((e) => e.type === "blocked.pr")!.summary).toBe("the builder said blocked (CI stays red on a test this branch did not touch), but pull request #41 is open: shogun-flow reads it itself");
+    expect(types(run.id)).toContain("base.red");
+    expect(fixers()).toHaveLength(1);
+  });
+
+  it("reads again, on the first pass after a start, a blocked card an older build left on a builder whose pull request is open", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    // The card as an older build opened it: the builder blocked, its pull request known on the run.
+    db.updateRun(run.id, { pr: 41, status: "idle" });
+    const card = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "blocked", question: "PR #41 is open but CI stays red on main" });
+    tracker.checks = "red";
+    tracker.failed = ["test"];
+    await new RunManager(deps).monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", answer: "pull request #41 is open: shogun-flow reads it itself" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "checking", pr: 41 });
+    expect(types(run.id)).toContain("base.red");
+    expect(fixers()).toHaveLength(1);
   });
 
   it("holds a pull request whose failing checks fail on the base too, without a card, and starts one ci-fixer on the base", async () => {

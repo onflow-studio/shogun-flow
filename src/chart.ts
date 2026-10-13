@@ -31,8 +31,8 @@ export function initialsOf(role: string): string {
 
 const LIVE = new Set<Run["status"]>(["starting", "working", "checking", "waiting", "idle"]);
 
-/** The project's roles in their order, each with its numbers; a role with runs but no file (a role since removed) is listed after them. */
-export function chartRoles({ roles, stats, live }: { roles: Array<Pick<Role, "name" | "title">>; stats: RoleStats[]; live: Array<Pick<Run, "role" | "status">> }): ChartRole[] {
+/** The project's roles in their order, each with its numbers; `held` names the live runs an open card waits on, whatever their status. */
+export function chartRoles({ roles, stats, live, held = [] }: { roles: Array<Pick<Role, "name" | "title">>; stats: RoleStats[]; live: Array<Pick<Run, "id" | "role" | "status">>; held?: string[] }): ChartRole[] {
   const names = roles.map((r) => r.name);
   for (const s of stats) if (!names.includes(s.role) && s.runs) names.push(s.role);
   return names.map((name, index) => {
@@ -46,7 +46,7 @@ export function chartRoles({ roles, stats, live }: { roles: Array<Pick<Role, "na
       index,
       initials: initialsOf(name),
       live: mine.length,
-      waiting: mine.filter((r) => r.status === "waiting").length,
+      waiting: mine.filter((r) => r.status === "waiting" || held.includes(r.id)).length,
       runs: s?.runs ?? 0,
       success: finished ? s!.done / finished : null,
     };
