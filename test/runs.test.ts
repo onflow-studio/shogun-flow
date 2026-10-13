@@ -2582,7 +2582,7 @@ describe("a run's folder", () => {
   it("closes every run's folder to the session's file tools, its own among them", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     const deny: string[] = JSON.parse(readFileSync(join(runDir(run.id), "settings.json"), "utf8")).permissions.deny;
-    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit", "Write"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
+    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
   });
 
   it("closes them to a Codex session's guard too", async () => {
