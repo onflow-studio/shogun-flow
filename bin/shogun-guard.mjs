@@ -16,7 +16,7 @@ export const REFUSED = {
   merge: "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
   push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)",
   labels: "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
-  gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
+  gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, run watch and pr checks --watch (shogun-flow watches the checks), cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
   rm: "rm -r reaching outside the worktree, or on a path worked out when it runs ($(…), backticks, a variable)",
   links: "a hard link (ln without -s, cp -l, link) to a file outside the worktree, or to one worked out when it runs: a file tool's write to the link would reach the file outside",
@@ -34,15 +34,16 @@ export const REFUSED = {
  * everything not here is refused (`GH_MAY_RUN`, `apiRefusal`).
  */
 export const GH_MAY = [
-  "gh pr create (in the run's own repository), view, list, status, checks, diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
+  "gh pr create (in the run's own repository), view, list, status, checks (not --watch), diff, comment, edit (title and body only), ready, review --comment, and close of the run's own",
   "gh issue view, list, status, comment, create, and edit (no labels)",
-  "gh run view, list, watch, and rerun of a run on the run's own branch",
+  "gh run view, list, and rerun of a run on the run's own branch",
   "gh auth status (without --show-token), repo view, label list, search, status, browse (no --), help and version",
   "gh api: reads (GET, HEAD) anywhere; writes only to issue comments, pull request comments, reviews that only comment, sub-issues and blocked-by in the run's own repository; graphql queries, and of the mutations addComment, addSubIssue and addBlockedBy only",
 ];
 
 const RULES = [
   [/\bgh\s+pr\s+merge\b/, "merging a pull request is the owner's decision", "merge"],
+  [/\bgh\s+(run\s+watch\b|pr\s+checks\b[^|;&]*\s(--watch|-w)(\s|$))/, "waiting on the checks is shogun-flow's: push, end with READY PR <number>, and it watches them", "gh"],
   [/\bgh\s+api\b[^|;&]*(\/merges?\b|\bmergePullRequest\b|\benablePullRequestAutoMerge\b)/, "merging a pull request is the owner's decision", "merge"],
   [/\bgh\s+pr\s+review\b[^|;&]*\s(--approve|-a)\b/, "approving a pull request is the reviewer's verdict and the owner's decision", "merge"],
   [/\bgh\s+api\b[^|;&]*\b(addPullRequestReview|submitPullRequestReview)\b/, "approving a pull request is the reviewer's verdict and the owner's decision", "merge"],
@@ -128,7 +129,7 @@ function withoutGhGlobals(command) {
 const GH_MAY_RUN = {
   pr: new Set(["create", "view", "list", "status", "checks", "diff", "comment", "edit", "ready", "review", "close"]),
   issue: new Set(["view", "list", "status", "comment", "create", "edit"]),
-  run: new Set(["view", "list", "watch", "rerun"]),
+  run: new Set(["view", "list", "rerun"]),
   auth: new Set(["status"]),
   repo: new Set(["view"]),
   label: new Set(["list"]),
