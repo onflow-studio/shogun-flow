@@ -135,6 +135,10 @@ export interface Workspace {
   head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
   release(issue: string, readOnly?: boolean): Promise<string>;
+  /** The checkouts under its root, whatever made them: for the sweep and the Machine page. */
+  list?(): Promise<Array<{ name: string; dir: string }>>;
+  /** Drops a checkout by its name, whatever it holds; the note says what happened. */
+  remove?(name: string): Promise<string>;
 }
 
 export interface AskQuestion {

@@ -1937,6 +1937,53 @@ describe("a finished run", () => {
     expect(db.events(100, "acme/widgets").filter((e) => e.type === "sweep").map((e) => e.summary)).toEqual(["kept 30 days: removed 0 run folders"]);
   });
 
+  it("reaps a process left in a worktree that is gone, or whose run ended over an hour ago, with an event each, and never a live run's", async () => {
+    const HOUR = 3_600_000;
+    const live = await runs.start(ISSUE, "dispatcher");
+    const over = await runs.start({ ...ISSUE, id: "8", title: "Add a version endpoint" }, "dispatcher");
+    await runs.onHook(over.id, "Stop", { last_assistant_message: "READY PR 42" });
+    db.updateRun(over.id, { ended_at: Date.now() - 2 * HOUR });
+    const procs = [
+      { pid: 11, ppid: 1, command: "node server.js", cwd: live.workdir },
+      { pid: 12, ppid: 1, command: "pnpm vitest --watch --token=abc123", cwd: `${over.workdir}/apps` },
+      { pid: 13, ppid: 1, command: "chrome --headless", cwd: join(workspace.root, "issue-5") },
+      { pid: 14, ppid: 1, command: "vim", cwd: "/somewhere/else" },
+    ];
+    const ended: number[] = [];
+    const swept = new RunManager({ ...deps, workspace: Object.assign(workspace, { list: async () => [{ name: `issue-${live.issue}`, dir: live.workdir }, { name: "issue-8", dir: over.workdir }] }), processes: async () => procs, endProcess: async (pid) => (ended.push(pid), pid !== 13) });
+    await swept.housekeep(Date.now());
+    expect(ended).toEqual([12, 13]);
+    const reaped = db.events(100, "acme/widgets").filter((e) => e.type === "sweep.reaped").map((e) => [e.run_id, e.summary]);
+    // Newest first: pid 13 was reaped after pid 12.
+    expect(reaped).toEqual([
+      [null, "could not end chrome --headless (pid 13) in issue-5: the worktree is gone"],
+      [over.id, "ended pnpm vitest --watch --token=… (pid 12) in issue-8: its run ended"],
+    ]);
+  });
+
+  it("removes the worktree of a run that ended an hour ago and cleanup missed, lists what no run names, and refuses a live run's", async () => {
+    const HOUR = 3_600_000;
+    const live = await runs.start(ISSUE, "dispatcher");
+    const over = await runs.start({ ...ISSUE, id: "8", title: "Add a version endpoint" }, "dispatcher");
+    await runs.onHook(over.id, "Stop", { last_assistant_message: "READY PR 42" });
+    db.updateRun(over.id, { ended_at: Date.now() - 2 * HOUR });
+    const removed: string[] = [];
+    const ws = Object.assign(workspace, {
+      list: async () => [{ name: `issue-${live.issue}`, dir: live.workdir }, { name: "issue-8", dir: over.workdir }, { name: "issue-99", dir: join(workspace.root, "issue-99") }],
+      remove: async (name: string) => (removed.push(name), `removed .shogun/worktrees/${name}`),
+    });
+    const kept = new RunManager({ ...deps, workspace: ws });
+    expect((await kept.worktreesLeft()).map((w) => [w.name, w.run?.id ?? null])).toEqual([["issue-8", over.id], ["issue-99", null]]);
+    await kept.housekeep(Date.now());
+    // The ended run's goes in the sweep; the folder no run names waits for the owner's click.
+    expect(removed).toEqual(["issue-8"]);
+    expect(db.events(100, "acme/widgets").find((e) => e.type === "worktree.removed")).toMatchObject({ run_id: over.id, summary: `issue-8: removed .shogun/worktrees/issue-8 (left behind by run ${over.id})` });
+    await expect(kept.removeWorktree(`issue-${live.issue}`)).rejects.toThrow(/in use by a live run/);
+    await expect(kept.removeWorktree("issue-404")).rejects.toThrow(/no worktree/);
+    expect(await kept.removeWorktree("issue-99")).toBe("removed .shogun/worktrees/issue-99");
+    expect(removed).toEqual(["issue-8", "issue-99"]);
+  });
+
   it("keeps the worktree a retry works in", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     sessions.alive.set(run.session, { dead: true, exitStatus: 1 });

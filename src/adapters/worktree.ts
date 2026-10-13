@@ -1,6 +1,6 @@
 // One git worktree per issue, under the repository's `.shogun/worktrees/`, on the run's branch
 // from the base branch's tip on origin.
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Workspace } from "../core/types.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
@@ -69,6 +69,28 @@ export class WorktreeWorkspace implements Workspace {
   async head(dir: string): Promise<string | null> {
     const r = await git(["rev-parse", "HEAD"], dir);
     return r.code === 0 ? r.stdout.trim() || null : null;
+  }
+
+  /** Every folder under the root, checkout or not: what a run left is listed too. */
+  async list(): Promise<Array<{ name: string; dir: string }>> {
+    if (!existsSync(this.root)) return [];
+    return readdirSync(this.root)
+      .filter((name) => !name.startsWith(".") && statSync(join(this.root, name)).isDirectory())
+      .sort()
+      .map((name) => ({ name, dir: join(this.root, name) }));
+  }
+
+  /** Drops a checkout by name with whatever it holds; a folder the repository does not know as a worktree goes as a folder. */
+  async remove(name: string): Promise<string> {
+    if (name.includes("/") || name.includes("\\") || name.startsWith(".")) throw new Error("not a worktree name");
+    const dir = join(this.root, name);
+    if (!existsSync(dir)) return "no worktree";
+    const at = relative(this.repo, dir) || ".";
+    const r = await this.git(["worktree", "remove", "--force", dir]);
+    if (r.code === 0) return `removed ${at}`;
+    rmSync(dir, { recursive: true, force: true });
+    await this.git(["worktree", "prune"]);
+    return `removed ${at} (a folder, not a checkout the repository knew)`;
   }
 
   /** The note says where, relative to the repository, so no event holds a home path. */

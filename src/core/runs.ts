@@ -15,6 +15,7 @@ import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanes
 import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
+import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
@@ -77,6 +78,10 @@ export interface RunDeps {
   keepRunsDays?(): number;
   /** Where each run's own temp folder is made (`makeRunTmp`); `/tmp` without it. */
   tmpRoot?: string;
+  /** The process table, for the sweep's reaping (`src/adapters/processes.ts`); none, and nothing is reaped. */
+  processes?(): Promise<Proc[]>;
+  /** Ends a process the sweep found orphaned; true once it is gone. */
+  endProcess?(pid: number): Promise<boolean>;
   /** Runs the role on cards over a card (`triageSession`); a test's stand-in. */
   triageSession?(o: TriageSessionOptions): Promise<TriageSessionResult>;
   /** How long triage gets to answer before the card goes through as written; `TRIAGE_TIMEOUT_MS` without it. */
@@ -1912,6 +1917,66 @@ export class RunManager {
     this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}`);
     // Written once the work is done: a sweep that failed is tried again on the next pass.
     this.d.db.setSetting(`${this.d.project}:swept`, String(now));
+    // What the runs left behind: not awaited, so a slow process table never holds the sweep's pass.
+    void this.housekeep(now).catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "sweep.failed", `housekeeping failed: ${(e as Error).message}`));
+  }
+
+  /**
+   * The worktrees under the workspace's root, each with the run that used it last and whether that
+   * run is live: the folder as the workspace lists it, the runs by their workdir.
+   */
+  async worktrees(): Promise<WorktreeState[]> {
+    const dirs = (await this.d.workspace.list?.()) ?? [];
+    const runs = this.d.db.runsIn(this.d.project, dirs.map((d) => d.dir));
+    return worktreeStates(dirs.map((d) => d.dir), runs, (status) => LIVE.includes(status));
+  }
+
+  /** The worktrees no live run uses: what the Machine page lists with `remove`, and the sweep removes when their run is over. */
+  async worktreesLeft(): Promise<WorktreeState[]> {
+    return staleWorktrees(await this.worktrees());
+  }
+
+  /** Removes a worktree by name, from the Machine page; one a live run works in is refused. */
+  async removeWorktree(name: string, by = "owner"): Promise<string> {
+    const w = (await this.worktrees()).find((x) => x.name === name);
+    if (!w) throw new Error(`no worktree ${name}`);
+    if (w.live) throw new Error(`${name} is in use by a live run (${w.run!.id})`);
+    if (!this.d.workspace.remove) throw new Error("this workspace cannot remove a checkout");
+    const note = await this.d.workspace.remove(name);
+    this.d.db.addEvent(this.d.project, w.run?.id ?? null, by, "worktree.removed", `${name}: ${note}`);
+    this.d.changed();
+    return note;
+  }
+
+  /**
+   * Housekeeping, in the sweep and on the first pass after a start: the processes still working in
+   * a worktree that is gone or whose run ended over an hour ago are ended (`sweep.reaped`, one
+   * event each naming the command), and the worktrees of ended runs that `cleanup` missed go
+   * (`worktree.removed`). Never a process outside the worktrees' root, never a live run's.
+   */
+  async housekeep(now = Date.now()): Promise<void> {
+    const states = await this.worktrees();
+    const root = this.worktreeRoot(states);
+    if (root && this.d.processes && this.d.endProcess) {
+      const procs = await this.d.processes();
+      for (const o of orphansOf(procs, states, root, now, [process.pid])) {
+        const gone = await this.d.endProcess(o.pid).catch(() => false);
+        const run = states.find((w) => w.name === o.worktree)?.run?.id ?? null;
+        this.d.db.addEvent(this.d.project, run, "shogun", "sweep.reaped", `${gone ? "ended" : "could not end"} ${o.command} (pid ${o.pid}) in ${o.worktree}: ${o.why}`);
+      }
+    }
+    for (const w of staleWorktrees(states)) {
+      // A folder no run of the database names is the owner's to remove: it is listed, not swept.
+      if (!w.run || w.run.ended_at === null || now - w.run.ended_at < 3_600_000 || !this.d.workspace.remove) continue;
+      const note = await this.d.workspace.remove(w.name).catch((e) => `kept: ${(e as Error).message}`);
+      this.d.db.addEvent(this.d.project, w.run.id, "shogun", "worktree.removed", `${w.name}: ${note} (left behind by run ${w.run.id})`);
+    }
+  }
+
+  /** The folder the worktrees sit in: the parent of any listed one; null while there is none to tell from. */
+  private worktreeRoot(states: WorktreeState[]): string | null {
+    const first = states[0];
+    return first ? first.dir.slice(0, first.dir.length - first.name.length - 1) : null;
   }
 
   /**
@@ -2720,6 +2785,7 @@ export class RunManager {
     this.caughtUp = true;
     if (first) this.rereadPlans();
     if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
+    if (first) void this.housekeep(now).catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "sweep.failed", `housekeeping failed: ${(e as Error).message}`));
     this.wakeSnoozed(now);
     // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
     const waking = now - this.wokeAt < WAKE_GRACE_MS;

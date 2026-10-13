@@ -373,6 +373,12 @@ export class Db {
   }
 
   /** Finished runs whose session and workspace have not been let go yet. */
+  /** The runs that worked in any of these folders, newest first: what a worktree left behind belongs to. */
+  runsIn(project: string, workdirs: string[]): Run[] {
+    if (!workdirs.length) return [];
+    return (this.db.prepare(`SELECT * FROM runs WHERE project = ? AND workdir IN (${workdirs.map(() => "?").join(",")}) ORDER BY started_at DESC`).all(project, ...workdirs) as Row[]).map(run);
+  }
+
   uncleanedRuns(project?: string): Run[] {
     return (this.db.prepare(`SELECT * FROM runs WHERE status NOT IN (${LIVE.map(() => "?").join(",")}) AND cleaned_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
   }

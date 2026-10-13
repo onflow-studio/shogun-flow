@@ -7,8 +7,73 @@ import { RoleSquare } from "./ui.tsx";
 import { projectIndex } from "./api.ts";
 import { heartbeatText } from "./heartbeat.ts";
 import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
-import { Button, Orb } from "./ui.tsx";
+import { Ago, Button, Orb } from "./ui.tsx";
 import { AccountsPanel } from "./Accounts.tsx";
+import { loopLine } from "../core/loops.ts";
+import { del } from "./api.ts";
+
+/** The daemon's loops, one line each with its last tick, ticking with the page's clock. */
+function LoopsLine({ loops }: { loops: MachineView["loops"] }) {
+  const now = useNow();
+  if (!loops.length) return null;
+  return (
+    <Line label="the loops" hint="each loop of the daemon and when it last ticked; one whose pass never finishes is started again and the Activity page says so">
+      <span className="flex flex-col gap-1 text-12 text-muted" data-loops>
+        {loops.map((l) => (
+          <span key={l.name} className={l.restarts ? "text-warning" : undefined} data-loop={l.name}>
+            {loopLine(l, now)}
+          </span>
+        ))}
+      </span>
+    </Line>
+  );
+}
+
+/** The worktrees no live run uses, each with the run that left it and a `remove`; the sweep takes the ended runs' on its own. */
+function WorktreesPanel({ worktrees, onChanged, onError }: { worktrees: MachineView["worktrees"]; onChanged(list: MachineView["worktrees"]): void; onError(e: string): void }) {
+  const now = useNow();
+  const [busy, setBusy] = useState<string | null>(null);
+  const names = railNames(worktrees.map((w) => w.project));
+  const remove = (w: MachineView["worktrees"][number]) => {
+    setBusy(`${w.project}/${w.name}`);
+    del<{ worktrees: MachineView["worktrees"] }>(`/api/p/${encodeURIComponent(w.project)}/worktrees/${encodeURIComponent(w.name)}`)
+      .then((r) => onChanged(r.worktrees))
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setBusy(null));
+  };
+  return (
+    <Panel title="Worktrees left behind" about="checkouts under .shogun/worktrees no live run uses: a finished run's goes in the daily sweep, a folder no run of this machine made waits for you">
+      {worktrees.length ? (
+        worktrees.map((w) => (
+          <div key={`${w.project}/${w.name}`} className="flex items-center gap-3 border-b border-border px-6 py-3 max-md:px-4" data-worktree={w.name}>
+            <RoleSquare index={projectIndex(w.project)} />
+            <span className="verbatim text-13 text-muted">{names.get(w.project) ?? w.project}</span>
+            <span className="mono min-w-0 flex-1 truncate text-13 text-text">{w.name}</span>
+            <span className="text-12 text-muted">
+              {w.run ? (
+                <>
+                  run <span className="mono">{w.run.slice(0, 8)}</span>
+                  {w.endedAt != null && (
+                    <>
+                      , ended <Ago ts={w.endedAt} now={now} /> ago
+                    </>
+                  )}
+                </>
+              ) : (
+                "no run of this machine"
+              )}
+            </span>
+            <Button variant="ghost" disabled={busy === `${w.project}/${w.name}`} onClick={() => remove(w)}>
+              remove
+            </Button>
+          </div>
+        ))
+      ) : (
+        <div className="px-6 py-4 text-13 text-muted max-md:px-4">nothing left behind</div>
+      )}
+    </Panel>
+  );
+}
 
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 const noteClass = (n: Note) => `text-12 ${n.tone === "ok" ? "text-muted" : n.tone === "warning" ? "text-warning" : "text-danger"}`;
@@ -319,8 +384,10 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
         <PhonePanel onError={onError} />
         {onTeam && overview?.projects && overview.projects.length > 1 && <TeamsPanel rows={overview.projects} onTeam={onTeam} />}
         {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
+        {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
+          {view && <LoopsLine loops={view.loops} />}
           {view ? (
             <>
               <Line label="machine-wide cap" hint={<>how many agents work at once, over every project, 1 to 50 <Def value={view.defaults.maxAgents} /></>} error={capError ?? undefined}>

@@ -19,6 +19,7 @@ import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 import { TOKEN_HEADER } from "./token.ts";
+import { loopLine } from "./core/loops.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -337,7 +338,8 @@ export async function main(args: string[]): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\n${kept}\nshogun-flow stop stops it; agent sessions go on in tmux.\n${log}`);
+    const loops = await loopLines(running);
+    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\n${kept}${loops}\nshogun-flow stop stops it; agent sessions go on in tmux.\n${log}`);
     return;
   }
   if (command === "install") {
@@ -382,6 +384,20 @@ export async function main(args: string[]): Promise<void> {
 }
 
 /** The log's last lines for `status`: what the daemon decided lately, or that it has not written yet. */
+/** The daemon's loops with their last tick, from the API, as lines under the status; nothing when it cannot be asked. */
+async function loopLines(running: { port: number; token?: string }): Promise<string> {
+  if (!running.token) return "";
+  try {
+    const r = await fetch(`http://127.0.0.1:${running.port}/api/machine`, { headers: { [TOKEN_HEADER]: running.token } });
+    if (!r.ok) return "";
+    const { loops } = (await r.json()) as { loops: Parameters<typeof loopLine>[0][] };
+    const now = Date.now();
+    return loops.length ? `\n${loops.map((l) => `  ${loopLine(l, now)}`).join("\n")}` : "";
+  } catch {
+    return "";
+  }
+}
+
 export function statusLog(path: string, n = 20): string {
   const lines = tailLog(path, n);
   if (!lines.length) return `no log yet at ${path}: the daemon writes what each pass decides there`;
