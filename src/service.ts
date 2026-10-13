@@ -1,12 +1,14 @@
 // Keeping the daemon running: a launchd agent (macOS) or a systemd user unit (Linux) that runs
-// `shogun-flow start --no-open` at login and again after a crash, logging to `~/.shogun/daemon.log`.
-// A clean exit (`shogun-flow stop`) stays stopped until the next login. Agent sessions live in tmux
-// outside the daemon, so stopping or restarting the service never stops a run.
+// `shogun-flow start --no-open` at login and again after a crash. Its output goes to the daemon's own
+// log, `~/.shogun/daemon.log` (`homePaths().log`, the one file every path names), so a crash lands
+// next to what the daemon wrote. A clean exit (`shogun-flow stop`) stays stopped until the next
+// login. Agent sessions live in tmux outside the daemon, so stopping or restarting the service never
+// stops a run.
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { homeDir } from "./home.ts";
+import { homeDir, homePaths } from "./home.ts";
 import { PKG_ROOT } from "./paths.ts";
 
 export const LABEL = "studio.onflow.shogun-flow";
@@ -68,12 +70,16 @@ export function serviceFile(e: ServiceEnv): string | null {
   return null;
 }
 
+/** The daemon's log: the file the daemon writes, which the service's output is pointed at too. */
 export function logFile(e: ServiceEnv): string {
-  return join(e.shogunHome, "daemon.log");
+  return homePaths(e.shogunHome).log;
 }
 
+/** Set in a daemon the service starts: its start line goes to the log alone, not to the output that lands in the same file. */
+export const SERVICE_ENV = "SHOGUN_SERVICE";
+
 function environment(e: ServiceEnv): Array<[string, string]> {
-  return [["PATH", e.path], ...(e.shogunHomeEnv ? ([["SHOGUN_HOME", e.shogunHomeEnv]] as Array<[string, string]>) : [])];
+  return [["PATH", e.path], [SERVICE_ENV, "1"], ...(e.shogunHomeEnv ? ([["SHOGUN_HOME", e.shogunHomeEnv]] as Array<[string, string]>) : [])];
 }
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -171,7 +177,7 @@ export function serviceLine(s: ServiceStatus): string {
   if (!s.kind) return "not kept running: that needs launchd (macOS) or systemd (Linux); run shogun-flow start in a terminal";
   if (!s.installed) return "not kept running: shogun-flow install starts it at login and again after a crash";
   if (!s.loaded) return `installed but not loaded (${s.file}): shogun-flow install loads it again`;
-  return `kept running by ${s.kind}: it starts at login and again after a crash, logging to ${s.log}. shogun-flow uninstall removes it`;
+  return `kept running by ${s.kind}: it starts at login and again after a crash; its log is ${s.log}. shogun-flow uninstall removes it`;
 }
 
 async function must(exec: ServiceRun, cmd: string, args: string[]): Promise<void> {

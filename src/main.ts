@@ -13,9 +13,10 @@ import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
 import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject } from "./home.ts";
 import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
+import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
-import { installService, serviceLine, serviceStatus, uninstallService } from "./service.ts";
+import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 import { permissionsPrompt } from "./trust.ts";
 
@@ -137,7 +138,9 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
     !p.started ? `  ${p.project}: being set up, finish on the board and press start` : p.mode === "live" ? `  ${p.project}: live, ready issues start as places free up` : `  ${p.project}: off, it shows which issues it would start and starts nothing`,
   );
   const problems = daemon.problems.map((p) => `  ${p.repo}: ${p.error}`);
-  console.log(`
+  // Under the service this output lands in the daemon's log, which has its own start line: the banner is for a terminal.
+  if (!process.env[SERVICE_ENV]) {
+    console.log(`
 the board is at ${daemon.url}
 
 ${lines.length ? lines.join("\n") : "  no repository on the list yet: add one on the board"}
@@ -145,7 +148,9 @@ ${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
 a new repository opens on its setup page: finish it, then press start. at most ${loadHome().maxAgents} agents
 work at once over every repository ("maxAgents" in ${homePaths().config}).
 agent sessions live in tmux, so stopping this (ctrl-c, or shogun-flow stop) never stops a run.
+what each pass decides is in ${homePaths().log} (shogun-flow status shows its last lines).
 `);
+  }
   if (open) openBrowser(daemon.url);
   // Agent sessions live in tmux, outside this process: exiting never stops them. A stop that hangs still exits.
   const stop = () => {
@@ -302,12 +307,13 @@ export async function main(args: string[]): Promise<void> {
     const projects = loadHome().projects;
     const list = projects.length ? projects.map((p) => `  ${p}`).join("\n") : "  no repository on the list";
     const kept = serviceLine(await serviceStatus());
+    const log = statusLog(homePaths().log);
     if (!running) {
-      console.log(`shogun-flow is not running: shogun-flow start serves\n${list}\n${kept}`);
+      console.log(`shogun-flow is not running: shogun-flow start serves\n${list}\n${kept}\n${log}`);
       process.exitCode = 1;
       return;
     }
-    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\n${kept}\nshogun-flow stop stops it; agent sessions go on in tmux.`);
+    console.log(`shogun-flow is running: http://127.0.0.1:${running.port} (pid ${running.pid}), from ${homePaths().home}\n${list}\n${kept}\nshogun-flow stop stops it; agent sessions go on in tmux.\n${log}`);
     return;
   }
   if (command === "install") {
@@ -349,6 +355,13 @@ export async function main(args: string[]): Promise<void> {
   await setup(repo, args);
   await enlist(repo);
   await serve(portFlag(args), open);
+}
+
+/** The log's last lines for `status`: what the daemon decided lately, or that it has not written yet. */
+export function statusLog(path: string, n = 20): string {
+  const lines = tailLog(path, n);
+  if (!lines.length) return `no log yet at ${path}: the daemon writes what each pass decides there`;
+  return `the last ${lines.length === 1 ? "line" : `${Math.min(n, lines.filter((l) => !l.startsWith("    ")).length)} lines`} of ${path}:\n${lines.map((l) => `  ${l}`).join("\n")}`;
 }
 
 function portFlag(args: string[]): number | undefined {
