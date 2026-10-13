@@ -39,6 +39,8 @@ class FakeTracker implements Tracker, CodeHost {
   held = false;
   head = "1f3a9c0";
   files: string[] | null = ["src/health.ts"];
+  /** The files of one pull request, when they differ from `files`. */
+  filesOf = new Map<number, string[]>();
   /** Set to make the tracker stop answering about pull requests. */
   silent = false;
   /** Set to make the tracker refuse a merge. */
@@ -64,7 +66,7 @@ class FakeTracker implements Tracker, CodeHost {
     if (this.silent) throw new Error("gh: connection refused");
     // 44 is the pull request a ci-fixer opens on a red base branch.
     return number === 41 || number === 42 || number === 43 || number === 44
-      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files }
+      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.filesOf.get(number) ?? this.files }
       : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
@@ -146,6 +148,8 @@ let runs: RunManager;
 /** Off for the tests of a single run; the review's own tests turn it on. */
 let review: boolean;
 let merge: { auto: boolean; method: MergeMethod };
+/** The project's serial lanes; none unless a test sets them. */
+let lanes: Array<{ name: string; paths: string[] }> = [];
 let ciFixer: boolean;
 let live: boolean;
 /** The roles turned off, from the switches above. */
@@ -183,7 +187,7 @@ beforeEach(() => {
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
       parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}} from {{base}}", "built-in"),
     ],
-    settings: () => ({ permissions: "auto", model: null, off: off(), merge }),
+    settings: () => ({ permissions: "auto", model: null, off: off(), merge, lanes }),
     mayStart: () => live,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
@@ -1677,6 +1681,24 @@ describe("the merge line", () => {
     await say(fixer, "BLOCKED: both sides rename the health handler differently");
     expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer.id, question: "both sides rename the health handler differently" }]);
     expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+  });
+
+  it("takes a pull request holding a serial lane first, whatever came first", async () => {
+    lanes = [{ name: "db", paths: ["packages/db/migrations/*"] }];
+    tracker.filesOf.set(42, ["packages/db/migrations/0001_tokens.sql"]);
+    // #42, in the lane, is behind its base: it waits in line for its update while #41 is passed.
+    tracker.behindBase.add(42);
+    const first = await reading(ISSUE, 41);
+    const second = await reading(OTHER, 42);
+    // The lanes' holds were read (the files of each open pull request) by the dispatcher's question.
+    expect(await runs.laneHolds()).toEqual([{ name: "db", pr: 42, issue: "8" }]);
+    await say(second, "REVIEW OK");
+    expect(db.getRun(second.id)!.status).toBe("checking");
+    await say(first, "REVIEW OK");
+    // Without the lane #41, reviewed first, would merge first; the lane's pull request goes ahead of it.
+    expect(summary(first.id, "merge.wait")).toBe("pull request #41 waits to merge: pull request #42 merges first");
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 42 1f3a9c0"]);
+    lanes = [];
   });
 
   it("merges reviewed pull requests one at a time, updating the next after each", async () => {

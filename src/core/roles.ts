@@ -163,6 +163,7 @@ const ALL: readonly FilledAt[] = [...PLACES, "every", "card"];
 const ON_AN_ISSUE: readonly FilledAt[] = [...PLACES, "card"];
 const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge", "card"];
 const ON_A_CARD: readonly FilledAt[] = ["card"];
+const ON_BUILD: readonly FilledAt[] = ["build"];
 
 /**
  * The placeholders a role's prompt may use, what each holds and where it is filled: the one list
@@ -179,6 +180,8 @@ export const PLACEHOLDERS = [
   { name: "base", holds: "the base branch pull requests go to: `main`", filled: ALL },
   { name: "pr", holds: "the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back), and on a card of a run without one", filled: ON_A_PR },
   { name: "ask", holds: "how the role's agent asks the owner a question, one clause", filled: ALL },
+  { name: "lane", holds: "for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise", filled: ON_BUILD },
+  { name: "lanes", holds: "the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any", filled: ALL },
   { name: "card", holds: "the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail", filled: ON_A_CARD },
   { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
   { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },

@@ -1,4 +1,5 @@
 import { issueOrder, issueRef } from "./outcome.ts";
+import { type Lane, type LaneHold, lanesOf, laneWait } from "./lanes.ts";
 import type { Issue, Run } from "./types.ts";
 
 export type Mode = "dry" | "live";
@@ -41,6 +42,8 @@ export interface DispatchInput {
   limits?: MachineLimits;
   /** By issue, the blockers the owner chose to skip the wait on (`RunManager.unblock`): they do not hold it. */
   unblock?: Record<string, string[]>;
+  /** The project's serial lanes and who holds each now (`laneHeld`): an issue whose plan names a held lane waits. */
+  lanes?: { lanes: Lane[]; held: LaneHold[] };
 }
 
 export interface DispatchPlan {
@@ -118,19 +121,24 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
   const plan: DispatchPlan = { mode: input.mode, start: [], planning: toPlan.map((i) => i.id), waiting: [], free, held };
   const planning = new Set(plan.planning);
+  // The lanes held now, and those the issues started on this pass take: two issues in one lane start one at a time.
+  const holds = [...(input.lanes?.held ?? [])];
   for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
     // Only building waits on other issues: a plan can be written in any order.
     const waits = planning.has(issue.id) ? null : waitsFor(issue, input.unblock?.[issue.id]);
+    const lane = planning.has(issue.id) || !input.lanes ? null : laneWait(issue, input.lanes.lanes, holds);
     const skipped = skipLabel(issue, input.skipLabels);
     if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
     else if (skipped) plan.waiting.push({ issue, reason: `labelled ${skipped}` });
     else if (waits) plan.waiting.push({ issue, reason: waits });
+    else if (lane) plan.waiting.push({ issue, reason: lane });
     else if (input.limit) plan.waiting.push({ issue, reason: input.limit });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {
       plan.start.push(issue);
       free--;
+      if (input.lanes && !planning.has(issue.id)) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
     }
   }
   return plan;

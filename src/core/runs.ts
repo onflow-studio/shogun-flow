@@ -11,6 +11,7 @@ import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
@@ -41,7 +42,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer> };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[] };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -82,6 +83,8 @@ export interface RunDeps {
 
 /** The sweep of old run folders and events runs once in this long. */
 const SWEEP_EVERY_MS = 86_400_000;
+/** How long a pull request's files, read for the lanes, are kept before being read again. */
+const LANE_FILES_MS = 60_000;
 /** An answer that names another issue to fix first (`fix #616 first`, `fix ENG-12 first`): that issue's id, or null. */
 export function fixFirst(answer: string): string | null {
   const m = /^\s*fix\s+#?([A-Za-z]+-\d+|\d+)\s+first\b/i.exec(answer);
@@ -407,6 +410,51 @@ export class RunManager {
     return run.issue.startsWith(SCHEDULED) || run.issue.startsWith(BASE_FIX);
   }
 
+  // ---- serial lanes ----
+
+  /** The project's serial lanes (`dispatch.lanes`). */
+  private lanes(): Lane[] {
+    return this.d.settings().lanes ?? [];
+  }
+
+  /** The files of each open pull request the project's runs are on, read once a minute at most: what holds a lane. */
+  private prFiles = new Map<number, { at: number; files: string[] | null }>();
+
+  /** The open pull requests of the project's runs (live, or handed over) with their files, as the lanes read them. */
+  private async lanePrs(): Promise<Array<{ pr: number; issue: string; files: string[] | null }>> {
+    const runs = [...this.d.db.liveRuns(this.d.project), ...this.d.db.followedRuns(this.d.project)].filter((r) => r.pr != null);
+    const out: Array<{ pr: number; issue: string; files: string[] | null }> = [];
+    const seen = new Set<number>();
+    for (const run of runs) {
+      if (seen.has(run.pr!)) continue;
+      seen.add(run.pr!);
+      const kept = this.prFiles.get(run.pr!);
+      let files = kept && Date.now() - kept.at < LANE_FILES_MS ? kept.files : undefined;
+      if (files === undefined) {
+        const state = await this.d.codeHost.pr(run.pr!).catch(() => null);
+        if (state && state.state !== "open") continue;
+        files = state?.files ?? null;
+        this.prFiles.set(run.pr!, { at: Date.now(), files });
+      }
+      out.push({ pr: run.pr!, issue: run.issue, files });
+    }
+    return out;
+  }
+
+  /** Who holds each lane now: a pull request touching its files, or a builder started on an issue in it (`lane.hold`). */
+  async laneHolds(): Promise<LaneHold[]> {
+    const lanes = this.lanes();
+    if (!lanes.length) return [];
+    const building = this.d.db.liveRuns(this.d.project).map((r) => ({ issue: r.issue, lanes: this.d.db.runEvents(r.id).filter((e) => e.type === "lane.hold").map((e) => e.summary) })).filter((b) => b.lanes.length);
+    return laneHeld(await this.lanePrs(), lanes, building);
+  }
+
+  /** Whether a pull request holds a lane, from the files last read for it: the merge line takes it first. */
+  private holdsLane(pr: number | null): boolean {
+    if (pr == null || !this.lanes().length) return false;
+    return lanesTouched(this.prFiles.get(pr)?.files ?? null, this.lanes()).length > 0;
+  }
+
   // ---- start ----
 
   /** Starts on a ready issue: its before-build roles first, one after the other, then the builder. */
@@ -458,15 +506,20 @@ export class RunManager {
       let workdir: string;
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
+      let lane = "";
       try {
+        // A builder in a serial lane is told what it merges after.
+        lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
       } finally {
         this.preparing--;
       }
-      return this.saveRun(id, issue, role, branch, workdir, head, after);
+      return this.saveRun(id, issue, role, branch, workdir, head, after, lane);
     });
     const { workdir } = run;
+    // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
+    if (placeOf(role) === "build" && !after) for (const name of lanesOf(issue, this.lanes())) this.event(run, "shogun", "lane.hold", name);
     this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
     if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
@@ -490,13 +543,13 @@ export class RunManager {
   }
 
   /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string }): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string }, lane = ""): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()) };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -1409,7 +1462,11 @@ export class RunManager {
    * place, so a ci-fixer it calls takes that place ahead of new builds.
    */
   private mergeLine(): Run[] {
-    return this.d.db.liveRuns(this.d.project).filter((r) => r.status === "checking" && this.placeOfRun(r) === "after-build").sort((a, b) => a.started_at - b.started_at);
+    // A pull request holding a lane goes first: the ones waiting on it can only start once it merged.
+    return this.d.db
+      .liveRuns(this.d.project)
+      .filter((r) => r.status === "checking" && this.placeOfRun(r) === "after-build")
+      .sort((a, b) => Number(this.holdsLane(b.pr)) - Number(this.holdsLane(a.pr)) || a.started_at - b.started_at);
   }
 
   /** Waits in the merge line, saying why each time it changes. */
@@ -2825,6 +2882,8 @@ export class RunManager {
     const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     return {
       ask: this.agentOf(role.agent ?? null).ask,
+      lane: "",
+      lanes: lanesText(this.lanes()),
       number: run.issue,
       issue: issueRef(run.issue),
       title: issue?.title ?? run.title,
