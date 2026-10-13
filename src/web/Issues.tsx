@@ -82,6 +82,17 @@ const MARK: Record<AuditFinding["kind"], string> = { "nothing-ready": "var(--col
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
+/** The product manager's open proposal on the issue: a chip in the signal colour that opens its card. */
+export function ProposalChip({ proposal }: { proposal: { card: number; move: string; what: string } }) {
+  return (
+    <a href={`#/inbox/${proposal.card}`} className="no-underline" data-proposal={proposal.card} onClick={(e) => e.stopPropagation()}>
+      <Badge kind={`proposal:${proposal.move}` as ChipKind} facts={[proposal.what]} className="border-signal/40 text-signal">
+        {proposal.move === "wont-do" ? "won't do?" : `${proposal.move}?`}
+      </Badge>
+    </a>
+  );
+}
+
 function Badge({ kind, facts, className, children }: { kind: ChipKind; facts?: string[]; className: string; children: ReactNode }) {
   return (
     <Explain kind={kind} facts={facts} className={`inline-block flex-none whitespace-nowrap rounded-[2px] border px-1.5 text-11 leading-4 ${className}`}>
@@ -214,7 +225,7 @@ export function IssuesPanel({ id, chrome = "panel", title = "Issues", about = "t
           </div>
           <ul className="md:max-h-[min(52vh,440px)] md:overflow-auto">
             {shown.map((i) => (
-              <IssueRow key={i.id} issue={i} skipLabels={audit.skipLabels} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
+              <IssueRow key={i.id} issue={i} skipLabels={audit.skipLabels} proposals={audit.proposals?.[i.id] ?? []} picked={picked.has(i.id)} onToggle={() => toggle(i.id)} />
             ))}
             {!shown.length && <li className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing here</li>}
           </ul>
@@ -309,7 +320,7 @@ function Finding({ finding: f, busy, canPlan, onSkip, onPlan }: { finding: Audit
 }
 
 /** One open issue: a checkbox when it can be queued, its ref and title, where it stands (a skipped one dimmed, with the label that keeps it out), its flags and what it waits for. */
-function IssueRow({ issue: i, skipLabels, picked, onToggle }: { issue: AuditIssue; skipLabels: string[]; picked: boolean; onToggle(): void }) {
+function IssueRow({ issue: i, skipLabels, proposals = [], picked, onToggle }: { issue: AuditIssue; skipLabels: string[]; proposals?: Array<{ card: number; move: string; what: string }>; picked: boolean; onToggle(): void }) {
   const can = selectable(i);
   const state = STATE[i.state];
   const dim = i.state === "skipped" || i.state === "working" || i.state === "review";
@@ -326,6 +337,9 @@ function IssueRow({ issue: i, skipLabels, picked, onToggle }: { issue: AuditIssu
             <Badge key={f} kind={`flag:${f}`} className={f === "parent" ? "border-border text-muted" : "border-warning/40 text-warning"}>
               {FLAG[f]}
             </Badge>
+          ))}
+          {proposals.map((pr) => (
+            <ProposalChip key={pr.card} proposal={pr} />
           ))}
           {state && i.state !== "open" && <Badge kind={`audit:${i.state}`} facts={i.state === "skipped" ? [skipReason(i, skipLabels) ?? "skipped"] : []} className={state.className}>{state.text}</Badge>}
           {i.state === "skipped" && (

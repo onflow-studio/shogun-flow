@@ -71,6 +71,8 @@ export interface Settings {
   pull: boolean;
   pullTarget: number;
   nextLabel: string;
+  /** The project's goal, what the product manager reads the backlog against; empty without one. */
+  goal: string;
 }
 
 export interface State {
@@ -329,6 +331,8 @@ export interface IssueAudit {
   canPlan: boolean;
   /** The tracker's new-issue page, for a repository with no open issue yet. */
   newIssue: { url: string; where: "github" | "linear" };
+  /** The product manager's open proposals by issue: the card to open, the move, and what it is in words. */
+  proposals?: Record<string, Array<{ card: number; move: string; what: string }>>;
 }
 
 /**

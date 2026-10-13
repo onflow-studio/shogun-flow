@@ -32,6 +32,9 @@ export const ConfigSchema = z.object({
       skipLabels: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
       /** The label of the "next" list: issues the owner lined up to be pulled into the queue as it empties (`dispatch.pull`). */
       nextLabel: z.string().min(1).default("next"),
+      /** The product manager's moves the owner accepted: an issue for a later batch, and one not to be done. */
+      laterLabel: z.string().min(1).default("later"),
+      wontDoLabel: z.string().min(1).default("wont-do"),
       /** Linear: the key of the team work comes from (`ENG`). */
       team: z.string().min(1).optional(),
       /** Linear: the workflow state that is the "next" list, instead of the next label. */
@@ -44,6 +47,9 @@ export const ConfigSchema = z.object({
       reviewState: z.string().min(1).optional(),
       /** Linear: the state a parked issue moves to; the waiting label when unset. */
       waitingState: z.string().min(1).optional(),
+      /** Linear: the states the product manager's accepted moves go to, instead of the later and won't-do labels. */
+      laterState: z.string().min(1).optional(),
+      wontDoState: z.string().min(1).optional(),
     })
     .prefault({})
     .refine((t) => t.kind !== "linear" || !!t.team, { message: "a Linear tracker needs tracker.team, the team's key", path: ["team"] }),

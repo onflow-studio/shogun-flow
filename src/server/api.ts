@@ -13,6 +13,7 @@ import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
+import type { IssueProposal } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
@@ -305,11 +306,28 @@ export function makeApi(d: ApiDeps): Hono {
       // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
       const canPlan = p.config.tracker.kind !== "linear";
       const view = auditIssues({ tracker: t, issues, live, ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan, newIssue: newIssue(t, p.project) });
-      return { ...view, pull: pullView(p, view, next, live, canPlan) };
+      noteNewIssues(p, issues);
+      const proposals: NonNullable<IssueAudit["proposals"]> = {};
+      // A harness may serve a project with no run manager: then there are no proposals.
+      for (const { card, proposal } of typeof p.runs.proposals === "function" ? p.runs.proposals() : []) (proposals[proposal.issue] ??= []).push({ card: card.id, move: proposal.move, what: proposal.what });
+      return { ...view, pull: pullView(p, view, next, live, canPlan), proposals };
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
     made.catch(() => auditCache.delete(p.project));
     return made;
+  };
+
+  /**
+   * An issue seen for the first time is an `issue.opened` event (the product manager runs on it): the
+   * ids seen are kept as a setting, up to two thousand; the first read notes them without events.
+   */
+  const noteNewIssues = (p: Served, issues: Array<{ id: string; title: string }>) => {
+    const key = `${p.project}:issues.seen`;
+    const raw = db.setting(key);
+    const seen = new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    const fresh = issues.filter((i) => !seen.has(i.id));
+    if (raw) for (const i of fresh.slice(0, 5)) db.addEvent(p.project, null, "tracker", "issue.opened", `${issueRef(i.id)} ${i.title}`.slice(0, 300));
+    if (fresh.length) db.setSetting(key, JSON.stringify([...seen, ...fresh.map((i) => i.id)].slice(-2000)));
   };
 
   /** The config as this machine acts on it: how agents may act and auto-merge, as chosen here. */
@@ -322,7 +340,7 @@ export function makeApi(d: ApiDeps): Hono {
       throw new Error(other);
     }
   };
-  const settingsView = (config: Config, project?: string) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method, pull: project ? pullOn(project) : false, pullTarget: pullTarget(config.dispatch.pull, config.dispatch.maxAgents), nextLabel: config.tracker.kind === "linear" && config.tracker.nextState ? config.tracker.nextState : config.tracker.nextLabel });
+  const settingsView = (config: Config, project?: string) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method, pull: project ? pullOn(project) : false, pullTarget: pullTarget(config.dispatch.pull, config.dispatch.maxAgents), nextLabel: config.tracker.kind === "linear" && config.tracker.nextState ? config.tracker.nextState : config.tracker.nextLabel, goal: project ? (db.setting(`${project}:goal`) ?? "") : "" });
 
   // ---- every project ----
 
@@ -866,6 +884,20 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** The backlog pull's switch, per project and per machine (local state, like the mode): on, the dispatcher pulls from the next list while the queue is short. */
+  /** The project's goal: what the product manager reads the backlog against; one paragraph the owner writes. */
+  const goalOf = (project: string) => (db.setting(`${project}:goal`) ?? "").trim();
+  app.get("/api/p/:project/goal", (c) => c.json({ goal: goalOf(served(c).project) }));
+  app.post("/api/p/:project/goal", async (c) => {
+    const p = served(c);
+    const { goal } = z.object({ goal: z.string().max(4000) }).parse(await c.req.json());
+    const text = goal.trim();
+    if (text) db.setSetting(`${p.project}:goal`, text);
+    else db.deleteSetting(`${p.project}:goal`);
+    db.addEvent(p.project, null, "owner", "goal", text ? `the goal: ${text.split("\n")[0]}`.slice(0, 300) : "the goal was cleared");
+    d.changed();
+    return c.json({ goal: goalOf(p.project) });
+  });
+
   app.post("/api/p/:project/pull", async (c) => {
     const p = served(c);
     const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
@@ -1428,7 +1460,7 @@ export function makeApi(d: ApiDeps): Hono {
   // ---- HR's proposals: what only the owner decides, applied from the inbox ----
 
   // A rule triage learnt (`RuleProposal`) is HR's proposal too: the run manager's `learn` opens and answers it.
-  type Proposal = { kind: "setting"; key: string; value: unknown; what: string } | { kind: "role"; name: string; content: string | null; what: string } | RuleProposal;
+  type Proposal = { kind: "setting"; key: string; value: unknown; what: string } | { kind: "role"; name: string; content: string | null; what: string } | RuleProposal | IssueProposal;
   const proposalKey = (card: Card) => `${card.project}:hr.proposal:${card.id}`;
   const proposalOf = (card: Card): Proposal | null => {
     const raw = db.setting(proposalKey(card));
@@ -1488,6 +1520,8 @@ export function makeApi(d: ApiDeps): Hono {
       throw new Error("this proposal is gone: ask HR again");
     }
     if (proposal.kind === "triage-rule") throw new Error("a rule is the run manager's to apply");
+    // The product manager's move: the run manager writes it through the tracker, with its own event.
+    if (proposal.kind === "issue") return p.runs.acceptProposal(card.id, "owner");
     if (proposal.kind === "setting") {
       const r = await applyConfig(p, settingPatch(proposal.key, proposal.value), "owner");
       if (r.status !== 200) throw new Error((r.body as { error: string }).error);
@@ -1511,6 +1545,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const declineProposal = (p: Served, card: Card) => {
     const proposal = proposalOf(card);
+    if (proposal?.kind === "issue") return p.runs.rejectProposal(card.id, "owner");
     db.closeCard(card.id, "dismissed", "reject");
     db.deleteSetting(proposalKey(card));
     const summary = `the owner rejected HR's proposal: ${proposal?.what ?? card.question.split("\n")[0]}`;

@@ -2,7 +2,8 @@ import { type CSSProperties, type KeyboardEvent as KeyEvent, type PointerEvent, 
 import { createPortal } from "react-dom";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
-import { IssuesPanel } from "./Issues.tsx";
+import { GoalEditor } from "./Goal.tsx";
+import { IssuesPanel, ProposalChip } from "./Issues.tsx";
 import { nextView, type PlanningRow, planningView } from "./queue.ts";
 import { DRAG_PX, dropIndex, LONG_PRESS_MS, moveBy, moveTo } from "./rail.ts";
 import { stageHue } from "./hues.ts";
@@ -73,6 +74,9 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
 
   return (
     <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "var(--page-x)" } as CSSProperties}>
+      <div className="flex items-start gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4" data-planning-goal>
+        <GoalEditor project={state.project} goal={state.settings.goal} compact onError={onError} />
+      </div>
       <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
         {!view ? reading : !view.waiting.length ? (
           <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink section="what-it-does" /></div>
@@ -247,6 +251,9 @@ export function NextList({ audit, pull, nextLabel, canPlan, busy, act, onAudit, 
               <a href={r.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline max-md:basis-[calc(100%-6rem)]" title={r.title}>
                 {r.title}
               </a>
+              {(audit.proposals?.[r.issue] ?? []).map((pr) => (
+                <ProposalChip key={pr.card} proposal={pr} />
+              ))}
               {r.pulls && pull && !drag && (
                 <span className="flex-none text-12 text-accent" data-next-pulls>
                   the next pass pulls it

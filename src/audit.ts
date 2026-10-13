@@ -46,6 +46,8 @@ export interface IssueAudit {
   canPlan: boolean;
   /** Where the owner writes a new issue: the tracker's new-issue page, and its name. */
   newIssue: { url: string; where: "github" | "linear" };
+  /** The product manager's open proposals, by the issue each concerns: the card to open, the move, and what it is in words. */
+  proposals?: Record<string, Array<{ card: number; move: string; what: string }>>;
 }
 
 export interface AuditInput {

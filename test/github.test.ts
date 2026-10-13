@@ -3,7 +3,7 @@ import type { ExecResult } from "../src/adapters/exec.ts";
 import { GithubCodeHost, GithubTracker } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
 
-const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next" };
+const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next", later: "later", wontDo: "wont-do" };
 
 /** A tracker whose `gh` gives `answer` and keeps the arguments of every call. */
 function tracker(answer: Partial<ExecResult>) {
@@ -283,13 +283,21 @@ describe("GitHub Issues as the tracker", () => {
     await t.mark("9", "ready", "queued to build");
     await t.mark("12", "plan", "queued to plan");
     await t.mark("7", "off", "taken off");
+    await t.mark("8", "later", "later");
+    await t.mark("6", "wont-do", "won't do");
+    await t.close("5", "a duplicate of #4");
     expect(calls).toEqual([
-      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next"],
+      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "later", "--remove-label", "wont-do"],
       ["issue", "comment", "9", "--body", "queued to build"],
-      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready", "--remove-label", "waiting", "--remove-label", "next"],
+      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "later", "--remove-label", "wont-do"],
       ["issue", "comment", "12", "--body", "queued to plan"],
       ["issue", "edit", "7", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next"],
       ["issue", "comment", "7", "--body", "taken off"],
+      ["issue", "edit", "8", "--add-label", "later", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "wont-do"],
+      ["issue", "comment", "8", "--body", "later"],
+      ["issue", "edit", "6", "--add-label", "wont-do", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "later"],
+      ["issue", "comment", "6", "--body", "won't do"],
+      ["issue", "close", "5", "--reason", "not planned", "--comment", "a duplicate of #4"],
     ]);
   });
 

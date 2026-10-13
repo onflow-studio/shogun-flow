@@ -86,8 +86,10 @@ export interface Tracker {
   markReady(issue: string, note: string): Promise<void>;
   /** Every open issue, oldest first, with its labels, its description and what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
   open(): Promise<Issue[]>;
-  /** The owner queued the issue from the board: to be built (it joins the ready queue), to be planned first, or off both queues. */
-  mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void>;
+  /** The owner queued the issue from the board: to be built (it joins the ready queue), to be planned first, or off both queues; `later` and `wont-do` are the product manager's accepted moves, off every queue and the next list. */
+  mark(issue: string, as: "ready" | "plan" | "off" | "waiting" | "next" | "later" | "wont-do", note: string): Promise<void>;
+  /** Closes the issue as a duplicate of another, with the note as a comment (the product manager's accepted move). Left out, duplicates are only commented. */
+  close?(issue: string, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */

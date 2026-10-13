@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { readdirSync, readFileSync } from "node:fs";
+import { MOVES } from "../src/core/proposals.ts";
 import { join } from "node:path";
 import { act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
@@ -47,6 +48,7 @@ function rendered(): ChipKind[] {
       .filter(([, v]) => v)
       .map(([s]) => `audit:${s}` as ChipKind),
     ...PULSES.map((p) => `pulse:${p}` as ChipKind),
+    ...MOVES.map((m) => `proposal:${m}` as ChipKind),
   ];
 }
 

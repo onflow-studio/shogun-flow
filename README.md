@@ -303,7 +303,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 
 ```json
 {
-  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "nextLabel": "next", "comment": true, "skipLabels": [] },
+  "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "nextLabel": "next", "laterLabel": "later", "wontDoLabel": "wont-do", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
   "codeHost": { "deployWorkflow": null },
@@ -411,8 +411,11 @@ Three built-in roles keep a project healthy while nothing else runs. They are of
 | `gardener` | every 2 hours, when idle | reads the open issues and the last week's reviews for small, safe cleanups, and queues one or two existing issues to plan, or files one; two a day at most |
 | `flaky-hunter` | at 07:00 | reads the last seven days of workflow runs for checks that failed and then passed on the same commit, and files one issue per cause with the runs, dates and the failing test |
 | `dependency-updater` | Mondays at 07:30 | runs the package manager's audit and outdated commands and files one issue per group, security advisories first, then majors, then the rest |
+| `product-manager` | every 6 hours, and when an issue is opened | reads the backlog against the project's goal and proposes what comes next, what waits and what to drop; every move is a card you accept or reject |
 
 A role on the project as a whole (a schedule, an event) asks shogun-flow to queue issues by ending its report with `QUEUE TO PLAN: #12, #34`: the daemon marks them through the tracker (a session may not touch shogun-flow's labels), two a day per role at most, each an event on Activity.
+
+The product manager proposes, never moves. Write the project's goal on Planning (one paragraph; `{{goal}}` in its prompt), turn the role on, and its report ends with `PROPOSE` lines: `PROPOSE next #12 at 2: <why>`, `PROPOSE later #13: <why>`, `PROPOSE wont-do #14: <why>`, `PROPOSE duplicate #15 of #9: <why>`, `PROPOSE split #16: <title> | <title>`. Each becomes a card in the inbox and a chip on the issue on Planning; accepting writes the tracker (the next list and its rank, the `later` or `wont-do` label, on Linear the states `tracker.laterState` / `wontDoState`; a duplicate is closed with a comment; a split leaves the pieces as a comment for you to file), rejecting moves nothing. A move to next or later left two hours is accepted on its own, unless triage's rules say to ask you every time on `proposal: next` or `proposal: later`; closing, duplicates and splits always wait for the click. A role with a schedule may also run on an event: `also: on issue.opened`.
 
 Three more lines of frontmatter shape a role on a clock or an event: `cooldown: 20m` (not again within the window after a start), `once: false` (several live runs at a time; `true`, the default, is one), and `only: { label: "Bug report" }` or `only: { state: "Backlog" }` (start only while such open issues exist; they are listed in `{{issues}}`; a state is Linear's, GitHub issues have none).
 Two more lines of frontmatter shape a role at `after-build`: `default: off` (the role ships off and runs only once the project turns it on, by name in `roles.on` or with its switch on Settings → Roles: the two extra reviewers) and `paths: "**/*.tsx, **/*.css"` (the role reads only pull requests that touch a matching file; one that touches none passes it without a session, as `REVIEW OK`, with a `review.pass` event: the UX reviewer reads only the interface). Three more shape a role on a clock or an event: `cooldown: 20m` (not again within the window after a start), `once: false` (several live runs at a time; `true`, the default, is one), and `only: { label: "Bug report" }` or `only: { state: "Backlog" }` (start only while such open issues exist; they are listed in `{{issues}}`; a state is Linear's, GitHub issues have none).
@@ -441,6 +444,7 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{rules}}` | what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any | `card` |
 | `{{event}}` | the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`); empty on a schedule | `every`, `event` |
 | `{{issues}}` | the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:` | `every`, `event` |
+| `{{goal}}` | the project's goal as the owner wrote it on Planning (`<project>:goal`), one paragraph; `(no goal yet)` without one | `every`, `event` |
 
 `plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge`, on a schedule or on an event is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room, and for its own cooldown, for a live run of it to end and for an issue its `only:` matches. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`; one that roleships off by default is turned on by name, in `roles.on`).
 

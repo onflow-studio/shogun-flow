@@ -23,6 +23,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
+import { autoAccepts, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
@@ -671,7 +672,7 @@ export class RunManager {
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)" };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -1859,7 +1860,10 @@ export class RunManager {
    */
   private async reported(run: Run, place: Place | null): Promise<void> {
     this.event(run, "shogun", "role.report", `${run.role}: ${firstLine(run.last_message ?? "") || "(nothing said)"}`);
-    if (this.onProject(run)) await this.queueFromReport(run);
+    if (this.onProject(run)) {
+      await this.queueFromReport(run);
+      await this.proposeFromReport(run);
+    }
     if (place === "before-build") {
       const role = (this.nextBeforeBuild(run.issue, run.role) ?? this.roleAt("build"))?.name;
       try {
@@ -1874,6 +1878,109 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "report" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.cleanup(run);
+  }
+
+  // ---- the product manager's proposals: moves the owner accepts or rejects from the inbox ----
+
+  /** The project's goal, as the owner wrote it on Planning (`<project>:goal`); empty without one. */
+  goal(): string {
+    return (this.d.db.setting(`${this.d.project}:goal`) ?? "").trim();
+  }
+
+  private proposalKey(cardId: number): string {
+    return `${this.d.project}:hr.proposal:${cardId}`;
+  }
+
+  /** The product manager's proposal a card carries, or null for HR's own or none. */
+  proposalOf(card: Pick<Card, "id">): IssueProposal | null {
+    const raw = this.d.db.setting(this.proposalKey(card.id));
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<IssueProposal>;
+    return p.kind === "issue" ? (p as IssueProposal) : null;
+  }
+
+  /** The open proposals, each with its card: for the Planning page's chips. */
+  proposals(): Array<{ card: Card; proposal: IssueProposal }> {
+    return this.d.db
+      .openCards(undefined, this.d.project)
+      .filter((c) => c.kind === "proposal")
+      .flatMap((card) => {
+        const proposal = this.proposalOf(card);
+        return proposal ? [{ card, proposal }] : [];
+      });
+  }
+
+  /**
+   * A role on the project ends its report with `PROPOSE …` lines (the product manager): each is a
+   * card in the inbox the owner accepts or rejects, kept as HR's proposals are; an older open
+   * proposal on the same issue is replaced. Nothing moves here.
+   */
+  private async proposeFromReport(run: Run): Promise<void> {
+    const proposals = parseProposals(run.last_message ?? "");
+    if (!proposals.length) return;
+    for (const p of proposals) {
+      for (const open of this.proposals().filter((x) => x.proposal.issue === p.issue)) {
+        this.d.db.closeCard(open.card.id, "dismissed", "replaced");
+        this.d.db.deleteSetting(this.proposalKey(open.card.id));
+      }
+      const issue = await this.d.tracker.issue(p.issue).catch(() => null);
+      const { question, detail } = proposalCardText(p, issue?.title ?? null);
+      const card = this.d.db.openCard({ project: this.d.project, run_id: run.id, issue: p.issue, kind: "proposal", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
+      this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
+      this.event(run, "shogun", "proposal", `${run.role} proposes to ${p.what}: ${p.why}`.slice(0, 300));
+    }
+    this.d.changed();
+  }
+
+  /** The owner's (or, after the wait, shogun-flow's) accept: the move is written through the tracker, with an event. */
+  async acceptProposal(cardId: number, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const p = card ? this.proposalOf(card) : null;
+    if (!card || !p || card.status !== "open") return;
+    const note = `${by === "owner" ? "The owner accepted" : "shogun-flow accepted, after two hours without a word from the owner,"} the product manager's proposal to ${p.what}: ${p.why}`;
+    const t = this.d.tracker;
+    if (p.move === "next") {
+      await t.mark(p.issue, "next", note);
+      const key = `${this.d.project}:next.rank`;
+      const rank = JSON.parse(this.d.db.setting(key) ?? "[]") as string[];
+      this.d.db.setSetting(key, JSON.stringify(withRank(rank, p.issue, p.rank)));
+    } else if (p.move === "later" || p.move === "wont-do") {
+      await t.mark(p.issue, p.move, note);
+    } else if (p.move === "duplicate") {
+      if (t.close) await t.close(p.issue, `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}.`);
+      else await t.mark(p.issue, "off", `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}: this tracker cannot close it from here.`);
+    } else {
+      await t.mark(p.issue, "off", `${note}\n\nPieces:\n${p.titles.map((x) => `- ${x}`).join("\n")}`);
+    }
+    this.d.db.closeCard(card.id, "answered", "accept");
+    this.d.db.deleteSetting(this.proposalKey(card.id));
+    this.d.db.addEvent(this.d.project, card.run_id, by, by === "owner" ? "proposal.accepted" : "proposal.auto", `${by === "owner" ? "the owner accepted" : "accepted after two hours"}: ${p.what}`.slice(0, 300));
+    this.d.changed();
+  }
+
+  /** The owner's reject: the card closes, nothing moves. */
+  rejectProposal(cardId: number, by = "owner"): void {
+    const card = this.d.db.getCard(cardId);
+    const p = card ? this.proposalOf(card) : null;
+    if (!card || !p || card.status !== "open") return;
+    this.d.db.closeCard(card.id, "dismissed", "reject");
+    this.d.db.deleteSetting(this.proposalKey(card.id));
+    this.d.db.addEvent(this.d.project, card.run_id, by, "proposal.rejected", `the owner rejected: ${p.what}`.slice(0, 300));
+    this.d.changed();
+  }
+
+  /** A harmless proposal (to next, to later) two hours old is accepted on its own, unless the owner asked to be asked every time on its pattern. */
+  async autoAcceptProposals(now: number): Promise<void> {
+    const rules = this.d.db.triageRules(this.d.project);
+    const askedEveryTime = (pattern: string) => rules.some((r) => r.status === "ask" && r.pattern.trim().toLowerCase() === pattern);
+    for (const { card, proposal } of this.proposals()) {
+      if (!autoAccepts(proposal, card, askedEveryTime, now)) continue;
+      try {
+        await this.acceptProposal(card.id, "shogun");
+      } catch (e) {
+        this.d.db.addEvent(this.d.project, card.run_id, "shogun", "proposal.failed", `${proposal.what} was not made: ${(e as Error).message}`.slice(0, 300));
+      }
+    }
   }
 
   /**
@@ -2942,6 +3049,7 @@ export class RunManager {
       await this.closeMovedOn();
       await this.probes(now);
       await this.followDeploys(now);
+      await this.autoAcceptProposals(now);
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
@@ -3024,7 +3132,7 @@ export class RunManager {
   async onEvent(e: { runId: string | null; actor: string; type: string; summary: string }, now = Date.now()): Promise<void> {
     if (e.type.startsWith("trigger.")) return;
     const { off } = this.d.settings();
-    const roles = this.d.roles().filter((r) => r.trigger?.kind === "event" && r.trigger.type === e.type && !r.error && !off.includes(r.name));
+    const roles = this.d.roles().filter((r) => ((r.trigger?.kind === "event" && r.trigger.type === e.type) || r.also?.type === e.type) && !r.error && !off.includes(r.name));
     if (!roles.length) return;
     const by = e.runId ? this.d.db.getRun(e.runId) : null;
     for (const role of roles) {
@@ -3199,6 +3307,7 @@ export class RunManager {
       lanes: lanesText(this.lanes()),
       event: "",
       issues: "",
+      goal: this.goal() || "(no goal yet)",
       number: run.issue,
       issue: issueRef(run.issue),
       title: issue?.title ?? run.title,
