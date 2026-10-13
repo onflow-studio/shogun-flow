@@ -51,6 +51,19 @@ function RoleNode({ role, project, cards }: { role: ChartRole; project: string; 
   );
 }
 
+/** A role with nothing live, on one line: its avatar, its name and its runs; it opens the role's page on Team. */
+function IdleRole({ role, project }: { role: ChartRole; project: string }) {
+  return (
+    <a href={link(`/team/${encodeURIComponent(role.name)}`, project)} className="card flex items-center gap-2 px-2.5 py-1.5 no-underline hover:bg-top" data-role={role.name} data-quiet="" title={`${role.title}: nothing live, ${role.runs} runs`}>
+      <Avatar index={role.index} initials={role.initials} small />
+      <span className="min-w-0 flex-1 truncate text-12 text-text">{role.title}</span>
+      <span className="flex-none text-11 text-muted">
+        {role.runs > 0 ? <><span className="mono text-text">{role.runs}</span> runs{role.success != null ? ` · ${percent(role.success)}` : ""}</> : "idle"}
+      </span>
+    </a>
+  );
+}
+
 /** A project's node: its square, its name, what it is doing and its pulse dot; it opens the timeline. */
 function ProjectNode({ row, name, now }: { row: ProjectRow; name: string; now?: number }) {
   const pulse = pulseOf(row);
@@ -89,16 +102,21 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
         )}
       </section>
       <div className="chart-stem mx-auto h-5 w-px" aria-hidden="true" />
-      <div className="chart-bar grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-x-4" role="list" aria-label="projects">
+      <div className="chart-bar grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-x-3" role="list" aria-label="projects">
         {rows.map((row) => (
           <section key={row.project} role="listitem" aria-label={row.project} className="min-w-0" data-panel={row.project}>
             <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
             <ProjectNode row={row} name={names.get(row.project) ?? row.project} now={now} />
             {row.started && row.roles.length > 0 && (
-              <ul className="chart-spine ml-5 mt-2 flex flex-col gap-2 pl-3">
-                {row.roles.map((r) => (
+              <ul className="chart-spine ml-5 mt-2 flex flex-col gap-1.5 pl-3">
+                {row.roles.filter((r) => r.live > 0 || r.waiting > 0).map((r) => (
                   <li key={r.name} className="chart-twig relative">
                     <RoleNode role={r} project={row.project} cards={cards.filter((c) => c.project === row.project)} />
+                  </li>
+                ))}
+                {row.roles.filter((r) => r.live === 0 && r.waiting === 0).map((r) => (
+                  <li key={r.name} className="chart-twig relative">
+                    <IdleRole role={r} project={row.project} />
                   </li>
                 ))}
               </ul>

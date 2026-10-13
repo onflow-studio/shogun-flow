@@ -90,7 +90,7 @@ export function AgentsFeed({ tick, projects }: { tick: number; projects: string[
   const shown = picked.length ? (feed ?? []).filter((f) => picked.includes(f.run.role)) : (feed ?? []);
   return (
     <div data-agents-feed>
-      <div className="flex items-center gap-2 px-1 pb-2">
+      <div className="feed-head sticky top-0 z-10 flex items-center gap-2 px-1 pb-2">
         <span className="dot glow" style={{ background: "var(--color-stage-merged)", "--hue": "var(--color-stage-merged)" } as CSSProperties} aria-hidden="true" />
         <h2 className="text-15 font-semibold text-text">what the agents are doing</h2>
       </div>
