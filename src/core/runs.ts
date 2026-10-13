@@ -2650,9 +2650,17 @@ export class RunManager {
       if (!handed) return;
       this.noteChecks(run, pr);
       // A revert is the owner's: no ci-fixer pushes to it.
-      if (run.reverts || (await this.keepUp(run, pr))) return;
+      if (run.reverts) return;
+      // While its branch is brought up to date, read again or its checks run, the merge card is set aside: nothing to click yet.
+      const busy = await this.keepUp(run, pr);
+      if (this.d.db.holdReports(group.map((r) => r.id), busy || pr.checks === "pending")) {
+        this.event(run, "shogun", busy || pr.checks === "pending" ? "card.held" : "card.back", busy || pr.checks === "pending" ? `pull request #${pr.number} is being checked: its card waits until it can be merged` : `pull request #${pr.number} can be merged again: its card is back`);
+        this.d.changed();
+      }
+      if (busy) return;
       return this.mend(run, pr);
     }
+    if (this.d.db.holdReports(group.map((r) => r.id), false)) this.d.changed();
     for (const kept of [KEEP_UP, KEEP_FIX, KEEP_READ]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
     const now = Date.now();
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });

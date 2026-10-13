@@ -10,7 +10,7 @@ import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
-import { Db } from "../src/core/db.ts";
+import { Db, HELD } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
@@ -2709,8 +2709,9 @@ describe("a pull request waiting for the owner", () => {
     expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41, branch: reviewer.branch });
     expect(readFileSync(join(deps.dataDir, "runs", fixer.id, "prompt.txt"), "utf8")).toContain("Pull request #41 waits for the owner, but it no longer merges cleanly with main");
     expect(db.runEvents(reviewer.id).findLast((e) => e.type === "merge.conflict")!.summary).toBe(`pull request #41 waits for the owner and conflicts with main: ci-fixer resolves it · run ${fixer.id}`);
-    // The owner's card stays, with what is being done.
-    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+    // The owner's card waits aside while the ci-fixer works; the Merge page says what is being done.
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", run_id: reviewer.id, snoozed_until: HELD }]);
     expect(runs.mergeLineView()).toMatchObject([{ place: null, pr: 41, state: "conflict", text: "conflict: the ci-fixer is at work" }]);
     expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, refused: null, queued: false, doing: "conflict: the ci-fixer is at work" }]);
     // The owner presses merge meanwhile: it is queued.
@@ -2753,6 +2754,25 @@ describe("a pull request waiting for the owner", () => {
     expect(runs.mergeLineView()).toEqual([]);
     expect(merges()).toEqual([]);
     expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+  });
+
+  it("sets its card aside while its branch is updated and its checks run, and brings it back once it can be merged", async () => {
+    const reviewer = await kept();
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+    tracker.behindBase.add(41);
+    await runs.monitor();
+    // Being updated: nothing to click, out of the inbox and every count, said in the snoozed fold.
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", snoozed_until: HELD }]);
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    // Green and up to date: back, with no wake-up sent to the phone.
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id, snoozed_until: null }]);
+    expect(db.runEvents(reviewer.id).filter((e) => e.type === "card.held" || e.type === "card.back").map((e) => e.type).sort()).toEqual(["card.back", "card.held"]);
+    expect(db.wakeSnoozed()).toEqual([]);
   });
 
   it("is still reviewed once updated with its base without touching its files, and says what changed after", async () => {

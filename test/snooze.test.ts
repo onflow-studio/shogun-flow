@@ -14,6 +14,7 @@ import type { Card, CodeHost, Issue, Notifier, Run, Sessions, Tracker, Workspace
 import { SecretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { Snoozed } from "../src/web/Inbox.tsx";
+import { HELD } from "../src/core/types.ts";
 
 const P = "acme/widgets";
 const ISSUE: Issue = { id: "7", title: "Add a health endpoint", body: "", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
@@ -187,5 +188,14 @@ describe("the inbox's snoozed fold", () => {
     expect(html).toMatch(/back at \d\d:\d\d/);
     expect(html).toContain("widgets");
     expect(renderToStaticMarkup(h(Snoozed, { cards: [], named: false }))).toBe("");
+  });
+
+  it("folds a merge set aside while its pull request is checked under checking, back once it can be merged", () => {
+    const run = row("aaaa0002", 8);
+    const card = { id: 2, project: P, run_id: run.id, issue: null, ts: 0, kind: "report" as const, question: "#8: ready", detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, triage: null, before: null, snoozed_until: HELD, run };
+    const html = renderToStaticMarkup(h(Snoozed, { cards: [card], named: false, open: true }));
+    expect(html).toContain("checking · 1");
+    expect(html).toContain("back once it can be merged");
+    expect(html).not.toContain("snoozed · ");
   });
 });

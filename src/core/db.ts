@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -75,6 +75,8 @@ function card(r: Row): Card {
 function triageRule(r: Row): TriageRule {
   return { ...(r as unknown as TriageRule), cards: JSON.parse(String(r.cards)) as number[] };
 }
+
+export { HELD };
 
 export class Db {
   private db: DatabaseSync;
@@ -566,6 +568,22 @@ export class Db {
   snoozedCards(project?: string, now = Date.now()): Card[] {
     const rows = this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND snoozed_until > ? AND (? IS NULL OR project = ?) ORDER BY snoozed_until, id").all(now, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
+  }
+
+  /**
+   * Sets the open report cards of these runs aside while their pull request is being brought up to date or its checks
+   * run (`hold`), or brings them back (`!hold`); a card set aside is out of every count like a snoozed one, but no
+   * clock wakes it (`HELD`), and it comes back without telling the notifiers again. True when any card changed.
+   */
+  holdReports(runIds: string[], hold: boolean): boolean {
+    let changed = 0;
+    for (const id of runIds) {
+      const sql = hold
+        ? "UPDATE cards SET snoozed_until = ? WHERE run_id = ? AND kind = 'report' AND status = 'open' AND snoozed_until IS NULL"
+        : "UPDATE cards SET snoozed_until = NULL WHERE snoozed_until = ? AND run_id = ? AND kind = 'report'";
+      changed += Number(this.db.prepare(sql).run(HELD, id).changes);
+    }
+    return changed > 0;
   }
 
   /** Snoozes an open card until `until`; false when it is not open. */

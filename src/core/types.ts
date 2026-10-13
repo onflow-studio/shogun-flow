@@ -559,3 +559,6 @@ export interface Notifier {
   /** The digest (`src/digest.ts`), one message twice a day; a notifier without it never gets one. */
   digest?(text: string): Promise<void>;
 }
+
+/** A card set aside while its pull request is updated, checked or fixed (`Db.holdReports`): snoozed with no time to wake. */
+export const HELD = 8_640_000_000_000_000;

@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
+import { HELD } from "../core/types.ts";
 import { type BoardCard, get, type HomeView, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
 import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
@@ -94,15 +95,27 @@ function useMergeFacts(items: InboxItem[]): MergeFacts {
 const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 /**
- * The cards the owner snoozed, folded at the foot of the list: each its issue and title and when it
- * comes back. They are out of every count meanwhile, so the fold is the one place that still names them.
+ * The cards out of the list for now, folded at its foot: the ones the owner snoozed, each with when it comes back, and
+ * the merges set aside while their pull request is updated, checked or fixed (`HELD`), back once it can be merged.
+ * They are out of every count meanwhile, so the folds are the one place that still names them.
  */
 export function Snoozed({ cards, named, open = false }: { cards: BoardCard[]; named: boolean; open?: boolean }) {
+  const held = cards.filter((c) => c.snoozed_until === HELD);
+  const snoozed = cards.filter((c) => c.snoozed_until !== HELD);
+  return (
+    <>
+      <AsideFold name="inbox-checking" label="checking" cards={held} named={named} open={open} back={() => "back once it can be merged"} />
+      <AsideFold name="inbox-snoozed" label="snoozed" cards={snoozed} named={named} open={open} back={(c) => (c.snoozed_until != null ? `back at ${clockOf(c.snoozed_until)}` : "")} />
+    </>
+  );
+}
+
+function AsideFold({ name, label, cards, named, open, back }: { name: string; label: string; cards: BoardCard[]; named: boolean; open: boolean; back(card: BoardCard): string }) {
   if (!cards.length) return null;
   const items = inboxView(cards).flatMap((g) => g.items).sort((a, b) => (a.card.snoozed_until ?? 0) - (b.card.snoozed_until ?? 0));
   return (
-    <Fold name="inbox-snoozed" label={`snoozed · ${items.length}`} open={open}>
-      <ul className="pb-2" aria-label="snoozed cards" data-snoozed>
+    <Fold name={name} label={`${label} · ${items.length}`} open={open}>
+      <ul className="pb-2" aria-label={`${label} cards`} data-snoozed={label}>
         {items.map((i) => (
           <li key={i.card.id} className="row cursor-default gap-2 text-12" data-snoozed-card={i.card.id}>
             <VerbChip verb={i.verb} focusable={false} />
@@ -116,7 +129,7 @@ export function Snoozed({ cards, named, open = false }: { cards: BoardCard[]; na
                 </>
               )}
             </span>
-            <span className="mono flex-none text-11 text-dim" data-back-at>{i.card.snoozed_until != null ? `back at ${clockOf(i.card.snoozed_until)}` : ""}</span>
+            <span className="mono flex-none text-11 text-dim" data-back-at>{back(i.card)}</span>
           </li>
         ))}
       </ul>
