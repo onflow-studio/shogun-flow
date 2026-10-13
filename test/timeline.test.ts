@@ -192,8 +192,9 @@ describe("the fixture", () => {
         const flags = d.items.map((x) => x.merged);
         expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
       }
-      // gadgets follows its deploys: the newest merge is still deploying, the ones before it are live.
-      if (p === "acme/gadgets") expect(t.days[0]!.items.slice(0, 2).map((x) => x.line)).toEqual(["… → in review → review ok → merged → deploying", "… → built → PR #501 → merged → live"]);
+      // gadgets follows its deploys: the newest merge is still deploying, the ones before it are live. The merges are
+      // hours old, so after midnight they fall on two days: read them across the days.
+      if (p === "acme/gadgets") expect(t.days.flatMap((d) => d.items).filter((x) => x.merged).slice(0, 2).map((x) => x.line)).toEqual(["… → in review → review ok → merged → deploying", "… → built → PR #501 → merged → live"]);
     }
   });
 });
