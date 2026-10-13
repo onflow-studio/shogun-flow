@@ -171,6 +171,9 @@ describe("the verdict", () => {
     // A report is two lines at most, no choices.
     expect(checkVerdict({ ...ok, line: "The endpoint is built and reviewed.\nNothing is on you: merge it when you like.", choices: [] }, { kind: "report", choices: [] }, false)).toBeNull();
     expect(checkVerdict({ ...ok, line: "one\ntwo\nthree", choices: [] }, { kind: "report", choices: [] }, false)).toMatch(/3 lines/);
+    // A report's lines are read on the board: each may run to 240 characters.
+    expect(checkVerdict({ ...ok, line: `${"a".repeat(240)}\nNothing is on you.`, choices: [] }, { kind: "report", choices: [] }, false)).toBeNull();
+    expect(checkVerdict({ ...ok, line: `${"a".repeat(241)}\nNothing is on you.`, choices: [] }, { kind: "report", choices: [] }, false)).toMatch(/241 characters, over 240/);
     // Handled needs an answer and someone to give it to.
     const handled = { ...ok, verdict: "handled" as const, answer: "Bring main in and carry on.", choices: [] };
     expect(checkVerdict(handled, blockedCard, true)).toBeNull();
@@ -300,6 +303,24 @@ describe("triage on a card", () => {
     expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", question: expect.stringContaining("PR #34308"), before: null });
     expect(events("triage.failed").map((e) => e.summary)).toEqual(["blocked: no answer in 0 s"]);
     expect(phone.got).toEqual([{ kind: "blocked", question: card.question }]);
+  });
+
+  it("reads a report it failed on once more on the first pass after a start, its run over or not, and only once", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { status: "done", pr: 41 });
+    const card = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "report", question: "#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change", detail: "https://github.com/acme/widgets/pull/41\n\nREVIEW OK" });
+    db.pendCard(card.id);
+    db.triageCard(card.id, { triage: "failed" });
+    verdict = async () => json({ verdict: "question", line: "#7: a health endpoint answers on /health, reviewed with checks green.\nNothing is on you: merge it.", choices: [] });
+    await new RunManager(deps).monitor();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ triage: "question", question: "#7: a health endpoint answers on /health, reviewed with checks green.\nNothing is on you: merge it." });
+    expect(events("triage.again").map((e) => e.summary)).toEqual([`report: card ${card.id} read once more, triage failed on it before`]);
+    // Failed again, it is not read a third time on the next start.
+    db.pendCard(card.id, true);
+    db.triageCard(card.id, { triage: "failed" });
+    await new RunManager(deps).monitor();
+    expect(events("triage.again")).toHaveLength(1);
   });
 
   it("a verdict that does not fit, or no verdict, fails the same way", async () => {

@@ -15,6 +15,8 @@ import { LIVE, type Agent, type Card, type CardKind, type Choice, type EventRow,
 export const TRIAGE_TIMEOUT_MS = 60_000;
 /** A question's line is one plain sentence at most this long. */
 export const LINE_MAX = 160;
+/** A report's two lines (what changed, what is on the owner) are read on the board, not the phone: they may be longer. */
+export const REPORT_LINE_MAX = 240;
 /** A choice is a short label. */
 const CHOICE_MAX = 40;
 /** Two or three choices on a question triage wrote. */
@@ -104,8 +106,9 @@ export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, l
   if (v.verdict === "question") {
     const lines = v.line.split("\n").map(oneLine).filter(Boolean);
     if (card.kind === "report" ? lines.length > 2 : lines.length > 1) return `the line has ${lines.length} lines`;
-    const long = lines.find((l) => l.length > LINE_MAX);
-    if (long) return `the line is ${long.length} characters, over ${LINE_MAX}`;
+    const max = card.kind === "report" ? REPORT_LINE_MAX : LINE_MAX;
+    const long = lines.find((l) => l.length > max);
+    if (long) return `the line is ${long.length} characters, over ${max}`;
     if (!keepsChoices(card)) {
       if (v.choices.length < CHOICES.min || v.choices.length > CHOICES.max) return `${v.choices.length} choices, not ${CHOICES.min} or ${CHOICES.max}`;
       const wide = v.choices.find((c) => c.length > CHOICE_MAX);

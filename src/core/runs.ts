@@ -1137,7 +1137,15 @@ export class RunManager {
     for (const card of this.d.db.openCards(undefined, this.d.project)) {
       if (!card.run_id) continue;
       const run = this.d.db.getRun(card.run_id);
-      if (!run || !LIVE.includes(run.status)) continue;
+      if (!run) continue;
+      // A report triage failed on is read once more under this build's rules, its run over or not: its summary is what the owner reads first.
+      if (triage && card.kind === "report" && card.triage === "failed" && !this.d.db.runEvents(run.id).some((e) => e.type === "triage.again" && e.summary.includes(`card ${card.id}`)) && this.d.db.pendCard(card.id, true)) {
+        this.event(run, "triage", "triage.again", `${card.kind}: card ${card.id} read once more, triage failed on it before`);
+        this.d.changed();
+        void this.triage(this.d.db.getCard(card.id)!, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${card.kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+        continue;
+      }
+      if (!LIVE.includes(run.status)) continue;
       if ((card.kind === "blocked" || card.kind === "idle") && this.placeOfRun(run) === "build") {
         const pr = await this.ownPr(run);
         if (pr !== null) {
