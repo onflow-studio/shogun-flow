@@ -9,10 +9,11 @@ import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
+import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
-import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -112,6 +113,9 @@ const MAX_RESUMES = 2;
 const RESUME_LOST_MS = 30_000;
 /** Sent once to a session that stopped on an API error, when the API answers again. */
 const CARRY_ON = "The connection to the API is back. Carry on where you left off.";
+/** Sent once to a session still stopped on its usage limit this long after the reset time, when the agent did not resume it. */
+const LIMIT_GRACE_MS = 5 * 60_000;
+const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do not repeat work that is already done.";
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
@@ -309,6 +313,8 @@ export class RunManager {
   private triggering = new Set<string>();
   /** Runs stopped on an API error: told to carry on once when the API answers, a card if the same error stops them again. */
   private apiErrors = new Map<string, { error: string; carriedOn: boolean }>();
+  /** Runs stopped on their agent's usage limit: the limit, since when, and the line it replaced. */
+  private limited = new Map<string, { limit: AgentLimit; since: number; stage: string | null }>();
   /** Starts preparing their workspace, not yet saved as live runs. */
   private preparing = 0;
   private followedAt = 0;
@@ -546,7 +552,7 @@ export class RunManager {
     this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
     this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
-    for (const m of [this.lastTool, this.idleSince, this.background]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.limited]) m.delete(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
@@ -699,6 +705,8 @@ export class RunManager {
         if (!s.text.trimStart().startsWith("<")) this.event(run, "agent", "prompt", firstLine(s.text));
         this.idleSince.delete(run.id);
         this.endBackground(run);
+        // The agent resumes a session stopped on its usage limit by prompting it once the limit lifts.
+        this.endLimit(run, "the session works again", Date.now());
         this.closeCards(run, ["idle", "screen"], "dismissed", "the session is working again");
         if (["idle", "waiting", "starting"].includes(run.status)) this.setStatus(run, "working");
         break;
@@ -781,10 +789,11 @@ export class RunManager {
     const outcome = classifyMessage(message);
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
-    const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
+    const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
+    const apiError = !review && !plan && !limit && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     // An agent without a question tool asks by ending its turn on the question and lettered options.
-    const asks = !review && !plan && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
+    const asks = !review && !plan && !limit && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
     const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
@@ -797,6 +806,8 @@ export class RunManager {
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
+    } else if (limit) {
+      this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
       await this.stoppedOnApiError(run, apiError, messageTail(message));
     } else if (asks) {
@@ -923,6 +934,79 @@ export class RunManager {
     this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
     this.idleSince.delete(run.id);
     this.setStatus(run, "working");
+  }
+
+  /**
+   * The session stopped on the agent's usage limit, known to last: no card, no ping, one event, and the run's
+   * line says it. The agent resumes the session on its own once the limit lifts; the monitor keeps watch meanwhile.
+   */
+  private stoppedOnLimit(run: Run, limit: AgentLimit, now: number): void {
+    const seen = this.limited.get(run.id);
+    this.idleSince.delete(run.id);
+    this.apiErrors.delete(run.id);
+    if (seen) {
+      // A reset time read later, or a later one, is the one kept.
+      if (limit.resetsAt != null && (seen.limit.resetsAt == null || limit.resetsAt > seen.limit.resetsAt)) seen.limit = limit;
+    } else {
+      this.endBackground(run);
+      const stage = this.d.db.getRun(run.id)?.stage ?? run.stage;
+      // After a restart of the daemon the run's line says it already: the hit was written then.
+      const known = stage?.startsWith(ON_LIMIT) ?? false;
+      this.limited.set(run.id, { limit, since: now, stage: known ? null : stage });
+      if (!known) this.event(run, "agent", "limit.hit", `${limitLine(limit, now)} · it resumes on its own`);
+    }
+    const line = `${ON_LIMIT} · ${limitLine(this.limited.get(run.id)!.limit, now)}`;
+    const current = this.d.db.getRun(run.id);
+    if (current?.status === "idle" && current.stage === line) return;
+    this.setStatus(run, "idle", { stage: line });
+  }
+
+  /** The limit lifted: one event, the line it replaced back, and the quiet clocks started again. True when the run was on one. */
+  private endLimit(run: Run, why: string, now: number): boolean {
+    const seen = this.limited.get(run.id);
+    if (!seen) return false;
+    this.limited.delete(run.id);
+    this.event(run, "shogun", "limit.lifted", `${seen.limit.what} lifted after ${span(now - seen.since)}: ${why}`);
+    const patch: Partial<Run> = { last_event_at: now, ...(this.d.db.getRun(run.id)?.stage?.startsWith(ON_LIMIT) ? { stage: seen.stage } : {}) };
+    this.d.db.updateRun(run.id, patch);
+    Object.assign(run, patch);
+    this.d.changed();
+    return true;
+  }
+
+  /**
+   * A run stopped on its usage limit, looked at again: at work (the agent resumed it), the limit still on the
+   * screen (with a reset time it names now), or, a while after the reset time with nothing heard, told once
+   * that the limit lifted, if the API answers.
+   */
+  private async checkLimit(run: Run, now: number): Promise<void> {
+    const seen = this.limited.get(run.id)!;
+    const agent = this.agentOf(run.agent);
+    const screen = await this.d.sessions.capture(run.session, 40);
+    if (agent.busy(screen)) {
+      this.endLimit(run, "the session works again", now);
+      this.setStatus(run, "working");
+      return;
+    }
+    const still = agent.limit?.(screen, now) ?? null;
+    if (still) this.stoppedOnLimit(run, still, now);
+    const resetsAt = seen.limit.resetsAt;
+    if (resetsAt == null || now < resetsAt + LIMIT_GRACE_MS) return;
+    if (!(await agent.reachable())) return;
+    await this.d.sessions.sendText(run.session, LIMIT_OVER);
+    this.endLimit(run, "the reset time passed", now);
+    this.setStatus(run, "working");
+  }
+
+  /** The usage limits this project's runs are stopped on, one per run, for the dispatcher and the board. */
+  limits(): LimitState[] {
+    const out: LimitState[] = [];
+    for (const [id, seen] of this.limited) {
+      const run = this.d.db.getRun(id);
+      if (!run || !LIVE.includes(run.status)) continue;
+      out.push({ ...seen.limit, agent: this.agentOf(run.agent).kind, since: seen.since, runs: 1 });
+    }
+    return out;
   }
 
   private async nudge(run: Run, text: string, why: string): Promise<void> {
@@ -1398,7 +1482,7 @@ export class RunManager {
 
   /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
-    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
     if (this.cleanupDelay() === 0) void this.tidy(run);
   }
 
@@ -1557,7 +1641,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
-    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
     await this.tidy(run);
   }
 
@@ -2148,13 +2232,21 @@ export class RunManager {
         await this.verify(run, run.pr);
       } else if (run.status === "idle" && !open.length && this.apiErrors.get(run.id)?.carriedOn === false) {
         await this.carryOn(run);
+      } else if (run.status === "idle" && this.limited.has(run.id)) {
+        await this.checkLimit(run, now);
       } else if (waking) {
         continue;
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
-        // The screen may have shown the background work only after the turn's end was heard.
-        const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+        // The screen may have shown the background work, or the usage limit, only after the turn's end was heard.
+        const screen = await this.d.sessions.capture(run.session, 40);
+        const what = this.agentOf(run.agent).background?.(screen);
         if (what) {
           this.waitOnBackground(run, what);
+          continue;
+        }
+        const limit = this.agentOf(run.agent).limit?.(screen, now);
+        if (limit) {
+          this.stoppedOnLimit(run, limit, now);
           continue;
         }
         const text = run.last_message ?? "";
@@ -2168,6 +2260,11 @@ export class RunManager {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
+          const limit = this.agentOf(run.agent).limit?.(screen, now);
+          if (limit) {
+            this.stoppedOnLimit(run, limit, now);
+            continue;
+          }
           const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));
           if (error) {
             await this.stoppedOnApiError(run, error, screenExcerpt(screen));

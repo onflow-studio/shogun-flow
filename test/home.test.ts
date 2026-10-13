@@ -7,7 +7,7 @@ import { attentionView, combinePipelines, headline, projectPipeline, type Attent
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import { type Card, type CodeHost, type Issue, ON_BACKGROUND, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
+import { type Card, type CodeHost, type Issue, ON_BACKGROUND, ON_LIMIT, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -177,6 +177,19 @@ describe("stopped", () => {
     expect(view({ plan }, { free: 1, lastChange: NOW - 20 * MIN }).stopped.map((x) => x.kind)).toEqual(["issue"]);
     const idle = view({ plan }, { free: 1, lastChange: NOW - 45 * MIN }).stopped.find((x) => x.kind === "place")!;
     expect(idle).toMatchObject({ title: "1 place idle for 45 min", reason: "1 issue waits, but none of the waiting issues can start", page: "/planning" });
+  });
+
+  it("says the agent's usage limit once, in place of the sessions and places it holds", () => {
+    const line = "Claude's usage limit, resumes ~11:00";
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("5"), reason: line }, { issue: issue("6"), reason: line }] };
+    const stuck = run("8", { status: "idle", stage: `${ON_LIMIT} · ${line}`, last_event_at: NOW - 19 * HOUR });
+    const v = view({ plan, live: [stuck] }, { free: 2, lastChange: NOW - 19 * HOUR, limit: { line, since: NOW - 19 * HOUR, runs: 1 } });
+    expect(v.stopped).toEqual([{ kind: "limit", issue: null, title: `stalled: ${line}`, reason: "1 session waits on it and no new one starts; everything resumes on its own", quiet: false, run: null, pr: null, page: "/development", since: NOW - 19 * HOUR }]);
+    expect(v.headline).toBe("Nothing needs you, 1 thing has stopped.");
+    expect(v.next.line).toBe(`nothing can start: 2 issues wait · ${line}`);
+    // Without the limit the same picture is a place idle for hours and a run quiet for hours.
+    const after = view({ plan: { ...plan, waiting: [{ issue: issue("5"), reason: "conflicts with a run" }] }, live: [{ ...stuck, stage: null }] }, { free: 2, lastChange: NOW - 19 * HOUR });
+    expect(after.stopped.map((x) => x.kind)).toEqual(["issue", "place", "run"]);
   });
 
   it("moves a pull request red for hours from needs you to stopped", () => {

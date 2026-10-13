@@ -688,6 +688,115 @@ describe("a network error", () => {
   });
 });
 
+describe("a usage limit", () => {
+  const NOON = new Date(2026, 9, 10, 12, 0, 0, 0).getTime();
+  const LIMIT = "You've hit your limit · resets 3pm (Europe/Madrid)";
+  const RESET = "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
+  const LINE = "Claude's usage limit, resumes ~15:00";
+  let pings: number;
+  let online: boolean;
+  beforeEach(() => {
+    pings = 0;
+    online = true;
+    deps.notifiers = [{ kind: "fake", cardOpened: async () => void pings++ }];
+    deps.agent.reachable = async () => online;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOON);
+  });
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
+
+  it("says so on the run, opens no card, pings nobody, and lifts when the agent resumes the session", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "PostToolUse", { tool_name: "Bash", tool_input: { command: "pnpm test" } });
+      db.updateRun(run.id, { stage: "running the tests" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: `stopped on the usage limit · ${LINE}` });
+      expect(types(run.id)).toContain("limit.hit");
+      expect(runs.limits()).toEqual([{ agent: "claude", what: "Claude's usage limit", resetsAt: new Date(2026, 9, 10, 15).getTime(), since: NOON, runs: 1 }]);
+      for (const later of [2 * 60_000, 30 * 60_000, 2 * 3_600_000]) {
+        vi.setSystemTime(NOON + later);
+        await runs.monitor();
+        expect(db.openCards()).toEqual([]);
+        expect(status(run.id)).toBe("idle");
+      }
+      expect(pings).toBe(0);
+      expect(types(run.id).filter((t) => t === "limit.hit")).toHaveLength(1);
+      await runs.onHook(run.id, "UserPromptSubmit", { prompt: RESET });
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "running the tests", last_event_at: NOON + 2 * 3_600_000 });
+      expect(types(run.id)).toContain("limit.lifted");
+      expect(runs.limits()).toEqual([]);
+      expect(sessions.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is read off a quiet screen when no turn ended, and off the screen again before an idle card", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      sessions.screen = `⏺ Adding the endpoint next.\n\n  ${LIMIT}\n\n────\n❯ \n────\n`;
+      db.updateRun(run.id, { last_event_at: NOON - 200_000 });
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: `stopped on the usage limit · ${LINE}` });
+      expect(db.openCards()).toEqual([]);
+      expect(types(run.id)).toContain("limit.hit");
+      // A turn that ended on nothing, with the limit shown only after: still no card.
+      const other = await runs.start(OTHER, "dispatcher");
+      await runs.onHook(other.id, "Stop", { last_assistant_message: "Looking at the tests next." });
+      vi.setSystemTime(NOON + 90_000);
+      await runs.monitor();
+      expect(db.openCards()).toEqual([]);
+      expect(status(other.id)).toBe("idle");
+      expect(types(other.id)).toContain("limit.hit");
+      expect(pings).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the session the reset time passed when the agent did not resume it, once the API answers", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      vi.setSystemTime(new Date(2026, 9, 10, 15, 3).getTime());
+      await runs.monitor();
+      expect(sessions.sent).toEqual([]);
+      vi.setSystemTime(new Date(2026, 9, 10, 15, 6).getTime());
+      online = false;
+      await runs.monitor();
+      expect(sessions.sent).toEqual([]);
+      expect(status(run.id)).toBe("idle");
+      online = true;
+      await runs.monitor();
+      expect(sessions.sent).toEqual(["text:Your usage limit has reset. Carry on where you left off; do not repeat work that is already done."]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: null });
+      expect(types(run.id)).toContain("limit.lifted");
+      expect(db.openCards()).toEqual([]);
+      expect(pings).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is over when the screen shows the session at work again", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "You've hit your limit" });
+      expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: "stopped on the usage limit · Claude's usage limit, no reset time given" });
+      sessions.screen = "✳ Sautéing… (4m 41s · ↓ 4.5k tokens)\n";
+      vi.setSystemTime(NOON + 3_600_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: null });
+      expect(types(run.id)).toContain("limit.lifted");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a start", () => {
   it("holds a place while its workspace is prepared", async () => {
     let done!: () => void;

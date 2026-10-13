@@ -1,5 +1,6 @@
 // The interfaces the core works through. The core never names a tracker, a code host, an agent
 // or a vendor: everything that differs between setups sits behind one of these.
+import type { AgentLimit } from "./limit.ts";
 
 export interface Issue {
   /** The tracker's identifier, as text: GitHub's number ("42"), Linear's key ("ENG-123"). */
@@ -232,6 +233,8 @@ export interface Agent {
   background?(screen: string): string | null;
   /** The error a turn stopped on when the agent could not reach its model's API (a message or a screen); null otherwise. */
   apiError(text: string): string | null;
+  /** The usage limit a session stopped on (a message or a screen), with the reset time when one is given; null otherwise. */
+  limit?(text: string, now: number): AgentLimit | null;
   /** Whether the agent's API answers again from this machine. */
   reachable(): Promise<boolean>;
   /**
@@ -266,6 +269,8 @@ export type RunStatus =
 
 /** The line a run shows while it waits on its own background work (a shell, a monitor, a subagent). */
 export const ON_BACKGROUND = "waiting on its background job";
+/** The line a run shows while its session is stopped on the agent's usage limit: it resumes on its own. */
+export const ON_LIMIT = "stopped on the usage limit";
 
 export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
 
