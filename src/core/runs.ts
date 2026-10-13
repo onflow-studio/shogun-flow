@@ -82,6 +82,12 @@ export interface RunDeps {
 
 /** The sweep of old run folders and events runs once in this long. */
 const SWEEP_EVERY_MS = 86_400_000;
+/** An answer that names another issue to fix first (`fix #616 first`, `fix ENG-12 first`): that issue's id, or null. */
+export function fixFirst(answer: string): string | null {
+  const m = /^\s*fix\s+#?([A-Za-z]+-\d+|\d+)\s+first\b/i.exec(answer);
+  return m ? m[1]! : null;
+}
+
 /** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
 export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
@@ -1807,6 +1813,14 @@ export class RunManager {
       return;
     }
     if (!LIVE.includes(run.status)) return close();
+    // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run; its pull request waits for the fix.
+    const first = fixFirst(label);
+    if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
+      close();
+      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
+      this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; this run stops${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
+      return this.stop(run.id, by);
+    }
     // A blocked card's choices, its own or the board's two (`BLOCKED_CHOICES`) on a card the agent opened with none and triage did not rewrite.
     if (card.kind === "blocked" && (card.choices.length || !card.before) && a.option !== undefined) {
       close();

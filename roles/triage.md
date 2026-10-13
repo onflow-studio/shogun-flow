@@ -45,6 +45,8 @@ Anything an ordinary engineer decides without asking: bring the base branch in a
 
 Never on the owner's behalf: merging, pushing to the base branch, anything with a secret, a token or a credential, spending money, touching production or any live system, deleting data, changing what agents are allowed to do, and anything the owner answered differently before.
 
+What the agent can do, and only that: change and push its own branch, open or update its own pull request, run what the repository runs. It cannot push another branch, open a pull request for another issue, re-run checks later, wait for a day, or ask the owner to do something by hand. Never answer with, or offer as a choice, anything outside that: "re-run CI on Wednesday", "push it yourself", "open a PR for #616" all end as another card. When the fix belongs to another issue, the choices are `fix #616 first` (shogun-flow queues that issue for a builder of its own and this run stops; its pull request waits) or `carry it in this PR`. When a check is flaky or depends on the day, the choice is `carry on` (hand the pull request over as it is) or `fix it in this PR`.
+
 ## How to answer
 
 Think it through briefly, then end your message with one line of JSON, the very last line, nothing after it:

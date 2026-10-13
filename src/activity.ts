@@ -28,7 +28,7 @@ export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "imp
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
-  prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
+  prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr", "fix.first"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify.", "triage."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.team", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },

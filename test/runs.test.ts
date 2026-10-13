@@ -13,7 +13,7 @@ import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
@@ -2062,6 +2062,21 @@ describe("a ci-fixer", () => {
     expect(db.getRun(builder.id)!.merged_at).toBeTypeOf("number");
     expect(db.getRun(fixer!.id)!.merged_at).toBeTypeOf("number");
     expect(db.touchStats(7).merged).toBe(1);
+  });
+
+  it("queues the issue the owner wants fixed first and stops the run, whose pull request then waits", async () => {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "BLOCKED: the test fails on main for a weekday-dependent reason, see #9" });
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { text: "fix #9 first" });
+    expect(tracker.log).toContain("markReady 9");
+    expect(db.getRun(fixer!.id)).toMatchObject({ status: "stopped" });
+    expect(db.runEvents(fixer!.id).find((e) => e.type === "fix.first")!.summary).toBe("#9 is queued to build first; this run stops, pull request #41 waits for it");
+    expect(db.openCards()).toEqual([]);
+    expect([fixFirst("fix #616 first"), fixFirst("Fix ENG-12 first, please"), fixFirst("fix it first"), fixFirst("carry it in this PR")]).toEqual(["616", "ENG-12", null, null]);
   });
 
   it("brings its dead end to the inbox", async () => {
