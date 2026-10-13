@@ -106,8 +106,10 @@ export function fixtureApi(webDir?: string) {
     const config = ConfigSchema.parse(project === PROJECTS[1] ? { codeHost: { deployWorkflow: "deploy.yml" } } : {});
     const tracker = empty<Tracker & CodeHost>("github");
     const roles = () => loadRoles(BUILT_IN_ROLES, join(tmpdir(), "shogun-fixture-no-roles"));
+    // The first project has one worktree left behind by a run of last week, which the Machine page lists.
+    const workspace = Object.assign(empty<Workspace>("worktree"), project === PROJECTS[0] ? { list: async () => [{ name: "issue-77", dir: `/tmp/${project.replace("/", "-")}/.shogun/worktrees/issue-77` }], remove: async (name: string) => `removed .shogun/worktrees/${name}` } : {});
     const runs = new RunManager({
-      db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace: empty<Workspace>("worktree"), agent: new ClaudeAgent(), sessions, notifiers: [], roles,
+      db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace, agent: new ClaudeAgent(), sessions, notifiers: [], roles,
       settings: () => ({ permissions: "auto", model: null, off: [], merge: { auto: false, method: "squash" } }), mayStart: () => false, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", env: () => ({}), changed: () => {},
     });
     return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 3, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
@@ -120,5 +122,10 @@ export function fixtureApi(webDir?: string) {
     homeDir: "/home/sample/.shogun", userHome: "/home/sample",
     reserve: async () => {}, secrets: store, dispatch: async () => {}, reload: async () => {}, changed: () => {}, listeners: new Set(),
     service: async () => ({ installed: false, running: false }) as never, ...(webDir ? { webDir } : {}),
+    loops: () => [
+      { name: "dispatch", everyMs: 5000, lastTick: Date.now() - 2000, lastDone: Date.now() - 1900, running: false, restarts: 0 },
+      { name: "monitor", everyMs: 15_000, lastTick: Date.now() - 9000, lastDone: Date.now() - 8000, running: false, restarts: 1 },
+      { name: "gauge", everyMs: 10_000, lastTick: Date.now() - 4000, lastDone: Date.now() - 4000, running: false, restarts: 0 },
+    ],
   });
 }

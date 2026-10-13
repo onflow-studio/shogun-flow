@@ -1,0 +1,69 @@
+// The daemon's loops kept honest, in pure form: each one says when it last ticked and when its
+// work last finished; one whose work has not finished in three of its intervals is stuck (an await
+// that never returns) and the daemon starts it again.
+
+export interface LoopState {
+  name: string;
+  everyMs: number;
+  /** When the timer last fired. */
+  lastTick: number | null;
+  /** When the work it started last finished. */
+  lastDone: number | null;
+  /** Whether a tick's work is still running. */
+  running: boolean;
+  restarts: number;
+}
+
+/** A loop is stuck once its work has run this many intervals without finishing. */
+export const STUCK_AFTER = 3;
+
+export class LoopHealth {
+  private loops = new Map<string, LoopState>();
+
+  add(name: string, everyMs: number): void {
+    this.loops.set(name, { name, everyMs, lastTick: null, lastDone: null, running: false, restarts: 0 });
+  }
+
+  tick(name: string, now: number): void {
+    const l = this.loops.get(name);
+    if (!l) return;
+    l.lastTick = now;
+    l.running = true;
+  }
+
+  done(name: string, now: number): void {
+    const l = this.loops.get(name);
+    if (!l) return;
+    l.lastDone = now;
+    l.running = false;
+  }
+
+  /** The loops whose work started and has not finished in `STUCK_AFTER` intervals. */
+  stuck(now: number): LoopState[] {
+    return [...this.loops.values()].filter((l) => l.running && l.lastTick !== null && now - (l.lastDone ?? l.lastTick) >= STUCK_AFTER * l.everyMs);
+  }
+
+  /** Marks a loop restarted: its work is no longer counted as running. */
+  restarted(name: string, now: number): void {
+    const l = this.loops.get(name);
+    if (!l) return;
+    l.running = false;
+    l.lastDone = now;
+    l.restarts++;
+  }
+
+  view(): LoopState[] {
+    return [...this.loops.values()].map((l) => ({ ...l }));
+  }
+}
+
+/** A loop's last tick in words, for `shogun-flow status` and the Machine page. */
+export function loopLine(l: LoopState, now: number): string {
+  const ago = (t: number) => {
+    const s = Math.max(0, Math.round((now - t) / 1000));
+    return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  };
+  const every = l.everyMs < 60_000 ? `${Math.round(l.everyMs / 1000)} s` : `${Math.round(l.everyMs / 60_000)} min`;
+  const last = l.lastTick === null ? "not yet" : ago(l.lastTick);
+  return `${l.name}: every ${every}, last ${last}${l.running && l.lastTick !== null && now - l.lastTick > l.everyMs ? " (still working)" : ""}${l.restarts ? `, restarted ${l.restarts}×` : ""}`;
+}

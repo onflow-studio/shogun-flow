@@ -314,6 +314,31 @@ describe("settings through the API", () => {
     expect(db.activity(["acme/widgets"], { kind: "settings" }).events.map((e) => e.summary).join("\n")).not.toMatch(/token/i);
   });
 
+  it("says the daemon's loops and the worktrees left behind, and removes one that no live run uses", async () => {
+    const { get, del, p, project } = setup();
+    const removed: string[] = [];
+    Object.assign(project.runs, {
+      worktreesLeft: async () => [{ name: "issue-8", dir: "/tmp/w8", run: { id: "r8", issue: "8", status: "done", ended_at: 5 }, live: false }].filter((w) => !removed.includes(w.name)),
+      removeWorktree: async (name: string) => {
+        if (name === "issue-7") throw new Error("issue-7 is in use by a live run (aaaa0001)");
+        if (name !== "issue-8") throw new Error(`no worktree ${name}`);
+        removed.push(name);
+        return "removed .shogun/worktrees/issue-8";
+      },
+    });
+    type View = { loops: Array<{ name: string }>; worktrees: Array<{ project: string; name: string; run: string | null; issue: string | null }> };
+    const view = (await (await get("/api/machine")).json()) as View;
+    expect(view.loops).toEqual([]);
+    expect(view.worktrees).toEqual([{ project: "acme/widgets", name: "issue-8", run: "r8", issue: "8", endedAt: 5 }]);
+    const inUse = await del(`${p}/worktrees/issue-7`);
+    expect(inUse.status).toBe(400);
+    expect(((await inUse.json()) as { error: string }).error).toMatch(/in use by a live run/);
+    const gone = await del(`${p}/worktrees/issue-8`);
+    expect(gone.status).toBe(200);
+    expect(await gone.json()).toEqual({ removed: "issue-8", note: "removed .shogun/worktrees/issue-8", worktrees: [] });
+    expect((await del(`${p}/worktrees/issue-9`)).status).toBe(400);
+  });
+
   it("sets the phone up once for the machine: on or off for every project, its server, and a test", async () => {
     const { home, store, sent, db, get, post } = setup();
     type MachineView = { home: { maxAgents: number; port: number }; phone: { set: boolean; on: boolean; server: string; check: { detail: string } } };

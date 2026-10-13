@@ -12,7 +12,9 @@ import { machineGauge } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
+import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
+import { LoopHealth } from "../core/loops.ts";
 import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
@@ -237,6 +239,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         db,
         project,
         baseBranch,
+        processes: listProcesses,
+        endProcess,
         dataDir: paths.data,
         tracker,
         codeHost,
@@ -453,9 +457,15 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   };
 
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
-  const timers = [
-    setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
-    setInterval(() => {
+  // Each loop says when it ticked and when its work finished; the watchdog starts one again whose work never did.
+  const health = new LoopHealth();
+  health.add("dispatch", TICK_SEC * 1000);
+  health.add("monitor", MONITOR_SEC * 1000);
+  health.add("gauge", MEASURE_SEC * 1000);
+  const timers = new Map<string, NodeJS.Timeout>();
+  const loopWork: Record<string, () => Promise<unknown>> = {
+    dispatch: () => dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000),
+    monitor: async () => {
       const now = Date.now();
       const slept = sleep.tick(now);
       if (slept !== null) {
@@ -463,13 +473,42 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         for (const p of served.values()) p.runs.woke(now, slept);
         void dispatch();
       }
-      for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
+      await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
       for (const p of served.values()) void p.hr?.endIfIdle().catch((e) => log.error(`hr: ${p.project}`, e));
       probe.collect();
       probeEagerly();
+    },
+    gauge: () => gauge.refresh().catch((e) => log.error("machine gauge", e)),
+  };
+  const everyMs: Record<string, number> = { dispatch: TICK_SEC * 1000, monitor: MONITOR_SEC * 1000, gauge: MEASURE_SEC * 1000 };
+  const startLoop = (name: string) => {
+    timers.set(
+      name,
+      setInterval(() => {
+        health.tick(name, Date.now());
+        void loopWork[name]!()
+          .catch(() => {})
+          .finally(() => health.done(name, Date.now()));
+      }, everyMs[name]),
+    );
+  };
+  for (const name of Object.keys(loopWork)) startLoop(name);
+  // The watchdog: a loop whose work has run three intervals without finishing is started again, and the board is told.
+  timers.set(
+    "watchdog",
+    setInterval(() => {
+      const now = Date.now();
+      for (const l of health.stuck(now)) {
+        clearInterval(timers.get(l.name));
+        if (l.name === "dispatch") dispatching = false;
+        health.restarted(l.name, now);
+        startLoop(l.name);
+        const first = ordered()[0];
+        if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", `the ${l.name} loop had not finished a pass in ${Math.round((now - (l.lastDone ?? l.lastTick ?? now)) / 1000)} s: started again`);
+        log.line(`loop ${l.name} restarted`);
+      }
     }, MONITOR_SEC * 1000),
-    setInterval(() => void gauge.refresh().catch((e) => log.error("machine gauge", e)), MEASURE_SEC * 1000),
-  ];
+  );
   void dispatch().catch(() => {});
   for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
 
@@ -504,6 +543,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     listeners,
     devOrigin: process.env.SHOGUN_DEV_ORIGIN,
     startedAt,
+    loops: () => health.view(),
   });
 
   // ---- serve ----
@@ -524,7 +564,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     problems,
     stop: async () => {
       log.line(`stopped (pid ${process.pid}); agent sessions go on in tmux`);
-      for (const t of timers) clearInterval(t);
+      for (const t of timers.values()) clearInterval(t);
       if (pending) clearTimeout(pending);
       rmSync(homeFiles.daemon, { force: true });
       rmSync(homeFiles.port, { force: true });

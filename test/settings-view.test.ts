@@ -31,7 +31,7 @@ describe("the settings' own pieces", () => {
   });
 
   it("sends a project's phone settings to the machine's, and says how the phone stands", () => {
-    const machine = (phone: Partial<MachineView["phone"]>): MachineView => ({ home: { maxAgents: 3, port: 4700 }, defaults: { maxAgents: 3, server: "https://ntfy.sh" }, phone: { set: true, on: true, server: "https://ntfy.sh", check: { name: "phone (ntfy)", ok: true, detail: "" }, ...phone }, accounts: [], accountsDir: "/home/sample/.shogun/accounts" });
+    const machine = (phone: Partial<MachineView["phone"]>): MachineView => ({ home: { maxAgents: 3, port: 4700 }, defaults: { maxAgents: 3, server: "https://ntfy.sh" }, phone: { set: true, on: true, server: "https://ntfy.sh", check: { name: "phone (ntfy)", ok: true, detail: "" }, ...phone }, accounts: [], accountsDir: "/home/sample/.shogun/accounts", loops: [], worktrees: [] });
     const line = (v: MachineView | null) => renderToStaticMarkup(h(PhoneLine, { machine: v }));
     expect(line(machine({}))).toContain('href="#/machine"');
     expect(text(line(machine({})))).toContain("on for every project, through ntfy.sh");

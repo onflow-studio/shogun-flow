@@ -38,6 +38,7 @@ import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
+import type { LoopState } from "../core/loops.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
@@ -117,6 +118,8 @@ export interface ApiDeps {
   woke?(): { at: number; ms: number } | null;
   /** The usage limit the project's agent is stopped on, across every served project's runs; null when none. */
   limit?(project: Served): LimitState | null;
+  /** The daemon's loops with their last tick (`src/core/loops.ts`), for the Machine page and `shogun-flow status`. */
+  loops?(): LoopState[];
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -1109,13 +1112,33 @@ export function makeApi(d: ApiDeps): Hono {
     const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
     return accountViews(d.home().accounts, usage, runsOn, now);
   };
-  const machineView = () => {
+  /** The worktrees no live run uses, over every served project, each with the run that left it. */
+  const worktreesLeft = async () => {
+    const out: Array<{ project: string; name: string; run: string | null; issue: string | null; endedAt: number | null }> = [];
+    for (const p of d.projects()) {
+      if (typeof p.runs.worktreesLeft !== "function") continue;
+      const left = await p.runs.worktreesLeft().catch(() => []);
+      for (const w of left) out.push({ project: p.project, name: w.name, run: w.run?.id ?? null, issue: w.run?.issue ?? null, endedAt: w.run?.ended_at ?? null });
+    }
+    return out;
+  };
+  const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts") };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft() };
   };
 
-  /** The machine's own settings: the cap, the port, the phone, the accounts. */
-  app.get("/api/machine", (c) => c.json(machineView()));
+  /** The machine's own settings: the cap, the port, the phone, the accounts, the daemon's loops and the worktrees left behind. */
+  app.get("/api/machine", async (c) => c.json(await machineView()));
+
+  /** Removes a worktree no live run uses, from the Machine page; one in use is refused. */
+  app.delete("/api/p/:project/worktrees/:name", async (c) => {
+    const p = served(c);
+    const name = c.req.param("name");
+    const note = await p.runs.removeWorktree(name).catch((e: Error) => {
+      throw new FieldError("name", e.message);
+    });
+    return c.json({ removed: name, note, worktrees: await worktreesLeft() });
+  });
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */
   app.get("/api/accounts", (c) => c.json({ accounts: accountsView() }));
@@ -1191,7 +1214,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);
     void d.dispatch();
     d.changed();
-    return c.json(machineView());
+    return c.json(await machineView());
   });
 
   /** A test to the phone with the machine's settings, whichever project is open; says why when the phone is off. */

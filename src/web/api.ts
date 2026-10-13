@@ -169,6 +169,10 @@ export interface MachineView {
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */
   accountsDir: string;
+  /** The daemon's loops with their last tick (`src/core/loops.ts`). */
+  loops: Array<{ name: string; everyMs: number; lastTick: number | null; lastDone: number | null; running: boolean; restarts: number }>;
+  /** The worktrees no live run uses, over every project, each with the run that left it. */
+  worktrees: Array<{ project: string; name: string; run: string | null; issue: string | null; endedAt: number | null }>;
 }
 
 

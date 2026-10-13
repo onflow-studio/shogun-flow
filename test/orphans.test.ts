@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import { LoopHealth, loopLine, STUCK_AFTER } from "../src/core/loops.ts";
+import { commandLine, ORPHAN_AFTER_MS, orphansOf, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
+
+const ROOT = "/tmp/repo/.shogun/worktrees";
+const HOUR = 3_600_000;
+const proc = (pid: number, cwd: string | null, command = "node server.js"): Proc => ({ pid, ppid: 1, command, cwd });
+const tree = (name: string, over: Partial<WorktreeState> = {}): WorktreeState => ({ name, dir: `${ROOT}/${name}`, run: null, live: false, ...over });
+
+describe("what counts as an orphan", () => {
+  const now = 10 * HOUR;
+  const trees = [
+    tree("issue-7", { live: true, run: { id: "r7", issue: "7", status: "working", ended_at: null } }),
+    tree("issue-8", { run: { id: "r8", issue: "8", status: "done", ended_at: now - 2 * HOUR } }),
+    tree("issue-9", { run: { id: "r9", issue: "9", status: "done", ended_at: now - 10 * 60_000 } }),
+  ];
+
+  it("names the processes in a worktree that is gone, or whose run ended over an hour ago, and nothing else", () => {
+    const procs = [
+      proc(100, `${ROOT}/issue-7/apps/web`), // a live run's: never
+      proc(101, `${ROOT}/issue-8`, "pnpm vitest --watch"), // its run ended two hours ago
+      proc(102, `${ROOT}/issue-9/packages`), // ended ten minutes ago: too soon
+      proc(103, `${ROOT}/issue-5`, "chrome --headless"), // the worktree is gone
+      proc(104, "/tmp/repo", "node dist/cli.js start"), // the repository itself: outside the root
+      proc(105, "/Users/someone/other", "vim"), // elsewhere
+      proc(106, ROOT), // the root itself: not a worktree
+      proc(107, null), // unknown cwd
+      proc(108, `${ROOT}/issue-5`, "self"), // the daemon's own pid
+    ];
+    expect(orphansOf(procs, trees, ROOT, now, [108])).toEqual([
+      { pid: 101, command: "pnpm vitest --watch", worktree: "issue-8", why: "its run ended" },
+      { pid: 103, command: "chrome --headless", worktree: "issue-5", why: "the worktree is gone" },
+    ]);
+    // Once the young one's run is an hour over, it goes too.
+    expect(orphansOf([proc(102, `${ROOT}/issue-9`)], trees, ROOT, now + ORPHAN_AFTER_MS, []).map((o) => o.pid)).toEqual([102]);
+  });
+
+  it("keeps the command line short and never a value that looks like a secret", () => {
+    expect(commandLine("node app.js --token=abcdef123456 --api-key=xyz")).toBe("node app.js --token=… --api-key=…");
+    expect(commandLine(`node app.js ${"a".repeat(40)}`)).toBe("node app.js …");
+    expect(commandLine(`node ${"x ".repeat(100)}`).length).toBe(120);
+    expect(commandLine("pnpm test")).toBe("pnpm test");
+  });
+
+  it("tells inside from outside the root, the root itself excluded", () => {
+    expect(under(`${ROOT}/issue-7`, ROOT)).toBe(true);
+    expect(under(`${ROOT}/issue-7/deep/er`, ROOT)).toBe(true);
+    expect(under(ROOT, ROOT)).toBe(false);
+    expect(under("/tmp/repo", ROOT)).toBe(false);
+    expect(under(`${ROOT}-other/x`, ROOT)).toBe(false);
+  });
+
+  it("builds each worktree's state from the folder and the runs on it, the live run first, and lists the stale ones", () => {
+    const runs = [
+      { id: "old", issue: "7", status: "done" as const, ended_at: 1, workdir: `${ROOT}/issue-7` },
+      { id: "live", issue: "7", status: "working" as const, ended_at: null, workdir: `${ROOT}/issue-7` },
+      { id: "r8", issue: "8", status: "failed" as const, ended_at: 5, workdir: `${ROOT}/issue-8` },
+    ];
+    const states = worktreeStates([`${ROOT}/issue-7`, `${ROOT}/issue-8`, `${ROOT}/issue-99`], runs, (s) => s === "working");
+    expect(states).toEqual([
+      { name: "issue-7", dir: `${ROOT}/issue-7`, run: { id: "live", issue: "7", status: "working", ended_at: null }, live: true },
+      { name: "issue-8", dir: `${ROOT}/issue-8`, run: { id: "r8", issue: "8", status: "failed", ended_at: 5 }, live: false },
+      { name: "issue-99", dir: `${ROOT}/issue-99`, run: null, live: false },
+    ]);
+    expect(staleWorktrees(states).map((w) => w.name)).toEqual(["issue-8", "issue-99"]);
+  });
+});
+
+describe("the loops' health", () => {
+  it("calls a loop stuck once its work has run three intervals without finishing, and not after a restart", () => {
+    const h = new LoopHealth();
+    h.add("monitor", 1000);
+    h.add("gauge", 1000);
+    expect(h.stuck(0)).toEqual([]);
+    h.tick("monitor", 0);
+    h.tick("gauge", 0);
+    h.done("gauge", 100);
+    expect(h.stuck(2999)).toEqual([]);
+    expect(h.stuck(STUCK_AFTER * 1000).map((l) => l.name)).toEqual(["monitor"]);
+    h.restarted("monitor", 3000);
+    expect(h.stuck(5000)).toEqual([]);
+    expect(h.view().find((l) => l.name === "monitor")).toMatchObject({ restarts: 1, running: false, lastDone: 3000 });
+    // A loop that finishes each pass is never stuck, however long ago it first ticked.
+    h.tick("gauge", 4000);
+    h.done("gauge", 4010);
+    expect(h.stuck(100_000)).toEqual([]);
+  });
+
+  it("says each loop's last tick in words", () => {
+    const h = new LoopHealth();
+    h.add("dispatch", 5000);
+    h.add("monitor", 15_000);
+    const [dispatch, monitor] = h.view();
+    expect(loopLine(dispatch!, 0)).toBe("dispatch: every 5 s, last not yet");
+    h.tick("monitor", 0);
+    h.done("monitor", 10);
+    expect(loopLine(h.view()[1]!, 65_000)).toBe("monitor: every 15 s, last 1 min ago");
+    h.tick("monitor", 70_000);
+    expect(loopLine(h.view()[1]!, 100_000)).toBe("monitor: every 15 s, last 30 s ago (still working)");
+    h.restarted("monitor", 100_000);
+    expect(loopLine(h.view()[1]!, 100_000)).toBe("monitor: every 15 s, last 30 s ago, restarted 1×");
+    void monitor;
+  });
+});
