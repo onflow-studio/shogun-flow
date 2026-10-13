@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AttentionView, CombinedPipeline, HomeSentence, NeedItem, NextView, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { FloorAgent, FloorView } from "../floor.ts";
+import type { DigestLine } from "../digest.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role as CoreRole } from "../core/roles.ts";
@@ -14,7 +15,7 @@ import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, Tok
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
 export type { Sample } from "../core/metrics.ts";
-export type { FloorAgent, FloorView };
+export type { FloorAgent, FloorView, DigestLine };
 import type { ChartRole } from "../chart.ts";
 import type { FeedRun } from "../team.ts";
 export type { ChartRole };
@@ -141,6 +142,8 @@ export interface Overview {
   cards: BoardCard[];
   /** Every project's snoozed cards, soonest back first. */
   snoozed: BoardCard[];
+  /** The latest digest (`src/digest.ts`), folded under Home's sentence; null before the first. */
+  digest: { at: number; lines: DigestLine[] } | null;
 }
 
 export interface RunDetail {
@@ -170,8 +173,10 @@ export interface MachinePhone {
 /** `GET /api/machine`: the machine's own settings. `POST /api/machine` `{ maxAgents?, phone?: { on?, server? } }` answers it too; `POST /api/machine/phone/test` sends a test. */
 export interface MachineView {
   home: { maxAgents: number; port: number };
-  defaults: { maxAgents: number; server: string };
+  defaults: { maxAgents: number; server: string; digestAt: string };
   phone: MachinePhone;
+  /** The digest's switch and times of day (`src/digest.ts`). */
+  digest: { on: boolean; at: string };
   /** The agents' accounts with their headroom (`src/core/accounts.ts`). */
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */

@@ -11,6 +11,7 @@ import { Db } from "../src/core/db.ts";
 import { loadRoles } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import { digestEventText } from "../src/digest.ts";
 import { BUILT_IN_ROLES } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -107,6 +108,8 @@ export function fixtureApi(webDir?: string) {
   seed(db, PROJECTS[0]!, 5, 200, 3);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   seed(db, PROJECTS[2]!, 0, 0);
+  // This morning's digest, folded under Home's sentence: a merge, a deploy, a stall, the open questions, the accounts.
+  db.addEvent(PROJECTS[0]!, null, "digest", "digest", digestEventText({ lines: [{ text: "Shipped: 2 merges: widgets #503, #506 · gadgets #100; 1 deploy live" }, { text: "Stuck: tools, no issues ready" }, { text: "3 decisions waiting on you", href: "#/inbox" }, { text: "widgets: Which table should sample issue 50 use?", href: "#/inbox/1" }, { text: "widgets: Which table should sample issue 51 use?", href: "#/inbox/2" }, { text: "widgets: Which table should sample issue 52 use?", href: "#/inbox/3" }, { text: "Headroom: main 62% left, spare out until 13:00" }] }), new Date().setHours(8, 30, 0, 0));
   // Two accounts: one well into its window, one at its limit until the afternoon, so the rings differ.
   db.setSetting("account:main:usage", JSON.stringify({ used: 0.38, resetsAt: Date.now() + 2 * 3_600_000, exhaustedAt: null, heardAt: Date.now() - 60_000 }));
   db.setSetting("account:spare:usage", JSON.stringify({ used: 1, resetsAt: Date.now() + 3 * 3_600_000, exhaustedAt: Date.now() - 20 * 60_000, heardAt: Date.now() - 20 * 60_000 }));
@@ -135,7 +138,7 @@ export function fixtureApi(webDir?: string) {
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},
     machine: () => ({ loadPerCore: 0.4, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }), maxAgents: () => 4,
     // Two teams, so the board shows its grouping: widgets and gadgets under "acme", tools under "labs".
-    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, accounts: [{ name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main", pinned: false }, { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
+    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, accounts: [{ name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main", pinned: false }, { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: true, at: "08:30, 18:30" }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
     homeDir: "/home/sample/.shogun", userHome: "/home/sample",
     reserve: async () => {}, secrets: store, dispatch: async () => {}, reload: async () => {}, changed: () => {}, listeners: new Set(),
     service: async () => ({ installed: false, running: false }) as never, ...(webDir ? { webDir } : {}),

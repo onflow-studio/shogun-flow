@@ -7,7 +7,7 @@ import type { ProjectRow } from "../src/web/api.ts";
 
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
-const { MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
+const { DigestFold, MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
 const { HomeChart } = await import("../src/web/Chart.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
@@ -164,6 +164,17 @@ describe("the overview's machine bar", () => {
     expect(page).not.toContain("data-machine");
     expect(page).not.toContain("data-fold");
     expect(page).not.toContain("tokens today");
+    // The latest digest folds under the sentence, its lines about cards as links to them.
+    const at = new Date().setHours(8, 30, 0, 0);
+    const digest = { at, lines: [{ text: "Shipped: 1 merge: widgets #41" }, { text: "1 decision waiting on you", href: "#/inbox" }, { text: "widgets: Keep the old name?", href: "#/inbox/12" }] };
+    const withDigest = renderToStaticMarkup(h(Overview, { data: { ...data, digest } as never }));
+    expect(withDigest).toContain('data-fold="digest"');
+    expect(withDigest).toContain("this morning");
+    // Closed by default: the lines wait behind the fold; opened, a line about a card links to it.
+    expect(withDigest).not.toContain('href="#/inbox/12"');
+    const opened = renderToStaticMarkup(h(DigestFold, { digest, open: true }));
+    expect(opened).toContain('href="#/inbox/12"');
+    expect(opened).toContain("Shipped: 1 merge: widgets #41");
     const status = renderToStaticMarkup(h(Status, { data: data as never }));
     expect(status).toContain("data-grid");
     expect(status).toContain("data-machine");

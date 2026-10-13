@@ -12,7 +12,7 @@ import { makeApi, type Served } from "../src/server/api.ts";
 /** The API over one project with remote access as given; `saved` keeps what the routes wrote to the home config. */
 function setup(remote: HomeConfig["remote"]) {
   const db = new Db(":memory:");
-  let home: HomeConfig = { maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote, phone: { on: true, server: "https://ntfy.sh" } };
+  let home: HomeConfig = { maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote, digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } };
   const project: Served = {
     project: "acme/widgets",
     repo: "/src/widgets",

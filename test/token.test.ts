@@ -28,7 +28,7 @@ function api(db?: Db, projects: () => Served[] = () => []) {
     setMode: () => {},
     machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
     maxAgents: () => 3,
-    home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, phone: { on: true, server: "https://ntfy.sh" } }),
+    home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } }),
     saveHome: () => {},
     reserve: async () => {},
     secrets: new SecretStore("/nonexistent/secrets.json", {}),

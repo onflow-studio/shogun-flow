@@ -76,6 +76,13 @@ export const HomeConfigSchema = z.object({
       allow: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
     })
     .prefault({}),
+  /** The digest (`src/digest.ts`): off by default; `at` is times of day as a role's `at` (`08:30, 18:30`), the machine's local time. */
+  digest: z
+    .object({
+      on: z.boolean().default(false),
+      at: z.string().trim().min(1).default("08:30, 18:30"),
+    })
+    .prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({

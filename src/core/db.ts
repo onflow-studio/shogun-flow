@@ -478,6 +478,18 @@ export class Db {
     return out;
   }
 
+  /** These projects' events in a window (`since` excluded, `until` included), oldest first; for the digest. */
+  eventsBetween(projects: string[], since: number, until: number, limit = 5000): EventRow[] {
+    if (!projects.length) return [];
+    return this.db.prepare(`SELECT * FROM events WHERE project IN (${projects.map(() => "?").join(",")}) AND ts > ? AND ts <= ? ORDER BY id ASC LIMIT ?`).all(...projects, since, until, limit) as unknown as EventRow[];
+  }
+
+  /** The latest event of one type in any of these projects, or null: the latest digest. */
+  latestOfType(projects: string[], type: string): EventRow | null {
+    if (!projects.length) return null;
+    return (this.db.prepare(`SELECT * FROM events WHERE project IN (${projects.map(() => "?").join(",")}) AND type = ? ORDER BY id DESC LIMIT 1`).get(...projects, type) as unknown as EventRow | undefined) ?? null;
+  }
+
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
   }

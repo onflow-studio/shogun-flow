@@ -145,7 +145,7 @@ describe("every page of the board", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const tracker = { kind: "github", open: async () => [], setup: async () => {} } as unknown as Tracker;
     const project: Served = {

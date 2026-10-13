@@ -409,6 +409,46 @@ export function RemotePanel({ remote, onChanged, onError }: { remote: RemoteView
   );
 }
 
+/**
+ * The digest: twice a day (or whenever the owner says), what shipped, what is stuck and what waits,
+ * over every project, on Home and on the phone. Off until turned on; the times are a role's `at`.
+ */
+export function DigestPanel({ view, onChanged, onError }: { view: MachineView; onChanged(v: MachineView): void; onError(e: string): void }) {
+  const [at, setAt] = useState(view.digest.at);
+  const [atError, setAtError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const atDirty = at.trim() !== view.digest.at;
+  const save = (patch: { on?: boolean; at?: string }) => {
+    setBusy(true);
+    post<MachineView>("/api/machine", { digest: patch })
+      .then((r) => {
+        onChanged(r);
+        setAt(r.digest.at);
+        setAtError(null);
+      })
+      .catch((e: Error) => {
+        if (e instanceof ApiError && e.fields["digest.at"]) setAtError(e.fields["digest.at"]);
+        else onError(e.message);
+      })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Panel id="digest" title="Digest" about="a short note of what shipped, what is stuck and what waits for you, over every project: on Home, and on the phone when it is on">
+      <Line label="digest" hint={<>off, nothing is written or sent <Def value="off" /></>}>
+        <OnOff label="digest" on={view.digest.on} onChange={(on) => save({ on })} />
+      </Line>
+      <Line label="at" hint={<>times of day, the machine's clock, as a role's <span className="verbatim">at</span> <Def value={view.defaults.digestAt} /></>} error={atError ?? undefined}>
+        <input className="field w-56 max-md:w-full" aria-label="digest times" value={at} onChange={(e) => setAt(e.target.value)} onKeyDown={(e) => e.key === "Enter" && atDirty && save({ at: at.trim() })} />
+        {atDirty && (
+          <Button variant="primary" disabled={busy} onClick={() => save({ at: at.trim() })}>
+            save
+          </Button>
+        )}
+      </Line>
+    </Panel>
+  );
+}
+
 export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
@@ -453,6 +493,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
         {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
         {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
         {view && <RemotePanel remote={view.remote} onChanged={setView} onError={onError} />}
+        {view && <DigestPanel view={view} onChanged={setView} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
           {view && <LoopsLine loops={view.loops} />}

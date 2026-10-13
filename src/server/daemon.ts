@@ -20,12 +20,13 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { accountsOf, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
+import { accountsOf, accountViews, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
 import type { Issue } from "../core/types.ts";
 import { issueFlags } from "../audit.ts";
+import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -499,6 +500,51 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const headroom = Object.fromEntries(home().accounts.map((a) => [a.name, headroomOf(readUsage(db.setting(usageKey(a.name))), now)]));
     db.sample(sampleOf({ ts: now, agents, ...counts, machine: gauge.last(), headroom }));
   };
+  /**
+   * The digest (`src/digest.ts`): at each of the machine's digest times, the window since the last
+   * digest (12 hours at most) over every served project, as lines: one `digest` event under the first
+   * project (the board's Home reads the latest across projects), one message to the phone. Nothing
+   * is written or sent when nothing shipped, nothing is stuck and nothing waits.
+   */
+  const sendDigest = async (now: number): Promise<void> => {
+    const config = home().digest;
+    const slot = digestDue(config, new Date(now), db.setting(DIGEST_SLOT_SETTING));
+    if (!slot) return;
+    db.setSetting(DIGEST_SLOT_SETTING, slot);
+    const projects = [...served.values()];
+    const first = projects[0];
+    if (!first) return;
+    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
+    const names = projects.map((p) => p.project);
+    const stalls: DigestStall[] = [];
+    for (const p of projects) {
+      const limit = limitLineOf(p, now);
+      if (limit) stalls.push({ project: p.project, reason: limit });
+      if (p.plan?.held) stalls.push({ project: p.project, reason: p.plan.held });
+      for (const park of p.runs.parks(now)) stalls.push({ project: p.project, reason: park.line });
+    }
+    const usage = (name: string) => readUsage(db.setting(usageKey(name)));
+    const digest = digestView({
+      since,
+      now,
+      events: db.eventsBetween(names, since, now),
+      cards: db.openCards().filter((c) => names.includes(c.project)),
+      stalls,
+      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now),
+      name: (project) => project.slice(project.indexOf("/") + 1),
+    });
+    db.setSetting(DIGEST_AT_SETTING, String(now));
+    if (!digest) return;
+    db.addEvent(first.project, null, "digest", "digest", digestEventText(digest), now);
+    changed();
+    const phone = new Phone(() => phoneConfig(home().phone), secrets);
+    try {
+      await phone.digest(digestText(digest));
+    } catch (e) {
+      db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
+    }
+  };
+
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   // Each loop says when it ticked and when its work finished; the watchdog starts one again whose work never did.
   const health = new LoopHealth();
@@ -550,6 +596,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", `the ${l.name} loop had not finished a pass in ${Math.round((now - (l.lastDone ?? l.lastTick ?? now)) / 1000)} s: started again`);
         log.line(`loop ${l.name} restarted`);
       }
+      void sendDigest(now).catch((e) => log.error("digest", e));
     }, MONITOR_SEC * 1000),
   );
   // One sample of the machine for Status's graphs: what the daemon already knows, nothing measured for it.
