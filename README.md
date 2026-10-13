@@ -355,9 +355,9 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and `triage`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
-`on` says when a role runs, a place in the pipeline or a schedule:
+`on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 
 | `on` | Runs | Built-in |
 | --- | --- | --- |
@@ -367,22 +367,28 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `after-build` | on the builder's green pull request, next to the reviewer | reviewer |
 | `red` | on a pull request that is red or stops merging: fresh from a builder, handed over, or the base branch itself | ci-fixer |
 | `after-merge` | on a pull request once it is merged, within a day | |
+| `card` | when a card opens, before the inbox and the phone see it; one role at most, in a headless session that reads only | triage |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
 The prompt may use placeholders, filled when a run starts. One that does not exist stays as written, and one the role's trigger leaves empty is empty. A role's page on Team lists the placeholders its prompt uses and warns about both.
 
 | Placeholder | Holds | Filled at |
 | --- | --- | --- |
-| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place, not a schedule |
-| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place, not a schedule |
+| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place and `card`, not a schedule |
+| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place and `card`, not a schedule |
 | `{{title}}` | the issue's title; on a schedule, the role's title | everywhere |
 | `{{body}}` | the issue's description, `(no description)` when empty; on a schedule, the role's description | everywhere |
-| `{{url}}` | the issue's address in the tracker | every place, not a schedule |
+| `{{url}}` | the issue's address in the tracker | every place and `card`, not a schedule |
 | `{{repo}}` | the repository's slug: `acme/widgets` | everywhere |
 | `{{branch}}` | the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule | everywhere |
 | `{{base}}` | the base branch pull requests go to: `main` | everywhere |
-| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back) | `after-build`, `red`, `after-merge` |
+| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back), and on a card of a run without one | `after-build`, `red`, `after-merge`, `card` |
 | `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
+| `{{card}}` | the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail | `card` |
+| `{{feed}}` | the run's feed: what its session did and said, oldest first | `card` |
+| `{{message}}` | the run's last message, or `(none)` | `card` |
+| `{{checks}}` | the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one | `card` |
+| `{{answers}}` | the owner's last answers to cards of the same kind on the project, newest first; `(none yet)` without any | `card` |
 
 `plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
@@ -396,6 +402,10 @@ A check that is broken on the base branch is nobody's pull request to fix: when 
 
 The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
 
+### Triage
+
+Triage reads every card before you do. When an agent asks a question, gets stuck, fails or reports, the card is pending for a few seconds while the `triage` role (`on: card`, Sonnet by default) reads it in a headless session that only reads: the card, the run's feed and last message, the pull request's state and checks, the base branch's checks (through `gh`), the issue, and your last twenty answers to cards of the same kind on the project. It answers with one of three verdicts. `handled`: it answered on your behalf, the way an ordinary engineer would (bring main in and carry on, the sandbox cannot run something CI covers, a flaky check, a style choice), the session gets the reply as yours would, and the board shows a line; nothing reaches the inbox or the phone. `question`: you must decide, and the card reaches the inbox and the phone as one plain sentence under 160 characters with two or three short choices (`#585: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?`, with `fix main first` and `merge anyway`); the agent's own words stay behind "show the agent's note". `note`: nothing needs you, and the card closes as a line on the board. A report of a handed-over pull request is rewritten to two plain lines: what changed, and whether anything is on you. Triage never merges, pushes to the base, touches a secret, spends money or touches production, and a card it cannot answer in a minute, or answers badly, goes through as written with a `triage.failed` event. Its rule of thumb is in [`roles/triage.md`](roles/triage.md): copy it to `.shogun/roles/` to change what it may decide. Idle cards (a session waiting for input) and permissions never go through triage; permissions are yours, and an idle session is resumed or stopped by shogun-flow itself. Triage runs on Claude Code; a project on Codex gets every card as written. Settings → Agent shows the triage role and its model, Team shows it with its numbers, and `roles.off` turns it off.
+
 ### Phone notifications
 
 Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): there is no account to create. The phone is the machine's, one for every project: set it up once on the board's machine settings (`#/machine`, linked from the overview, from each project's phone settings, and offered by the first project's setup). Install the ntfy app, generate a topic there (a name nobody could guess) and scan its code, or set your own as `SHOGUN_NTFY_TOPIC`; **Send a test** checks it reaches you, and a second phone subscribes the same way. Or set the topic in the environment:
@@ -404,7 +414,7 @@ Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): the
 SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
-The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
+The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: a permission, and a card triage read and turned into a question for you (an agent's question, a blocked or failed run, with a high priority for the last two); with triage off or failed, the cards a run waits on as before: a question, a permission, a session held on a prompt, a blocked or failed run. Never a session that is only waiting for input (an idle card: the daemon resumes or stops it itself), never a card triage handled or noted, never a report of a finished pull request. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
 
 ### Auto-merge
 

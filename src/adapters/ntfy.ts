@@ -37,10 +37,23 @@ export function phoneSetUp(secrets: Secrets): boolean {
   }
 }
 
-/** The cards a run waits on. A report of a finished pull request waits on nobody. A stuck issue's card blocks only once it is a day old (`STUCK_PHONE_MS`). */
-const BLOCKING: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "failed", "stuck"];
+/**
+ * The cards the phone gets: a permission, a stuck issue's card once it is a day old
+ * (`STUCK_PHONE_MS`), and a card the role on cards read and made a question of. One triage never
+ * read (the role is off, or its agent cannot run headless) or could not answer goes through as it
+ * did before triage: the kinds a run waits on. Never an idle one (the daemon resumes or stops the
+ * session itself), never a report of a finished pull request.
+ */
+const BLOCKING: CardKind[] = ["ask", "permission", "screen", "blocked", "failed", "stuck"];
 /** The cards of a run that cannot go on at all. */
 const URGENT: CardKind[] = ["blocked", "failed"];
+
+/** Whether a card is one the phone gets. */
+export function reachesPhone(card: Pick<Card, "kind" | "triage" | "status" | "ts">, now = Date.now()): boolean {
+  if (card.status !== "open" || !BLOCKING.includes(card.kind)) return false;
+  if (card.kind === "stuck") return now - card.ts >= STUCK_PHONE_MS;
+  return card.kind === "permission" || card.triage === "question" || card.triage === null || card.triage === "failed";
+}
 const SEND_TIMEOUT_MS = 10_000;
 
 export interface NtfyMessage {
@@ -62,14 +75,13 @@ function question(card: Card): string {
 }
 
 /**
- * What is sent for a card, or null when the card is not one to send: not a blocking kind, or a
- * stuck issue's card younger than a day (the dispatch pass tells the notifier again once it is).
- * Never the card's detail: that holds screens and diffs. A card on no run is titled by its
+ * What is sent for a card, or null when the card is not one to send (`reachesPhone`: a stuck
+ * issue's card younger than a day is not, and the dispatch pass tells the notifier again once it
+ * is). Never the card's detail: that holds screens and diffs. A card on no run is titled by its
  * question's first line, which names the issue.
  */
 export function ntfyMessage(topic: string, card: Card, run: Run | null, now = Date.now()): NtfyMessage | null {
-  if (!BLOCKING.includes(card.kind)) return null;
-  if (card.kind === "stuck" && now - card.ts < STUCK_PHONE_MS) return null;
+  if (!reachesPhone(card, now)) return null;
   const choices = card.choices.map((c, i) => `${String.fromCharCode(97 + i)}) ${c.label}`);
   const [first, ...rest] = question(card).split("\n");
   return {

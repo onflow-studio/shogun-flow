@@ -54,7 +54,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   model: null,
   ...over,
 });
-const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });
 
 function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "pipeline">> = {}): AttentionView {
   const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...p };
