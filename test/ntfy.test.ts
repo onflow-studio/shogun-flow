@@ -6,6 +6,7 @@ import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { ntfyMessage, ntfySetup, NtfyNotifier, phoneConfig, phoneSetUp } from "../src/adapters/ntfy.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
+import { STUCK_PHONE_MS } from "../src/core/dispatcher.ts";
 import { HomeConfigSchema } from "../src/home.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
@@ -14,7 +15,7 @@ import type { Card, CardKind, CodeHost, Issue, Run, Sessions, Tracker, Workspace
 
 const TOPIC = "sample-topic-3f9a";
 const run = { id: "r1", project: "acme/widgets", issue: "7", title: "Add a health endpoint" } as Run;
-const card = (kind: CardKind, extra: Partial<Card> = {}): Card => ({ id: 1, project: "acme/widgets", run_id: "r1", ts: 0, kind, question: "Which path?", detail: "$ cat .env\nTOKEN=abc\n+ a diff line", choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, ...extra });
+const card = (kind: CardKind, extra: Partial<Card> = {}): Card => ({ id: 1, project: "acme/widgets", run_id: "r1", issue: null, ts: 0, kind, question: "Which path?", detail: "$ cat .env\nTOKEN=abc\n+ a diff line", choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, ...extra });
 
 /** A fake HTTP call that records what was posted. */
 function fakeHttp(status = 200) {
@@ -167,5 +168,16 @@ describe("a run with a notifier", () => {
     const started = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(started.id, "Stop", { last_assistant_message: "BLOCKED: the tests need a database" });
     await vi.waitFor(() => expect(db.runEvents(started.id).filter((e) => e.type === "notify.warn")).toMatchObject([{ summary: "the blocked card was not sent: offline" }]));
+  });
+
+  it("sends a stuck issue's card, on no run, only once it is a day old, titled by the issue on its first line", () => {
+    const stuck = card("stuck", { run_id: null, issue: "204", ts: 1000, question: "#204 Fix the widget\nwaits for #331, which isn't queued. Queue #331 too, plan it first, or skip the wait?", choices: [{ label: "queue #331 too" }, { label: "plan it first" }, { label: "skip the wait" }] });
+    expect(ntfyMessage(TOPIC, stuck, null, 1000 + STUCK_PHONE_MS - 1)).toBeNull();
+    expect(ntfyMessage(TOPIC, stuck, null, 1000 + STUCK_PHONE_MS)).toEqual({
+      topic: TOPIC,
+      title: "#204 Fix the widget",
+      message: "waits for #331, which isn't queued. Queue #331 too, plan it first, or skip the wait?\n\na) queue #331 too\nb) plan it first\nc) skip the wait",
+      priority: 3,
+    });
   });
 });

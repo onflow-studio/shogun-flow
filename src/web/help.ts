@@ -145,11 +145,12 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
   { kind: "blocked", answer: "the agent cannot go on: answer it, or acknowledge it" },
   { kind: "ready for review", answer: "a pull request handed to you: acknowledge it, merge it on Merge" },
   { kind: "plan ready", answer: "a planner wrote the plan: build it, or not yet" },
+  { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait" },
   { kind: "failed", answer: "the run failed: retry it, or leave it" },
 ];
 
 export const OUTCOMES: Array<{ line: string; means: string }> = [
-  { line: "READY PR <n>", means: "a builder opened a green pull request" },
+  { line: "READY PR <n>", means: "a builder opened its pull request; the daemon waits for the checks, and a ci-fixer takes red ones" },
   { line: "BLOCKED: <reason>", means: "a builder or ci-fixer cannot go on; a card says why" },
   { line: "REVIEW OK", means: "a reviewer passed the pull request" },
   { line: "REVIEW CHANGES: <reason>", means: "a reviewer sends it back to a builder, once" },

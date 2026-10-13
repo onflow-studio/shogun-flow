@@ -7,7 +7,7 @@ import { attentionView, combinePipelines, headline, projectPipeline, type Attent
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import { type Card, type CodeHost, type Issue, ON_BACKGROUND, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
+import { type Card, type CodeHost, type Issue, ON_BACKGROUND, ON_LIMIT, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -54,7 +54,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   model: null,
   ...over,
 });
-const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });
 
 function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "pipeline">> = {}): AttentionView {
   const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...p };
@@ -88,6 +88,18 @@ describe("needs you", () => {
 });
 
 describe("stopped", () => {
+  it("lists a pull request held by the base branch's checks as stopped, never as something you need or as red for hours", () => {
+    const handed = run("2", { status: "done", outcome: "ready", pr: 40, ended_at: NOW - 2 * HOUR });
+    const fresh = run("3", { status: "checking", pr: 41 });
+    const v = view({ live: [fresh], handed: [handed] }, { redSince: new Map([[40, NOW - 2 * HOUR]]), baseRed: new Map([[40, NOW - HOUR], [41, NOW - 30 * MIN]]), baseBranch: "main" });
+    expect(v.needs).toEqual([]);
+    expect(v.stopped.map((x) => [x.kind, x.issue, x.reason, x.page, x.since])).toEqual([
+      ["pr", "2", "pull request #40 waits for main's checks: the failing ones fail on main too", "/merge", NOW - HOUR],
+      ["pr", "3", "pull request #41 waits for main's checks: the failing ones fail on main too", `/development/${fresh.id}`, NOW - 30 * MIN],
+    ]);
+    expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
+  });
+
   it("names why a ready issue cannot start, and says when it only waits for a place", () => {
     const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "conflicts with a run" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
     const v = view({ plan }, { lastChange: NOW - 45 * MIN });
@@ -177,6 +189,19 @@ describe("stopped", () => {
     expect(view({ plan }, { free: 1, lastChange: NOW - 20 * MIN }).stopped.map((x) => x.kind)).toEqual(["issue"]);
     const idle = view({ plan }, { free: 1, lastChange: NOW - 45 * MIN }).stopped.find((x) => x.kind === "place")!;
     expect(idle).toMatchObject({ title: "1 place idle for 45 min", reason: "1 issue waits, but none of the waiting issues can start", page: "/planning" });
+  });
+
+  it("says the agent's usage limit once, in place of the sessions and places it holds", () => {
+    const line = "Claude's usage limit, resumes ~11:00";
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("5"), reason: line }, { issue: issue("6"), reason: line }] };
+    const stuck = run("8", { status: "idle", stage: `${ON_LIMIT} · ${line}`, last_event_at: NOW - 19 * HOUR });
+    const v = view({ plan, live: [stuck] }, { free: 2, lastChange: NOW - 19 * HOUR, limit: { line, since: NOW - 19 * HOUR, runs: 1 } });
+    expect(v.stopped).toEqual([{ kind: "limit", issue: null, title: `stalled: ${line}`, reason: "1 session waits on it and no new one starts; everything resumes on its own", quiet: false, run: null, pr: null, page: "/development", since: NOW - 19 * HOUR }]);
+    expect(v.headline).toBe("Nothing needs you, 1 thing has stopped.");
+    expect(v.next.line).toBe(`nothing can start: 2 issues wait · ${line}`);
+    // Without the limit the same picture is a place idle for hours and a run quiet for hours.
+    const after = view({ plan: { ...plan, waiting: [{ issue: issue("5"), reason: "conflicts with a run" }] }, live: [{ ...stuck, stage: null }] }, { free: 2, lastChange: NOW - 19 * HOUR });
+    expect(after.stopped.map((x) => x.kind)).toEqual(["issue", "place", "run"]);
   });
 
   it("moves a pull request red for hours from needs you to stopped", () => {

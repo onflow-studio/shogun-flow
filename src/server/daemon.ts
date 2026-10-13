@@ -17,13 +17,15 @@ import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
+import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
@@ -97,10 +99,17 @@ export function noteStart(db: Db, projects: string[], now: { version: string; se
   }
 }
 
-export async function startDaemon(opts: { home?: string; port?: number } = {}): Promise<Daemon> {
+/** `log`: where the daemon's lines go (`log.ts`); the home's `daemon.log` without it, or nothing (`noLog`) in a test. */
+export async function startDaemon(opts: { home?: string; port?: number; log?: Log } = {}): Promise<Daemon> {
   const homeFiles = homePaths(opts.home);
   const home = () => loadHome(homeFiles.home);
   const db = new Db(homeFiles.db);
+  // Every event written is a line in the log too, but the agent's chatter: one place, every decision.
+  const log = opts.log ?? new FileLog(homeFiles.log);
+  db.onEvent = (project, runId, actor, type, summary) => {
+    const text = eventLine(project, runId, actor, type, summary);
+    if (text) log.line(text);
+  };
   const secrets = new SecretStore(homeFiles.secrets);
   const token = daemonToken(homeFiles.token);
   const sessions = new Tmux(TMUX_SOCKET);
@@ -129,6 +138,15 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
+  /**
+   * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
+   * account's, so one project's sessions hitting it holds every project on that agent. Null when none.
+   */
+  const limitOf = (p: Served): LimitState | null => limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(p.config.agent.kind) ?? null;
+  const limitLineOf = (p: Served, now: number): string | null => {
+    const l = limitOf(p);
+    return l ? limitLine(l, now) : null;
+  };
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
@@ -136,6 +154,8 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   let dispatching = false;
   /** The machine's last wake from a sleep, for the status line. */
   let woke: { at: number; ms: number } | null = null;
+  /** The last dispatch pass's line in the log: a pass that found the same writes nothing. */
+  let lastDispatch = "";
 
   async function serveProject(repo: string): Promise<void> {
     const old = oldDaemon(repo);
@@ -295,22 +315,33 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
+      const stuck = new Map<string, { unblock: Record<string, string[]>; onTheWay: Set<string> }>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
+          const unblock = p.runs.unblock();
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now) });
+          // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
+          const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
+          stuck.set(p.project, { unblock, onTheWay });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.
           errors.set(p.project, (e as Error).message);
+          log.error(`dispatch: ${p.project}`, e);
           own.push({ project: p.project, live: holds(p), plan: emptyPlan(mode(p.project)) });
         }
       }
       // What projects not served hold leaves fewer places for the rest.
       const shared = shareCap(home().maxAgents, [...own, { project: "", live: unserved(), plan: emptyPlan("dry") }]);
+      // One line for the pass, when it starts something or finds a different reason not to than the last one.
+      const seen = projects.flatMap((p) => (shared.get(p.project) ? [{ project: p.project, plan: shared.get(p.project)!, live: holds(p), cap: p.config.dispatch.maxAgents, error: errors.get(p.project) ?? null }] : []));
+      const line = dispatchLine(seen);
+      if (line !== lastDispatch || seen.some((s) => s.plan.mode === "live" && s.plan.start.length)) log.line(line);
+      lastDispatch = line;
       for (const p of projects) {
         const next = shared.get(p.project);
         if (!next) continue;
@@ -325,9 +356,18 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         const next = shared.get(p.project);
         if (next?.mode !== "live") continue;
         for (const issue of next.start) {
-          await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`));
+          await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => {
+            db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`);
+            log.error(`start: ${p.project} ${issueRef(issue.id)}`, e);
+          });
         }
+        // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
+        const seen = stuck.get(p.project);
+        if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
       }
+    } catch (e) {
+      log.error("dispatch", e);
+      throw e;
     } finally {
       dispatching = false;
       changed();
@@ -366,6 +406,10 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   await reload();
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
+  const monitorFailed = (project: string, e: unknown) => {
+    db.addEvent(project, null, "monitor", "monitor.error", (e as Error).message);
+    log.error(`monitor: ${project}`, e);
+  };
 
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   const timers = [
@@ -378,21 +422,22 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         for (const p of served.values()) p.runs.woke(now, slept);
         void dispatch();
       }
-      for (const p of served.values()) void p.runs.monitor().catch((e) => db.addEvent(p.project, null, "monitor", "monitor.error", (e as Error).message));
-      for (const p of served.values()) void p.hr?.endIfIdle().catch(() => {});
+      for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
+      for (const p of served.values()) void p.hr?.endIfIdle().catch((e) => log.error(`hr: ${p.project}`, e));
       probe.collect();
       probeEagerly();
     }, MONITOR_SEC * 1000),
-    setInterval(() => void gauge.refresh().catch(() => {}), MEASURE_SEC * 1000),
+    setInterval(() => void gauge.refresh().catch((e) => log.error("machine gauge", e)), MEASURE_SEC * 1000),
   ];
-  void dispatch();
-  for (const p of served.values()) void p.runs.monitor().catch(() => {});
+  void dispatch().catch(() => {});
+  for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
 
   // ---- API ----
   const app = makeApi({
     db,
     token,
     woke: () => woke,
+    limit: limitOf,
     sessions,
     projects: ordered,
     problems: () => problems,
@@ -427,12 +472,17 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
   writeFileSync(homeFiles.port, JSON.stringify({ port }));
   // With the port written, the probe can try it: proven before any run.
   probeEagerly();
+  // The banner, once per start: the version, the port, what is served and how, and what could not be.
+  log.line(
+    [`started shogun-flow ${packageVersion()} on port ${port} (pid ${process.pid}), from ${homeFiles.home}`, ...ordered().map((p) => `${p.project}: ${!isStarted(db, p.project) ? "being set up" : mode(p.project)}, from ${p.repo}`), ...problems.map((p) => `not served: ${p.repo}: ${p.error}`)].join("\n"),
+  );
 
   return {
     url: `http://127.0.0.1:${port}`,
     projects: ordered().map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
     problems,
     stop: async () => {
+      log.line(`stopped (pid ${process.pid}); agent sessions go on in tmux`);
       for (const t of timers) clearInterval(t);
       if (pending) clearTimeout(pending);
       rmSync(homeFiles.daemon, { force: true });

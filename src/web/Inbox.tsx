@@ -145,7 +145,7 @@ export function ItemRow({ item, selected, fresh, named, onSelect }: { item: Inbo
       <span className="flex items-start gap-2">
         <VerbChip verb={item.verb} focusable={false} />
         <span className="wrap-words verbatim min-w-0 flex-1 text-13 font-medium text-text">
-          {card.run && <span className="text-muted">{issueRef(card.run.issue)} </span>}
+          {item.issue && <span className="text-muted">{issueRef(item.issue.id)} </span>}
           {item.title}
         </span>
       </span>
@@ -279,12 +279,16 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
         </span>
       </div>
       <h1 className="wrap-words verbatim mt-2 text-20 font-medium text-text">{item.title}</h1>
-      {run && (
+      {item.issue && (
         <div className="mt-1 flex flex-wrap gap-x-3 text-12">
-          <a href={run.url} target="_blank" rel="noreferrer" className="text-muted">
-            issue {issueRef(run.issue)}
-          </a>
-          {run.pr && prUrl && (
+          {item.issue.url ? (
+            <a href={item.issue.url} target="_blank" rel="noreferrer" className="text-muted">
+              issue {issueRef(item.issue.id)}
+            </a>
+          ) : (
+            <span className="text-muted">issue {issueRef(item.issue.id)}</span>
+          )}
+          {run?.pr && prUrl && (
             <a href={prUrl} target="_blank" rel="noreferrer" className="text-muted">
               pull request #{run.pr}
             </a>
@@ -373,7 +377,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
 
       {item.message && (
         <section className="mt-6">
-          <div className="label-caps">{card.kind === "report" ? `the ${run?.role ?? "agent"}'s report` : item.screen ? (card.kind === "proposal" ? "the change" : "on the screen") : `what the ${run?.role ?? "agent"} says`}</div>
+          <div className="label-caps">{card.kind === "report" ? `the ${run?.role ?? "agent"}'s report` : card.kind === "stuck" ? "what it waits for" : item.screen ? (card.kind === "proposal" ? "the change" : "on the screen") : `what the ${run?.role ?? "agent"} says`}</div>
           <div className="mt-2">
             <Folded>{item.screen ? <pre className="screen screen-fit p-2 text-muted">{item.message}</pre> : <Markdown text={item.message} className="text-13" />}</Folded>
           </div>

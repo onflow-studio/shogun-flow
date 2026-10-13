@@ -45,7 +45,7 @@ export function classifyPlan(text: string): Plan | null {
 }
 
 /** How an ended run ended, in the one vocabulary History's rows, its filter, a run's header and the Team feed share. */
-export const ENDINGS = ["handed over", "merged", "review ok", "changes asked", "blocked", "failed", "stopped", "lost"] as const;
+export const ENDINGS = ["handed over", "merged", "review ok", "changes asked", "to ci-fixer", "blocked", "failed", "stopped", "lost"] as const;
 export type Ending = (typeof ENDINGS)[number];
 
 /**
@@ -62,6 +62,7 @@ export function endingOf(run: Pick<Run, "status" | "outcome" | "merged_at" | "la
   if (run.status !== "done") return null;
   if (run.outcome === "changes") return "changes asked";
   if (run.outcome === "ok") return "review ok";
+  if (run.outcome === "fix") return "to ci-fixer";
   return "handed over";
 }
 

@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFile } from "../../bin/shogun-env.mjs";
+import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
@@ -700,6 +701,8 @@ export class ClaudeAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", ...SPOOL_FILES], gitDir, ownGitDir);
     // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
+    // An `Edit(path)` rule covers every tool that edits a file (Write, NotebookEdit too); a `Write(path)`
+    // rule is not matched by Claude Code's file permission checks, so none is written.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
     const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
@@ -707,7 +710,7 @@ export class ClaudeAgent implements Agent {
     const instructions = repoInstructions(req.workdir);
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.map((f) => `Edit(${f})`)])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
@@ -916,6 +919,14 @@ export class ClaudeAgent implements Agent {
   apiError(text: string): string | null {
     const m = [...text.matchAll(/^\W*(API Error\b.*)$/gm)].at(-1);
     return m ? m[1]!.trim().slice(0, 200) : null;
+  }
+
+  /**
+   * Claude Code stops a session on the account's usage limit with a line such as `You've hit your limit · resets 11am`
+   * (or `Claude usage limit reached. Your limit will reset at 11am`), and resumes it on its own once the limit lifts.
+   */
+  limit(text: string, now: number): AgentLimit | null {
+    return readLimit(text, now, "Claude's usage limit");
   }
 
   /** Any answer from the API's host counts. Through Bedrock or Vertex there is no one host to ask, so it is taken as back. */

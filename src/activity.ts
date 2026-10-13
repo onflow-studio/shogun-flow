@@ -28,7 +28,7 @@ export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "imp
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
-  prs: { types: ["pr", "fix.conflict", "fix.update"], prefixes: ["pr.", "merge."] },
+  prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify.", "triage."] },
   settings: { types: ["settings", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.reserve", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr."] },
   labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
@@ -54,6 +54,13 @@ const TYPE_NAMES: Record<string, string> = {
   "fix.conflict": "resolving conflict",
   "merge.red": "red after update",
   "fix.update": "fixing the update",
+  "fix.fresh": "fixing the push",
+  "fix.base": "fixing the base",
+  "checks.wait": "waiting for checks",
+  "base.red": "base is red",
+  "base.green": "base is green",
+  "checks.rerun": "checks run again",
+  "checks.rerun.failed": "checks not run again",
   "merge.held": "left to owner",
   "merge.failed": "not merged",
   "merge.refused": "merge refused",

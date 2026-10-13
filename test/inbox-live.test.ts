@@ -50,6 +50,7 @@ const card = {
   id: 1,
   project: "acme/widgets",
   run_id: "r1",
+  issue: null,
   ts: NOW - 1000,
   kind: "report" as const,
   question: "#52 Add a health endpoint: pull request #218 is ready, reviewed, nothing must change",

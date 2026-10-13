@@ -9,7 +9,7 @@ import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } fr
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
-import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
@@ -45,6 +45,18 @@ describe("planDispatch", () => {
       [3, "the cap of 3 is reached"],
       [4, "the cap of 3 is reached"],
     ]);
+  });
+
+  it("starts nothing while the agent's usage limit holds, and says so on each issue", () => {
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1)], toPlan: [issue(2)], live: ["9"], limit: "Claude's usage limit, resumes ~11:00" });
+    expect(plan.start).toEqual([]);
+    expect(plan.free).toBe(2);
+    expect(plan.held).toBeNull();
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
+      [1, "Claude's usage limit, resumes ~11:00"],
+      [2, "Claude's usage limit, resumes ~11:00"],
+    ]);
+    expect(planDispatch({ mode: "live", cap: 3, ready: [issue(1)], live: [], limit: null }).start.map((i) => i.id)).toEqual(["1"]);
   });
 
   it("gives issues to plan a place under the same cap and machine guard, oldest first", () => {
@@ -832,15 +844,15 @@ describe("adapters and config", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
     const deny: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
     const closed = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**", "//srv/shogun/**"];
-    for (const path of closed) for (const tool of ["Read", "Edit", "Write"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);
-    for (const tool of ["Edit", "Write"]) {
-      expect(deny).toContain(`${tool}(~/.claude/**)`);
-      for (const own of ["settings.json", "launch.sh"]) expect(deny).toContain(`${tool}(//tmp/r1/${own})`);
-    }
+    for (const path of closed) for (const tool of ["Read", "Edit"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);
+    expect(deny).toContain("Edit(~/.claude/**)");
+    for (const own of ["settings.json", "launch.sh"]) expect(deny).toContain(`Edit(//tmp/r1/${own})`);
+    // An Edit rule covers every tool that edits a file; Claude Code matches no Write(path) rule, so none is written.
+    expect(deny.filter((d) => d.startsWith("Write("))).toEqual([]);
     expect(deny).toContain("Read(~/.claude/.credentials.json)");
     expect(deny).toContain("Read(~/.claude/*.json)");
     // The worktree (but its pointer to the git folder) and the run's folder stay open, and a builder keeps its file tools.
-    expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)", "Write(//tmp/w/.git)"]);
+    expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)"]);
     expect(deny).not.toContain("Read(//tmp/r1/**)");
     expect(deny).toContain("Read(//tmp/r1/secret)");
     expect(deny).not.toContain("Edit");
@@ -1160,5 +1172,23 @@ describe("the Codex agent", () => {
     expect(ConfigSchema.safeParse({ agent: { kind: "gemini" } }).success).toBe(false);
     expect(parseRole("reviewer.md", "---\nname: reviewer\nagent: codex\n---\nReview", "repository").agent).toBe("codex");
     expect(parseRole("builder.md", "Build", "built-in").agent).toBeNull();
+  });
+});
+
+describe("stuckOn", () => {
+  const iss = (n: number, blockedBy?: string[]) => ({ id: String(n), title: `Issue ${n}`, body: "", url: `https://example.com/acme/widgets/issues/${n}`, labels: ["ready"], ...(blockedBy ? { blockedBy } : {}) });
+
+  it("names the ready issues held by blockers on no queue and with no run, and nothing else", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"]), iss(5, ["2"]), { ...iss(6), openChildren: ["7"] }], toPlan: [iss(8, ["9"])], live: [] });
+    // #5 waits for #2, which is on the way; #6 waits for its sub-issues; #8 is planned, which waits for nothing.
+    expect(stuckOn(plan, new Set(["2"]))).toEqual([{ issue: iss(4, ["2", "9"]), blockers: ["9"] }]);
+    expect(stuckOn(plan, new Set(["2", "9"]))).toEqual([]);
+  });
+
+  it("leaves out the blockers the owner skipped the wait on, in the plan and in what is stuck", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"])], live: [], unblock: { "4": ["9"] } });
+    expect(plan.waiting.map((w) => w.reason)).toEqual(["waits for #2"]);
+    expect(stuckOn(plan, new Set(), { "4": ["9"] })).toEqual([{ issue: iss(4, ["2", "9"]), blockers: ["2"] }]);
+    expect(planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"])], live: [], unblock: { "4": ["2", "9"] } }).start.map((i) => i.id)).toEqual(["4"]);
   });
 });

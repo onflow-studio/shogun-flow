@@ -2,7 +2,7 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
-import { type Card, ON_BACKGROUND, type Run } from "./core/types.ts";
+import { type Card, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { holdOf, mergedLine, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
@@ -23,7 +23,8 @@ export interface NeedItem {
 
 /** Something that stopped moving, with why. */
 export interface StoppedItem {
-  kind: "issue" | "place" | "pr" | "run";
+  /** `limit`: the agent's usage limit, said once for every session and place it holds. */
+  kind: "issue" | "place" | "pr" | "run" | "limit";
   issue: string | null;
   title: string;
   /** Why it does not move, in plain words. */
@@ -84,10 +85,16 @@ export interface AttentionInput {
   lastChange: number | null;
   /** For a handed-over pull request, when its checks turned red; absent when they are not red. */
   redSince: Map<number, number>;
+  /** For a pull request whose failing checks fail on the base branch too, when the hold began; absent when it is not held. */
+  baseRed?: Map<number, number>;
+  /** The base branch's name, for what a held pull request waits for. */
+  baseBranch?: string;
   /** Whether the tracker lets an issue be queued to plan; with the planner on, a stuck issue offers it. */
   canPlan?: boolean;
   /** How the owner queues an issue, for next when nothing is ready: "label an issue `ready`". */
   howToQueue?: string;
+  /** The agent's usage limit its sessions are stopped on: the one line (`Claude's usage limit, resumes ~11:00`), since when, how many sessions. Null when none. */
+  limit?: { line: string; since: number; runs: number } | null;
   now: number;
 }
 
@@ -133,6 +140,10 @@ export function attentionView(i: AttentionInput): AttentionView {
     const since = red(pr);
     return since != null && i.now - since >= RED_MS;
   };
+  // Held by the base branch: its failing checks fail there too, so nobody is on it until the base is green.
+  const byBase = (pr: number | null) => (pr != null ? i.baseRed?.get(pr) : undefined);
+  const base = i.baseBranch ?? "the base branch";
+  const waitsForBase = `waits for ${base}'s checks: the failing ones fail on ${base} too`;
 
   // Needs you: every open card but a report on a pull request listed below, then the pull requests handed over.
   // What is in the merge line waits for shogun-flow, not for the owner.
@@ -140,22 +151,29 @@ export function attentionView(i: AttentionInput): AttentionView {
   const readyPrs = new Set(ready.map((x) => x.pr));
   const needs: NeedItem[] = i.cards
     .filter((c) => !(c.kind === "report" && c.run?.pr != null && readyPrs.has(c.run.pr)))
-    .map((c) => ({ kind: "card", label: c.kind, issue: c.run?.issue ?? "", title: c.run?.title ?? "", detail: c.question.split("\n")[0]!.slice(0, 160), run: c.run_id, pr: c.run?.pr ?? null, page: "/inbox", at: c.ts }));
-  for (const x of ready.filter((x) => !redLong(x.pr))) {
+    .map((c) => ({ kind: "card", label: c.kind, issue: c.run?.issue ?? c.issue ?? "", title: c.run?.title ?? "", detail: c.question.split("\n")[0]!.slice(0, 160), run: c.run_id, pr: c.run?.pr ?? null, page: "/inbox", at: c.ts }));
+  for (const x of ready.filter((x) => !redLong(x.pr) && byBase(x.pr) == null)) {
     const since = red(x.pr);
     needs.push({ kind: "pr", label: "pr", issue: x.issue, title: x.title, detail: since != null ? `pull request #${x.pr} has failing checks` : `pull request #${x.pr} waits for you to merge`, run: x.run, pr: x.pr, page: "/merge", at: x.at ?? i.now });
   }
 
   const stopped: StoppedItem[] = [];
   const held: StoppedItem[] = [];
+  // The agent's usage limit, once: the sessions stopped on it and the places it holds are not stopped on their own.
+  if (i.limit) {
+    const waits = i.limit.runs ? `${count(i.limit.runs, "session waits", "sessions wait")} on it and no new one starts` : "no new session starts";
+    stopped.push({ kind: "limit", issue: null, title: `stalled: ${i.limit.line}`, reason: `${waits}; everything resumes on its own`, quiet: false, run: null, pr: null, page: "/development", since: i.limit.since });
+  }
   const idleFor = i.lastChange == null ? null : i.now - i.lastChange;
-  const idle = idleFor != null && idleFor >= PLACE_IDLE_MS;
+  const idle = idleFor != null && idleFor >= PLACE_IDLE_MS && !i.limit;
   // Ready issues that cannot start and that nothing will move, and why. Waiting for an issue on its
   // way, or for a place while places change hands, is the plan working; a stuck one offers its fix.
   const plan = !!i.canPlan && i.pipeline.stages.some((s) => s.key === "planning");
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
     if (x.waitsOn && !x.stuck) continue;
     const hold = holdOf(x, x.held!);
+    // Held by the usage limit: the one line above says it.
+    if (i.limit && hold.reason === i.limit.line) continue;
     if (heldByOwner(hold.reason)) {
       held.push({ kind: "issue", issue: x.issue, title: x.title, reason: hold.reason, quiet: true, run: null, pr: null, page: "/planning", since: null });
       continue;
@@ -172,16 +190,25 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "place", issue: null, title: `${count(i.free, "place", "places")} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but none of the waiting issues can start`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
   }
 
+  // Pull requests waiting for the base branch to be green again: handed over, or fresh from a builder and held in checking.
+  for (const x of ready.filter((x) => byBase(x.pr) != null)) {
+    stopped.push({ kind: "pr", issue: x.issue, title: x.title, reason: `pull request #${x.pr} ${waitsForBase}`, quiet: false, run: x.run, pr: x.pr, page: "/merge", since: byBase(x.pr)! });
+  }
+  for (const r of i.live.filter((r) => r.status === "checking" && byBase(r.pr) != null)) {
+    stopped.push({ kind: "pr", issue: r.issue, title: r.title, reason: `pull request #${r.pr} ${waitsForBase}`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: byBase(r.pr)! });
+  }
+
   // Pull requests red for hours that nobody is on.
-  for (const x of ready.filter((x) => redLong(x.pr))) {
+  for (const x of ready.filter((x) => redLong(x.pr) && byBase(x.pr) == null)) {
     const since = red(x.pr)!;
     stopped.push({ kind: "pr", issue: x.issue, title: x.title, reason: `pull request #${x.pr} has been red for ${duration(i.now - since)}`, quiet: false, run: x.run, pr: x.pr, page: "/merge", since });
   }
 
   // Runs with no sign of work and no card open: the card would be in needs you. A run waiting on its own
-  // background work isn't stopped: its own ceiling raises a card when it waits too long.
+  // background work isn't stopped: its own ceiling raises a card when it waits too long. One stopped on
+  // the usage limit is said once above; its clock starts again when the limit lifts.
   const carded = new Set(i.cards.map((c) => c.run_id));
-  for (const r of i.live.filter((r) => !carded.has(r.id) && r.status !== "checking" && !r.stage?.startsWith(ON_BACKGROUND) && i.now - r.last_event_at >= RUN_QUIET_MS)) {
+  for (const r of i.live.filter((r) => !carded.has(r.id) && r.status !== "checking" && !r.stage?.startsWith(ON_BACKGROUND) && !r.stage?.startsWith(ON_LIMIT) && i.now - r.last_event_at >= RUN_QUIET_MS)) {
     stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the ${r.role} has shown no sign of work for ${duration(i.now - r.last_event_at)}, without an outcome`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: r.last_event_at });
   }
 
