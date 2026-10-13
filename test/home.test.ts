@@ -52,6 +52,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   tokens_cache_read: 0,
   tokens_cache_write: 0,
   model: null,
+  account: null,
   ...over,
 });
 const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });
@@ -305,7 +306,7 @@ describe("GET /api/p/:project/home", () => {
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
-      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }),
+      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }),
       saveHome: () => {},
       reserve: async () => {},
       secrets: store,

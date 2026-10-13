@@ -783,7 +783,7 @@ describe("a usage limit", () => {
       await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
       expect(db.getRun(run.id)).toMatchObject({ status: "idle", stage: `stopped on the usage limit · ${LINE}` });
       expect(types(run.id)).toContain("limit.hit");
-      expect(runs.limits()).toEqual([{ agent: "claude", what: "Claude's usage limit", resetsAt: new Date(2026, 9, 10, 15).getTime(), since: NOON, runs: 1 }]);
+      expect(runs.limits()).toEqual([{ agent: "claude", account: null, what: "Claude's usage limit", resetsAt: new Date(2026, 9, 10, 15).getTime(), since: NOON, runs: 1 }]);
       for (const later of [2 * 60_000, 30 * 60_000, 2 * 3_600_000]) {
         vi.setSystemTime(NOON + later);
         await runs.monitor();
@@ -863,6 +863,71 @@ describe("a usage limit", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a pool of accounts", () => {
+  const NOON = new Date(2026, 9, 10, 12, 0, 0, 0).getTime();
+  const LIMIT = "You've hit your limit · resets 3pm (Europe/Madrid)";
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
+  const accounts = () => [
+    { name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main" },
+    { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" },
+  ];
+  beforeEach(() => {
+    deps.accounts = accounts;
+    runs = new RunManager(deps);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOON);
+  });
+
+  it("gives a new run the account with the most headroom, and its session that account's login folder", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(db.getRun(run.id)!.account).toBe("main");
+    expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
+    db.setSetting("account:main:usage", JSON.stringify({ used: 0.8, resetsAt: null, exhaustedAt: null, heardAt: NOON }));
+    const other = await runs.start(OTHER, "dispatcher");
+    expect(db.getRun(other.id)!.account).toBe("spare");
+    expect(launchScript(other.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+    vi.useRealTimers();
+  });
+
+  it("moves a run that hit its account's limit to the other account, in the same worktree, and marks the first exhausted until its reset", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      const before = db.getRun(run.id)!;
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      const after = db.getRun(run.id)!;
+      expect(after).toMatchObject({ account: "spare", status: "starting", workdir: before.workdir, branch: before.branch, session: before.session });
+      expect(types(run.id)).toContain("run.rehome");
+      expect(types(run.id)).not.toContain("limit.hit");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare");
+      expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+      expect(readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8")).toContain("stopped on its account's usage limit");
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, resetsAt: new Date(2026, 9, 10, 15).getTime() });
+      expect(runs.limits()).toEqual([]);
+      expect(db.openCards()).toEqual([]);
+      // The second account hits it too: nowhere to go, the run waits as it does without a pool.
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", status: "idle" });
+      expect(types(run.id)).toContain("limit.hit");
+      expect(runs.limits()).toMatchObject([{ agent: "claude", account: "spare" }]);
+      expect(runs.usageOf("spare").exhaustedAt).toBe(NOON);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pins a role's runs to the account its file names while it has headroom", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\naccount: spare\n---\nWork on #{{number}}", "repository")];
+    runs = new RunManager(deps);
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(db.getRun(run.id)!.account).toBe("spare");
+    db.setSetting("account:spare:usage", JSON.stringify({ used: 1, resetsAt: NOON + 3_600_000, exhaustedAt: NOON, heardAt: NOON }));
+    const other = await runs.start(OTHER, "dispatcher");
+    expect(db.getRun(other.id)!.account).toBe("main");
+    vi.useRealTimers();
   });
 });
 

@@ -33,7 +33,7 @@ function run(project: string, n: number, over: Partial<Run>): Run {
   return {
     id: `${project.split("/")[1]}-${n}-${over.role ?? "builder"}`, project, issue: String(n), title: `Sample issue ${n}: tidy the widget list`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "done", stage: null, pr: null,
     branch: `shogun/${n}`, workdir: "/tmp/fixture", session: `sf-${n}`, session_id: null, resumes: 0, resumed_at: null, last_message: "READY PR 1", outcome: "ready", started_at: now - 90 * MIN, ended_at: now - 60 * MIN,
-    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 120_000, tokens_out: 9_000, tokens_cache_read: 800_000, tokens_cache_write: 40_000, model: "sonnet", ...over,
+    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 120_000, tokens_out: 9_000, tokens_cache_read: 800_000, tokens_cache_write: 40_000, model: "sonnet", account: null, ...over,
   };
 }
 
@@ -90,6 +90,9 @@ export function fixtureApi(webDir?: string) {
   seed(db, PROJECTS[0]!, 5, 200, 3);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   seed(db, PROJECTS[2]!, 0, 0);
+  // Two accounts: one well into its window, one at its limit until the afternoon, so the rings differ.
+  db.setSetting("account:main:usage", JSON.stringify({ used: 0.38, resetsAt: Date.now() + 2 * 3_600_000, exhaustedAt: null, heardAt: Date.now() - 60_000 }));
+  db.setSetting("account:spare:usage", JSON.stringify({ used: 1, resetsAt: Date.now() + 3 * 3_600_000, exhaustedAt: Date.now() - 20 * 60_000, heardAt: Date.now() - 20 * 60_000 }));
   const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-fixture-")));
   const sessions = empty<Sessions>("tmux");
   const served: Served[] = PROJECTS.map((project) => {
@@ -106,7 +109,8 @@ export function fixtureApi(webDir?: string) {
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},
     machine: () => ({ loadPerCore: 0.4, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }), maxAgents: () => 4,
     // Two teams, so the board shows its grouping: widgets and gadgets under "acme", tools under "labs".
-    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
+    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, accounts: [{ name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main", pinned: false }, { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }], phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
+    homeDir: "/home/sample/.shogun", userHome: "/home/sample",
     reserve: async () => {}, secrets: store, dispatch: async () => {}, reload: async () => {}, changed: () => {}, listeners: new Set(),
     service: async () => ({ installed: false, running: false }) as never, ...(webDir ? { webDir } : {}),
   });

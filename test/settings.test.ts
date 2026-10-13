@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LinearTracker } from "../src/adapters/linear.ts";
@@ -117,7 +117,7 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
     const sent: Array<{ url: string; body: { topic: string; message: string } }> = [];
@@ -140,7 +140,7 @@ describe("settings through the API", () => {
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
       plan: null,
     };
-    db.insertRun({ id: "aaaa0001", project: "acme/widgets", issue: "7", title: "issue 7", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: Date.now(), ended_at: null, last_event_at: Date.now(), cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null });
+    db.insertRun({ id: "aaaa0001", project: "acme/widgets", issue: "7", title: "issue 7", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: Date.now(), ended_at: null, last_event_at: Date.now(), cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null });
     db.openCard({ project: "acme/widgets", run_id: "aaaa0001", kind: "ask", question: "which port?" });
     const app = makeApi({
       token: "test-token",
@@ -154,6 +154,7 @@ describe("settings through the API", () => {
       maxAgents: () => loadHome(home).maxAgents,
       home: () => loadHome(home),
       saveHome: (c) => saveHome(c, home),
+      homeDir: home,
       reserve: async (name) => void calls.push(`reserve ${name}`),
       secrets: store,
       run: async () => ({ code: 1, stdout: "", stderr: "not here" }),
@@ -166,8 +167,9 @@ describe("settings through the API", () => {
     const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
     const get = (path: string, headers: Record<string, string> = host) => app.request(path, { headers });
     const post = (path: string, body: unknown = {}, headers: Record<string, string> = host) => app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const del = (path: string, headers: Record<string, string> = host) => app.request(path, { method: "DELETE", headers: { ...headers, "content-type": "application/json" } });
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
-    return { home, repo, db, store, calls, sent, project, get, post, p };
+    return { home, repo, db, store, calls, sent, project, get, post, del, p };
   }
 
   it("lets how agents may act change, never be unset", async () => {
@@ -262,6 +264,35 @@ describe("settings through the API", () => {
     const view = (await (await get(`${p}/config`)).json()) as { home: { maxAgents: number }; defaults: { tracker: { readyLabel: string } } };
     expect(view.home.maxAgents).toBe(8);
     expect(view.defaults.tracker.readyLabel).toBe("ready");
+  });
+
+  it("keeps the agents' accounts on the machine: add one with a folder of its own, pin it, remove it, and never a token in the view", async () => {
+    const { home, db, get, post, del } = setup();
+    type View = { accounts: Array<{ name: string; agent: string; headroom: number; exhausted: boolean; pinned?: boolean; configDir?: string; runs: number }>; accountsDir: string; login?: string };
+    const empty = (await (await get("/api/machine")).json()) as View;
+    expect(empty.accounts).toEqual([]);
+    expect(empty.accountsDir).toBe(join(home, "accounts"));
+    const bad = await post("/api/machine/accounts", { name: "Main Account", agent: "claude" });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { fields: Record<string, string> }).fields.name).toContain("letters, digits and dashes");
+    const addedRes = await post("/api/machine/accounts", { name: "spare", agent: "claude" });
+    expect(addedRes.status).toBe(200);
+    const added = (await addedRes.json()) as View;
+    expect(added.accounts).toMatchObject([{ name: "spare", agent: "claude", configDir: join(home, "accounts", "spare"), headroom: 1, exhausted: false, runs: 0 }]);
+    expect(added.login).toBe(`CLAUDE_CONFIG_DIR=${JSON.stringify(join(home, "accounts", "spare"))} claude /login`);
+    expect(existsSync(join(home, "accounts", "spare"))).toBe(true);
+    expect((await post("/api/machine/accounts", { name: "spare", agent: "codex" })).status).toBe(400);
+    const own = (await (await post("/api/machine/accounts", { name: "main", agent: "claude", dir: "~/.claude" })).json()) as View;
+    expect(own.accounts.map((a) => a.name)).toEqual(["spare", "main"]);
+    expect(loadHome(home).accounts).toEqual([{ name: "spare", agent: "claude", configDir: join(home, "accounts", "spare") }, { name: "main", agent: "claude", configDir: join(homedir(), ".claude") }]);
+    const pinned = (await (await post("/api/machine/accounts/main", { pinned: true })).json()) as View;
+    expect(pinned.accounts.map((a) => [a.name, a.pinned ?? false])).toEqual([["spare", false], ["main", true]]);
+    expect(JSON.stringify(await (await get("/api/accounts")).json())).not.toMatch(/token|secret/i);
+    expect((await del("/api/machine/accounts/nope")).status).toBe(404);
+    const gone = (await (await del("/api/machine/accounts/spare")).json()) as View;
+    expect(gone.accounts.map((a) => a.name)).toEqual(["main"]);
+    expect(db.activity(["acme/widgets"], { kind: "settings" }).events.map((e) => e.type)).toEqual(expect.arrayContaining(["account.add", "account.pin", "account.remove"]));
+    expect(db.activity(["acme/widgets"], { kind: "settings" }).events.map((e) => e.summary).join("\n")).not.toMatch(/token/i);
   });
 
   it("sets the phone up once for the machine: on or off for every project, its server, and a test", async () => {

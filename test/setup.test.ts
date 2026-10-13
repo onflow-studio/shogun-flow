@@ -208,7 +208,7 @@ describe("the setup page through the API", () => {
     // This machine answered the question, unless it is a fresh home with a committed config.
     if (config.agent.permissions && !o.fresh) db.setSetting("acme/widgets:permissions", config.agent.permissions);
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     let mode: Mode = "dry";
     const dispatched = { n: 0 };
@@ -456,7 +456,7 @@ describe("the setup page through the API", () => {
 
   it("refuses to go live on a project another daemon works", async () => {
     const { db, post, p, mode } = setup(undefined, { working: ["7", "9"] });
-    db.insertRun({ id: "aaaa0009", project: "acme/widgets", issue: "9", title: "issue 9", url: "https://example.com/acme/widgets/issues/9", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: 1, ended_at: null, last_event_at: 1, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null });
+    db.insertRun({ id: "aaaa0009", project: "acme/widgets", issue: "9", title: "issue 9", url: "https://example.com/acme/widgets/issues/9", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: 1, ended_at: null, last_event_at: 1, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null });
     const refused = await post(`${p}/setup/start`);
     expect(refused.status).toBe(400);
     expect(refused.body.error).toBe("another shogun-flow is working acme/widgets: #7 carries shogun:working and no run on this machine took it. one machine should run a repository: stop the other daemon, or take shogun:working off when it is left over");

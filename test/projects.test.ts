@@ -20,7 +20,7 @@ function run(id: string, project: string, n: number, over: Partial<Run> = {}): R
   return {
     id, project, issue: String(n), title: `issue ${n}`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null,
     branch: `shogun/${n}`, workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null,
-    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over,
+    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null, ...over,
   };
 }
 
@@ -83,7 +83,7 @@ describe("shareCap", () => {
 describe("the list of projects", () => {
   it("adds a repository once, and removes it", () => {
     const home = mkdtempSync(join(tmpdir(), "shogun-home-"));
-    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } });
+    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } });
     expect(addProject("/src/widgets", home)).toBe(true);
     expect(addProject("/src/widgets/", home)).toBe(false);
     expect(addProject("/src/gadgets", home)).toBe(true);
@@ -187,7 +187,7 @@ describe("the API", () => {
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
-      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }),
+      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }),
       saveHome: () => {},
       reserve: async () => {},
       secrets: new SecretStore("/nonexistent/secrets.json", {}),

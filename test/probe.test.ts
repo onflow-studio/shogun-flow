@@ -38,7 +38,7 @@ function run(id: string, status: Run["status"] = "working"): Run {
   return {
     id, project: "acme/widgets", issue: "7", title: "issue 7", url: "https://github.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status, stage: null, pr: null,
     branch: "shogun/7", workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null,
-    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null,
+    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null,
   };
 }
 

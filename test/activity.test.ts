@@ -10,7 +10,7 @@ function run(id: string, project: string, n: number, role = "builder"): Run {
   return {
     id, project, issue: String(n), title: `issue ${n}`, url: `https://github.com/${project}/issues/${n}`, role, role_version: "v1", agent: "claude", status: "working", stage: null, pr: null,
     branch: `shogun/${n}`, workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null,
-    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null,
+    last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null,
   };
 }
 

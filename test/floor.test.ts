@@ -6,7 +6,7 @@ import type { PipelineStage } from "../src/pipeline.ts";
 const run = (over: Partial<Run>): Run =>
   ({
     id: "r1", project: "acme/widgets", issue: "12", title: "Tidy the list", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp", session: "s", session_id: null, resumes: 0, resumed_at: null,
-    last_message: null, outcome: null, started_at: 1_000, ended_at: null, last_event_at: 2_000, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over,
+    last_message: null, outcome: null, started_at: 1_000, ended_at: null, last_event_at: 2_000, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null, ...over,
   }) as Run;
 
 const ev = (id: number, type: string, summary: string): Pick<EventRow, "id" | "ts" | "type" | "summary"> => ({ id, ts: id * 1000, type, summary });

@@ -145,7 +145,7 @@ describe("every page of the board", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const tracker = { kind: "github", open: async () => [], setup: async () => {} } as unknown as Tracker;
     const project: Served = {
@@ -168,7 +168,7 @@ describe("every page of the board", () => {
     const now = Date.now();
     const roles = loadRoles(new URL("../roles", import.meta.url).pathname, repo);
     const merging: MergeItem = { issue: "8", title: "issue 8", url: "https://example.com/acme/widgets/issues/8", run: "aaaa0002", role: "builder", pr: 3, prUrl: "https://example.com/acme/widgets/pull/3", review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "auto-merge is off", refused: null, doing: null, queued: false, files: 2, at: now };
-    const run = { id: "aaaa0001", project: P, issue: "7", title: "issue 7", url: "https://example.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status: "working" as const, stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null, last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null };
+    const run = { id: "aaaa0001", project: P, issue: "7", title: "issue 7", url: "https://example.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status: "working" as const, stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now, ended_at: null, last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null };
     db.insertRun(run);
     db.insertRun({ ...run, id: "aaaa0002", issue: "8", title: "issue 8", status: "done", outcome: "READY PR 3", pr: 3, ended_at: now });
     db.openCard({ project: P, run_id: "aaaa0001", kind: "ask", question: "which port?", choices: [{ label: "3000" }, { label: "4000", description: "the usual one" }], recommended: 1 });

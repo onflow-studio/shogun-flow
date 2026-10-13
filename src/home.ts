@@ -23,6 +23,8 @@ export function homePaths(home = homeDir()) {
     token: join(home, "token"),
     /** Secrets set on the board, mode 600 (`secrets.ts`). */
     secrets: join(home, "secrets.json"),
+    /** Where an added account's login lives when the owner gave no folder: `accounts/<name>/`. */
+    accounts: join(home, "accounts"),
     /** The daemon's log (`log.ts`): what each pass decided, one line each; the service's output goes there too. */
     log: join(home, "daemon.log"),
   };
@@ -39,6 +41,24 @@ export const HomeConfigSchema = z.object({
   hues: z.record(z.string(), z.number().int().min(0)).default({}),
   /** Each repository's team, by path: the owner's grouping on the board (`teams.ts`); a repository without one is in no team. */
   teams: z.record(z.string(), z.string().min(1).max(40)).default({}),
+  /**
+   * The agents' accounts on this machine (`src/core/accounts.ts`): a name, the agent's kind and where the
+   * login lives (a config folder for Claude Code, a home for Codex), never a token. None configured: each
+   * agent runs on the owner's own login, as always. With several, a run takes the one with the most
+   * headroom and moves to another when it hits its usage limit.
+   */
+  accounts: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "a name of letters, digits and dashes"),
+        agent: z.enum(["claude", "codex"]),
+        configDir: z.string().min(1).optional(),
+        home: z.string().min(1).optional(),
+        pinned: z.boolean().optional(),
+      }),
+    )
+    .default([])
+    .refine((list) => new Set(list.map((a) => a.name)).size === list.length, { message: "two accounts share a name" }),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({

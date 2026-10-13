@@ -8,7 +8,7 @@ const base: Run = {
   id: "r1", project: P, issue: "1", title: "Issue 1", url: "https://example.com/acme/widgets/issues/1", role: "builder", role_version: "v1", agent: "claude",
   status: "done", stage: null, pr: null, branch: "shogun/1", workdir: "/tmp/x", session: "s1", session_id: null, resumes: 0, resumed_at: null,
   last_message: null, outcome: "ready", started_at: 0, ended_at: 0, last_event_at: 0, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null,
-  tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null,
+  tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null,
 };
 
 /** 3,000 fictional runs: 1,500 issues, a builder and a reviewer each, issue 1 the oldest; issue 1500's reviewer still at work, issue 3 about the login page. */

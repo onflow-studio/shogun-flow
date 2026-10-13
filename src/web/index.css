@@ -334,6 +334,15 @@ kbd,
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
 }
+/* An account's headroom as a ring: the window left in merged green, the used part a hairline; warning near the end and when exhausted. */
+.account-ring {
+  display: inline-block;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--ring-hue, var(--color-stage-merged)) var(--ring-deg, 360deg), var(--color-border) 0);
+  -webkit-mask: radial-gradient(circle at center, transparent 48%, #000 52%);
+  mask: radial-gradient(circle at center, transparent 48%, #000 52%);
+}
 .rail-panel .seg {
   display: flex;
   width: 100%;
