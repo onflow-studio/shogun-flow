@@ -456,19 +456,9 @@ kbd,
   border-top: 1px solid;
   border-image: linear-gradient(90deg, color-mix(in srgb, var(--color-info) 25%, transparent), color-mix(in srgb, var(--color-info) 45%, transparent), color-mix(in srgb, var(--color-info) 25%, transparent)) 1;
 }
-/* A team on the chart: its name in small caps above its own bar; a short stub down the middle joins one team's row to the next. */
+/* A team on the chart: a stub from the bar over every team down to its name in small caps, then its own bar over its columns. */
 .chart-team {
   position: relative;
-}
-.chart-team + .chart-team::before {
-  content: "";
-  position: absolute;
-  top: -24px;
-  left: 50%;
-  height: 24px;
-  width: 1px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 12%, transparent), color-mix(in srgb, var(--color-info) 40%, transparent));
-  pointer-events: none;
 }
 .chart-team-head {
   padding: 0 0 6px 4px;

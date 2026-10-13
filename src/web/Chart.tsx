@@ -122,9 +122,11 @@ function ProjectColumn({ row, name, cards, now }: { row: ProjectRow; name: strin
 /** The columns of a group of projects, side by side under one bar. */
 function Columns({ rows, names, cards, now, label }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; now?: number; label: string }) {
   return (
-    <div className="chart-bar grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-x-3" role="list" aria-label={label}>
+    <div className="chart-bar flex flex-wrap gap-x-3" role="list" aria-label={label}>
       {rows.map((row) => (
-        <ProjectColumn key={row.project} row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
+        <div key={row.project} className="chart-col w-[min(100%,250px)] flex-none">
+          <ProjectColumn row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
+        </div>
       ))}
     </div>
   );
@@ -133,8 +135,8 @@ function Columns({ rows, names, cards, now, label }: { rows: ProjectRow[]; names
 /**
  * The chart: the owner, then the projects. With teams (`teamsOf`: the owner's grouping, a team where
  * its first project is, the projects in no team last as "other projects"), the stem splits into one
- * row per team, each under its name in small caps with how many agents work there, and its own bar
- * over its columns. Without any team, one bar over every project, as before.
+ * group per team side by side (wrapping on a narrow screen), each under its name in small caps with how
+ * many agents work there, and its own bar over its columns of a fixed width. Without any team, one bar over every project, as before.
  */
 export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; needs: number; now?: number }) {
   const groups = teamsOf(rows.map((r) => r.project), (p) => rows.find((r) => r.project === p)?.team ?? null);
@@ -158,12 +160,13 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
       </section>
       <div className="chart-stem mx-auto h-5 w-px" aria-hidden="true" />
       {teams ? (
-        <div className="chart-teams flex flex-col gap-6">
+        <div className="chart-teams chart-bar flex flex-wrap gap-x-8 gap-y-6">
           {groups.map((g) => {
             const members = rowsOf(g.projects);
             const working = members.reduce((n, r) => n + workingIn(r), 0);
             return (
-              <section key={g.name ?? ""} className="chart-team" aria-label={g.name ?? "other projects"} data-team={g.name ?? ""}>
+              <section key={g.name ?? ""} className="chart-team max-w-full flex-none" aria-label={g.name ?? "other projects"} data-team={g.name ?? ""}>
+                <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
                 <div className="chart-team-head flex items-center gap-3">
                   <span className="label-caps">{g.name ?? "other projects"}</span>
                   <span className="text-11 text-muted" data-team-working>{working ? `${working} ${working === 1 ? "agent" : "agents"} working` : "nothing working"}</span>
