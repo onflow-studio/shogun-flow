@@ -37,8 +37,10 @@ const PROJECT = "acme/widgets";
 const ISSUE: Issue = { id: "7", title: "Add a health endpoint", body: "GET /health returns ok", url: `https://github.com/${PROJECT}/issues/7`, labels: ["ready"] };
 
 const step = (s: string) => console.log(`\n== ${s}`);
+/** Says what failed and leaves nothing behind: the fixture root goes too, so a failed check keeps the runner tidy. */
 const fail = (s: string): never => {
   console.error(`FAIL: ${s}`);
+  rmSync(root, { recursive: true, force: true });
   process.exit(1);
 };
 
