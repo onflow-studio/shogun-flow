@@ -24,6 +24,8 @@ export type FeedEntry = FeedRun & { project: string };
 export type Role = CoreRole & { when: string; off: boolean };
 export type { PipelineItem, PipelineView } from "../pipeline.ts";
 export type { FeedRun, RoleCard, TeamView } from "../team.ts";
+export type { ParkView } from "../core/park.ts";
+import type { ParkView } from "../core/park.ts";
 export { issueRef } from "../core/outcome.ts";
 
 export type BoardCard = Card & { run: Run | null };
@@ -72,6 +74,8 @@ export interface State {
   tokens: TokenStats[];
   cards: BoardCard[];
   /** The cards the owner snoozed, soonest back first: the inbox's folded section, out of every count. */
+  /** The issues the owner parked on something outside the repository, each with what it waits for. */
+  parks: ParkView[];
   snoozed: BoardCard[];
   /** False until the project is started from its setup page: the board shows setup instead of home. */
   started: boolean;

@@ -78,7 +78,7 @@ describe("a secret set while the daemon runs", () => {
       seen.push((init.headers as Record<string, string>).authorization!);
       return Response.json({ data: { viewer: { id: "u-1" }, teams: { nodes: [{ id: "t", key: "WID", name: "Widgets", states: { nodes: [{ id: "s1", name: "In Progress" }, { id: "s2", name: "In Review" }] } }] } } });
     };
-    const opts = () => ({ team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: false });
+    const opts = () => ({ team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: false, waiting: { label: "waiting" } });
     const tracker = new LinearTracker(() => store.get("LINEAR_API_KEY"), opts, fetch);
     expect((await tracker.checks())[0]).toMatchObject({ name: "linear key", ok: false, detail: "LINEAR_API_KEY is not set" });
     store.set("LINEAR_API_KEY", KEY);

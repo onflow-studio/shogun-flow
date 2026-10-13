@@ -140,7 +140,7 @@ function writtenItem(card: InboxCard): InboxItem {
       const choices = card.choices.map((c) => c.label);
       const options = choices.length ? `${choices.slice(0, -1).join(", ")}${choices.length > 1 ? ", or " : ""}${choices.at(-1)}` : asks;
       const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${card.issue ? issueRef(card.issue) : "it"} until you do.`;
-      return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting" };
+      return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting", takesText: card.choices.some((c) => c.takesText) };
     }
     case "ask":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };

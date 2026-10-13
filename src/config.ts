@@ -24,6 +24,8 @@ export const ConfigSchema = z.object({
       reviewLabel: z.string().min(1).default("shogun:review"),
       /** A pull request carrying it is never merged by the daemon. */
       holdLabel: z.string().min(1).default("shogun:hold"),
+      /** An issue parked on something outside the repository carries it, off both queues, until its probe clears. */
+      waitingLabel: z.string().min(1).default("shogun:waiting"),
       /** Whether a run's start and end are also written as comments on the issue. */
       comment: z.boolean().default(true),
       /** An issue carrying any of these never starts, to be built or planned: `blocked`, `on hold`. */
@@ -36,6 +38,8 @@ export const ConfigSchema = z.object({
       workingState: z.string().min(1).optional(),
       /** Linear: the state an issue moves to when its pull request is handed over; "In Review" when unset. */
       reviewState: z.string().min(1).optional(),
+      /** Linear: the state a parked issue moves to; the waiting label when unset. */
+      waitingState: z.string().min(1).optional(),
     })
     .prefault({})
     .refine((t) => t.kind !== "linear" || !!t.team, { message: "a Linear tracker needs tracker.team, the team's key", path: ["team"] }),

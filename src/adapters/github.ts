@@ -9,6 +9,8 @@ export interface GithubLabels {
   plan: string;
   working: string;
   review: string;
+  /** A parked issue carries it, off both queues, until its probe clears. */
+  waiting: string;
 }
 
 interface RollupItem {
@@ -194,11 +196,26 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. Off: neither. */
-  async mark(issue: string, as: "ready" | "plan" | "off", note: string): Promise<void> {
+  async mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void> {
     const l = this.labels();
-    if (as === "ready") await this.relabel(issue, l.ready, [l.plan], note);
-    else if (as === "plan") await this.relabel(issue, l.plan, [l.ready], note);
-    else await this.relabel(issue, null, [l.ready, l.plan], note);
+    if (as === "ready") await this.relabel(issue, l.ready, [l.plan, l.waiting], note);
+    else if (as === "plan") await this.relabel(issue, l.plan, [l.ready, l.waiting], note);
+    else if (as === "waiting") await this.relabel(issue, l.waiting, [l.ready, l.plan], note);
+    else await this.relabel(issue, null, [l.ready, l.plan, l.waiting], note);
+  }
+
+  /** A parked issue's probe: an issue in any repository the login can read. */
+  async issueState(repo: string, number: number): Promise<"open" | "closed" | null> {
+    const out = await this.gh(["api", `repos/${repo}/issues/${number}`, "--jq", ".state"]).catch(() => null);
+    return out == null ? null : out.trim() === "closed" ? "closed" : "open";
+  }
+
+  /** A parked issue's probe: a pull request in any repository the login can read. */
+  async prState(repo: string, number: number): Promise<"open" | "closed" | "merged" | null> {
+    const out = await this.gh(["api", `repos/${repo}/pulls/${number}`, "--jq", "[.state, (.merged // false)] | @tsv"]).catch(() => null);
+    if (out == null) return null;
+    const [state, merged] = out.trim().split("\t");
+    return merged === "true" ? "merged" : state === "closed" ? "closed" : "open";
   }
 
   async handOver(issue: string, _pr: number, note: string): Promise<void> {

@@ -17,12 +17,15 @@ import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
+  /** What a parked issue's probe reads with (a URL, the registry); the global fetch when unset. */
+  fetch?: typeof globalThis.fetch;
   /** The repository's slug: every run, card and event carries it. */
   project: string;
   baseBranch: string;
@@ -119,6 +122,10 @@ const FIX_EVERY_MS = 86_400_000;
 const STUCK = "stuck:";
 /** The blockers an issue no longer waits for, `<project>:unblock:<issue>`: the owner skipped the wait. */
 const UNBLOCK = "unblock:";
+/** A parked issue, `<project>:park:<issue>`: what it waits for and since when (`Park`). */
+const PARK = "park:";
+/** The stuck card's last choice: the owner types what to wait for. */
+const WAIT_CHOICE: Choice = { label: "wait for…", description: "type it below: wait until 2026-10-20, or wait for https://…, pkg@1.2.3, owner/repo#12, owner/repo PR 34; shogun-flow probes it hourly and queues the issue again when it clears", takesText: true };
 /** What the dispatcher saw of a stuck issue: its blockers, the card once asked, and whether the phone was told. */
 interface StuckState {
   blockers: string[];
@@ -1854,6 +1861,9 @@ export class RunManager {
   async answer(cardId: number, a: { option?: number; text?: string }, by = "owner"): Promise<void> {
     const card = this.d.db.getCard(cardId);
     if (!card || card.status !== "open") return;
+    // "wait until 2026-10-20", "wait for pkg@1.2.3": the issue is parked on it, and the run, if any, stops.
+    const wait = a.text ? parseWait(a.text) : null;
+    if (wait && (card.kind === "stuck" || card.kind === "blocked" || card.kind === "ask")) return this.parkFrom(card, wait, a.text!, by);
     if (card.kind === "stuck") return this.answerStuck(card, a, by);
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
@@ -2724,6 +2734,7 @@ export class RunManager {
       for (const group of handed.values()) await this.follow(group);
       for (const group of this.offBoard(handed).values()) await this.follow(group, false);
       await this.closeMovedOn();
+      await this.probes(now);
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
@@ -3075,6 +3086,7 @@ export class RunManager {
       { label: `queue ${refs} too`, description: `${refs} ${one ? "is" : "are"} queued to build; ${issueRef(issue.id)} starts once ${one ? "it is" : "they are"} done` },
       ...(canPlan ? [{ label: `plan ${them} first`, description: `a planner writes ${refs} up first; the plan comes back to you to build` }] : []),
       { label: "skip the wait", description: `${issueRef(issue.id)} starts on the next pass; ${refs} ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}` },
+      WAIT_CHOICE,
     ];
     const question = `${issueRef(issue.id)} ${issue.title}\nwaits for ${refs}, which ${one ? "isn't" : "aren't"} queued. Queue ${refs} too, ${canPlan ? `plan ${them} first, ` : ""}or skip the wait?`;
     const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: issue.id, kind: "stuck", question: question.slice(0, 600), detail, choices });
@@ -3093,6 +3105,9 @@ export class RunManager {
   private async answerStuck(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
     const { db, project } = this.d;
     const issue = card.issue!;
+    const park = this.parkOf(issue);
+    if (park?.card === card.id) return this.answerParkAsk(card, park, a, by);
+    if (a.option !== undefined && card.choices[a.option]?.takesText) return;
     const key = `${project}:${STUCK}${issue}`;
     const state = JSON.parse(db.setting(key) ?? "null") as StuckState | null;
     const blockers = state?.blockers ?? [];
@@ -3113,6 +3128,122 @@ export class RunManager {
     db.closeCard(card.id, "answered", choice.label);
     db.deleteSetting(key);
     db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    this.d.changed();
+  }
+
+  // ---- a parked issue: waiting for the world to change ----
+
+  private parkOf(issue: string): Park | null {
+    const raw = this.d.db.setting(`${this.d.project}:${PARK}${issue}`);
+    return raw ? (JSON.parse(raw) as Park) : null;
+  }
+
+  /** The parked issues, as the board reads them: what each waits for, since when, the line Home says. */
+  parks(now = Date.now()): ParkView[] {
+    const prefix = `${this.d.project}:${PARK}`;
+    return this.d.db.settingsLike(prefix).map((s) => parkView(s.key.slice(prefix.length), JSON.parse(s.value) as Park, now));
+  }
+
+  /** The owner's wait typed on a card: the card closes, the issue is parked, and a live run on it stops. */
+  private async parkFrom(card: Card, probe: Probe, text: string, by: string): Promise<void> {
+    const { db, project } = this.d;
+    const run = card.run_id ? db.getRun(card.run_id) : null;
+    const issue = card.issue ?? run?.issue;
+    if (!issue) return;
+    db.closeCard(card.id, "answered", text.trim());
+    if (run) this.event(run, by, "answer", `${card.kind}: ${text.trim()}`.slice(0, 300));
+    else db.addEvent(project, null, by, "answer", `${card.kind}: ${text.trim()}`.slice(0, 300));
+    if (card.kind === "stuck") db.deleteSetting(`${project}:${STUCK}${issue}`);
+    await this.park(issue, probe, by);
+    if (run && LIVE.includes(run.status)) await this.stop(run.id, by);
+    this.d.changed();
+  }
+
+  /** Parks the issue: off both queues under the waiting label or state, the probe kept, an event. A tracker that refuses throws and nothing is kept. */
+  async park(issue: string, probe: Probe, by = "owner", now = Date.now()): Promise<void> {
+    const { db, project } = this.d;
+    const what = probeText(probe);
+    await this.d.tracker.mark(issue, "waiting", `The owner parked this issue from shogun-flow's inbox: it waits for ${what}. shogun-flow checks hourly and queues it again when that clears.`);
+    db.setSetting(`${project}:${PARK}${issue}`, JSON.stringify({ probe, since: now } satisfies Park));
+    db.addEvent(project, null, by, "issues.park", `${issueRef(issue)} parked: ${probe.kind === "date" ? `until ${what}` : `waits for ${what}`}`);
+    this.d.changed();
+  }
+
+  /** The issue goes back to the queue: the probe cleared, or the owner said so. */
+  async unpark(issue: string, by = "owner", why = "the owner unparked it"): Promise<void> {
+    const { db, project } = this.d;
+    const park = this.parkOf(issue);
+    if (!park) return;
+    await this.d.tracker.mark(issue, "ready", `Queued to build again by shogun-flow: ${why}.`);
+    db.deleteSetting(`${project}:${PARK}${issue}`);
+    const card = park.card != null ? db.getCard(park.card) : null;
+    if (card?.status === "open") db.closeCard(card.id, "dismissed", why);
+    db.addEvent(project, null, by, "issues.unpark", `${issueRef(issue)} queued to build again: ${why}`);
+    this.d.changed();
+  }
+
+  /** What a probe reads: a URL's status, the registry's versions, an issue's or pull request's state. Nothing on a failure, which never clears a probe. */
+  private async probeRead(probe: Probe): Promise<ProbeInput> {
+    const fetch = this.d.fetch ?? globalThis.fetch;
+    const signal = AbortSignal.timeout(10_000);
+    try {
+      if (probe.kind === "url") return { status: (await fetch(probe.url, { method: "GET", redirect: "follow", signal })).status };
+      if (probe.kind === "package") {
+        const r = await fetch(`https://registry.npmjs.org/${encodeURIComponent(probe.name).replace("%40", "@")}`, { signal, headers: { accept: "application/json" } });
+        if (!r.ok) return {};
+        const body = (await r.json()) as { versions?: Record<string, unknown> };
+        return { versions: Object.keys(body.versions ?? {}) };
+      }
+      if (probe.kind === "issue") return { issueState: (await this.d.codeHost.issueState?.(probe.repo, probe.number)) ?? undefined };
+      if (probe.kind === "pr") return { prState: (await this.d.codeHost.prState?.(probe.repo, probe.number)) ?? undefined };
+    } catch {
+      return {};
+    }
+    return {};
+  }
+
+  /**
+   * From the monitor loop: each parked issue's probe, once an hour (a date needs no read). One that
+   * clears queues the issue again with a comment and an event; one failing for a month asks the
+   * owner once, on a card of the stuck kind, whether to unpark it or keep waiting.
+   */
+  async probes(now = Date.now()): Promise<void> {
+    const { db, project } = this.d;
+    const prefix = `${project}:${PARK}`;
+    for (const s of db.settingsLike(prefix)) {
+      const issue = s.key.slice(prefix.length);
+      const park = JSON.parse(s.value) as Park;
+      if (probeDue(park, now)) {
+        const input = park.probe.kind === "date" ? {} : await this.probeRead(park.probe);
+        if (probeResult(park.probe, input, now)) {
+          await this.unpark(issue, "shogun", park.probe.kind === "date" ? `the date came, ${probeText(park.probe)}` : `what it waited for came: ${probeText(park.probe)}`).catch((e) => db.addEvent(project, null, "tracker", "tracker.warn", `${issueRef(issue)} could not be queued again: ${(e as Error).message}`));
+          continue;
+        }
+        park.probed = now;
+        db.setSetting(s.key, JSON.stringify(park));
+      }
+      if (parkStale(park, now)) {
+        const title = (await this.d.tracker.issue(issue).catch(() => null))?.title ?? "";
+        const question = `${issueRef(issue)} ${title}\nhas waited a month for ${probeText(park.probe)}, which has not come. Unpark it now, or keep waiting?`;
+        const card = db.openCard({ project, run_id: null, issue, kind: "stuck", question: question.slice(0, 600), detail: null, choices: [{ label: "unpark now", description: `${issueRef(issue)} is queued to build on the next pass` }, { label: "keep waiting", description: "the probe goes on; you are not asked again" }] });
+        db.setSetting(s.key, JSON.stringify({ ...park, asked: true, card: card.id } satisfies Park));
+        db.addEvent(project, null, "shogun", "park.ask", `${issueRef(issue)} has waited a month for ${probeText(park.probe)}: unpark it, or keep waiting?`);
+        this.d.changed();
+        this.notifyStuck(card);
+      }
+    }
+  }
+
+  /** The owner's answer to the month-old park's question. */
+  private async answerParkAsk(card: Card, park: Park, a: { option?: number; text?: string }, by: string): Promise<void> {
+    const { db, project } = this.d;
+    const issue = card.issue!;
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    if (!choice) return;
+    db.closeCard(card.id, "answered", choice.label);
+    db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    if (a.option === 0) return this.unpark(issue, by, "the owner unparked it");
+    db.setSetting(`${project}:${PARK}${issue}`, JSON.stringify({ ...park, card: undefined } satisfies Park));
     this.d.changed();
   }
 }

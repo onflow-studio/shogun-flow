@@ -61,6 +61,14 @@ function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "p
   return attentionView({ mode: pin.mode, pipeline: pipelineView(pin), cards: pin.cards, live: pin.live, free: 0, lastChange: NOW, redSince: new Map(), now: NOW, ...a });
 }
 
+describe("a parked issue on home", () => {
+  it("is held by the owner, never stalled, with the line saying what it waits for", () => {
+    const v = view({}, { parks: [{ issue: "590", probe: { kind: "url", url: "https://x" }, since: NOW - HOUR, line: "waiting for https://x since Tuesday", what: "https://x" }] });
+    expect(v.held).toMatchObject([{ kind: "issue", issue: "590", reason: "waiting for https://x since Tuesday", quiet: true, page: "/planning", since: NOW - HOUR }]);
+    expect(v.stopped).toEqual([]);
+  });
+});
+
 describe("home's headline", () => {
   it("says nothing needs you when nothing does", () => {
     expect(headline(0, 0)).toBe("Nothing needs you, nothing has stopped.");
@@ -282,7 +290,7 @@ describe("GET /api/p/:project/home", () => {
       config,
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: { mergeLineView: () => [] } as unknown as RunManager,
+      runs: { mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

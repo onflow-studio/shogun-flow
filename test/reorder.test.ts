@@ -76,7 +76,7 @@ describe("reordering on the board", () => {
   const serve = (project: string): Served => {
     const repo = tmp();
     saveConfig(repo, config);
-    return { project, repo, baseBranch: "main", config, tracker: { kind: "github", open: async () => [] } as unknown as Tracker, codeHost: {} as CodeHost, runs: { mergeQueue: async () => [], mergeLineView: () => [] } as unknown as RunManager, roles: () => [], rolesDir: "", phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Served["phone"], plan: null };
+    return { project, repo, baseBranch: "main", config, tracker: { kind: "github", open: async () => [] } as unknown as Tracker, codeHost: {} as CodeHost, runs: { mergeQueue: async () => [], mergeLineView: () => [], parks: () => [] } as unknown as RunManager, roles: () => [], rolesDir: "", phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Served["phone"], plan: null };
   };
   const served = [serve("acme/widgets"), serve("acme/gadgets"), serve("acme/tools")];
   saveHome({ maxAgents: 3, port: 4700, projects: served.map((p) => p.repo), hues: { [served[0]!.repo]: 5, [served[1]!.repo]: 2, [served[2]!.repo]: 7 }, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);

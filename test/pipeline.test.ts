@@ -229,7 +229,7 @@ describe("GET /api/p/:project/pipeline", () => {
       config,
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: { mergeLineView: () => [] } as unknown as RunManager,
+      runs: { mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

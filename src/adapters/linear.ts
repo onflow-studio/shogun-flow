@@ -21,6 +21,8 @@ export interface LinearOptions {
   comments: boolean;
   /** The label that queues an issue to be planned, when the board marks one; made in the team when missing. */
   plan?: string;
+  /** A parked issue: the state it moves to, or the label it carries (made in the team when missing). */
+  waiting: { state: string } | { label: string };
 }
 
 export const LINEAR_STATES = { working: "In Progress", review: "In Review" };
@@ -219,15 +221,21 @@ export class LinearTracker implements Tracker {
    * so a Linear issue marked to plan waits for that to change. Off: neither label and, when ready
    * means a state, the team's backlog (or another not started state).
    */
-  async mark(issue: string, as: "ready" | "plan" | "off", note: string): Promise<void> {
+  async mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void> {
     const o = this.opts();
     const plan = o.plan ? [o.plan] : [];
+    const waitingLabel = "label" in o.waiting ? [o.waiting.label] : [];
+    if (as === "waiting") {
+      if ("label" in o.waiting) await this.ensureLabel(o.waiting.label, "#7FB2C2", "Parked: waits for something outside the repository, probed by shogun-flow");
+      await this.update(issue, { ...("state" in o.waiting ? { state: o.waiting.state } : { add: o.waiting.label }), remove: [...this.readyLabel(), ...plan] }, note);
+      return;
+    }
     if (as === "off") {
       await this.update(issue, { ...("state" in o.ready ? { state: await this.offState(o.ready.state) } : {}), remove: [...this.readyLabel(), ...plan] }, note);
       return;
     }
     if (as === "ready") {
-      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: plan } : { state: o.ready.state, remove: plan }, note);
+      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: [...plan, ...waitingLabel] } : { state: o.ready.state, remove: [...plan, ...waitingLabel] }, note);
       return;
     }
     if (!o.plan) throw new Error("linear: no plan label is set (tracker.planLabel)");

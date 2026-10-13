@@ -368,7 +368,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
               {busy ? "merging" : "merge"}
             </Button>
           ))}
-        {card.choices.map((choice, i) => (
+        {card.choices.map((choice, i) => choice.takesText ? null : (
           <Button key={i} variant={i === 0 && !card.recommended ? "primary" : "secondary"} className={card.recommended === i ? "btn-recommended" : ""} shortcut={LETTERS[i]} disabled={busy} onClick={() => answer({ option: i })} title={choice.description}>
             <span className="wrap-words">{choice.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
             {card.recommended === i && <span className="text-11 text-info">recommended</span>}
@@ -408,7 +408,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
             setText("");
           }}
         >
-          <input className="field min-w-0 flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.length ? "or answer in your own words" : "reply to the agent"} />
+          <input className="field min-w-0 flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.some((c) => c.takesText) ? "or wait: wait until 2026-10-20 · wait for https://… · pkg@1.2.3 · owner/repo#12" : card.choices.length ? "or answer in your own words" : "reply to the agent"} title={card.choices.find((c) => c.takesText)?.description} />
           <Button type="submit" disabled={busy || !text.trim()}>
             send
           </Button>

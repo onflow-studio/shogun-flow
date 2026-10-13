@@ -132,7 +132,7 @@ describe("the API", () => {
       config: ConfigSchema.parse({ agent: { permissions: "auto" } }),
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: { snooze: (id: number) => void (snoozed.push(id), db.snoozeCard(id, Date.now() + SNOOZE_MS)), mergeLineView: () => [] } as unknown as RunManager,
+      runs: { snooze: (id: number) => void (snoozed.push(id), db.snoozeCard(id, Date.now() + SNOOZE_MS)), mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Phone,

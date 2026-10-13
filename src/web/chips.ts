@@ -119,7 +119,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "verb:ANSWER": { means: "An agent asks you something, and its run waits for the answer.", next: `${YOURS}pick a choice, or type an answer.`, help: "the-board" },
   "verb:ALLOW": { means: "With prompts on, a tool wants to run and waits for your permission.", next: `${YOURS}allow or deny it.`, help: "how-agents-may-act" },
   "verb:UNBLOCK": { means: "An agent cannot go on and says why.", next: `${YOURS}answer it, or acknowledge it.`, help: "the-board" },
-  "verb:DECIDE": { means: "A planner wrote a plan, or a ready issue is stuck on an issue nobody queued, and waits for you to decide.", next: `${YOURS}build the plan or not yet; queue what the issue waits for, plan it first, or skip the wait.`, help: "roles" },
+  "verb:DECIDE": { means: "A planner wrote a plan, or a ready issue is stuck on an issue nobody queued, and waits for you to decide.", next: `${YOURS}build the plan or not yet; queue what the issue waits for, plan it first, skip the wait, or type what to wait for (a date, a page, a package version, an issue or pull request elsewhere) and shogun-flow probes it for you.`, help: "roles" },
   "verb:APPLY": { means: "HR proposes a change to the team only you can make, or a rule triage learnt from three answers of yours.", next: `${YOURS}apply it or dismiss it; for a rule, make it one, not this one, or ask me each time.`, help: "roles" },
   "verb:MERGE": { means: "A pull request is handed over to you to merge.", next: `${YOURS}merge it, or reply to the reviewer.`, help: "merging-from-the-board" },
   "verb:RETRY": { means: "A run failed or was lost.", next: `${YOURS}retry it, or leave it.`, help: "the-board" },

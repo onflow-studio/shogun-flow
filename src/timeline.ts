@@ -2,6 +2,7 @@
 // first, the merged ones at the bottom of their day, from the pipeline, the runs, the open cards and the pull
 // requests the database already has. Each line opens into its steps with times, its runs, its cards and its pull
 // request. Pure: the API gathers the inputs.
+import { type ParkView } from "./core/park.ts";
 import { dayLabel } from "./activity.ts";
 import { type Ending, endingOf, issueRef } from "./core/outcome.ts";
 import type { Card, Run } from "./core/types.ts";
@@ -85,6 +86,8 @@ export interface TimelineInput {
   /** The pull requests auto-merge merged on its own. */
   autoMerged: number[];
   autoMerge: boolean;
+  /** The issues the owner parked (`RunManager.parks`): each a line on the timeline saying what it waits for. */
+  parks?: ParkView[];
   now: number;
 }
 
@@ -138,14 +141,16 @@ export function timelineView(i: TimelineInput): TimelineView {
   const runsOf = new Map<string, Run[]>();
   for (const r of [...i.ended, ...i.live]) runsOf.set(r.issue, [...(runsOf.get(r.issue) ?? []), r]);
 
-  const issues = new Set<string>([...inStage.keys(), ...runsOf.keys()]);
+  const parked = new Map((i.parks ?? []).map((p) => [p.issue, p]));
+  const issues = new Set<string>([...inStage.keys(), ...runsOf.keys(), ...parked.keys()]);
   const items: TimelineItem[] = [];
   for (const issue of issues) {
     const runs = (runsOf.get(issue) ?? []).sort((a, b) => a.started_at - b.started_at);
     const staged = inStage.get(issue);
     const last = runs.at(-1);
-    const title = staged?.item.title ?? last!.title;
-    const url = staged?.item.url ?? last!.url;
+    const park = parked.get(issue);
+    const title = staged?.item.title ?? last?.title ?? "";
+    const url = staged?.item.url ?? last?.url ?? "";
 
     const steps: TimelineStep[] = [];
     const cards: TimelineCard[] = [];
@@ -186,13 +191,15 @@ export function timelineView(i: TimelineInput): TimelineView {
       const text = x.line ? `in line: ${x.line}` : red != null ? "red checks" : i.autoMerge ? "ready to merge" : "waits for you to merge";
       steps.push({ text, at: red ?? x.at, stage: "ready" });
     }
+    // Parked by the owner: what it waits for, since when; it stays on the timeline while it waits.
+    if (park) steps.push({ text: park.line, at: park.since, stage: "stopped" });
     if (!steps.length) continue;
     const pr = runs.find((r) => r.merged_at)?.pr ?? [...runs].reverse().find((r) => r.pr)?.pr ?? null;
     const merged = stage === "merged";
     const times = [...steps.map((s) => s.at), ...cards.map((c) => c.ts), ...runs.filter((r) => r.ended_at === null).map((r) => r.last_event_at)].filter((t): t is number => t != null);
     const at = times.length ? Math.max(...times) : i.now;
     // Off the timeline: an issue nothing holds whose last movement is a week old.
-    if (!staged && i.now - at > TIMELINE_DAYS * DAY) continue;
+    if (!staged && !park && i.now - at > TIMELINE_DAYS * DAY) continue;
     const texts = steps.map((s) => s.text).filter((t, k, all) => k === 0 || t !== all[k - 1]);
     const kept = texts.slice(-LINE_STEPS);
     items.push({

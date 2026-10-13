@@ -158,7 +158,7 @@ describe("the API", () => {
         stop: async (id: string) => void answered.push(`${name} stop ${id}`),
         onHook: async (id: string, event: string) => void answered.push(`${name} hook ${id} ${event}`),
         mergeQueue: async () => [],
-        mergeLineView: () => [],
+        mergeLineView: () => [], parks: () => [],
         mergeByOwner: async (pr: number) => {
           if (pr !== 41) throw new Error(`pull request #${pr} was not merged: its checks are red`);
           answered.push(`${name} merge ${pr}`);

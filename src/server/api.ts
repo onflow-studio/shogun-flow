@@ -490,6 +490,7 @@ export function makeApi(d: ApiDeps): Hono {
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (byId.get(card.run_id) ?? db.getRun(card.run_id)) : null })),
       snoozed: snoozed(p.project),
+      parks: p.runs.parks(Date.now()),
       started: isStarted(db, p.project),
       heartbeat: heartbeat(p),
     });
@@ -531,7 +532,7 @@ export function makeApi(d: ApiDeps): Hono {
     const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
+    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -541,7 +542,16 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const now = Date.now();
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, now }));
+    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), now }));
+  });
+
+  /** The issues the owner parked, each with what it waits for; and the owner's "unpark now". */
+  app.get("/api/p/:project/parks", (c) => c.json({ parks: served(c).runs.parks(Date.now()) }));
+  app.post("/api/p/:project/park/:issue/unpark", async (c) => {
+    const p = served(c);
+    await p.runs.unpark(c.req.param("issue"), "owner", "the owner unparked it");
+    void d.dispatch();
+    return c.json({ parks: p.runs.parks(Date.now()) });
   });
 
   /** What got merged: the counts (and how many shogun-flow merged on its own), touches and tokens per merged pull request, and the merged pull requests, newest first. */

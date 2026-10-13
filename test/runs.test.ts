@@ -32,6 +32,9 @@ class FakeTracker implements Tracker, CodeHost {
   base: BaseChecks = { head: "deadbeef1234", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
   baseChecks = async () => this.base;
   rerunChecks = async (pr: number) => void this.log.push(`rerun ${pr}`);
+  /** A parked issue's probe reads these: an issue or a pull request anywhere the login can read. */
+  issueState: (repo: string, n: number) => Promise<"open" | "closed" | null> = async () => null;
+  prState: (repo: string, n: number) => Promise<"open" | "closed" | "merged" | null> = async () => null;
   state: PrState["state"] = "open";
   mergedAt: number | null = null;
   branch = "shogun/7-add-a-health-endpoint";
@@ -3253,6 +3256,8 @@ describe("a red base branch", () => {
   });
 });
 
+const NOW_T = Date.now();
+
 describe("a ready issue stuck on a blocker nobody queued", () => {
   const BLOCKED: Issue = { ...ISSUE, blockedBy: ["8"] };
   const stuck = (blockers = ["8"]) => [{ issue: { ...BLOCKED, blockedBy: blockers }, blockers }];
@@ -3271,7 +3276,8 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     const [card, ...more] = open();
     expect(more).toEqual([]);
     expect(card).toMatchObject({ run_id: null, issue: "7", question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?" });
-    expect(card!.choices.map((c) => c.label)).toEqual(["queue #8 too", "plan it first", "skip the wait"]);
+    expect(card!.choices.map((c) => c.label)).toEqual(["queue #8 too", "plan it first", "skip the wait", "wait for…"]);
+    expect(card!.choices[3]).toMatchObject({ takesText: true });
     expect(card!.detail).toBe("https://github.com/acme/widgets/issues/7\n\n#8 Add a version endpoint\nhttps://github.com/acme/widgets/issues/8");
     expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: #7 Add a health endpoint: waits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?"]);
   });
@@ -3280,7 +3286,7 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "planner"], merge });
     await twice();
     expect(open()[0]).toMatchObject({ question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, or skip the wait?" });
-    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 too", "skip the wait"]);
+    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 too", "skip the wait", "wait for…"]);
   });
 
   it("queues the blocker to build, or to plan, from the card, and asks again once it is stuck again", async () => {
@@ -3301,6 +3307,92 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
       ["issues.mark", "queued #8 to plan: #7 waits for it"],
       ["issues.mark", "queued #8 to build: #7 waits for it"],
     ]);
+  });
+
+  it("parks the issue on what the owner typed: off the queue under the waiting label, the probe kept, the card closed", async () => {
+    await twice();
+    const card = open()[0]!;
+    await runs.answer(card.id, { text: "wait for widgets@1.2.3" });
+    expect(tracker.log).toEqual(["mark 7 waiting"]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "wait for widgets@1.2.3" });
+    expect(runs.parks(NOW_T).map((p) => [p.issue, p.what])).toEqual([["7", "widgets 1.2.3 on the registry"]]);
+    expect(db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => [e.type, e.summary])).toEqual([["issues.park", "#7 parked: waits for widgets 1.2.3 on the registry"]]);
+    // Words that are no wait on the stuck card do nothing, as before.
+    await twice();
+    await runs.answer(open()[0]!.id, { text: "hmm" });
+    expect(open()).toHaveLength(1);
+  });
+
+  it("probes hourly, queues the issue again when the probe clears, and never on a read that failed", async () => {
+    await twice();
+    const versions: string[] = ["1.2.2"];
+    let reads = 0;
+    deps.fetch = (async (url: string | URL | Request) => {
+      reads++;
+      expect(String(url)).toBe("https://registry.npmjs.org/widgets");
+      return new Response(JSON.stringify({ versions: Object.fromEntries(versions.map((v) => [v, {}])) }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    await runs.answer(open()[0]!.id, { text: "wait for widgets@1.2.3" });
+    await runs.probes(NOW_T);
+    expect(reads).toBe(1);
+    expect(runs.parks(NOW_T)).toHaveLength(1);
+    // Not again within the hour.
+    await runs.probes(NOW_T + 10 * 60_000);
+    expect(reads).toBe(1);
+    versions.push("1.2.3");
+    await runs.probes(NOW_T + 61 * 60_000);
+    expect(reads).toBe(2);
+    expect(runs.parks(NOW_T)).toEqual([]);
+    expect(tracker.log).toEqual(["mark 7 waiting", "mark 7 ready"]);
+    expect(db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => e.summary)).toEqual(["#7 queued to build again: what it waited for came: widgets 1.2.3 on the registry", "#7 parked: waits for widgets 1.2.3 on the registry"]);
+  });
+
+  it("a date needs no read and clears when it comes; a URL, an issue and a pull request read the code host or the web", async () => {
+    await twice();
+    await runs.answer(open()[0]!.id, { text: "wait until 2030-01-02" });
+    await runs.probes(new Date(2030, 0, 1).getTime());
+    expect(runs.parks()).toHaveLength(1);
+    await runs.probes(new Date(2030, 0, 2, 0, 1).getTime());
+    expect(runs.parks()).toEqual([]);
+    tracker.prState = async (repo: string, n: number) => (repo === "acme/other" && n === 34 ? "merged" : "open");
+    await twice();
+    await runs.answer(open()[0]!.id, { text: "wait for acme/other PR 34" });
+    await runs.probes(NOW_T);
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log.at(-1)).toBe("mark 7 ready");
+  });
+
+  it("asks once after a month of a probe not clearing, and the owner unparks it or keeps waiting", async () => {
+    deps.fetch = (async () => new Response("", { status: 503 })) as typeof fetch;
+    await twice();
+    await runs.answer(open()[0]!.id, { text: "wait for https://status.example.com/fixed" });
+    const month = NOW_T + 31 * 86_400_000;
+    await runs.probes(month);
+    const ask = open();
+    expect(ask).toHaveLength(1);
+    expect(ask[0]).toMatchObject({ issue: "7", question: "#7 Add a health endpoint\nhas waited a month for https://status.example.com/fixed, which has not come. Unpark it now, or keep waiting?" });
+    expect(ask[0]!.choices.map((c) => c.label)).toEqual(["unpark now", "keep waiting"]);
+    await runs.probes(month + 2 * 3_600_000);
+    expect(open()).toHaveLength(1);
+    await runs.answer(ask[0]!.id, { option: 1 });
+    expect(open()).toEqual([]);
+    expect(runs.parks()).toHaveLength(1);
+    await runs.probes(month + 3 * 3_600_000);
+    expect(open()).toEqual([]);
+    await runs.unpark("7");
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log.at(-1)).toBe("mark 7 ready");
+  });
+
+  it("parks a builder's issue from its blocked card and stops the run", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.mergeable = false;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the vendor's API is down until their fix ships" });
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { text: "wait for https://status.example.com/fixed" });
+    expect(db.getRun(run.id)!.status).toBe("stopped");
+    expect(runs.parks().map((p) => p.issue)).toEqual(["7"]);
+    expect(tracker.log).toContain("mark 7 waiting");
   });
 
   it("keeps the card open when the tracker refuses the choice", async () => {
@@ -3340,7 +3432,7 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     await twice();
     expect(open()).toEqual([]);
     await twice(["8", "9"]);
-    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 and #9 too", "plan them first", "skip the wait"]);
+    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 and #9 too", "plan them first", "skip the wait", "wait for…"]);
     expect(open()[0]!.question).toBe("#7 Add a health endpoint\nwaits for #8 and #9, which aren't queued. Queue #8 and #9 too, plan them first, or skip the wait?");
   });
 
