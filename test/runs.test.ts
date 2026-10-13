@@ -2984,6 +2984,29 @@ describe("roles on a trigger", () => {
     expect(db.liveRuns().map((r) => r.role)).toEqual(["gardener"]);
   });
 
+  it("a role on the project that ends with QUEUE TO PLAN queues those issues through the tracker, two a day at most", async () => {
+    extraRoles = [role("gardener", "every 1h when idle")];
+    deps.idle = () => true;
+    await runs.monitor();
+    const [first] = db.liveRuns();
+    expect(first).toMatchObject({ role: "gardener" });
+    await says(first!.id, "Two small cleanups are open and safe.\n\nQUEUE TO PLAN: #12, #34, #56");
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
+    expect(db.runEvents(first!.id).filter((e) => e.type === "tracker").map((e) => e.summary)).toEqual(["queued #34 to plan: the gardener asked for it", "queued #12 to plan: the gardener asked for it"]);
+    expect(db.runEvents(first!.id).find((e) => e.type === "issues.skipped")!.summary).toBe("gardener asked to queue #56 to plan, but queued 2 today already");
+    expect(db.getRun(first!.id)).toMatchObject({ status: "done", outcome: "report" });
+    // A later run the same day queues nothing more.
+    db.updateRun(first!.id, { started_at: Date.now() - 2 * 3_600_000 });
+    await runs.monitor();
+    const [second] = db.liveRuns();
+    await says(second!.id, "QUEUE TO PLAN: #78");
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
+    // A builder on an issue of its own never queues from its report.
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await says(builder.id, "BLOCKED: x\nQUEUE TO PLAN: #90");
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
+  });
+
   it("cooldown: not again within the window, whatever the period", async () => {
     extraRoles = [parseRole("watch.md", "---\nname: watch\non: every 1h\ncooldown: 3h\n---\nWatch {{repo}}", "repository")];
     await runs.monitor();

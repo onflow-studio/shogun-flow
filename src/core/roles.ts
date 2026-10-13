@@ -1,4 +1,4 @@
-// A role is a markdown file: frontmatter (name, title, description, model, agent, on) and the
+// A role is a markdown file: frontmatter (name, title, description, model, agent, on, default) and the
 // prompt a session starts with. The built-in ones ship in the package; a file of the same name in
 // the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
 // when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
@@ -62,6 +62,8 @@ export interface Role {
   once: boolean;
   /** `only: { label: "Bug report" }` or `only: { state: "Backlog" }`: start only while such open issues exist, listed in `{{issues}}`. */
   only: { label?: string; state?: string } | null;
+  /** `default: off`: the role runs only once the project turns it on (`roles.on`); the built-in maintenance roles are such. */
+  defaultOff: boolean;
   prompt: string;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
@@ -141,6 +143,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     cooldownMs,
     once: meta.once === undefined ? true : !/^(false|no|off|0)$/i.test(meta.once),
     only,
+    defaultOff: /^(off|false|no|0)$/i.test(meta.default ?? ""),
     prompt: (m ? m[2]! : text).trim(),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,
