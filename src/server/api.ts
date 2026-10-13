@@ -22,6 +22,7 @@ import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, 
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
+import type { RuleProposal } from "../core/learn.ts";
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
@@ -529,7 +530,8 @@ export function makeApi(d: ApiDeps): Hono {
     const card = cardOf(p, c.req.param("id"));
     const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
     if (card.kind === "proposal") {
-      if (body.option === 0) await applyProposal(p, card);
+      if (proposalOf(card)?.kind === "triage-rule") p.runs.learn.choose(card, body.option ?? -1);
+      else if (body.option === 0) await applyProposal(p, card);
       else declineProposal(p, card);
       return c.json({ ok: true });
     }
@@ -542,7 +544,8 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/cards/:id/dismiss", (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
-    if (card.kind === "proposal") declineProposal(p, card);
+    if (card.kind === "proposal" && proposalOf(card)?.kind === "triage-rule") p.runs.learn.dismissed(card);
+    else if (card.kind === "proposal") declineProposal(p, card);
     else p.runs.dismiss(card.id);
     return c.json({ ok: true });
   });
@@ -1033,7 +1036,7 @@ export function makeApi(d: ApiDeps): Hono {
   });
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
-    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: here(p), stats: db.roleStats(p.project) });
+    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: here(p), stats: db.roleStats(p.project), rules: p.runs.learn?.view() ?? null });
     // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
     const home = d.userHome ?? homedir();
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
@@ -1067,7 +1070,8 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- HR's proposals: what only the owner decides, applied from the inbox ----
 
-  type Proposal = { kind: "setting"; key: string; value: unknown; what: string } | { kind: "role"; name: string; content: string | null; what: string };
+  // A rule triage learnt (`RuleProposal`) is HR's proposal too: the run manager's `learn` opens and answers it.
+  type Proposal = { kind: "setting"; key: string; value: unknown; what: string } | { kind: "role"; name: string; content: string | null; what: string } | RuleProposal;
   const proposalKey = (card: Card) => `${card.project}:hr.proposal:${card.id}`;
   const proposalOf = (card: Card): Proposal | null => {
     const raw = db.setting(proposalKey(card));
@@ -1126,6 +1130,7 @@ export function makeApi(d: ApiDeps): Hono {
       db.closeCard(card.id, "dismissed", null);
       throw new Error("this proposal is gone: ask HR again");
     }
+    if (proposal.kind === "triage-rule") throw new Error("a rule is the run manager's to apply");
     if (proposal.kind === "setting") {
       const r = await applyConfig(p, settingPatch(proposal.key, proposal.value), "owner");
       if (r.status !== 200) throw new Error((r.body as { error: string }).error);
