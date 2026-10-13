@@ -21,6 +21,10 @@ import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { accountsOf, anyHeadroom, readUsage, usageKey } from "../core/accounts.ts";
+import { pullDecision, pullTarget, type PullInput } from "../core/pull.ts";
+import { skipLabel } from "../core/dispatcher.ts";
+import type { Issue } from "../core/types.ts";
+import { issueFlags } from "../audit.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -349,6 +353,34 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   // ---- loops ----
 
   /** Plans every project under its own cap, shares the machine's cap between them, then starts what was given a place. */
+  const pullOn = (project: string) => db.setting(`${project}:pull`) === "on";
+  const rankOf = (project: string): string[] => {
+    try {
+      const v = JSON.parse(db.setting(`${project}:next.rank`) ?? "[]") as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  /** What the pull decides for a project, from the lists this pass read; `next` is read only when the queue is short. */
+  async function pull(p: Served, ready: Issue[], toPlan: Issue[]): Promise<void> {
+    const live = new Set(db.liveRuns(p.project).map((r) => r.issue));
+    const queued = [...ready, ...toPlan].filter((i) => !live.has(i.id)).length;
+    const target = pullTarget(p.config.dispatch.pull, p.config.dispatch.maxAgents);
+    if (queued >= target) return;
+    const next = await p.tracker.next();
+    const canPlan = p.config.tracker.kind !== "linear" && rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0;
+    const input: PullInput = {
+      on: true, target, queued, next, rank: rankOf(p.project), canPlan,
+      planned: (i) => !issueFlags(i).includes("no-done-when"),
+      exclude: [...live, ...ready.map((i) => i.id), ...toPlan.map((i) => i.id), ...next.filter((i) => skipLabel(i, p.config.tracker.skipLabels)).map((i) => i.id)],
+    };
+    const d = pullDecision(input);
+    if (!d) return;
+    await p.tracker.mark(d.issue.id, d.as, d.as === "plan" ? "shogun-flow pulled this issue from the next list to be planned: the queue was short." : "shogun-flow pulled this issue from the next list to be built: the queue was short.");
+    db.addEvent(p.project, null, "dispatcher", "issues.pull", `pulled ${issueRef(d.issue.id)} to ${d.as === "plan" ? "plan" : "build"}: ${d.why}`);
+  }
+
   async function dispatch(due: (p: Served & { dispatchedAt: number }) => boolean = () => true): Promise<void> {
     if (dispatching) return;
     const now = Date.now();
@@ -369,6 +401,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
           const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now), lanes });
+          // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
+          if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
           const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
           stuck.set(p.project, { unblock, onTheWay });

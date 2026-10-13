@@ -431,6 +431,17 @@ export class Db {
     return (this.db.prepare(`SELECT * FROM events WHERE run_id = ? AND type IN (${types.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 1`).get(runId, ...types) as unknown as EventRow | undefined) ?? null;
   }
 
+  /** The issues the pull queued since `since`, each with when: the `issues.pull` events name them first (`pulled #12 to plan: …`). */
+  pulledIssues(project: string, since: number): Map<string, number> {
+    const rows = this.db.prepare("SELECT ts, summary FROM events WHERE project = ? AND type = 'issues.pull' AND ts >= ? ORDER BY ts").all(project, since) as Array<{ ts: number; summary: string }>;
+    const out = new Map<string, number>();
+    for (const r of rows) {
+      const m = /^pulled (\S+) /.exec(r.summary);
+      if (m) out.set(m[1]!.replace(/^#/, ""), r.ts);
+    }
+    return out;
+  }
+
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
   }

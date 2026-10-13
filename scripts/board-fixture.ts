@@ -105,6 +105,11 @@ export function fixtureApi(webDir?: string) {
     // gadgets follows its deploys: its Done page says when each merge went live.
     const config = ConfigSchema.parse(project === PROJECTS[1] ? { codeHost: { deployWorkflow: "deploy.yml" } } : {});
     const tracker = empty<Tracker & CodeHost>("github");
+    // widgets has a backlog: five open issues, three of them on the next list, so Planning draws the column.
+    if (project === PROJECTS[0]) {
+      const open = [96, 97, 98, 99, 100, 101].map((n) => ({ id: String(n), title: `Sample issue ${n}: ${["tidy the widget list", "name the empty state", "cache the catalogue", "retry a failed upload", "explain the filter chips", "log the slow queries"][n - 96]}`, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n > 98 ? ["next"] : [] }));
+      Object.assign(tracker, { open: async () => open, next: async () => open.filter((i) => i.labels.includes("next")), ready: async () => [], toPlan: async () => [] });
+    }
     const roles = () => loadRoles(BUILT_IN_ROLES, join(tmpdir(), "shogun-fixture-no-roles"));
     // The first project has one worktree left behind by a run of last week, which the Machine page lists.
     const workspace = Object.assign(empty<Workspace>("worktree"), project === PROJECTS[0] ? { list: async () => [{ name: "issue-77", dir: `/tmp/${project.replace("/", "-")}/.shogun/worktrees/issue-77` }], remove: async (name: string) => `removed .shogun/worktrees/${name}` } : {});

@@ -77,6 +77,8 @@ export interface Tracker {
   ready(): Promise<Issue[]>;
   /** Issues marked to be planned, oldest first. */
   toPlan(): Promise<Issue[]>;
+  /** The "next" list: issues the owner lined up to be pulled into the queue as it empties, in the tracker's own order. */
+  next(): Promise<Issue[]>;
   issue(id: string): Promise<Issue | null>;
   /** A run took the issue: it leaves the ready queue and the plan queue. */
   claim(issue: string, note: string): Promise<void>;

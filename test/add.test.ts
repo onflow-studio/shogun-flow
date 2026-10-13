@@ -313,7 +313,7 @@ describe("adding a repository", () => {
     expect(t.modes.get("acme/widgets")).toBe("dry");
     expect(isStarted(t.db, "acme/widgets")).toBe(false);
     expect(t.db.events(10, "acme/widgets").map((e) => [e.type, e.summary])).toEqual([["project.add", `added from the board: ${repo}`]]);
-    expect(t.calls.filter((c) => c[0] === "label" && c[1] === "create").length).toBe(5);
+    expect(t.calls.filter((c) => c[0] === "label" && c[1] === "create").length).toBe(6);
   });
 
   it("clones a repository first, then adds it", async () => {

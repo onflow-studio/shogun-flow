@@ -52,6 +52,29 @@ export interface Planning {
   planOn: boolean;
 }
 
+/** One issue on the next list, in the owner's order, with its place and whether the next pass pulls it. */
+export interface NextRow {
+  issue: string;
+  title: string;
+  url: string;
+  /** 1-based, in the owner's order. */
+  rank: number;
+  /** Whether the next pass would pull this one (the audit's line names it). */
+  pulls: boolean;
+}
+
+/** The next list as Planning shows it: the audit's ranked ids, each with the issue's title, and which one the next pass pulls. */
+export function nextView(audit: Pick<IssueAudit, "issues" | "pull">): NextRow[] {
+  const pull = audit.pull;
+  if (!pull) return [];
+  const byId = new Map(audit.issues.map((i) => [i.id, i]));
+  const named = /pulls (\S+) to/.exec(pull.line)?.[1]?.replace(/^#/, "") ?? null;
+  return pull.next.flatMap((id, k) => {
+    const i = byId.get(id);
+    return i ? [{ issue: id, title: i.title, url: i.url, rank: k + 1, pulls: id === named }] : [];
+  });
+}
+
 /** `live`: the issues with a live run, which are past these stages; `dispatch`: the latest plan, for what the pipeline does not list yet. */
 export function planningView(audit: IssueAudit, pipeline: PipelineView | null, live: string[], dispatch?: PlanningPlan): Planning {
   const busy = new Set(live);

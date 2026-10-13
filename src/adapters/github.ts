@@ -11,6 +11,8 @@ export interface GithubLabels {
   review: string;
   /** A parked issue carries it, off both queues, until its probe clears. */
   waiting: string;
+  /** The "next" list, pulled into the queue as it empties. */
+  next: string;
 }
 
 interface RollupItem {
@@ -119,6 +121,7 @@ export class GithubTracker extends Gh implements Tracker {
       [l.plan, "B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides"],
       [l.working, "8C9EFF", "An agent is working on it"],
       [l.review, "FF2BD6", "Its pull request is waiting for review"],
+      [l.next, "D8C8A0", "Lined up: shogun-flow pulls it into the queue as the queue empties"],
     ]);
   }
 
@@ -161,6 +164,11 @@ export class GithubTracker extends Gh implements Tracker {
     return this.labelled(this.labels().plan);
   }
 
+  /** Oldest first: the owner's rank on the board orders them, not the tracker. */
+  async next(): Promise<Issue[]> {
+    return this.labelled(this.labels().next);
+  }
+
   async working(): Promise<string[]> {
     return (await this.labelled(this.labels().working)).map((i) => i.id);
   }
@@ -195,13 +203,13 @@ export class GithubTracker extends Gh implements Tracker {
     await this.relabel(issue, l.ready, [l.plan], note);
   }
 
-  /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. Off: neither. */
+  /** To build: the ready label, without the plan label. To plan: the plan label, without the ready label, so it is planned and not built. Off: neither. Either way the issue leaves the next list. */
   async mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void> {
     const l = this.labels();
-    if (as === "ready") await this.relabel(issue, l.ready, [l.plan, l.waiting], note);
-    else if (as === "plan") await this.relabel(issue, l.plan, [l.ready, l.waiting], note);
-    else if (as === "waiting") await this.relabel(issue, l.waiting, [l.ready, l.plan], note);
-    else await this.relabel(issue, null, [l.ready, l.plan, l.waiting], note);
+    if (as === "ready") await this.relabel(issue, l.ready, [l.plan, l.waiting, l.next], note);
+    else if (as === "plan") await this.relabel(issue, l.plan, [l.ready, l.waiting, l.next], note);
+    else if (as === "waiting") await this.relabel(issue, l.waiting, [l.ready, l.plan, l.next], note);
+    else await this.relabel(issue, null, [l.ready, l.plan, l.waiting, l.next], note);
   }
 
   /** A parked issue's probe: an issue in any repository the login can read. */

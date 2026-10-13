@@ -11,7 +11,7 @@ export interface AuditIssue {
   title: string;
   url: string;
   labels: string[];
-  state: "ready" | "plan" | "working" | "review" | "skipped" | "open";
+  state: "ready" | "plan" | "working" | "review" | "skipped" | "next" | "open";
   waits: string | null;
   flags: Array<"no-done-when" | "large" | "parent">;
 }
@@ -25,8 +25,20 @@ export interface AuditFinding {
 }
 
 /** `GET /api/p/:project/issues/audit`, as the board's `IssueAudit`. */
+/** The backlog pull as the board shows it: the switch, the target, the next list in the owner's order, and what the next pass does. */
+export interface AuditPull {
+  on: boolean;
+  target: number;
+  /** The next list's issue ids, ranked: the owner's order first, then the tracker's. */
+  next: string[];
+  /** `the next pass pulls #12 to plan: the queue holds 1 of 6`, `pull is off`, … */
+  line: string;
+}
+
 export interface IssueAudit {
   counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };
+  /** The backlog pull; left out where the tracker has no next list. */
+  pull?: AuditPull;
   findings: AuditFinding[];
   issues: AuditIssue[];
   skipLabels: string[];
@@ -37,13 +49,15 @@ export interface IssueAudit {
 }
 
 export interface AuditInput {
-  tracker: Pick<Config["tracker"], "readyLabel" | "planLabel" | "workingLabel" | "reviewLabel" | "skipLabels">;
+  tracker: Pick<Config["tracker"], "readyLabel" | "planLabel" | "workingLabel" | "reviewLabel" | "skipLabels"> & Partial<Pick<Config["tracker"], "nextLabel">>;
   /** Every open issue, oldest first. */
   issues: Issue[];
   /** Issues with a live run. */
   live: string[];
   /** Issues ready without the ready label (Linear's ready state). */
   ready?: string[];
+  /** Issues on the next list without the next label (Linear's next state). */
+  next?: string[];
   /** Whether the planner can work on this tracker's issues; true unless said otherwise. */
   canPlan?: boolean;
   /** Where a new issue is written: `newIssue(tracker, repo)`. */
@@ -78,12 +92,14 @@ export function auditIssues(input: AuditInput): IssueAudit {
   const t = input.tracker;
   const live = new Set(input.live);
   const ready = new Set(input.ready ?? []);
+  const next = new Set(input.next ?? []);
   const state = (i: Issue): AuditIssue["state"] => {
     if (skipLabel(i, t.skipLabels)) return "skipped";
     if (live.has(i.id) || has(i, t.workingLabel)) return "working";
     if (has(i, t.reviewLabel)) return "review";
     if (ready.has(i.id) || has(i, t.readyLabel)) return "ready";
     if (has(i, t.planLabel)) return "plan";
+    if (next.has(i.id) || (t.nextLabel && has(i, t.nextLabel))) return "next";
     return "open";
   };
   const issues: AuditIssue[] = input.issues.map((i) => ({ id: i.id, title: i.title, url: i.url, labels: i.labels, state: state(i), waits: waitsFor(i), flags: issueFlags(i) }));

@@ -22,8 +22,8 @@ const SECTIONS = {
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
-  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "workspace.baseBranch"],
-  labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
+  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "workspace.baseBranch"],
+  labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel", "tracker.nextLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
 /** The tabs that save to the config file; Notes and What it needs are not of them. */
@@ -35,7 +35,7 @@ export type Tab = (typeof TABS)[number];
 /** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`. */
 const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
-const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays"]);
+const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull"]);
 /** Linear's states when they are not named. */
 const STATE_DEFAULTS: Record<string, string> = { "tracker.workingState": "In Progress", "tracker.reviewState": "In Review" };
 
@@ -123,6 +123,30 @@ export function TriageLine({ roles, agent, off }: { roles: Role[]; agent: string
 }
 
 /** The project's team, as on the Machine page: typed in a field with the names in use to pick from, written on Enter or when the field is left. */
+/** The backlog pull's switch, local to this machine like the mode: on, the dispatcher pulls from the next list while the queue is short. */
+export function PullLine({ project, on, target, onError }: { project: string; on: boolean; target: number; onError(e: string): void }) {
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(on);
+  useEffect(() => setNow(on), [on]);
+  const flip = (next: boolean) => {
+    setBusy(true);
+    setNow(next);
+    post(scoped("/pull", project), { on: next })
+      .catch((e: Error) => {
+        setNow(!next);
+        onError(e.message);
+      })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Line label="pull from the next list" hint={`while fewer than ${target} issues are queued, the top of the next list is queued, one a pass. on this machine, not in the config`}>
+      <span className={busy ? "opacity-60" : ""}>
+        <OnOff on={now} onChange={flip} label="pull from the next list" />
+      </span>
+    </Line>
+  );
+}
+
 export function TeamLine({ project, onError }: { project: string; onError(e: string): void }) {
   const [rows, setRows] = useState<Array<{ project: string; team: string | null }> | null>(null);
   const [value, setValue] = useState("");
@@ -1036,6 +1060,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
         <Text path="dispatch.keepRunsDays" value={d("dispatch.keepRunsDays")} error={errors["dispatch.keepRunsDays"]} onChange={set} label="keep run folders" hint="days a finished run's folder in .shogun/runs stays; its history stays on the board" def={defaults.dispatch.keepRunsDays} />
+        <PullLine project={state.project} on={state.settings.pull} target={state.settings.pullTarget} onError={onError} />
+        <Text path="dispatch.pull" value={d("dispatch.pull")} error={errors["dispatch.pull"]} onChange={set} label="pull target" hint="issues the pull keeps queued ahead of the builders, to build or to plan; twice the cap when empty" def={state.settings.pullTarget} defOf="twice the cap," />
         <TeamLine project={state.project} onError={onError} />
         <Footer section="dispatch">{hint("a new base branch applies to runs that start after it")}</Footer>
       </Panel>
@@ -1048,6 +1074,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="tracker.workingLabel" value={d("tracker.workingLabel")} error={errors["tracker.workingLabel"]} onChange={set} label="working" hint="on an issue while a run works on it" def={defaults.tracker.workingLabel} />
         <Text path="tracker.reviewLabel" value={d("tracker.reviewLabel")} error={errors["tracker.reviewLabel"]} onChange={set} label="review" hint="on an issue whose pull request is handed over" def={defaults.tracker.reviewLabel} />
         <Text path="tracker.holdLabel" value={d("tracker.holdLabel")} error={errors["tracker.holdLabel"]} onChange={set} label="hold" hint="a pull request with it is never merged on its own" def={defaults.tracker.holdLabel} />
+        <Text path="tracker.nextLabel" value={d("tracker.nextLabel")} error={errors["tracker.nextLabel"]} onChange={set} label="next" hint="an open issue with it is on the next list: ranked on planning, pulled into the queue when the queue runs short" def={defaults.tracker.nextLabel} />
         <Footer section="labels">{hint("a new label is made where issues live")}</Footer>
       </Panel>
     ),

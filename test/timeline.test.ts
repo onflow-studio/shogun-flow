@@ -116,6 +116,11 @@ describe("the timeline", () => {
     const v = view({ plan });
     expect(lines(v)).toEqual(["#7  queued → starts on the next pass", "#8  queued → the cap of 2 is reached", "#9  queued → stuck: waits for #5, which isn't queued"]);
     expect(v.days[0]!.items.map((x) => [x.stage, x.page, x.steps[0]!.at])).toEqual([["waiting", "/planning", null], ["waiting", "/planning", null], ["waiting", "/planning", null]]);
+    // An issue the pull queued says so first, with when.
+    const pulled = view({ plan }, { pulled: new Map([["8", NOW - 3 * MIN]]) });
+    const eight = pulled.days[0]!.items.find((x) => x.issue === "8")!;
+    expect(timelineLine(eight)).toBe("#8  pulled from next → queued → the cap of 2 is reached");
+    expect(eight.steps[0]).toEqual({ text: "pulled from next", at: NOW - 3 * MIN, stage: "waiting" });
   });
 
   it("puts the merged ones at the bottom of their day, greyed, and keeps the merge as one step after the runs", () => {

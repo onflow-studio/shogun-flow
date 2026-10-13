@@ -147,6 +147,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "flag:parent": { means: "The issue has sub-issues; it waits until they are closed.", next: `${NOTHING}queue its sub-issues instead.`, help: "what-it-does" },
   "audit:ready": { means: "The issue carries the ready label: a builder starts on it when there is a free place.", next: `${NOTHING}it starts on its own.`, help: "what-it-does" },
   "audit:plan": { means: "The issue is queued to plan: a planner writes it up first.", next: `${NOTHING}a card asks you to build the plan.`, help: "what-it-does" },
+  "audit:next": { means: "The issue is on the next list: the pull queues it when the queue runs short, in the order you rank it on Planning.", next: `${NOTHING}with pull on, it joins the queue on its own.`, help: "what-it-does" },
   "audit:working": { means: "A run is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
   "audit:review": { means: "The issue's pull request is handed over to you.", next: `${YOURS}merge it on Merge.`, help: "merging-from-the-board" },
   "audit:skipped": { means: "A skip label keeps the issue from starting at all.", next: `${YOURS}take the label off to let it be queued.`, help: "the-board" },

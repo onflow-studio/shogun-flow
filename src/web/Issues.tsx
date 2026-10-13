@@ -65,7 +65,7 @@ export function skipReason(issue: Pick<AuditIssue, "labels">, skipLabels: string
 }
 
 /** Issues at work, handed over or kept out are not shogun-flow's to queue. */
-const selectable = (i: AuditIssue) => i.state === "open" || i.state === "ready" || i.state === "plan";
+const selectable = (i: AuditIssue) => i.state === "open" || i.state === "ready" || i.state === "plan" || i.state === "next";
 
 export const STATE: Record<AuditIssue["state"], { text: string; className: string } | null> = {
   ready: { text: "ready", className: "border-accent text-accent" },
@@ -73,6 +73,7 @@ export const STATE: Record<AuditIssue["state"], { text: string; className: strin
   working: { text: "working", className: "border-accent-dim bg-accent-dim text-text" },
   review: { text: "review", className: "border-info/40 text-info/70" },
   skipped: { text: "skipped", className: "border-border text-muted" },
+  next: { text: "next", className: "border-stage-waiting/60 text-stage-waiting" },
   open: null,
 };
 export const FLAG: Record<AuditIssue["flags"][number], string> = { "no-done-when": "no done when", large: "large", parent: "parent" };

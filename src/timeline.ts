@@ -92,6 +92,8 @@ export interface TimelineInput {
   parks?: ParkView[];
   /** Where each merged pull request's deploy stands, when the project follows deploys (`shipped`); absent otherwise. */
   shipped?: Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>;
+  /** The issues the backlog pull queued lately, each with when (`Db.pulledIssues`); absent when none. */
+  pulled?: Map<string, number>;
   now: number;
 }
 
@@ -193,6 +195,8 @@ export function timelineView(i: TimelineInput): TimelineView {
     }
     // The plan written and waiting for the owner, and a handed-over pull request, say what they wait for.
     if (staged && !staged.item.run && (staged.stage === "waiting" || staged.stage === "planning")) {
+      const pulledAt = i.pulled?.get(issue);
+      if (pulledAt != null) steps.push({ text: "pulled from next", at: pulledAt, stage: staged.stage });
       steps.push({ text: staged.stage === "planning" ? "queued to plan" : "queued", at: null, stage: staged.stage });
       steps.push({ text: staged.item.held ?? "starts on the next pass", at: null, stage: staged.stage });
     } else if (staged?.stage === "planning" && staged.item.held) {

@@ -3,7 +3,7 @@ import type { ExecResult } from "../src/adapters/exec.ts";
 import { GithubCodeHost, GithubTracker } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
 
-const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting" };
+const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next" };
 
 /** A tracker whose `gh` gives `answer` and keeps the arguments of every call. */
 function tracker(answer: Partial<ExecResult>) {
@@ -284,13 +284,23 @@ describe("GitHub Issues as the tracker", () => {
     await t.mark("12", "plan", "queued to plan");
     await t.mark("7", "off", "taken off");
     expect(calls).toEqual([
-      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan", "--remove-label", "waiting"],
+      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next"],
       ["issue", "comment", "9", "--body", "queued to build"],
-      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready", "--remove-label", "waiting"],
+      ["issue", "edit", "12", "--add-label", "plan", "--remove-label", "ready", "--remove-label", "waiting", "--remove-label", "next"],
       ["issue", "comment", "12", "--body", "queued to plan"],
-      ["issue", "edit", "7", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting"],
+      ["issue", "edit", "7", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next"],
       ["issue", "comment", "7", "--body", "taken off"],
     ]);
+  });
+
+  it("lists the next list by its label, oldest first, and leaves the rank to the board", async () => {
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
+      calls.push(args);
+      return { code: 0, stdout: JSON.stringify([12, 3].map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, labels: [{ name: "next" }] }))), stderr: "" };
+    });
+    expect((await t.next()).map((i) => i.id)).toEqual(["3", "12"]);
+    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--label", "next", "--limit", "50", "--json", expect.any(String)]);
   });
 
   it("takes an issue off both queues when a run claims it", async () => {

@@ -112,6 +112,7 @@ class FakeTracker implements Tracker, CodeHost {
   handOver = async () => {};
   release = async () => {};
   toPlan = async () => [];
+  next = async () => [];
   markReady = async () => {};
   open = async () => [ISSUE];
   mark = async () => {};

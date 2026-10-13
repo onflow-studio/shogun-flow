@@ -23,6 +23,8 @@ export interface LinearOptions {
   plan?: string;
   /** A parked issue: the state it moves to, or the label it carries (made in the team when missing). */
   waiting: { state: string } | { label: string };
+  /** The "next" list: a workflow state, or a label, whose issues are pulled into the queue as it empties. */
+  next?: { state: string } | { label: string };
 }
 
 export const LINEAR_STATES = { working: "In Progress", review: "In Review" };
@@ -246,6 +248,17 @@ export class LinearTracker implements Tracker {
   /** The planner writes its plan through the GitHub CLI: with Linear, nothing is planned. */
   async toPlan(): Promise<Issue[]> {
     return [];
+  }
+
+  /** The "next" list in Linear's own order (the team's ranking in the state, `sortOrder`), oldest first where it says nothing. */
+  async next(): Promise<Issue[]> {
+    const o = this.opts();
+    if (!o.next) return [];
+    const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
+    if ("label" in o.next) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.next.label } }, state: OPEN });
+    else filter.state = { name: { eqIgnoreCase: o.next.state } };
+    const d = await this.gql<{ issues: { nodes: Array<LinearOpenIssue & { sortOrder?: number }> } }>(`query Next($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} sortOrder state { type } ${LINKS} } } }`, { filter });
+    return d.issues.nodes.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.number - b.number).map(withLinks);
   }
 
   /** Null only when Linear says there is no such issue; a refused key or an outage reaches the caller. */

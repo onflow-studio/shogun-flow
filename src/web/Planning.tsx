@@ -1,9 +1,10 @@
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent as KeyEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
 import { IssuesPanel } from "./Issues.tsx";
-import { type PlanningRow, planningView } from "./queue.ts";
+import { nextView, type PlanningRow, planningView } from "./queue.ts";
+import { DRAG_PX, dropIndex, LONG_PRESS_MS, moveBy, moveTo } from "./rail.ts";
 import { stageHue } from "./hues.ts";
 import { Button, DocsLink, LitOrb, Orb, Section, Ticks } from "./ui.tsx";
 
@@ -134,9 +135,141 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
           </ul>
         </Section>
       )}
+      {audit && <NextList audit={audit} pull={state.settings.pull} nextLabel={state.settings.nextLabel} canPlan={canPlan} busy={busy} act={act} onAudit={setAudit} onError={onError} />}
 
       <IssuesPanel id="not-queued" chrome="section" title="not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
     </div>
+  );
+}
+
+/**
+ * The next list: the issues the owner lined up, in their order, pulled into the queue as it empties while
+ * `pull` is on. A row is dragged to rank it (a long press for a finger), or moved with Alt+arrows; the one
+ * the next pass pulls says so. `build now` and `plan now` queue it at once, `off the list` drops it.
+ */
+export function NextList({ audit, pull, nextLabel, canPlan, busy, act, onAudit, onError }: { audit: IssueAudit; pull: boolean; nextLabel: string; canPlan: boolean; busy: string | null; act(id: string, as: As, ids?: string[]): Promise<void>; onAudit(a: IssueAudit): void; onError(e: string): void }) {
+  const rows = nextView(audit);
+  const list = useRef<HTMLUListElement | null>(null);
+  const press = useRef<{ issue: string; id: number; mouse: boolean; y: number; on: boolean; order: string[]; timer: number } | null>(null);
+  const [drag, setDrag] = useState<{ issue: string; order: string[] } | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const order = drag?.order ?? rows.map((r) => r.issue);
+  const shown = order.map((id) => rows.find((r) => r.issue === id)!).filter(Boolean);
+
+  const rank = (next: string[]) =>
+    post<IssueAudit>(scoped("/next/rank"), { order: next })
+      .then(onAudit)
+      .catch((e: Error) => onError(e.message));
+  const toggle = (on: boolean) => {
+    setSwitching(true);
+    post<IssueAudit>(scoped("/pull"), { on })
+      .then(onAudit)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setSwitching(false));
+  };
+  const others = (issue: string) => [...(list.current?.querySelectorAll<HTMLLIElement>("li[data-next]") ?? [])].filter((o) => o.dataset.next !== issue);
+  const lift = () => {
+    const p = press.current;
+    if (!p) return;
+    p.on = true;
+    setDrag({ issue: p.issue, order: p.order });
+  };
+  const drop = (keep: boolean) => {
+    const p = press.current;
+    if (!p) return;
+    window.clearTimeout(p.timer);
+    press.current = null;
+    if (p.on && keep && p.order.join("\n") !== rows.map((r) => r.issue).join("\n")) void rank(p.order);
+    setDrag(null);
+  };
+  const handlers = (issue: string) => ({
+    onPointerDown: (e: PointerEvent<HTMLLIElement>) => {
+      if (e.button !== 0 || press.current || (e.target as HTMLElement).closest("a, button")) return;
+      const mouse = e.pointerType === "mouse";
+      press.current = { issue, id: e.pointerId, mouse, y: e.clientY, on: false, order: rows.map((r) => r.issue), timer: window.setTimeout(lift, LONG_PRESS_MS) };
+    },
+    onPointerMove: (e: PointerEvent<HTMLLIElement>) => {
+      const p = press.current;
+      if (!p || p.id !== e.pointerId) return;
+      if (!p.on) {
+        const far = Math.abs(e.clientY - p.y);
+        if (p.mouse && far > DRAG_PX) lift();
+        else if (!p.mouse && far > 8) drop(false);
+        return;
+      }
+      const next = moveTo(p.order, p.issue, dropIndex(e.clientY, others(p.issue).map((o) => o.getBoundingClientRect())));
+      if (next.join("\n") === p.order.join("\n")) return;
+      p.order = next;
+      setDrag({ issue: p.issue, order: next });
+    },
+    onPointerUp: () => drop(true),
+    onPointerCancel: () => drop(false),
+    onKeyDown: (e: KeyEvent<HTMLLIElement>) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      const next = moveBy(rows.map((r) => r.issue), issue, e.key === "ArrowUp" ? -1 : 1);
+      if (next) void rank(next);
+    },
+  });
+
+  return (
+    <Section
+      title={`next · ${rows.length}`}
+      right={
+        <span className="flex items-center gap-3 text-11 text-muted">
+          <span className="max-md:hidden" data-pull-line>{audit.pull?.line ?? "no next list"}</span>
+          <span className="flex items-center gap-1.5">
+            <span>pull</span>
+            <button type="button" role="switch" aria-checked={pull} disabled={switching} className={`seg-switch rounded-row border px-2 py-0.5 text-11 ${pull ? "border-accent text-accent" : "border-border text-muted"}`} onClick={() => toggle(!pull)} data-pull-switch>
+              {pull ? "on" : "off"}
+            </button>
+          </span>
+        </span>
+      }
+    >
+      {!rows.length ? (
+        <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">
+          nothing lined up: label an issue <code className="mono">{nextLabel}</code> below and it is pulled into the queue when the queue runs short · <DocsLink section="what-it-does" />
+        </div>
+      ) : (
+        <ul ref={list} aria-label="the next list, drag to rank" data-next-list>
+          {shown.map((r, k) => (
+            <li
+              key={r.issue}
+              data-next={r.issue}
+              tabIndex={0}
+              aria-label={`${issueRef(r.issue)} ${r.title}, ${k + 1} of ${shown.length}`}
+              className={`flex min-h-9 cursor-grab select-none items-center gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-1.5 last:border-b-0 focus:outline-none focus-visible:bg-raised max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5 ${drag?.issue === r.issue ? "bg-raised opacity-80" : ""}`}
+              {...handlers(r.issue)}
+            >
+              <span className="mono w-5 flex-none text-11 text-dim" aria-hidden="true">{k + 1}</span>
+              <span className="verbatim w-12 flex-none text-12 text-muted">{issueRef(r.issue)}</span>
+              <a href={r.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline max-md:basis-[calc(100%-6rem)]" title={r.title}>
+                {r.title}
+              </a>
+              {r.pulls && pull && !drag && (
+                <span className="flex-none text-12 text-accent" data-next-pulls>
+                  the next pass pulls it
+                </span>
+              )}
+              <span className="flex flex-none items-center gap-2 max-md:ml-8">
+                <Button disabled={!!busy} onClick={() => void act(r.issue, "ready")}>
+                  {busy === `${r.issue}:ready` ? "moving…" : "build now"}
+                </Button>
+                {canPlan && (
+                  <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "plan")}>
+                    {busy === `${r.issue}:plan` ? "moving…" : "plan now"}
+                  </Button>
+                )}
+                <Button variant="ghost" disabled={!!busy} onClick={() => void act(r.issue, "off")}>
+                  {busy === `${r.issue}:off` ? "taking off…" : "off the list"}
+                </Button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
   );
 }
 

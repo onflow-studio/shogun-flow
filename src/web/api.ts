@@ -36,6 +36,8 @@ export type BoardCard = Card & { run: Run | null };
 export type HomeView = AttentionView & { stages: PipelineStage[] };
 export type { CombinedPipeline, HomeSentence, NeedItem, NextView, PipelineStage, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem };
 /** `GET /api/p/:project/timeline`: the project's issues in motion, one line each, by day. */
+import type { AuditPull } from "../audit.ts";
+export type { AuditPull };
 export type { TimelineCard, TimelineDay, TimelineItem, TimelineRun, TimelineStage, TimelineStep, TimelineView } from "../timeline.ts";
 
 /** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
@@ -63,6 +65,10 @@ export interface Settings {
   holdLabel: string;
   autoMerge: boolean;
   mergeMethod: "squash" | "merge" | "rebase";
+  /** The backlog pull's switch on this machine, how many issues it keeps queued, and the label of the next list. */
+  pull: boolean;
+  pullTarget: number;
+  nextLabel: string;
 }
 
 export interface State {
@@ -268,7 +274,7 @@ export interface AuditIssue {
   url: string;
   labels: string[];
   /** Where it stands for shogun-flow: queued to build, to plan, at work, handed over, kept out by a skip label, or just open. */
-  state: "ready" | "plan" | "working" | "review" | "skipped" | "open";
+  state: "ready" | "plan" | "working" | "review" | "skipped" | "next" | "open";
   /** Why it would not start yet (`waits for #3`, `waits for its sub-issues (#4, #5)`), or null. */
   waits: string | null;
   /** What could stall a builder on it: no "done when" in its description, too large for one pull request, a parent of other issues. */
@@ -293,6 +299,8 @@ export interface AuditFinding {
  * label, or Linear's ready state), or takes them off both queues, and answers the new audit.
  */
 export interface IssueAudit {
+  /** The backlog pull as the board shows it: its switch, its target, the next list ranked, and what the next pass does. */
+  pull?: AuditPull;
   counts: { open: number; ready: number; plan: number; working: number; review: number; skipped: number; waiting: number };
   findings: AuditFinding[];
   /** Every open issue, oldest first. */

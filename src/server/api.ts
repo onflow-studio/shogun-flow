@@ -11,7 +11,8 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
-import { auditIssues, type IssueAudit, newIssue } from "../audit.ts";
+import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
+import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
@@ -23,11 +24,11 @@ import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
-import { parseRole, triggerText, type Role } from "../core/roles.ts";
+import { parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
-import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
+import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
@@ -246,6 +247,25 @@ export function makeApi(d: ApiDeps): Hono {
     db.addEvent(p.project, null, "owner", "settings", "on this machine: auto-merge with no branch protection, the owner said yes");
   };
 
+  const pullOn = (project: string) => db.setting(`${project}:pull`) === "on";
+  const rankOf = (project: string): string[] => {
+    try {
+      const v = JSON.parse(db.setting(`${project}:next.rank`) ?? "[]") as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  /** The backlog pull as the board shows it: the switch, the target, the ranked next list and what the next pass would pull, from the audit's counts. */
+  const pullView = (p: Served, view: IssueAudit, next: Issue[], live: string[], canPlan: boolean): AuditPull => {
+    const on = pullOn(p.project);
+    const target = pullTarget(p.config.dispatch.pull, p.config.dispatch.maxAgents);
+    const queued = view.issues.filter((i) => (i.state === "ready" || i.state === "plan") && !live.includes(i.id)).length;
+    const skipped = new Set(view.issues.filter((i) => i.state === "skipped").map((i) => i.id));
+    const input: PullInput = { on, target, queued, next, rank: rankOf(p.project), canPlan: canPlan && rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0, planned: (i) => !issueFlags(i).includes("no-done-when"), exclude: [...live, ...skipped] };
+    return { on, target, next: rankNext(next, rankOf(p.project)).map((i) => i.id), line: pullLine(input) };
+  };
+
   /** The issues audit reads every open issue: kept 30 s per project, and dropped when issues are marked or the config changes. */
   const auditCache = new Map<string, { at: number; audit: Promise<IssueAudit> }>();
   const audit = (p: Served): Promise<IssueAudit> => {
@@ -253,10 +273,13 @@ export function makeApi(d: ApiDeps): Hono {
     if (hit && Date.now() - hit.at < AUDIT_TTL_MS) return hit.audit;
     const t = p.config.tracker;
     const made = (async () => {
-      // Linear's ready state is not a label: what the tracker calls ready says which issues are in it.
-      const [issues, ready] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([])]);
+      // Linear's ready and next states are not labels: what the tracker calls ready, and next, says which issues are in them.
+      const [issues, ready, next] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([]), p.tracker.next()]);
+      const live = db.liveRuns(p.project).map((r) => r.issue);
       // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
-      return auditIssues({ tracker: t, issues, live: db.liveRuns(p.project).map((r) => r.issue), ready: ready.map((i) => i.id), canPlan: p.config.tracker.kind !== "linear", newIssue: newIssue(t, p.project) });
+      const canPlan = p.config.tracker.kind !== "linear";
+      const view = auditIssues({ tracker: t, issues, live, ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan, newIssue: newIssue(t, p.project) });
+      return { ...view, pull: pullView(p, view, next, live, canPlan) };
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
     made.catch(() => auditCache.delete(p.project));
@@ -273,7 +296,7 @@ export function makeApi(d: ApiDeps): Hono {
       throw new Error(other);
     }
   };
-  const settingsView = (config: Config) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method });
+  const settingsView = (config: Config, project?: string) => ({ maxAgents: config.dispatch.maxAgents, readyLabel: config.tracker.readyLabel, model: config.agent.model, permissions: config.agent.permissions ?? null, comment: config.tracker.comment, holdLabel: config.tracker.holdLabel, autoMerge: config.merge.auto, mergeMethod: config.merge.method, pull: project ? pullOn(project) : false, pullTarget: pullTarget(config.dispatch.pull, config.dispatch.maxAgents), nextLabel: config.tracker.kind === "linear" && config.tracker.nextState ? config.tracker.nextState : config.tracker.nextLabel });
 
   // ---- every project ----
 
@@ -486,7 +509,7 @@ export function makeApi(d: ApiDeps): Hono {
       project: p.project,
       baseBranch: p.baseBranch,
       mode: d.mode(p.project),
-      settings: settingsView(here(p)),
+      settings: settingsView(here(p), p.project),
       machine: d.machine(p),
       plan: p.plan,
       runs: live,
@@ -547,7 +570,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const now = Date.now();
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), now }));
+    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), pulled: db.pulledIssues(p.project, now - 7 * 86_400_000), now }));
   });
 
   /** The issues the owner parked, each with what it waits for; and the owner's "unpark now". */
@@ -806,6 +829,32 @@ export function makeApi(d: ApiDeps): Hono {
     if (what) void d.dispatch();
     d.changed();
     if (failed) return c.json({ error: what ? `${what}, then stopped: ${failed}` : failed }, 400);
+    return c.json(await audit(p));
+  });
+
+  /** The backlog pull's switch, per project and per machine (local state, like the mode): on, the dispatcher pulls from the next list while the queue is short. */
+  app.post("/api/p/:project/pull", async (c) => {
+    const p = served(c);
+    const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
+    if (on !== pullOn(p.project)) {
+      db.setSetting(`${p.project}:pull`, on ? "on" : "off");
+      db.addEvent(p.project, null, "owner", "settings", on ? "pull on: the next list feeds the queue while it is short" : "pull off: the next list stays as it is");
+    }
+    auditCache.delete(p.project);
+    if (on) void d.dispatch();
+    d.changed();
+    return c.json(await audit(p));
+  });
+
+  /** The owner's rank of the next list: the issue ids first to last; issues not named follow in the tracker's order. */
+  app.post("/api/p/:project/next/rank", async (c) => {
+    const p = served(c);
+    const { order } = z.object({ order: z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(200) }).parse(await c.req.json());
+    const rank = [...new Set(order)];
+    db.setSetting(`${p.project}:next.rank`, JSON.stringify(rank));
+    db.addEvent(p.project, null, "owner", "issues.rank", rank.length ? `ranked the next list: ${rank.slice(0, 8).map(issueRef).join(", ")}${rank.length > 8 ? ", …" : ""}` : "cleared the next list's rank");
+    auditCache.delete(p.project);
+    d.changed();
     return c.json(await audit(p));
   });
 

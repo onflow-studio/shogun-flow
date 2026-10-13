@@ -107,6 +107,12 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => (f.labels!.name.eq !== undefined ? l === f.labels!.name.eq : l.toLowerCase() === f.labels!.name.eqIgnoreCase!.toLowerCase())) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
           return { issues: { nodes: found.map(withLinks) } };
         }
+        case "Next": {
+          const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eqIgnoreCase: string } }; state: { name?: { eqIgnoreCase: string } } };
+          const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => l.toLowerCase() === f.labels!.name.eqIgnoreCase.toLowerCase()) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
+          // Linear's own ranking: the later-made issue ranked first, to show the order is the state's, not the number's.
+          return { issues: { nodes: found.map((i) => ({ ...withLinks(i), sortOrder: -i.number })) } };
+        }
         case "Open": {
           // Two a page, whatever the query asks, so the tracker has to follow the cursor.
           const f = variables.filter as { team: { key: { eq: string } }; state: { type: { nin: string[] } } };
@@ -213,6 +219,17 @@ describe("the Linear tracker", () => {
     byState.issues.find((i) => i.identifier === "WID-5")!.state = "Done";
     await byState.t.markReady("WID-5", "build it");
     expect(byState.issues.find((i) => i.identifier === "WID-5")!.state).toBe("Todo");
+  });
+
+  it("lists the next list from its state in Linear's own order, or from a label, and nothing without either", async () => {
+    const { t, issues, issue } = linear({ next: { state: "Next" } });
+    issues.push(issue(20, "Later one", "Next", []), issue(21, "Later two", "Next", []), issue(22, "Elsewhere", "Next", [], "OPS"));
+    expect((await t.next()).map((i) => i.id)).toEqual(["WID-21", "WID-20"]);
+    const byLabel = linear({ next: { label: "next" } });
+    byLabel.labels.push({ id: "l-next", name: "next", team: { id: "t-wid" } });
+    byLabel.issues.push(byLabel.issue(30, "Lined up", "Todo", ["next"]));
+    expect((await byLabel.t.next()).map((i) => i.id)).toEqual(["WID-30"]);
+    expect(await linear({ next: undefined }).t.next()).toEqual([]);
   });
 
   it("lists every open issue of the team, oldest first, with what blocks it and its open sub-issues", async () => {

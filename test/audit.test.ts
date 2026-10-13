@@ -129,6 +129,7 @@ describe("the issues audit through the API", () => {
         return open();
       },
       ready: async () => [],
+      next: async () => open().filter((i) => i.labels.includes("next")),
       mark: async (id: string, as: string) => {
         if (id === failOn) throw new Error("gh issue edit: not found");
         marked.push(`${id} ${as}`);
@@ -208,6 +209,31 @@ describe("the issues audit through the API", () => {
     expect(db.events(10, "acme/widgets").map((e) => `${e.actor} ${e.type}: ${e.summary}`)).toContain("owner issues.mark: queued #3, #7 to build; #9 to plan");
     await post(`${p}/issues/mark`, { plan: ["ENG-12"] });
     expect(db.events(10, "acme/widgets")[0]!.summary).toBe("queued ENG-12 to plan");
+  });
+
+  it("shows the next list in the owner's rank with what the next pass pulls, switches the pull on and off, and ranks by drag", async () => {
+    const { db, get, post, p, dispatched } = setup(() => [issue("3", ["ready"]), issue("20", ["next"]), issue("21", ["next"], "rough"), issue("22", ["next"], "rough")]);
+    const first = await get(`${p}/issues/audit`);
+    expect(first.body.issues.filter((i) => i.state === "next").map((i) => i.id)).toEqual(["20", "21", "22"]);
+    expect(first.body.pull).toEqual({ on: false, target: 6, next: ["20", "21", "22"], line: "pull is off" });
+
+    const on = await post(`${p}/pull`, { on: true });
+    expect(on.status).toBe(200);
+    // Written up already: #20 goes straight to build; the queue holds the one ready issue of a target of six.
+    expect(on.body.pull).toEqual({ on: true, target: 6, next: ["20", "21", "22"], line: "the next pass pulls #20 to build: the queue holds 1 of 6" });
+    expect(dispatched.n).toBe(1);
+    expect(db.events(10, "acme/widgets")[0]!.summary).toBe("pull on: the next list feeds the queue while it is short");
+
+    const ranked = await post(`${p}/next/rank`, { order: ["22", "20"] });
+    // The harness has no planner role, so every pull goes to build.
+    expect(ranked.body.pull).toMatchObject({ next: ["22", "20", "21"], line: "the next pass pulls #22 to build: the queue holds 1 of 6" });
+    expect(db.setting("acme/widgets:next.rank")).toBe(JSON.stringify(["22", "20"]));
+    expect(db.events(10, "acme/widgets")[0]!.summary).toBe("ranked the next list: #22, #20");
+    expect((await post(`${p}/next/rank`, { order: ["3; rm"] })).status).toBe(400);
+
+    const off = await post(`${p}/pull`, { on: false });
+    expect(off.body.pull!.line).toBe("pull is off");
+    expect(dispatched.n).toBe(1);
   });
 
   it("takes issues off the queue, with an event of its own", async () => {

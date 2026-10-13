@@ -27,6 +27,7 @@ class FakeTracker implements Tracker, CodeHost {
   handOver = async (n: string, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
   release = async (n: string) => void this.log.push(`release ${n}`);
   toPlan = async () => [];
+  next = async () => [];
   markReady = async (n: string) => void this.log.push(`markReady ${n}`);
   open = async () => [ISSUE];
   mark = async () => {};

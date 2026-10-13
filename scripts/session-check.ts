@@ -51,6 +51,7 @@ const tracker: Tracker & CodeHost = {
   setup: async () => [],
   ready: async () => [ISSUE],
   toPlan: async () => [],
+  next: async () => [],
   issue: async (id) => (id === ISSUE.id ? ISSUE : null),
   claim: async (issue, note) => void claims.push(`claim ${issue}: ${note}`),
   markReady: async () => {},

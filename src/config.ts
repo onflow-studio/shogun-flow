@@ -30,8 +30,12 @@ export const ConfigSchema = z.object({
       comment: z.boolean().default(true),
       /** An issue carrying any of these never starts, to be built or planned: `blocked`, `on hold`. */
       skipLabels: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
+      /** The label of the "next" list: issues the owner lined up to be pulled into the queue as it empties (`dispatch.pull`). */
+      nextLabel: z.string().min(1).default("next"),
       /** Linear: the key of the team work comes from (`ENG`). */
       team: z.string().min(1).optional(),
+      /** Linear: the workflow state that is the "next" list, instead of the next label. */
+      nextState: z.string().min(1).optional(),
       /** Linear: the workflow state that means ready, instead of the ready label. */
       readyState: z.string().min(1).optional(),
       /** Linear: the state a claimed issue moves to; "In Progress" when unset. */
@@ -86,6 +90,8 @@ export const ConfigSchema = z.object({
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
       /** How many days a finished run's folder in `.shogun/runs/` is kept; the daily sweep removes older ones. Its row in the database stays. */
       keepRunsDays: z.number().int().min(1).max(3650).default(30),
+      /** How many issues the pull keeps queued (to build or to plan) ahead of the builders; twice the cap when unset. */
+      pull: z.number().int().min(1).max(50).nullable().default(null),
       /** Serial lanes: pull requests touching one of a lane's paths merge one at a time, and an issue whose plan names the lane (`lane: db`) waits while another holds it. */
       lanes: z
         .array(z.strictObject({ name: z.string().trim().min(1).max(40).regex(/^[a-z0-9][a-z0-9-]*$/i, "a lane's name is letters, digits and dashes"), paths: z.array(z.string().trim().min(1).max(200)).min(1).max(50) }))
