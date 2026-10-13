@@ -89,6 +89,8 @@ export interface ProjectRow {
 export interface Overview {
   /** When the daemon started. */
   startedAt: number;
+  /** The usage limit sessions are stopped on (`Claude's usage limit, resumes ~11:00`), for the status line; null when none. */
+  limit?: string | null;
   maxAgents: number;
   live: number;
   /** The runs at work in the projects the board serves. */

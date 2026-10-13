@@ -47,6 +47,18 @@ describe("planDispatch", () => {
     ]);
   });
 
+  it("starts nothing while the agent's usage limit holds, and says so on each issue", () => {
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1)], toPlan: [issue(2)], live: ["9"], limit: "Claude's usage limit, resumes ~11:00" });
+    expect(plan.start).toEqual([]);
+    expect(plan.free).toBe(2);
+    expect(plan.held).toBeNull();
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
+      [1, "Claude's usage limit, resumes ~11:00"],
+      [2, "Claude's usage limit, resumes ~11:00"],
+    ]);
+    expect(planDispatch({ mode: "live", cap: 3, ready: [issue(1)], live: [], limit: null }).start.map((i) => i.id)).toEqual(["1"]);
+  });
+
   it("gives issues to plan a place under the same cap and machine guard, oldest first", () => {
     const plan = planDispatch({ mode: "live", cap: 2, ready: [issue(3), issue(5)], toPlan: [issue(2), issue(5)], live: [] });
     expect(plan.start.map((i) => Number(i.id))).toEqual([2, 3]);

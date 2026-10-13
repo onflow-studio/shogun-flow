@@ -34,6 +34,8 @@ export interface DispatchInput {
   skipLabels?: string[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
   starting?: number;
+  /** The agent's usage limit its sessions are stopped on (`Claude's usage limit, resumes ~11:00`): nothing new starts only to stop at once. */
+  limit?: string | null;
   /** Left out, nothing is held. */
   machine?: Machine;
   limits?: MachineLimits;
@@ -123,6 +125,7 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
     if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
     else if (skipped) plan.waiting.push({ issue, reason: `labelled ${skipped}` });
     else if (waits) plan.waiting.push({ issue, reason: waits });
+    else if (input.limit) plan.waiting.push({ issue, reason: input.limit });
     else if (held) plan.waiting.push({ issue, reason: held });
     else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
     else {

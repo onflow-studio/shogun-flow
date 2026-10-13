@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFile } from "../../bin/shogun-env.mjs";
+import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
@@ -919,6 +920,14 @@ export class ClaudeAgent implements Agent {
   apiError(text: string): string | null {
     const m = [...text.matchAll(/^\W*(API Error\b.*)$/gm)].at(-1);
     return m ? m[1]!.trim().slice(0, 200) : null;
+  }
+
+  /**
+   * Claude Code stops a session on the account's usage limit with a line such as `You've hit your limit · resets 11am`
+   * (or `Claude usage limit reached. Your limit will reset at 11am`), and resumes it on its own once the limit lifts.
+   */
+  limit(text: string, now: number): AgentLimit | null {
+    return readLimit(text, now, "Claude's usage limit");
   }
 
   /** Any answer from the API's host counts. Through Bedrock or Vertex there is no one host to ask, so it is taken as back. */

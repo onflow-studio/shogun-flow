@@ -7,13 +7,15 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
+import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
-import { LIVE, ON_BACKGROUND, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -127,6 +129,9 @@ const CARRY_ON = "The connection to the API is back. Carry on where you left off
 const VERDICT_NUDGE = "Your turn ended without a verdict. Finish the review: if you started a command in the background, read its output file first. Then end with REVIEW OK or REVIEW CHANGES: <one sentence>.";
 /** Why a pull request is handed over as it is: an after-build role ended without a verdict, even once nudged. */
 const NO_VERDICT = "the turn ended without a verdict";
+/** Sent once to a session still stopped on its usage limit this long after the reset time, when the agent did not resume it. */
+const LIMIT_GRACE_MS = 5 * 60_000;
+const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do not repeat work that is already done.";
 /** Added to the role's prompt when a new session takes a run over. */
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
@@ -136,6 +141,12 @@ const REVIEWED = "reviewed, nothing must change";
 const FIX_CONFLICT = "fix.conflict";
 /** The event on a ci-fixer run started on a reviewed pull request whose checks failed once it was updated with its base. */
 const FIX_UPDATE = "fix.update";
+/** The event on a ci-fixer run started on a pull request red on its builder's push: what it pushes is read by a reviewer, as the builder's would have been. */
+const FIX_FRESH = "fix.fresh";
+/** The event on a run whose pull request waits for its checks: from when the wait for late ones is counted. */
+const CHECKS_WAIT = "checks.wait";
+/** The setting (`<project>:base.fix`): the base branch's head a ci-fixer was started on, so a red commit gets one fixer. */
+const BASE_FIX_SETTING = "base.fix";
 /**
  * The setting, per project and pull request (`<project>:merge.owner:<pr>`), that keeps the owner's
  * merge of one that is not up to date and green yet: the head its branch is being updated from,
@@ -304,6 +315,10 @@ export class RunManager {
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
   private fixing = new Set<number>();
+  /** Set while the base branch's ci-fixer is being started. */
+  private fixingBase = false;
+  /** The base branch's checks as last read, and when: asked again as often as a handed-over pull request is. */
+  private baseAsked: { at: number; value: BaseChecks | null } = { at: 0, value: null };
   /** One lock per issue: a start and the cleanup of an ended run on the same issue never overlap. */
   private issueLocks = new Map<string, Promise<unknown>>();
 
@@ -324,6 +339,8 @@ export class RunManager {
   private triggering = new Set<string>();
   /** Runs stopped on an API error: told to carry on once when the API answers, a card if the same error stops them again. */
   private apiErrors = new Map<string, { error: string; carriedOn: boolean }>();
+  /** Runs stopped on their agent's usage limit: the limit, since when, and the line it replaced. */
+  private limited = new Map<string, { limit: AgentLimit; since: number; stage: string | null }>();
   /** Starts preparing their workspace, not yet saved as live runs. */
   private preparing = 0;
   private followedAt = 0;
@@ -363,9 +380,9 @@ export class RunManager {
     return readsOnly(this.d.roles().find((r) => r.name === roleName), roleName);
   }
 
-  /** A run on a schedule works on the project as a whole: no issue in the tracker is its. */
+  /** A run on a schedule works on the project as a whole, and one fixing the base branch on a red commit: no issue in the tracker is theirs. */
   private onProject(run: Run): boolean {
-    return run.issue.startsWith(SCHEDULED);
+    return run.issue.startsWith(SCHEDULED) || run.issue.startsWith(BASE_FIX);
   }
 
   // ---- start ----
@@ -561,7 +578,7 @@ export class RunManager {
     this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
     this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
-    for (const m of [this.lastTool, this.idleSince, this.background]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.limited]) m.delete(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
@@ -714,6 +731,8 @@ export class RunManager {
         if (!s.text.trimStart().startsWith("<")) this.event(run, "agent", "prompt", firstLine(s.text));
         this.idleSince.delete(run.id);
         this.endBackground(run);
+        // The agent resumes a session stopped on its usage limit by prompting it once the limit lifts.
+        this.endLimit(run, "the session works again", Date.now());
         this.closeCards(run, ["idle", "screen"], "dismissed", "the session is working again");
         if (["idle", "waiting", "starting"].includes(run.status)) this.setStatus(run, "working");
         break;
@@ -796,10 +815,11 @@ export class RunManager {
     const outcome = classifyMessage(message);
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
-    const apiError = !review && !plan && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
+    const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
+    const apiError = !review && !plan && !limit && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     // An agent without a question tool asks by ending its turn on the question and lettered options.
-    const asks = !review && !plan && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
+    const asks = !review && !plan && !limit && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
     // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
     const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
@@ -812,6 +832,8 @@ export class RunManager {
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
+    } else if (limit) {
+      this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
       await this.stoppedOnApiError(run, apiError, messageTail(message));
     } else if (asks) {
@@ -902,14 +924,147 @@ export class RunManager {
     if (fixer && pr.mergeable === false) {
       return this.nudge(run, `Pull request #${pr.number} still does not merge cleanly with ${this.d.baseBranch}. Merge origin/${this.d.baseBranch} into the branch, resolve the conflicts, push, wait for green, then end with READY PR ${pr.number}.`, `pull request #${pr.number} still conflicts with ${this.d.baseBranch}`);
     }
+    // The agent ends at its push: checks not started yet are waited for, where pull requests get them.
+    const late = pr.checks === "none" && this.waitedForFresh(run) < NO_CHECKS_MS && (await this.checksExpected());
+    if (pr.checks === "pending" || late) return this.waitForChecks(run, pr);
     if (pr.checks === "green" || pr.checks === "none") {
-      const why = pr.checks === "none" ? "it has no checks" : "its checks are green";
-      // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge.
-      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE]) != null;
+      const why = pr.checks === "none" ? (this.d.db.latestEvent(run.id, [CHECKS_WAIT]) ? NO_CHECKS_LATE : "it has no checks") : "its checks are green";
+      // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge, or a pull request red on its builder's push.
+      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE, FIX_FRESH]) != null;
       return reread && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
-    if (pr.checks === "pending") return this.setStatus(run, "checking");
-    return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+    if (!fixer) return this.fixFresh(run, pr);
+    return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+  }
+
+  /** The run waits for its pull request's checks, live in `checking`; the wait for late ones is counted from the first time. */
+  private waitForChecks(run: Run, pr: PrState): void {
+    if (run.status !== "checking" || !this.d.db.latestEvent(run.id, [CHECKS_WAIT])) this.event(run, "shogun", CHECKS_WAIT, `pull request #${pr.number}: waiting for its checks${pr.checks === "none" ? " to start" : ""}`);
+    this.setStatus(run, "checking");
+  }
+
+  /** How long a run in `checking` has waited for its pull request's checks, from when it was last told to wait. */
+  private waitedForFresh(run: Run): number {
+    const since = this.d.db.latestEvent(run.id, [CHECKS_WAIT]);
+    return since && run.status === "checking" ? Date.now() - since.ts : 0;
+  }
+
+  /**
+   * The builder's pull request is red on its push: the builder is done, and a ci-fixer takes the
+   * pull request at once, in the place its issue holds, with a reviewer after it. Unless the failing
+   * checks fail on the base branch too: then it waits for the base, which gets a fixer of its own.
+   * Without a ci-fixer, or when none starts, the builder itself is sent back.
+   */
+  private async fixFresh(run: Run, pr: PrState): Promise<void> {
+    if (await this.heldByBase(run, pr, false)) return this.waitForChecks(run, pr);
+    const fixerRole = this.roleAt("red");
+    const back = () => this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+    if (!fixerRole) return back();
+    if (this.fixing.has(pr.number)) return;
+    this.fixing.add(pr.number);
+    try {
+      const note = `Pull request #${pr.number} was just opened by a builder and its checks fail. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}. A reviewer reads it after you.`;
+      const fixer = await this.launch(await this.issueOf(run), fixerRole.name, "shogun", { branch: run.branch, pr: pr.number, note });
+      this.event(fixer, "shogun", FIX_FRESH, `pull request #${pr.number} is red on its builder's push: fix it, then a reviewer reads it`);
+      this.event(run, "shogun", "fix.start", `pull request #${pr.number} has failing checks · run ${fixer.id}`);
+    } catch (e) {
+      this.event(run, "shogun", "fix.skipped", `pull request #${pr.number} has failing checks, and no ${fixerRole.name} started: ${(e as Error).message}`);
+      return back();
+    } finally {
+      this.fixing.delete(pr.number);
+    }
+    this.setStatus(run, "done", { outcome: "fix", pr: pr.number });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    this.cleanup(run);
+  }
+
+  /**
+   * Whether a red pull request waits for the base branch: its failing checks fail on the base at
+   * its head too, so the pull request is not the problem. The hold is written once (`base.red`),
+   * no card is opened, and the base gets its fixer. Once the base no longer explains the red, the
+   * hold ends (`base.green`) and the pull request's checks are run again, on an update with the
+   * base when there is one: `handed` says whether it waits for the owner, and is updated as one
+   * kept up to date is. True while the base is to blame, and on the pass that ends the hold.
+   */
+  private async heldByBase(run: Run, pr: PrState, handed: boolean): Promise<boolean> {
+    const base = await this.baseState();
+    const name = this.d.baseBranch;
+    const held = this.d.db.latestEvent(run.id, ["base.red", "base.green"])?.type === "base.red";
+    if (base && failsOnBase(pr.failed, base.failed)) {
+      if (!held) this.event(run, "code-host", "base.red", `pull request #${pr.number} waits for ${name}'s checks: ${pr.failed!.join(", ")} fail on ${name} at ${short(base.head)} too`);
+      await this.fixBase(base);
+      return true;
+    }
+    if (!held) return false;
+    const why = base?.checks === "red" ? "its failing checks are its own now" : `${name} is green again${base ? ` at ${short(base.head)}` : ""}`;
+    this.event(run, "code-host", "base.green", `pull request #${pr.number} no longer waits for ${name}: ${why}; its checks run again`);
+    await this.checksAgain(run, pr, handed);
+    return true;
+  }
+
+  /** The base branch's checks, read again once they are older than a handed-over pull request's follow; null when the code host cannot say. */
+  private async baseState(): Promise<BaseChecks | null> {
+    if (!this.d.codeHost.baseChecks) return null;
+    if (this.baseAsked.at && Date.now() - this.baseAsked.at < (this.d.followEveryMs ?? 180_000)) return this.baseAsked.value;
+    const value = await this.d.codeHost.baseChecks(this.d.baseBranch).catch(() => null);
+    this.baseAsked = { at: Date.now(), value };
+    return value;
+  }
+
+  /**
+   * The base branch is red: one ci-fixer run on a branch from it, opening a pull request of its
+   * own against it, once per red commit, and never while one is live or its pull request is open,
+   * nor in a dry run. It starts whatever the cap: the runs held by the base are the ones filling it.
+   */
+  private async fixBase(base: BaseChecks): Promise<void> {
+    const fixerRole = this.roleAt("red");
+    const key = `${this.d.project}:${BASE_FIX_SETTING}`;
+    if (!fixerRole || !(this.d.live?.() ?? true) || this.fixingBase || this.d.db.setting(key) === base.head) return;
+    const onBase = (r: Run) => r.issue.startsWith(BASE_FIX);
+    if (this.d.db.liveRuns(this.d.project).some(onBase) || this.d.db.followedRuns(this.d.project).some(onBase)) return;
+    const name = this.d.baseBranch;
+    const failed = base.failed.join(", ");
+    this.fixingBase = true;
+    try {
+      const issue = baseIssue(name, base.head, base.failed, base.url);
+      const note = `There is no pull request yet: ${name} itself is red at ${base.head} (${failed} fail there), and every pull request waits for it. You are on a fresh branch from origin/${name}. Read why those checks fail on ${name}, fix it, run what the repository uses to check itself, commit, push the branch, open a pull request against ${name} with gh pr create, and end with READY PR <number>. Never push to ${name} itself.`;
+      const fixer = await this.launch(issue, fixerRole.name, "shogun", { branch: `${RUN_BRANCH}${issue.id}`, note });
+      this.d.db.setSetting(key, base.head);
+      this.event(fixer, "shogun", "fix.base", `${name} is red at ${short(base.head)} (${failed}): ${fixerRole.name} fixes it on a branch of its own`);
+    } catch (e) {
+      // Told once per red commit: the held pull requests say on Home what they wait for.
+      this.d.db.setSetting(key, base.head);
+      this.d.db.addEvent(this.d.project, null, "shogun", "fix.skipped", `${name} is red at ${short(base.head)} (${failed}), and no ${fixerRole.name} started: ${(e as Error).message}`);
+    } finally {
+      this.fixingBase = false;
+    }
+    this.d.changed();
+  }
+
+  /**
+   * The pull request's checks run again now that the base no longer explains them: its branch is
+   * updated with the base (a merge, no force-push), as one waiting for the owner is kept up to date;
+   * one with nothing to take in gets its failing checks run again at its head.
+   */
+  private async checksAgain(run: Run, pr: PrState, handed: boolean): Promise<void> {
+    if (handed) {
+      if (await this.bringUp(run, pr)) return;
+    } else {
+      try {
+        await this.d.codeHost.updateBranch(pr.number, pr.head);
+        this.event(run, "shogun", "merge.update", `pull request #${pr.number} is updated with ${this.d.baseBranch}, a merge, no force-push, so its checks run again`);
+        return;
+      } catch {
+        // Nothing to take in, or the code host refused: its checks are asked for again instead.
+      }
+    }
+    try {
+      if (!this.d.codeHost.rerunChecks) throw new Error("the code host cannot run checks again");
+      await this.d.codeHost.rerunChecks(pr.number);
+      this.event(run, "shogun", "checks.rerun", `pull request #${pr.number}: its failing checks are run again`);
+    } catch (e) {
+      this.event(run, "shogun", "checks.rerun.failed", `pull request #${pr.number}: its checks were not run again: ${(e as Error).message}`);
+    }
   }
 
   /**
@@ -938,6 +1093,79 @@ export class RunManager {
     this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
     this.idleSince.delete(run.id);
     this.setStatus(run, "working");
+  }
+
+  /**
+   * The session stopped on the agent's usage limit, known to last: no card, no ping, one event, and the run's
+   * line says it. The agent resumes the session on its own once the limit lifts; the monitor keeps watch meanwhile.
+   */
+  private stoppedOnLimit(run: Run, limit: AgentLimit, now: number): void {
+    const seen = this.limited.get(run.id);
+    this.idleSince.delete(run.id);
+    this.apiErrors.delete(run.id);
+    if (seen) {
+      // A reset time read later, or a later one, is the one kept.
+      if (limit.resetsAt != null && (seen.limit.resetsAt == null || limit.resetsAt > seen.limit.resetsAt)) seen.limit = limit;
+    } else {
+      this.endBackground(run);
+      const stage = this.d.db.getRun(run.id)?.stage ?? run.stage;
+      // After a restart of the daemon the run's line says it already: the hit was written then.
+      const known = stage?.startsWith(ON_LIMIT) ?? false;
+      this.limited.set(run.id, { limit, since: now, stage: known ? null : stage });
+      if (!known) this.event(run, "agent", "limit.hit", `${limitLine(limit, now)} · it resumes on its own`);
+    }
+    const line = `${ON_LIMIT} · ${limitLine(this.limited.get(run.id)!.limit, now)}`;
+    const current = this.d.db.getRun(run.id);
+    if (current?.status === "idle" && current.stage === line) return;
+    this.setStatus(run, "idle", { stage: line });
+  }
+
+  /** The limit lifted: one event, the line it replaced back, and the quiet clocks started again. True when the run was on one. */
+  private endLimit(run: Run, why: string, now: number): boolean {
+    const seen = this.limited.get(run.id);
+    if (!seen) return false;
+    this.limited.delete(run.id);
+    this.event(run, "shogun", "limit.lifted", `${seen.limit.what} lifted after ${span(now - seen.since)}: ${why}`);
+    const patch: Partial<Run> = { last_event_at: now, ...(this.d.db.getRun(run.id)?.stage?.startsWith(ON_LIMIT) ? { stage: seen.stage } : {}) };
+    this.d.db.updateRun(run.id, patch);
+    Object.assign(run, patch);
+    this.d.changed();
+    return true;
+  }
+
+  /**
+   * A run stopped on its usage limit, looked at again: at work (the agent resumed it), the limit still on the
+   * screen (with a reset time it names now), or, a while after the reset time with nothing heard, told once
+   * that the limit lifted, if the API answers.
+   */
+  private async checkLimit(run: Run, now: number): Promise<void> {
+    const seen = this.limited.get(run.id)!;
+    const agent = this.agentOf(run.agent);
+    const screen = await this.d.sessions.capture(run.session, 40);
+    if (agent.busy(screen)) {
+      this.endLimit(run, "the session works again", now);
+      this.setStatus(run, "working");
+      return;
+    }
+    const still = agent.limit?.(screen, now) ?? null;
+    if (still) this.stoppedOnLimit(run, still, now);
+    const resetsAt = seen.limit.resetsAt;
+    if (resetsAt == null || now < resetsAt + LIMIT_GRACE_MS) return;
+    if (!(await agent.reachable())) return;
+    await this.d.sessions.sendText(run.session, LIMIT_OVER);
+    this.endLimit(run, "the reset time passed", now);
+    this.setStatus(run, "working");
+  }
+
+  /** The usage limits this project's runs are stopped on, one per run, for the dispatcher and the board. */
+  limits(): LimitState[] {
+    const out: LimitState[] = [];
+    for (const [id, seen] of this.limited) {
+      const run = this.d.db.getRun(id);
+      if (!run || !LIVE.includes(run.status)) continue;
+      out.push({ ...seen.limit, agent: this.agentOf(run.agent).kind, since: seen.since, runs: 1 });
+    }
+    return out;
   }
 
   private async nudge(run: Run, text: string, why: string): Promise<void> {
@@ -1392,14 +1620,14 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
-    await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.cleanup(run);
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
     // Handed over again (a conflict resolved, an update read again): the owner keeps one card for it.
     for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report" && c.run_id && c.run_id !== run.id && this.d.db.getRun(c.run_id)?.pr === pr)) {
       this.d.db.closeCard(card.id, "answered", "handed over again");
@@ -1425,7 +1653,7 @@ export class RunManager {
 
   /** The session stays readable for a while; the monitor lets it go, even after a restart of the daemon. */
   private cleanup(run: Run): void {
-    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
     if (this.cleanupDelay() === 0) void this.tidy(run);
   }
 
@@ -1548,6 +1776,11 @@ export class RunManager {
     if (this.onProject(run) || place === "after-merge") {
       const role = this.d.roles().find((r) => r.name === run.role);
       if (!role) throw new Error(`the ${run.role} role is gone`);
+      // A run on the base branch's red commit starts again as it was: its own branch, its own issue.
+      if (run.issue.startsWith(BASE_FIX)) {
+        await this.launch({ id: run.issue, title: run.title, body: "", url: run.url, labels: [] }, role.name, "retry", { branch: run.branch, ...(run.pr ? { pr: run.pr } : {}) });
+        return;
+      }
       await this.launch(this.onProject(run) ? scheduledIssue(role) : await this.issueOf(run), role.name, "retry", { branch: this.d.baseBranch, ...(run.pr ? { pr: run.pr } : {}) });
       return;
     }
@@ -1585,7 +1818,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
-    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
     await this.tidy(run);
   }
 
@@ -1805,7 +2038,7 @@ export class RunManager {
     }
     this.event(run, "owner", "pr.merged", `${run.reverts ? `revert of #${run.reverts}, ` : ""}pull request #${pr} merged (${method}) by the owner, green, no conflicts${after}`);
     // A revert leaves its issue open: the work it undid is to be done again.
-    if (!run.reverts) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    if (!run.reverts && !this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.d.changed();
   }
 
@@ -1966,6 +2199,17 @@ export class RunManager {
     if (state.checks === "red") return false;
     const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
     if (!behind) return false;
+    return this.bringUp(run, state);
+  }
+
+  /**
+   * Updates the branch of a pull request waiting for the owner with its base (a merge, no
+   * force-push), noting the head it is updated from (`KEEP_UP`); a conflict goes to a ci-fixer.
+   * True when it is being taken care of.
+   */
+  private async bringUp(run: Run, state: PrState): Promise<boolean> {
+    const pr = state.number;
+    const base = this.d.baseBranch;
     try {
       await this.d.codeHost.updateBranch(pr, state.head);
     } catch (e) {
@@ -1975,7 +2219,7 @@ export class RunManager {
       if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) this.event(run, "shogun", "merge.failed", summary);
       return false;
     }
-    this.d.db.setSetting(key, state.head);
+    this.d.db.setSetting(`${this.d.project}:${KEEP_UP}${pr}`, state.head);
     this.event(run, "shogun", "merge.update", `pull request #${pr} waits for the owner and is behind ${base}: its branch is updated with ${base}, a merge, no force-push`);
     this.d.changed();
     return true;
@@ -2090,6 +2334,8 @@ export class RunManager {
     const conflicting = pr.mergeable === false;
     const fixerRole = this.roleAt("red");
     if (!fixerRole || (!red && !conflicting)) return;
+    // Red that is the base branch's: the pull request waits for the base, which gets a fixer of its own; no card. The base's own fix is never held by it.
+    if (red && !conflicting && !run.issue.startsWith(BASE_FIX) && (await this.heldByBase(run, pr, true))) return;
     // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
     if (!this.d.mayStart()) return;
     if (this.fixing.has(pr.number) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue)) return;
@@ -2176,13 +2422,21 @@ export class RunManager {
         await this.verify(run, run.pr);
       } else if (run.status === "idle" && !open.length && this.apiErrors.get(run.id)?.carriedOn === false) {
         await this.carryOn(run);
+      } else if (run.status === "idle" && this.limited.has(run.id)) {
+        await this.checkLimit(run, now);
       } else if (waking) {
         continue;
       } else if (run.status === "idle" && !open.length && now - (this.idleSince.get(run.id) ?? run.last_event_at) >= IDLE_CARD_MS) {
-        // The screen may have shown the background work only after the turn's end was heard.
-        const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+        // The screen may have shown the background work, or the usage limit, only after the turn's end was heard.
+        const screen = await this.d.sessions.capture(run.session, 40);
+        const what = this.agentOf(run.agent).background?.(screen);
         if (what) {
           this.waitOnBackground(run, what);
+          continue;
+        }
+        const limit = this.agentOf(run.agent).limit?.(screen, now);
+        if (limit) {
+          this.stoppedOnLimit(run, limit, now);
           continue;
         }
         const text = run.last_message ?? "";
@@ -2196,6 +2450,11 @@ export class RunManager {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
+          const limit = this.agentOf(run.agent).limit?.(screen, now);
+          if (limit) {
+            this.stoppedOnLimit(run, limit, now);
+            continue;
+          }
           const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));
           if (error) {
             await this.stoppedOnApiError(run, error, screenExcerpt(screen));
