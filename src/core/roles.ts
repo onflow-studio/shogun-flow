@@ -183,13 +183,14 @@ export const PLACEHOLDERS = [
   { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
   { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },
   { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
-  { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first; `(none yet)` without any", filled: ON_A_CARD },
+  { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any", filled: ON_A_CARD },
+  { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 
 export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
 
 /** The placeholders only a card fills: what triage reads. */
-export const CARD_PLACEHOLDERS = ["card", "feed", "message", "checks", "answers"] as const satisfies readonly PlaceholderName[];
+export const CARD_PLACEHOLDERS = ["card", "feed", "message", "checks", "answers", "rules"] as const satisfies readonly PlaceholderName[];
 
 /** The placeholders a prompt uses, each once, in the order they first appear. */
 export function placeholdersIn(prompt: string): string[] {

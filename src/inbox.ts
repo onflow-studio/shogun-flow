@@ -156,6 +156,8 @@ function writtenItem(card: InboxCard): InboxItem {
     case "plan":
       return { ...base, group: "decisions", what: "the plan is written", needs: "Decide: build the plan, or not now.", dismiss: null };
     case "proposal":
+      // A rule triage learnt has three choices (yes, not this one, ask me each time); HR's own change has two.
+      if (card.choices.length === 3) return { ...base, title: words(first, 120), group: "decisions", what: "triage asks to make a rule of your answers", needs: "Make it a rule, not this one, or ask you each time.", screen: true, dismiss: "dismiss: not now, count again" };
       return { ...base, title: words(first.replace(/^HR proposes:?\s*/, "HR proposes "), 120), group: "decisions", what: "HR proposes a change to the team", needs: "Apply HR's change, or reject it.", screen: true, dismiss: null };
     case "failed":
       return { ...base, group: "stopped", what: words(first), needs: `The ${role}'s run failed: retry it, or leave it.`, dismiss: null };

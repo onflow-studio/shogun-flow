@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type TriageVerdict, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS hr_messages (
   text TEXT NOT NULL, choices TEXT NOT NULL DEFAULT '[]', status TEXT
 );
 CREATE INDEX IF NOT EXISTS hr_messages_project ON hr_messages (project, id);
+CREATE TABLE IF NOT EXISTS triage_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, kind TEXT NOT NULL, pattern TEXT NOT NULL, answer TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'counting', applied INTEGER NOT NULL DEFAULT 0, cards TEXT NOT NULL DEFAULT '[]',
+  overrides INTEGER NOT NULL DEFAULT 0, proposal INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS triage_rules_project ON triage_rules (project, id);
 `;
 
 type Row = Record<string, unknown>;
@@ -53,7 +59,11 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null };
+}
+
+function triageRule(r: Row): TriageRule {
+  return { ...(r as unknown as TriageRule), cards: JSON.parse(String(r.cards)) as number[] };
 }
 
 export class Db {
@@ -72,7 +82,7 @@ export class Db {
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
-    for (const column of ["triage", "before"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
+    for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
   }
 
   /**
@@ -460,18 +470,51 @@ export class Db {
    * Triage's verdict on a pending card, which opens it: rewritten (`question`), as written
    * (`failed`), or to be closed at once (`handled`, `note`). Null when it was no longer pending.
    */
-  triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"] }): Card | null {
+  triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null }): Card | null {
     const r = this.db
-      .prepare("UPDATE cards SET status = 'open', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ? WHERE id = ? AND status = 'pending'")
-      .run(t.triage, t.question ?? null, t.choices ? JSON.stringify(t.choices) : null, t.before ? JSON.stringify(t.before) : null, id);
+      .prepare("UPDATE cards SET status = 'open', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ?, pattern = ? WHERE id = ? AND status = 'pending'")
+      .run(t.triage, t.question ?? null, t.choices ? JSON.stringify(t.choices) : null, t.before ? JSON.stringify(t.before) : null, t.pattern || null, id);
     return Number(r.changes) ? this.getCard(id) : null;
   }
 
-  /** The owner's last answers to cards of this kind on the project, newest first: what they decided before, for triage. Never triage's own. */
-  pastAnswers(project: string, kind: CardKind, limit = 20): Array<{ question: string; answer: string; ts: number }> {
+  /** The owner's last answers to cards of this kind on the project, newest first, each with its card's id: what they decided before, for triage. Never triage's own. */
+  pastAnswers(project: string, kind: CardKind, limit = 20): Array<{ id: number; question: string; answer: string; ts: number }> {
     return (this.db
-      .prepare("SELECT COALESCE(json_extract(before, '$.question'), question) AS question, answer, answered_at AS ts FROM cards WHERE project = ? AND kind = ? AND status = 'answered' AND answer IS NOT NULL AND answer NOT LIKE '(%' AND answer <> 'replaced' AND triage IS NOT 'handled' ORDER BY answered_at DESC, id DESC LIMIT ?")
-      .all(project, kind, limit) as Row[]).map((r) => ({ question: String(r.question), answer: String(r.answer), ts: Number(r.ts) }));
+      .prepare("SELECT id, COALESCE(json_extract(before, '$.question'), question) AS question, answer, answered_at AS ts FROM cards WHERE project = ? AND kind = ? AND status = 'answered' AND answer IS NOT NULL AND answer NOT LIKE '(%' AND answer <> 'replaced' AND triage IS NOT 'handled' ORDER BY answered_at DESC, id DESC LIMIT ?")
+      .all(project, kind, limit) as Row[]).map((r) => ({ id: Number(r.id), question: String(r.question), answer: String(r.answer), ts: Number(r.ts) }));
+  }
+
+  /** A card as a precedent: one of this project and kind the owner answered in their own words (never triage's). Null otherwise. */
+  precedent(project: string, kind: CardKind, id: number): Card | null {
+    const c = this.getCard(id);
+    return c && c.project === project && c.kind === kind && c.status === "answered" && c.answer && c.triage !== "handled" && !c.answer.startsWith("(") && c.answer !== "replaced" ? c : null;
+  }
+
+  // ---- what triage learns ----
+
+  /** The project's rules, oldest first. */
+  triageRules(project: string): TriageRule[] {
+    return (this.db.prepare("SELECT * FROM triage_rules WHERE project = ? ORDER BY id").all(project) as Row[]).map(triageRule);
+  }
+
+  getTriageRule(id: number): TriageRule | null {
+    const r = this.db.prepare("SELECT * FROM triage_rules WHERE id = ?").get(id) as Row | undefined;
+    return r ? triageRule(r) : null;
+  }
+
+  addTriageRule(r: Pick<TriageRule, "project" | "kind" | "pattern" | "answer">): TriageRule {
+    const row = this.db.prepare("INSERT INTO triage_rules (project, kind, pattern, answer, updated_at) VALUES (?, ?, ?, ?, ?)").run(r.project, r.kind, r.pattern, r.answer, Date.now());
+    return this.getTriageRule(Number(row.lastInsertRowid))!;
+  }
+
+  updateTriageRule(id: number, patch: Partial<Pick<TriageRule, "pattern" | "status" | "applied" | "cards" | "overrides" | "proposal">>): TriageRule {
+    const now = this.getTriageRule(id);
+    if (!now) throw new Error(`no triage rule ${id}`);
+    const next = { ...now, ...patch };
+    this.db
+      .prepare("UPDATE triage_rules SET pattern = ?, status = ?, applied = ?, cards = ?, overrides = ?, proposal = ?, updated_at = ? WHERE id = ?")
+      .run(next.pattern, next.status, next.applied, JSON.stringify(next.cards), next.overrides, next.proposal, Date.now(), id);
+    return this.getTriageRule(id)!;
   }
 
   /** An open card's detail, written again. */

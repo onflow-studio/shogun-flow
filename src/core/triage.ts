@@ -40,7 +40,14 @@ export interface Verdict {
   /** The owner's choices, for `question` on a card the agent gave none. */
   choices: string[];
   why: string;
+  /** The past answer it followed, for `handled`: the card's id from `{{answers}}`; null when it decided as an engineer would. */
+  precedent?: number | null;
+  /** The situation in a few words, on `handled` and `question`: what a rule is made of. */
+  pattern?: string;
 }
+
+/** A pattern is a few words. */
+export const PATTERN_MAX = 120;
 
 /** The verdict in the session's last line of JSON; null when there is none that parses. */
 export function parseVerdict(text: string): Verdict | null {
@@ -55,12 +62,15 @@ export function parseVerdict(text: string): Verdict | null {
   }
   if (v.verdict !== "handled" && v.verdict !== "question" && v.verdict !== "note") return null;
   const str = (x: unknown) => (typeof x === "string" ? x.trim() : "");
+  const precedent = typeof v.precedent === "number" ? v.precedent : /^\d+$/.test(str(v.precedent).replace(/^card\s*/, "")) ? Number(str(v.precedent).replace(/^card\s*/, "")) : null;
   return {
     verdict: v.verdict,
     line: str(v.line),
     answer: str(v.answer) || null,
     choices: Array.isArray(v.choices) ? v.choices.map(str).filter(Boolean) : [],
     why: str(v.why),
+    precedent: Number.isInteger(precedent) && precedent! > 0 ? precedent : null,
+    pattern: oneLine(str(v.pattern)).slice(0, PATTERN_MAX),
   };
 }
 
@@ -139,10 +149,10 @@ export function checksText(pr: PrState | null, base: string, prNumber: number | 
   return [`pull request #${pr.number} (${pr.url}): ${pr.state}, checks ${pr.checks}, ${merge}${pr.held ? ", held by the owner's label" : ""}`, `the base branch is ${base}; its own checks: not read, run gh to see them (see below)`].join("\n");
 }
 
-/** The owner's past answers to cards of the kind, for `{{answers}}`. */
-export function answersText(rows: Array<{ question: string; answer: string; ts: number }>): string {
+/** The owner's past answers to cards of the kind, for `{{answers}}`, each named by its card (`card 12`: a `precedent`). */
+export function answersText(rows: Array<{ id?: number; question: string; answer: string; ts: number }>): string {
   if (!rows.length) return "(none yet)";
-  return rows.map((r) => `- ${new Date(r.ts).toISOString().slice(0, 10)}: asked "${oneLine(r.question).slice(0, 160)}" → answered "${oneLine(r.answer).slice(0, 160)}"`).join("\n");
+  return rows.map((r) => `- ${r.id !== undefined ? `card ${r.id}, ` : ""}${new Date(r.ts).toISOString().slice(0, 10)}: asked "${oneLine(r.question).slice(0, 160)}" → answered "${oneLine(r.answer).slice(0, 160)}"`).join("\n");
 }
 
 /** How the inbox labels the agent's own text on a card triage rewrote, with the issue in front of it. */

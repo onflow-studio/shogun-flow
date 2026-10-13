@@ -11,6 +11,7 @@ import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { TriageLearning } from "./learn.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -75,6 +76,8 @@ export interface RunDeps {
   triageSession?(o: TriageSessionOptions): Promise<TriageSessionResult>;
   /** How long triage gets to answer before the card goes through as written; `TRIAGE_TIMEOUT_MS` without it. */
   triageTimeoutMs?: number;
+  /** The role files: the repository's own (`.shogun/roles/`, where a rule the owner confirmed is written) and the built-in ones. Without them, nothing is confirmed. */
+  rolesDirs?: { repo: string; builtIn: string };
 }
 
 /** The sweep of old run folders and events runs once in this long. */
@@ -357,6 +360,12 @@ export class RunManager {
   private wokeAt = 0;
 
   constructor(private d: RunDeps) {}
+
+  private learning?: TriageLearning;
+  /** What triage learns from the owner's answers: the rules, their proposals and the owner's choices on them. */
+  get learn(): TriageLearning {
+    return (this.learning ??= new TriageLearning({ db: this.d.db, project: this.d.project, rolesDir: this.d.rolesDirs?.repo, builtInDir: this.d.rolesDirs?.builtIn ?? "", roles: this.d.roles, off: () => this.d.settings().off, changed: this.d.changed }));
+  }
 
   /** The agent of that kind; a run started on one that is no longer known reports through the configured one. */
   private agentOf(kind: string | null): Agent {
@@ -1719,6 +1728,8 @@ export class RunManager {
     const close = () => {
       this.d.db.closeCard(card.id, "answered", label);
       this.event(run, by, "answer", `${card.kind}: ${label}`.slice(0, 300));
+      // The owner's answer to a question triage asked: against a confirmed rule, it counts towards withdrawing it.
+      if (by === "owner" && card.triage === "question") this.learn.answered(card, label);
       this.d.changed();
     };
 
@@ -2698,7 +2709,7 @@ export class RunManager {
     if (db.getCard(card.id)?.status !== "pending") return;
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
     const verdict = "text" in result ? parseVerdict(result.text) : null;
-    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : checkVerdict(verdict, card, live);
+    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live) ?? this.learn.refusal(verdict, card.kind));
     if (refused !== null || !verdict) {
       const opened = db.triageCard(card.id, { triage: "failed" });
       this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
@@ -2709,16 +2720,17 @@ export class RunManager {
     const before = { question: card.question, detail: card.detail, choices: card.choices };
     const why = verdict.why ? ` (${verdict.why})` : "";
     if (verdict.verdict === "handled") {
-      db.triageCard(card.id, { triage: "handled", before });
-      this.event(run, "triage", "triage.handled", `${card.kind}: ${verdict.line}${why}`.slice(0, 300));
+      db.triageCard(card.id, { triage: "handled", before, pattern: verdict.pattern });
+      this.event(run, "triage", "triage.handled", `${card.kind}: ${verdict.line}${why}${this.learn.precedentNote(card, verdict)}`.slice(0, 300));
       await this.answer(card.id, { text: verdict.answer! }, "triage");
+      this.learn.handled(card, verdict);
     } else if (verdict.verdict === "note") {
       db.triageCard(card.id, { triage: "note", before });
       db.closeCard(card.id, "dismissed", verdict.line);
       this.event(run, "triage", "triage.note", `${card.kind}: ${verdict.line}${why}`.slice(0, 300));
       this.d.changed();
     } else {
-      const opened = db.triageCard(card.id, { triage: "question", ...rewritten(card, verdict), before });
+      const opened = db.triageCard(card.id, { triage: "question", ...rewritten(card, verdict), before, pattern: verdict.pattern });
       this.event(run, "triage", "triage.question", `${card.kind}: ${verdict.line}`.slice(0, 300));
       this.d.changed();
       if (opened) this.notify(opened, run);
@@ -2747,6 +2759,7 @@ export class RunManager {
       message: messageText(fresh),
       checks: checksText(pr, this.d.baseBranch, run.pr),
       answers: answersText(db.pastAnswers(project, card.kind)),
+      rules: this.learn.promptRules(card.kind),
     };
   }
 
