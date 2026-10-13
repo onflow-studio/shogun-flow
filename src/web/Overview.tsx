@@ -7,7 +7,7 @@ import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
-import { Ago, Empty, Orb, ProjectName, Section } from "./ui.tsx";
+import { Ago, Empty, Orb, PanelEdge, ProjectName, Section, usePanelWidth } from "./ui.tsx";
 import { pulseOf } from "./Floor.tsx";
 import { AgentsFeed } from "./AgentsFeed.tsx";
 import { HomeChart } from "./Chart.tsx";
@@ -213,7 +213,12 @@ export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; no
  * Home: one sentence, then the org chart (the owner, a node per project, the roles under each) with the feed of what
  * the agents are doing beside it. The tables, what has stopped, recent and next, and the machine wait behind `more`.
  */
+/** The feed column's range when dragged; untouched, it is `clamp(340px, 24vw, 460px)`, which `FEED_DEFAULT` stands in for on the keys. */
+const FEED_BOUNDS = { min: 300, max: 720 };
+const FEED_DEFAULT = 420;
+
 export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
+  const feed = usePanelWidth("feed", FEED_BOUNDS);
   const { cards, pipeline } = data;
   const names = railNames(data.projects.map((r) => r.project));
   // The held line opens the one project holding issues; held in several, each row says how many.
@@ -227,7 +232,8 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
       </div>
 
       </div>
-      <aside className="feed-pane min-w-0 flex-none border-border px-page py-4 lg:w-[clamp(340px,24vw,460px)] lg:border-l" aria-label="what the agents are doing">
+      <aside className={`feed-pane relative min-w-0 flex-none border-border px-page py-4 lg:border-l ${feed.width === null ? "lg:w-[clamp(340px,24vw,460px)]" : ""}`} style={feed.width === null ? undefined : { width: feed.width }} aria-label="what the agents are doing" data-feed-width={feed.width ?? "default"}>
+        <PanelEdge side="left" label="resize the feed" width={feed.width} fallback={FEED_DEFAULT} bounds={FEED_BOUNDS} onWidth={feed.set} onReset={feed.reset} />
         <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
       </aside>
     </div>

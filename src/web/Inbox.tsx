@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
 import { type BoardCard, get, type HomeView, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
 import { runPage } from "./history.ts";
@@ -10,7 +10,7 @@ import { Explain } from "./Explain.tsx";
 import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import type { Route } from "./route.ts";
-import { Ago, Button, DocsLink, Fold, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
+import { Ago, Button, DocsLink, Fold, Orb, PanelEdge, Pill, ProjectName, roleHue, RoleSquare, Ticks, typing, usePanelWidth } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
 
@@ -602,67 +602,9 @@ export function InboxEmpty({ runs, merged, dry, stopped: given }: { runs: Run[];
   );
 }
 
-const WIDTH_KEY = "shogun.inbox.width";
+/** The list's width when dragged from its edge; 360px untouched. */
+const LIST_BOUNDS = { min: 280, max: 560 };
 const LIST_DEFAULT = 360;
-const LIST_MIN = 280;
-const LIST_MAX = 560;
-
-function readListWidth(): number {
-  try {
-    const n = Number(localStorage.getItem(WIDTH_KEY));
-    return n >= LIST_MIN && n <= LIST_MAX ? n : LIST_DEFAULT;
-  } catch {
-    return LIST_DEFAULT;
-  }
-}
-
-/** The list's edge, dragged to resize it as the rail's is. */
-function ListEdge({ width, onWidth }: { width: number; onWidth(w: number): void }) {
-  const drag = useRef<{ x: number; from: number } | null>(null);
-  const set = (w: number) => {
-    const next = Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)));
-    onWidth(next);
-    try {
-      localStorage.setItem(WIDTH_KEY, String(next));
-    } catch {}
-  };
-  const end = (e: PointerEvent<HTMLDivElement>) => {
-    drag.current = null;
-    e.currentTarget.removeAttribute("data-dragging");
-    document.documentElement.removeAttribute("data-rail-dragging");
-  };
-  return (
-    <div
-      className="rail-edge max-md:hidden"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="resize the list"
-      aria-valuemin={LIST_MIN}
-      aria-valuemax={LIST_MAX}
-      aria-valuenow={width}
-      tabIndex={0}
-      title="drag to resize, double-click to reset"
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        e.currentTarget.setAttribute("data-dragging", "");
-        document.documentElement.setAttribute("data-rail-dragging", "");
-        drag.current = { x: e.clientX, from: width };
-      }}
-      onPointerMove={(e) => drag.current && set(drag.current.from + e.clientX - drag.current.x)}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onDoubleClick={() => set(LIST_DEFAULT)}
-      onKeyDown={(e) => {
-        if (e.key === "ArrowLeft") set(width - 16);
-        else if (e.key === "ArrowRight") set(width + 16);
-        else return;
-        e.preventDefault();
-      }}
-    />
-  );
-}
 
 /**
  * What needs you, as a list and the open item, like a mail client. With more than one project: every
@@ -688,7 +630,8 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
     if (openId) setSelectedId(Number(openId));
   }, [openId]);
   const [mergeArmed, setMergeArmed] = useState(false);
-  const [width, setWidth] = useState(readListWidth);
+  const list = usePanelWidth("inbox", LIST_BOUNDS);
+  const width = list.width ?? LIST_DEFAULT;
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
   const item = items[at];
   const seen = useRef<Set<number> | null>(null);
@@ -767,7 +710,7 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
               </section>
             ))}
             <Snoozed cards={snoozed} named={many && !filter} />
-            <ListEdge width={width} onWidth={setWidth} />
+            <PanelEdge side="right" label="resize the list" width={list.width} fallback={LIST_DEFAULT} bounds={LIST_BOUNDS} onWidth={list.set} onReset={list.reset} />
           </div>
           <div className={`min-w-0 flex-1 overflow-y-auto ${opened ? "" : "max-md:hidden"}`} data-inbox-detail>
             <ItemDetail key={item.card.id} item={item} merge={mergeOf(item)} roleIndex={roleIndex} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} />

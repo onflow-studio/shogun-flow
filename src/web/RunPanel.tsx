@@ -7,6 +7,10 @@ import { Markdown } from "./Markdown.tsx";
 import { RevertButton } from "./Revert.tsx";
 import { Ago, Button, Elapsed, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
 
+/** The run panel's width when dragged from its edge (Development and History share it); untouched, it takes 1.4 parts of the row up to 60%. */
+export const RUN_PANEL_BOUNDS = { min: 360, max: 1200 };
+export const RUN_PANEL_DEFAULT = 640;
+
 const KEYS: Array<[string, string]> = [
   ["enter", "Enter"],
   ["esc", "Escape"],

@@ -1,4 +1,5 @@
-import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useState } from "react";
+import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { clampWidth, nudgeWidth, type PanelBounds, readPanelWidth, writePanelWidth } from "./panels.ts";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
 import type { ChipKind } from "./chips.ts";
 import { Explain } from "./Explain.tsx";
@@ -300,3 +301,79 @@ export function Elapsed({ since }: { since: number }) {
   useNow();
   return <>{elapsed(Date.now() - since)}</>;
 }
+
+// ---- resizable panels: a width kept per browser under a name, and the edge that drags it ----
+
+/**
+ * A panel's width as this browser keeps it: null until the owner drags it (the panel's own default
+ * applies), then the number. `set` keeps it, `reset` forgets it.
+ */
+export function usePanelWidth(name: string, bounds: PanelBounds): { width: number | null; set(w: number): void; reset(): void } {
+  const [width, setWidth] = useState<number | null>(() => readPanelWidth(name, bounds));
+  return {
+    width,
+    set(w) {
+      const next = clampWidth(w, bounds);
+      setWidth(next);
+      writePanelWidth(name, next);
+    },
+    reset() {
+      setWidth(null);
+      writePanelWidth(name, null);
+    },
+  };
+}
+
+/**
+ * A panel's edge, dragged to resize it as the rail's is: on the panel's left or right side (`side`: which
+ * way a drag to the right grows it), a double click back to the default, `[` `]` and the arrows a step,
+ * `Home` the narrowest, `End` the widest. The width is set at once on each move (the panel is one
+ * element, so a render is cheap). Hidden under `lg`, where the panel takes the width anyway.
+ */
+export function PanelEdge({ side, label, width, fallback, bounds, onWidth, onReset }: { side: "left" | "right"; label: string; width: number | null; fallback: number; bounds: PanelBounds; onWidth(w: number): void; onReset(): void }) {
+  const drag = useRef<{ x: number; from: number } | null>(null);
+  const sign = side === "right" ? 1 : -1;
+  const now = width ?? fallback;
+  const end = (e: PointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    e.currentTarget.removeAttribute("data-dragging");
+    document.documentElement.removeAttribute("data-rail-dragging");
+  };
+  return (
+    <div
+      className={`rail-edge max-lg:hidden ${side === "left" ? "panel-edge-left" : ""}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuemin={bounds.min}
+      aria-valuemax={bounds.max}
+      aria-valuenow={now}
+      tabIndex={0}
+      title="drag to resize, double-click to reset"
+      data-panel-edge={side}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.setAttribute("data-dragging", "");
+        document.documentElement.setAttribute("data-rail-dragging", "");
+        drag.current = { x: e.clientX, from: now };
+      }}
+      onPointerMove={(e) => drag.current && onWidth(drag.current.from + sign * (e.clientX - drag.current.x))}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={onReset}
+      onKeyDown={(e) => {
+        const dir = e.key === "]" || e.key === "ArrowRight" ? 1 : e.key === "[" || e.key === "ArrowLeft" ? -1 : null;
+        if (dir !== null) onWidth(nudgeWidth(width, (dir * sign) as -1 | 1, bounds, fallback));
+        else if (e.key === "Home") onWidth(bounds.min);
+        else if (e.key === "End") onWidth(bounds.max);
+        else return;
+        // The keys are the edge's: `[` `]` would otherwise switch the project.
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    />
+  );
+}
+

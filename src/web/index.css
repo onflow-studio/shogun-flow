@@ -768,6 +768,13 @@ kbd,
     display: none;
   }
 }
+/* A panel's edge on its left side (the feed column, the run panel): the same handle, mirrored. */
+.rail-edge.panel-edge-left {
+  inset: 0 auto 0 -3px;
+}
+.rail-edge.panel-edge-left::after {
+  inset: 0 auto 0 3px;
+}
 /* While the edge is held: the cursor everywhere, and no text picked up on the way. */
 [data-rail-dragging],
 [data-rail-dragging] * {
