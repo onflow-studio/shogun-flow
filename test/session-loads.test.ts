@@ -9,6 +9,7 @@ import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
 import { RESERVED } from "../src/envfile.ts";
 import { parseProbe, probeCheck } from "../src/probe.ts";
+import { sessionProblems } from "../scripts/session-expect.ts";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "shogun-loads-")));
 const req = (over: Partial<LaunchRequest> = {}): LaunchRequest => ({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", ...over });
@@ -135,6 +136,31 @@ describe("a session's tools", () => {
     const settings = settingsOf(probe);
     for (const t of IN_PROCESS_TOOLS) expect(settings.permissions.deny).toContain(t);
     expect(settings.hooks.PreToolUse[0]?.matcher).toBe("Bash|Monitor");
+  });
+});
+
+describe("the expectations scripts/session-check.ts asks of a real run's files", () => {
+  it("hold for files made from code, for a builder and for a reading role", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "CLAUDE.md"), "Sentence case.\n");
+    const closedDirs = ["/tmp/runs", "/tmp/hr"];
+    for (const readOnly of [false, true]) {
+      const launch = new ClaudeAgent().launch(req({ workdir: dir, readOnly, closedDirs, env: { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" } }));
+      expect(sessionProblems({ script: launch.script, settings: launch.files["settings.json"]!, runDir: "/tmp/r1", workdir: dir, readOnly, instructions: true, closedDirs, secret: "s3cret", hook: "hook " })).toEqual([]);
+    }
+  });
+
+  it("name what a hollow launch lacks", () => {
+    const problems = sessionProblems({ script: "#!/bin/bash\nexec claude 'hi'\n", settings: "{}", runDir: "/tmp/r1", workdir: "/tmp/w", readOnly: false, instructions: false });
+    expect(problems).toContain("settings.json does not deny WebFetch");
+    expect(problems).toContain("settings.json does not keep the shell in the sandbox, or lets it leave");
+    expect(problems).toContain("launch.sh does not unset TMUX");
+    expect(problems.length).toBeGreaterThan(20);
+    // A run folder allowed for writing is dead with the deny of every run's, and said so.
+    const allowed = new ClaudeAgent().launch(req({ closedDirs: ["/tmp/runs"], runDir: "/tmp/runs/r1" }));
+    const settings = JSON.parse(allowed.files["settings.json"]!);
+    settings.sandbox.filesystem.allowWrite.push("/tmp/runs/r1");
+    expect(sessionProblems({ script: allowed.script, settings: JSON.stringify(settings), runDir: "/tmp/runs/r1", workdir: "/tmp/w", readOnly: false, instructions: false, closedDirs: ["/tmp/runs"] })).toEqual(["settings.json allows writes in the run's folder, which its deny closes anyway", "settings.json allows writes under /tmp/runs"]);
   });
 });
 

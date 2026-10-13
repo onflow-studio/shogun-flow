@@ -851,7 +851,7 @@ describe("adapters and config", () => {
     expect(deny.filter((d) => d.startsWith("Write("))).toEqual([]);
     expect(deny).toContain("Read(~/.claude/.credentials.json)");
     expect(deny).toContain("Read(~/.claude/*.json)");
-    // The worktree (but its pointer to the git folder) and the run's folder stay open, and a builder keeps its file tools.
+    // The worktree (but its pointer to the git folder) stays open, the run's folder is read but its secret, and a builder keeps its file tools.
     expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)"]);
     expect(deny).not.toContain("Read(//tmp/r1/**)");
     expect(deny).toContain("Read(//tmp/r1/secret)");
@@ -871,8 +871,9 @@ describe("adapters and config", () => {
     for (const p of ["/srv/shogun/token", "/srv/shogun/secrets.json", "/srv/shogun/**", "~/.shogun/**", "~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.codex/**", "~/.claude/*.json", "~/.zprofile", "/tmp/r1/secret"]) expect(sandbox.filesystem.denyRead, p).toContain(p);
     // On macOS the keychains too: the sandbox lets a command ask securityd, which would hand it gh's token.
     if (process.platform === "darwin") expect(sandbox.filesystem.denyRead).toContain("~/Library/Keychains/**");
-    // The worktree is the working directory, open by default; the run's folder, temp and caches are added.
-    expect(sandbox.filesystem.allowWrite).toEqual(expect.arrayContaining(["/tmp/r1", "/tmp", "~/.npm"]));
+    // The worktree is the working directory, open by default; temp and caches are added, never the run's folder (a deny of every run's wins over an allow).
+    expect(sandbox.filesystem.allowWrite).toEqual(expect.arrayContaining(["/tmp", "~/.npm"]));
+    expect(sandbox.filesystem.allowWrite).not.toContain("/tmp/r1");
     // No network but GitHub, the registries and the project's hosts, and never this machine: the daemon listens there.
     expect(sandbox.network).toMatchObject({ strictAllowlist: true, allowLocalBinding: false });
     expect(sandbox.network.allowedDomains).toEqual(expect.arrayContaining(["github.com", "*.github.com", "registry.npmjs.org", "api.example.com"]));
@@ -1079,7 +1080,8 @@ describe("the Codex agent", () => {
     expect(profile.startsWith(`permissions.shogun={filesystem={":root"="read",":tmpdir"="write",":slash_tmp"="write","/tmp/w"="write"`)).toBe(true);
     for (const p of ["~/.ssh", "~/.aws", "~/.shogun", "~/.zprofile", "~/.zshrc", "/srv/shogun", "/srv/shogun/token", "/tmp/r1/secret", "~/.claude/*.json"]) expect(profile, p).toContain(`"${p}"="deny"`);
     for (const p of ["/tmp/r1/hooks.toml", "/tmp/r1/permissions.toml", "/tmp/r1/launch.sh", "~/.claude", "/tmp/w/.git", "/tmp/w/.codex"]) expect(profile, p).toContain(`"${p}"="read"`);
-    expect(profile).toContain(`"/tmp/r1"="write"`);
+    // The run's folder is closed with every run's: no write rule names it.
+    expect(profile).not.toContain(`"/tmp/r1"="write"`);
     // gh reads its login from inside: Codex runs no command outside its sandbox.
     expect(profile).not.toContain(`"~/.config/gh"="deny"`);
     expect(profile).toContain(`network={enabled=true,domains={"github.com"="allow"`);
