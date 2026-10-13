@@ -7,7 +7,7 @@ import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
-import { Ago, Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
+import { Ago, Empty, Orb, ProjectName, Section } from "./ui.tsx";
 import { pulseOf } from "./Floor.tsx";
 import { AgentsFeed } from "./AgentsFeed.tsx";
 import { HomeChart } from "./Chart.tsx";
@@ -217,10 +217,6 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
   const { cards, pipeline } = data;
   const names = railNames(data.projects.map((r) => r.project));
   // The held line opens the one project holding issues; held in several, each row says how many.
-  const holding = data.projects.filter((row) => row.pipeline.held);
-  const heldIn = holding.length === 1 ? holding[0]!.project : null;
-  const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
-
   return (
     <div className="flex h-full max-lg:h-auto max-lg:flex-col" data-home>
       {/* Two panes from `lg`: the sentence, the chart and `more` scroll on the left; the feed stands at the page's full height on the right with a scroll of its own. */}
@@ -230,7 +226,26 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
         {data.projects.length ? <HomeChart rows={data.projects} names={names} cards={cards} needs={cards.length} /> : <Empty title="no project is served" docs="several-repositories" />}
       </div>
 
-      <Fold name="home">
+      </div>
+      <aside className="feed-pane min-w-0 flex-none border-border px-page py-4 lg:w-[400px] lg:border-l" aria-label="what the agents are doing">
+        <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
+      </aside>
+    </div>
+  );
+}
+
+/**
+ * Status (`#/status`), the page under Home: everything Home once kept behind `more`. The headline, what is held,
+ * every project's stages in one grid, what has stopped, recent, next, and the machine pinned to the bottom.
+ */
+export function Status({ data }: { data: Data }) {
+  const { cards, pipeline } = data;
+  // The held line opens the one project holding issues; held in several, each row says how many.
+  const holding = data.projects.filter((row) => row.pipeline.held);
+  const heldIn = holding.length === 1 ? holding[0]!.project : null;
+  const stopped = data.projects.flatMap((row) => row.pipeline.stoppedItems.map((item) => ({ project: row.project, item })));
+  return (
+    <div className="flex min-h-full flex-col" data-status>
         <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
         <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
@@ -267,11 +282,6 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
           </Section>
         )}
         <MachineBar data={data} />
-      </Fold>
-      </div>
-      <aside className="feed-pane min-w-0 flex-none border-border px-page py-4 lg:w-[400px] lg:border-l" aria-label="what the agents are doing">
-        <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
-      </aside>
     </div>
   );
 }

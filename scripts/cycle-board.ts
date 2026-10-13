@@ -102,6 +102,7 @@ const OBSERVER = `(() => {
 const PAGES = ["timeline", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "settings/agent", "settings/roles"];
 const ROUTES = [
   "#/",
+  "#/status",
   "#/inbox",
   "#/activity",
   "#/machine",

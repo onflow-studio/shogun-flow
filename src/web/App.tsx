@@ -13,7 +13,7 @@ import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox, inboxStopped, lastMerged } from "./Inbox.tsx";
 import { Machine } from "./Machine.tsx";
-import { Overview } from "./Overview.tsx";
+import { Overview, Status } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { ProjectSelector } from "./ProjectSelector.tsx";
@@ -29,6 +29,7 @@ import { Button, Empty, Ninja, ProjectName, Ticks, typing } from "./ui.tsx";
 const ICONS: Record<View | "more", string> = {
   // A pulse: the whole army at a glance.
   overview: "M2 10h4l2-5 4 10 2-5h4",
+  status: "M3 16h14M5 13V9M9 13V5M13 13v-3",
   // A line of time with its stops.
   timeline: "M3 10h14M6 7v6M10 7v6M14 7v6",
   inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
@@ -58,6 +59,7 @@ const Icon = ({ view }: { view: View | "more" }) => (
 /** The board's own pages on top of the rail: Home, then the Inbox. */
 const TOP: Array<{ view: View; label: string; key: string }> = [
   { view: "overview", label: "Home", key: "h" },
+  { view: "status", label: "Status", key: "u" },
   { view: "inbox", label: "Inbox", key: "i" },
 ];
 /** A project's pages under the selector: the timeline first, then Team and Settings; the rest wait behind `more`. */
@@ -103,7 +105,7 @@ export function App() {
   // The board opens on Home (`overview`, one sentence and a row per project); a project's page names it, Home and the whole inbox do not.
   const view: View = route.view ?? "overview";
   const id = route.id;
-  const across = many && !route.project && (view === "overview" || view === "inbox" || view === "activity" || view === "machine");
+  const across = many && !route.project && (view === "overview" || view === "status" || view === "inbox" || view === "activity" || view === "machine");
   // An address naming a project the board does not serve shows that, never another project's pages.
   const missing = missingProject(route, projects);
   const lost = unknownNotice(route);
@@ -206,7 +208,7 @@ export function App() {
   // A project being set up lives at its setup's address; a started one has no setup to show.
   useEffect(() => {
     if (!state || across || (route.project && state.project !== route.project)) return;
-    if (!state.started && view !== "settings" && view !== "setup" && view !== "overview" && view !== "add" && view !== "machine") location.replace(link("/setup"));
+    if (!state.started && view !== "settings" && view !== "setup" && view !== "overview" && view !== "status" && view !== "add" && view !== "machine") location.replace(link("/setup"));
     else if (state.started && view === "setup") location.replace(link("/timeline"));
   }, [state?.started, state?.project, view, across, route.project]);
 
@@ -263,7 +265,7 @@ export function App() {
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
   const settingUp = !state.started && !across && !adding && !missing;
-  const setup = settingUp && view !== "settings" && view !== "overview" && view !== "machine";
+  const setup = settingUp && view !== "settings" && view !== "overview" && view !== "status" && view !== "machine";
   const setMode = (mode: "dry" | "live") => {
     setConfirmLive(false);
     post(scoped("/mode"), { mode }).catch((e: Error) => onError(e.message));
@@ -339,6 +341,7 @@ export function App() {
               </p>
             )}
             {view === "overview" && overview && <Overview data={overview} tick={tick} />}
+            {view === "status" && overview && <Status data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
             {!setup && view === "inbox" && <Inbox openId={id} cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}
@@ -681,7 +684,7 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Home", timeline: "Timeline", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { overview: "Home", status: "Status", timeline: "Timeline", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

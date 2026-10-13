@@ -160,7 +160,7 @@ describe("reordering on the board", () => {
     const nav = el.querySelector("nav[aria-label=menu]")!;
     const rows = [...nav.querySelectorAll<HTMLAnchorElement>("a.rail-row")].map((a) => a.textContent);
     // Merge is behind `more`, so `more` is open and the six pages show under Timeline, Team and Settings.
-    expect(rows).toEqual(["Home", "Inbox", "Timeline", "Team", "Settings", "Planning", "Development", "Merge", "Done", "History", "Activity"]);
+    expect(rows).toEqual(["Home", "Status", "Inbox", "Timeline", "Team", "Settings", "Planning", "Development", "Merge", "Done", "History", "Activity"]);
     expect(nav.querySelector("[data-rail-more]")!.getAttribute("aria-expanded")).toBe("true");
     expect(nav.querySelector("[data-group]")).toBeNull();
     expect(el.querySelector("header [aria-haspopup]")).toBeNull();

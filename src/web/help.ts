@@ -84,6 +84,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
         ]
       : []),
     { keys: "g h", does: "home" },
+    { keys: "g u", does: "status: every project's stages, what stopped, recent, next, the machine" },
     { keys: "g l", does: "timeline" },
     { keys: "g i", does: "inbox: every project's" },
     { keys: "g p", does: "planning" },

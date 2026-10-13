@@ -7,7 +7,7 @@ import type { ProjectRow } from "../src/web/api.ts";
 
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
-const { MachineBar, Overview, StageGrid } = await import("../src/web/Overview.tsx");
+const { MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
 const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
@@ -135,14 +135,18 @@ describe("the overview's machine bar", () => {
     expect([...bar({ live: 0, maxAgents: 2, machine: null }).querySelectorAll("[data-gauge]")].map((g) => g.getAttribute("data-gauge"))).toEqual(["agents"]);
   });
 
-  it("shows the sentence and a row per project, nothing else above the fold: the tables and the machine wait behind more, and no tokens", () => {
+  it("shows the sentence and a node per project, nothing else: the tables and the machine are the Status page's, and no tokens", () => {
     const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], sentence: { kind: "moving", text: "Moving" }, pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
     const page = renderToStaticMarkup(h(Overview, { data: data as never }));
     expect(page).toContain('data-sentence="moving"');
     expect(page.match(/data-pulse=/g)).toHaveLength(projects.length);
     expect(page).not.toContain("data-grid");
     expect(page).not.toContain("data-machine");
-    expect(page).toContain('data-fold="home"');
+    expect(page).not.toContain("data-fold");
     expect(page).not.toContain("tokens today");
+    const status = renderToStaticMarkup(h(Status, { data: data as never }));
+    expect(status).toContain("data-grid");
+    expect(status).toContain("data-machine");
+    expect(status).not.toContain("tokens today");
   });
 });
