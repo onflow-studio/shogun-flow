@@ -1,4 +1,5 @@
 import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useState } from "react";
+import { RULE_AFTER, type RulesView, type RuleView } from "../core/rules.ts";
 import { type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView } from "./api.ts";
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
@@ -22,6 +23,45 @@ function roleState(r: RoleCard): { text: string; className: string } {
 
 /** History filtered by a role: where a role's run count leads. */
 export const roleHistory = (role: string) => link(`/history?role=${encodeURIComponent(role)}`);
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What the role on cards learnt, in one line: "2 rules · 1 pending · 1 asked every time", or that it learnt nothing yet. */
+export function rulesLine(rules: RulesView): string {
+  const parts = [rules.confirmed.length && count(rules.confirmed.length, "rule"), rules.pending.length && `${rules.pending.length} pending`, rules.asked.length && `${rules.asked.length} asked every time`].filter(Boolean);
+  return parts.join(" · ") || "no rules yet";
+}
+
+/** The rules the role on cards learnt, listed: confirmed with how often each was applied, pending with how many of three, and the patterns asked every time. */
+export function Rules({ rules }: { rules: RulesView }) {
+  const line = (r: RuleView) => `on a ${r.kind} card, when ${r.pattern}: ${r.answer}`;
+  const lists: Array<[string, RuleView[], (r: RuleView) => string]> = [
+    ["rules the owner confirmed", rules.confirmed, (r) => (r.applied ? `applied ${count(r.applied, "time")}` : "not applied yet")],
+    ["pending: the same answer three times makes a proposal", rules.pending, (r) => (r.status === "proposed" ? "proposed, in the inbox" : `${r.applied} of ${RULE_AFTER}`)],
+    ["asked every time", rules.asked, () => "a question every time"],
+  ];
+  return (
+    <div className="mt-3 max-w-[80ch]" aria-label="rules">
+      {lists.map(([title, rows, note]) => (
+        <section key={title} className="mt-2">
+          <h3 className="label-caps">{title}</h3>
+          {rows.length ? (
+            <ul className="mt-1">
+              {rows.map((r) => (
+                <li key={`${r.kind}:${r.pattern}:${r.answer}`} className="flex gap-3 border-b border-border py-1.5">
+                  <span className="verbatim min-w-0 flex-1 text-text">{line(r)}</span>
+                  <span className="flex-none text-11 text-muted">{note(r)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-12 text-muted">none</p>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function Stat({ label, value, means, href }: { label: string; value: string; means: string; href?: string }) {
   // The card is a link already, so the run count's own link is a click that goes there instead.
@@ -73,6 +113,12 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
               {` · ${role.model}`}
             </dd>
           </div>
+          {role.rules && (
+            <div className="col-span-3 min-w-0">
+              <dt className="sr-only">rules</dt>
+              <dd className="text-11 text-muted">{rulesLine(role.rules)}</dd>
+            </div>
+          )}
         </dl>
       </a>
     </div>
@@ -172,6 +218,7 @@ export function RoleSetup({ role }: { role: RoleCard }) {
           </div>
         ))}
       </dl>
+      {role.rules && <Rules rules={role.rules} />}
       <pre className="screen verbatim mt-3 whitespace-pre-wrap p-3 text-muted">{role.prompt}</pre>
     </div>
   );

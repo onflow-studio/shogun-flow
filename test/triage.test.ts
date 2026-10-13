@@ -136,8 +136,12 @@ const blocked = async (reason = "PR #34308 is open but CI stays red on tripPropo
 
 describe("the verdict", () => {
   it("is the last line of JSON, with its fields trimmed", () => {
-    expect(parseVerdict('Thinking...\n{"verdict":"question","line":" #7: built, but main is red. Fix main first, or merge anyway? ","choices":["fix main first"," merge anyway"],"why":"main is red"}')).toEqual({ verdict: "question", line: "#7: built, but main is red. Fix main first, or merge anyway?", answer: null, choices: ["fix main first", "merge anyway"], why: "main is red" });
-    expect(parseVerdict('{"verdict":"handled","line":"told it to merge main in","answer":"Bring main in and carry on."}\n')).toMatchObject({ verdict: "handled", answer: "Bring main in and carry on." });
+    expect(parseVerdict('Thinking...\n{"verdict":"question","line":" #7: built, but main is red. Fix main first, or merge anyway? ","choices":["fix main first"," merge anyway"],"why":"main is red"}')).toEqual({ verdict: "question", line: "#7: built, but main is red. Fix main first, or merge anyway?", answer: null, choices: ["fix main first", "merge anyway"], why: "main is red", precedent: null, pattern: "" });
+    expect(parseVerdict('{"verdict":"handled","line":"told it to merge main in","answer":"Bring main in and carry on."}\n')).toMatchObject({ verdict: "handled", answer: "Bring main in and carry on.", precedent: null, pattern: "" });
+    // The precedent is a card's number, as a number or as the list names it; the pattern is a few words.
+    expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":12,"pattern":" main is red  on a check\\nthe branch did not touch "}')).toMatchObject({ precedent: 12, pattern: "main is red on a check the branch did not touch" });
+    expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":"card 12"}')).toMatchObject({ precedent: 12 });
+    expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":"none"}')).toMatchObject({ precedent: null });
     expect(parseVerdict("no json here")).toBeNull();
     expect(parseVerdict('{"verdict":"merge","line":"x"}')).toBeNull();
     expect(parseVerdict("{not json}")).toBeNull();
@@ -193,6 +197,7 @@ describe("what the prompt gets", () => {
     expect(checksText({ number: 41, url: "u", state: "open", checks: "red", branch: "b", head: "h", mergeable: false, held: false, files: null }, "main", 41)).toMatch(/^pull request #41 \(u\): open, checks red, conflicts with its base\nthe base branch is main/);
     expect(answersText([])).toBe("(none yet)");
     expect(answersText([{ question: "which framework", answer: "the one in package.json", ts: 0 }])).toBe('- 1970-01-01: asked "which framework" → answered "the one in package.json"');
+    expect(answersText([{ id: 12, question: "which framework", answer: "the one in package.json", ts: 0 }])).toBe('- card 12, 1970-01-01: asked "which framework" → answered "the one in package.json"');
   });
 
   it("the database keeps the owner's answers by kind, never triage's own, newest first", () => {
@@ -266,7 +271,7 @@ describe("triage on a card", () => {
     expect(db.getRun(run.id)!.status).toBe("working");
     expect(phone.got).toEqual([]);
     expect(db.openCards()).toEqual([]);
-    expect(events("triage.handled").map((e) => [e.actor, e.summary])).toEqual([["triage", "blocked: told the builder to bring main in and carry on (an engineer would)"]]);
+    expect(events("triage.handled").map((e) => [e.actor, e.summary])).toEqual([["triage", "blocked: told the builder to bring main in and carry on (an engineer would), no precedent"]]);
     expect(events("answer").map((e) => e.actor)).toEqual(["triage"]);
   });
 
