@@ -33,6 +33,19 @@ export interface PrState {
   held: boolean;
   /** The paths its diff changes; null when the code host could not list them all. */
   files: string[] | null;
+  /** The names of its checks that fail; left out when the code host does not name them. */
+  failed?: string[];
+}
+
+/** The base branch's checks at its head: what a red pull request is compared with. */
+export interface BaseChecks {
+  /** The commit at the tip of the base branch. */
+  head: string;
+  checks: Checks;
+  /** The names of the checks that fail there. */
+  failed: string[];
+  /** The commit's address, for the fixer's prompt. */
+  url: string;
 }
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -99,6 +112,10 @@ export interface CodeHost {
    * when it cannot be told; a code host without it runs no checks.
    */
   checksExpected?(): Promise<boolean>;
+  /** The base branch's checks at its head, with the names of the failing ones. A code host without it never finds the base red. */
+  baseChecks?(base: string): Promise<BaseChecks>;
+  /** Runs the pull request's failing checks again at its head, for one whose base went green without moving. Throws with the reason when it cannot. */
+  rerunChecks?(pr: number): Promise<void>;
 }
 
 /** Where a run happens. */

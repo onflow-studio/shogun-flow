@@ -168,7 +168,7 @@ describe("history", () => {
   });
 
   it("offers exactly the outcomes rows show, and nothing else", () => {
-    expect([...OUTCOMES]).toEqual(["handed over", "merged", "review ok", "changes asked", "blocked", "failed", "stopped", "lost"]);
+    expect([...OUTCOMES]).toEqual(["handed over", "merged", "review ok", "changes asked", "to ci-fixer", "blocked", "failed", "stopped", "lost"]);
     const said = [
       run({ status: "done", outcome: "report" }),
       run({ status: "done", outcome: "plan" }),

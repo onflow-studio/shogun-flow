@@ -14,7 +14,7 @@ import { Db } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
 /** A second issue, whose pull request is #42. */
@@ -26,6 +26,12 @@ class FakeTracker implements Tracker, CodeHost {
   kind = "fake";
   log: string[] = [];
   checks: Checks = "green";
+  /** The names of the checks that fail, when `checks` is red. */
+  failed: string[] = [];
+  /** The base branch's checks at its head. */
+  base: BaseChecks = { head: "deadbeef1234", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+  baseChecks = async () => this.base;
+  rerunChecks = async (pr: number) => void this.log.push(`rerun ${pr}`);
   state: PrState["state"] = "open";
   mergedAt: number | null = null;
   branch = "shogun/7-add-a-health-endpoint";
@@ -56,7 +62,10 @@ class FakeTracker implements Tracker, CodeHost {
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
     if (this.silent) throw new Error("gh: connection refused");
-    return number === 41 || number === 42 || number === 43 ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, mergedAt: this.mergedAt, branch: number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files } : null;
+    // 44 is the pull request a ci-fixer opens on a red base branch.
+    return number === 41 || number === 42 || number === 43 || number === 44
+      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.files }
+      : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
   mergedPrs = new Set<number>();
@@ -231,7 +240,61 @@ describe("a run", () => {
     expect(db.openCards()).toEqual([]);
   });
 
-  it("waits for pending checks and sends red ones back, then asks the owner", async () => {
+  it("ends at its push: pending checks are waited for, and red ones go to a ci-fixer at once, then a reviewer", async () => {
+    review = true;
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.checks = "pending";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("checking");
+    expect(db.runEvents(run.id).find((e) => e.type === "checks.wait")!.summary).toBe("pull request #41: waiting for its checks");
+    // The builder sits idle meanwhile: nothing is sent to it.
+    await runs.monitor();
+    expect(sessions.sent).toEqual([]);
+    tracker.checks = "red";
+    tracker.failed = ["test"];
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "fix", pr: 41 });
+    expect(sessions.sent).toEqual([]);
+    const [fixer, ...others] = db.liveRuns();
+    expect(others).toEqual([]);
+    expect(fixer).toMatchObject({ role: "ci-fixer", issue: "7", pr: 41, branch: run.branch });
+    expect(readFileSync(join(deps.dataDir, "runs", fixer!.id, "prompt.txt"), "utf8")).toContain("was just opened by a builder and its checks fail");
+    expect(db.runEvents(run.id).find((e) => e.type === "fix.start")!.summary).toBe(`pull request #41 has failing checks · run ${fixer!.id}`);
+    expect(db.openCards()).toEqual([]);
+    // The ci-fixer ends at its push too, and a reviewer reads what it pushed, as it would have the builder's.
+    tracker.checks = "pending";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "Fixed the test.\n\nREADY PR 41" });
+    expect(status(fixer!.id)).toBe("checking");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.getRun(fixer!.id)).toMatchObject({ status: "done", outcome: "review" });
+    expect(db.liveRuns()).toMatchObject([{ role: "reviewer", pr: 41 }]);
+    expect(tracker.log).toEqual(["claim 7"]);
+  });
+
+  it("waits for checks that have not started yet where pull requests get them, and goes on when none start", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      tracker.runsChecks = true;
+      tracker.checks = "none";
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+      expect(status(run.id)).toBe("checking");
+      expect(db.runEvents(run.id).find((e) => e.type === "checks.wait")!.summary).toBe("pull request #41: waiting for its checks to start");
+      vi.setSystemTime(Date.now() + NO_CHECKS_MS - 60_000);
+      await runs.monitor();
+      expect(status(run.id)).toBe("checking");
+      vi.setSystemTime(Date.now() + 120_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready" });
+      expect(db.openCards()[0]!.question).toContain("no checks started in 15 minutes");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("without a ci-fixer sends red checks back to the builder, then asks the owner", async () => {
+    ciFixer = false;
     const run = await runs.start(ISSUE, "dispatcher");
     tracker.checks = "pending";
     await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
@@ -1069,8 +1132,7 @@ describe("auto-merge", () => {
 
   it("waits for checks that have not started yet where pull requests get them, and merges once they pass", async () => {
     tracker.runsChecks = true;
-    tracker.checks = "none";
-    const run = await reviewed();
+    const run = await reviewed("REVIEW OK", () => void (tracker.checks = "none"));
     expect(merges()).toEqual([]);
     expect(db.getRun(run.id)!.status).toBe("checking");
     expect(db.runEvents(run.id).findLast((e) => e.type === "merge.wait")!.summary).toBe("pull request #41 waits to merge: waiting for checks to start");
@@ -1089,8 +1151,7 @@ describe("auto-merge", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       tracker.runsChecks = true;
-      tracker.checks = "none";
-      const run = await reviewed();
+      const run = await reviewed("REVIEW OK", () => void (tracker.checks = "none"));
       vi.setSystemTime(Date.now() + NO_CHECKS_MS - 60_000);
       await runs.monitor();
       expect(db.getRun(run.id)!.status).toBe("checking");
@@ -2661,6 +2722,131 @@ describe("a restart of the daemon", () => {
     await new RunManager(deps).monitor();
     expect(status(other.id)).toBe("working");
     expect(db.runEvents(other.id).some((e) => e.type === "turn.end")).toBe(false);
+  });
+});
+
+describe("a red base branch", () => {
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
+  /** A builder run whose pull request is red on its push, `failed` being the checks that fail. */
+  const redPush = async (failed: string[], issue = ISSUE, pr = 41) => {
+    const run = await runs.start(issue, "dispatcher");
+    tracker.checks = "red";
+    tracker.failed = failed;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: `READY PR ${pr}` });
+    return db.getRun(run.id)!;
+  };
+  const fixers = () => db.liveRuns().filter((r) => r.role === "ci-fixer");
+
+  beforeEach(() => {
+    review = true;
+    tracker.base = { head: "deadbeef1234", checks: "red", failed: ["test", "lint"], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+  });
+
+  it("holds a pull request whose failing checks fail on the base too, without a card, and starts one ci-fixer on the base", async () => {
+    const builder = await redPush(["test"]);
+    expect(builder).toMatchObject({ status: "checking", pr: 41 });
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(builder.id).find((e) => e.type === "base.red")!.summary).toBe("pull request #41 waits for main's checks: test fail on main at deadbee too");
+    const [fixer, ...others] = fixers();
+    expect(others).toEqual([]);
+    expect(fixer).toMatchObject({ issue: "base-deadbee", title: "main is red at deadbee: test, lint", branch: "shogun/base-deadbee", pr: null, url: "https://github.com/acme/widgets/commit/deadbeef1234" });
+    expect(prompt(fixer!.id)).toContain("main itself is red at deadbeef1234 (test, lint fail there)");
+    expect(db.runEvents(fixer!.id).find((e) => e.type === "fix.base")!.summary).toBe("main is red at deadbee (test, lint): ci-fixer fixes it on a branch of its own");
+    // The base is no issue in the tracker: nothing claimed for it.
+    expect(tracker.log).toEqual(["claim 7"]);
+
+    // A later pass, and a second pull request held the same way, start no second fixer; the hold is written once.
+    await runs.monitor();
+    const other = await redPush(["test", "lint"], OTHER, 42);
+    expect(other.status).toBe("checking");
+    expect(fixers()).toHaveLength(1);
+    expect(types(builder.id).filter((t) => t === "base.red")).toHaveLength(1);
+    expect(types(other.id)).toContain("base.red");
+    expect(db.openCards()).toEqual([]);
+
+    // The fixer's own pull request is handed to the owner once green, unreviewed, with no issue to label.
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "Fixed the flaky test.\n\nREADY PR 44" });
+    expect(db.getRun(fixer!.id)).toMatchObject({ status: "done", outcome: "ready", pr: 44 });
+    expect(tracker.log).toEqual(["claim 7", "claim 8"]);
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: fixer!.id }]);
+    expect(db.liveRuns().map((r) => r.id).sort()).toEqual([builder.id, other.id].sort());
+  });
+
+  it("updates the held pull request once the base is green, so its checks run again, and goes on from there", async () => {
+    const builder = await redPush(["test"]);
+    const [fixer] = fixers();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 44" });
+    tracker.mergedPrs.add(44);
+    // The fix merged: the base moved and is green; the held pull request is still red at its old head.
+    tracker.base = { head: "0123456789ab", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/0123456789ab" };
+    tracker.checks = "red";
+    tracker.behindBase.add(41);
+    await runs.monitor();
+    expect(db.runEvents(builder.id).find((e) => e.type === "base.green")!.summary).toBe("pull request #41 no longer waits for main: main is green again at 0123456; its checks run again");
+    expect(tracker.log).toContain("update 41 1f3a9c0");
+    expect(status(builder.id)).toBe("checking");
+    expect(db.openCards().filter((c) => c.run_id === builder.id)).toEqual([]);
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(status(builder.id)).toBe("checking");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.getRun(builder.id)).toMatchObject({ status: "done", outcome: "review", pr: 41 });
+    expect(db.liveRuns()).toMatchObject([{ role: "reviewer", pr: 41 }]);
+  });
+
+  it("asks for the checks again when the base went green without moving", async () => {
+    const builder = await redPush(["test"]);
+    tracker.base = { ...tracker.base, checks: "green", failed: [] };
+    await runs.monitor();
+    expect(types(builder.id)).toContain("base.green");
+    expect(tracker.log).toContain("rerun 41");
+    expect(tracker.log.filter((l) => l.startsWith("update"))).toEqual([]);
+    expect(status(builder.id)).toBe("checking");
+  });
+
+  it("sends a pull request whose red is its own to a ci-fixer, though the base is red", async () => {
+    const builder = await redPush(["build"]);
+    expect(db.getRun(builder.id)).toMatchObject({ status: "done", outcome: "fix" });
+    expect(fixers()).toMatchObject([{ issue: "7", pr: 41 }]);
+    expect(types(builder.id)).not.toContain("base.red");
+  });
+
+  it("does the same for a handed-over pull request: no card, no ci-fixer on it, updated once the base is green", async () => {
+    review = false;
+    tracker.base = { ...tracker.base, checks: "green", failed: [] };
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.base = { ...tracker.base, checks: "red", failed: ["test", "lint"] };
+    tracker.checks = "red";
+    tracker.failed = ["lint"];
+    await runs.monitor();
+    expect(db.runEvents(builder.id).find((e) => e.type === "base.red")!.summary).toBe("pull request #41 waits for main's checks: lint fail on main at deadbee too");
+    expect(db.openCards()).toEqual([]);
+    expect(fixers()).toMatchObject([{ issue: "base-deadbee" }]);
+    expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toEqual([]);
+
+    await runs.stop(fixers()[0]!.id);
+    tracker.base = { head: "0123456789ab", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/0123456789ab" };
+    tracker.behindBase.add(41);
+    await runs.monitor();
+    expect(types(builder.id)).toContain("base.green");
+    expect(tracker.log).toContain("update 41 1f3a9c0");
+    expect(db.setting("acme/widgets:keep.up:41")).toBe("1f3a9c0");
+  });
+
+  it("decides nothing without the names of the checks, or a code host that cannot read the base", async () => {
+    const builder = await redPush([]);
+    expect(db.getRun(builder.id)).toMatchObject({ status: "done", outcome: "fix" });
+    await runs.stop(fixers()[0]!.id);
+    (tracker as { baseChecks?: unknown }).baseChecks = undefined;
+    const other = await redPush(["test"], OTHER, 42);
+    expect(db.getRun(other.id)).toMatchObject({ status: "done", outcome: "fix" });
+    expect(fixers()).toMatchObject([{ issue: "8", pr: 42 }]);
   });
 });
 
