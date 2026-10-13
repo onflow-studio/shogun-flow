@@ -51,6 +51,7 @@ import { floorView, HOUR_MS, pulseBins, pulseSince } from "../floor.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
 import { ENDED_GRACE_MS, runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
+import { LOCAL_HOST, REMOTE_LAST, remoteAllowed, remoteInstructions, remoteLine, type RemoteLast } from "../remote.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -145,11 +146,14 @@ export function makeApi(d: ApiDeps): Hono {
   // origin on every method, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
-    if (!LOCAL_HOST.test(host)) return c.json({ error: NOT_ALLOWED }, 403);
+    // A local Host as always; through the owner's proxy (`remote` on, the host on the list, an allowed identity in the proxy's header) the same guard follows.
+    const from = remoteAllowed(host, (name) => c.req.header(name), d.home().remote);
+    if (!from.ok) return c.json({ error: NOT_ALLOWED }, 403);
+    if (!from.local && c.req.path.startsWith("/api/")) noteRemoteUse(from.identity);
     const site = c.req.header("sec-fetch-site");
     if (c.req.path.startsWith("/api/") && site && site !== "same-origin" && site !== "none") return c.json({ error: NOT_ALLOWED }, 403);
     const origin = c.req.header("origin");
-    if (origin && origin !== `http://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
+    if (origin && origin !== `http://${host}` && origin !== `https://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET" && !(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: NOT_ALLOWED }, 415);
     await next();
@@ -163,6 +167,23 @@ export function makeApi(d: ApiDeps): Hono {
     if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
     return same(given, runSecret(d.token, id)) && !endedLongAgo(id);
   }
+  /** The last use through the proxy, kept once a minute at most: the identity and when, for the Machine page. */
+  let remoteNoted = 0;
+  function noteRemoteUse(identity: string): void {
+    const now = Date.now();
+    if (now - remoteNoted < 60_000) return;
+    remoteNoted = now;
+    db.setSetting(REMOTE_LAST, JSON.stringify({ identity, at: now } satisfies RemoteLast));
+  }
+  const remoteLast = (): RemoteLast | null => {
+    try {
+      const raw = db.setting(REMOTE_LAST);
+      return raw ? (JSON.parse(raw) as RemoteLast) : null;
+    } catch {
+      return null;
+    }
+  };
+
   /** Whether a run (or an HR session) ended longer ago than a last hook takes to arrive: its secret is no good any more. */
   function endedLongAgo(id: string): boolean {
     const before = Date.now() - ENDED_GRACE_MS;
@@ -1174,8 +1195,37 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
+  /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
+  const remoteView = () => {
+    const home = d.home();
+    const last = remoteLast();
+    return { ...home.remote, last, line: remoteLine(home.remote, last), instructions: (["mesh", "ssh"] as const).map((kind) => remoteInstructions(home.port, kind)) };
+  };
+
+  /**
+   * Remote access: on or off, the proxy's hosts, its identity header and who may. Only from a local
+   * request: nobody through the proxy opens the door wider. Events say counts, never an identity.
+   */
+  app.post("/api/machine/remote", async (c) => {
+    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ error: NOT_ALLOWED }, 403);
+    const body = z.object({ on: z.boolean(), hosts: z.array(z.string()), header: z.string(), allow: z.array(z.string()) }).partial().parse(await c.req.json());
+    const home = d.home();
+    const clean = (list: string[] | undefined) => list?.map((x) => x.trim()).filter(Boolean);
+    const parsed = HomeConfigSchema.safeParse({ ...home, remote: { ...home.remote, ...(body.on !== undefined ? { on: body.on } : {}), ...(body.hosts ? { hosts: clean(body.hosts) } : {}), ...(body.header !== undefined ? { header: body.header.trim() || "x-forwarded-user" } : {}), ...(body.allow ? { allow: clean(body.allow) } : {}) } });
+    if (!parsed.success) throw new FieldError("remote", parsed.error.issues.map((i) => i.message).join("; "));
+    const next = parsed.data;
+    d.saveHome(next);
+    const said: string[] = [];
+    if (next.remote.on !== home.remote.on) said.push(next.remote.on ? "remote access on" : "remote access off");
+    if (next.remote.hosts.join() !== home.remote.hosts.join()) said.push(`${next.remote.hosts.length} ${next.remote.hosts.length === 1 ? "host" : "hosts"} on the list`);
+    if (next.remote.allow.join() !== home.remote.allow.join()) said.push(`${next.remote.allow.length} ${next.remote.allow.length === 1 ? "identity" : "identities"} allowed`);
+    if (next.remote.header !== home.remote.header) said.push("the identity header changed");
+    if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", next.remote.on === home.remote.on ? "remote.allow" : next.remote.on ? "remote.on" : "remote.off", `${said.join(", ")} (the daemon still listens on 127.0.0.1 only)`);
+    d.changed();
+    return c.json(await machineView());
+  });
 
   /** The machine's own settings: the cap, the port, the phone, the accounts, the daemon's loops and the worktrees left behind. */
   app.get("/api/machine", async (c) => c.json(await machineView()));
@@ -1605,7 +1655,6 @@ const ISSUE_ID = /^[\w-]{1,64}$/;
 
 /** What the guard answers a request that is not the board's own. */
 const NOT_ALLOWED = "not allowed: the board's API answers the board only";
-const LOCAL_HOST = /^(127\.0\.0\.1|localhost):\d+$/;
 
 /** A patch on the config: objects merge, null takes a field out so its default applies. */
 function merge(base: unknown, patch: unknown): unknown {

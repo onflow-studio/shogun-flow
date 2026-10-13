@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, get, type MachineView, type Overview as OverviewData, post, type ProjectRow, type SecretView, type ServiceView, useNow } from "./api.ts";
+import { ApiError, get, type MachineView, type Overview as OverviewData, post, type ProjectRow, type RemoteView, type SecretView, type ServiceView, useNow } from "./api.ts";
 import { teamName, teamNames, teamsOf } from "../teams.ts";
 import { railNames } from "./rail.ts";
 import { RoleSquare } from "./ui.tsx";
@@ -342,6 +342,73 @@ export function TeamsPanel({ rows, onTeam }: { rows: Array<Pick<ProjectRow, "pro
   );
 }
 
+
+/** A list typed one per line, saved on blur or Enter; what is kept comes back from the daemon. */
+function ListField({ label, value, placeholder, onSave }: { label: string; value: string[]; placeholder: string; onSave(list: string[]): void }) {
+  const [text, setText] = useState(value.join("\n"));
+  useEffect(() => setText(value.join("\n")), [value.join("\n")]);
+  const save = () => {
+    const list = text.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+    if (list.join("\n") !== value.join("\n")) onSave(list);
+  };
+  return <textarea className="field w-72 max-md:w-full" rows={Math.max(2, Math.min(6, text.split("\n").length))} aria-label={label} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && save()} />;
+}
+
+/**
+ * Remote access over a private network: on or off, the proxy's hosts, its identity header and the
+ * allow list, the last use, and the owner's own command for each way of serving. The daemon never
+ * listens anywhere but 127.0.0.1: the instructions are for a proxy the owner runs.
+ */
+export function RemotePanel({ remote, onChanged, onError }: { remote: RemoteView; onChanged(next: MachineView): void; onError(e: string): void }) {
+  const [header, setHeader] = useState(remote.header);
+  const [note, setNote] = useState<Note | null>(null);
+  useEffect(() => setHeader(remote.header), [remote.header]);
+  const save = (patch: Partial<Pick<RemoteView, "on" | "hosts" | "header" | "allow">>) =>
+    post<MachineView>("/api/machine/remote", patch)
+      .then((v) => {
+        onChanged(v);
+        setNote({ text: "saved to the machine's config.json", tone: "ok" });
+      })
+      .catch((e: Error) => {
+        setNote({ text: `not saved: ${e.message}`, tone: "danger" });
+        onError(e.message);
+      });
+  return (
+    <Panel id="remote" title="Remote access" about="the board on your other devices over a private network you already run; the daemon keeps listening on this machine only" right={<OnOff on={remote.on} onChange={(on) => void save({ on })} label="remote access" />}>
+      <div className="px-6 py-3 text-13 max-md:px-4" role="status" data-remote-line>
+        <span className={remote.on ? (remote.allow.length && remote.hosts.length ? "text-accent" : "text-warning") : "text-muted"}>{remote.line}</span>
+        {remote.last && <span className="ml-3 text-12 text-muted">last used <span className="mono">{new Date(remote.last.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</span></span>}
+      </div>
+      <Line label="hosts" hint="the names the proxy answers on, as a browser sends them in Host (the port when not 443), one per line">
+        <ListField label="remote hosts" value={remote.hosts} placeholder="this-machine.your-network" onSave={(hosts) => void save({ hosts })} />
+      </Line>
+      <Line label="who may" hint={<>the identities the proxy puts in its <span className="mono">{remote.header}</span> header, one per line; nobody listed, nobody comes in</>}>
+        <ListField label="allowed identities" value={remote.allow} placeholder="you@example.com" onSave={(allow) => void save({ allow })} />
+      </Line>
+      <Line label="identity header" hint={<>the header the proxy sets with who is on the other side <Def value="x-forwarded-user" /></>}>
+        <input className="field w-72 max-md:w-full" aria-label="identity header" value={header} onChange={(e) => setHeader(e.target.value)} onBlur={() => header.trim() !== remote.header && void save({ header })} />
+      </Line>
+      <div className="grid gap-3 border-t border-border px-6 py-4 max-md:px-4" data-remote-instructions>
+        <div className="text-12 text-muted">what you run, one or the other; shogun-flow runs neither:</div>
+        {remote.instructions.map((i) => (
+          <div key={i.kind} className="grid gap-1">
+            <div className="text-13 font-medium">{i.title}</div>
+            <pre className="verbatim overflow-x-auto rounded-[4px] bg-status px-3 py-2 text-12">{i.command}</pre>
+            {i.lines.map((l, n) => (
+              <div key={n} className="text-12 text-muted">{l}</div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {note && (
+        <div className="flex justify-end border-t border-border bg-bg px-6 py-3 max-md:px-4">
+          <span className={noteClass(note)}>{note.text}</span>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
@@ -385,6 +452,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
         {onTeam && overview?.projects && overview.projects.length > 1 && <TeamsPanel rows={overview.projects} onTeam={onTeam} />}
         {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
         {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
+        {view && <RemotePanel remote={view.remote} onChanged={setView} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
           {view && <LoopsLine loops={view.loops} />}

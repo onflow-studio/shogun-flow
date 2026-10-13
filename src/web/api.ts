@@ -180,6 +180,18 @@ export interface MachineView {
   loops: Array<{ name: string; everyMs: number; lastTick: number | null; lastDone: number | null; running: boolean; restarts: number }>;
   /** The worktrees no live run uses, over every project, each with the run that left it. */
   worktrees: Array<{ project: string; name: string; run: string | null; issue: string | null; endedAt: number | null }>;
+  /** Remote access over a private network (`src/remote.ts`): the settings, the last use, one line, and the instructions per way of serving. */
+  remote: RemoteView;
+}
+
+export interface RemoteView {
+  on: boolean;
+  hosts: string[];
+  header: string;
+  allow: string[];
+  last: { identity: string; at: number } | null;
+  line: string;
+  instructions: Array<{ kind: "mesh" | "ssh"; title: string; command: string; lines: string[] }>;
 }
 
 

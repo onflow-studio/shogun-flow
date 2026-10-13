@@ -59,6 +59,23 @@ export const HomeConfigSchema = z.object({
     )
     .default([])
     .refine((list) => new Set(list.map((a) => a.name)).size === list.length, { message: "two accounts share a name" }),
+  /**
+   * Remote access over a private network (`src/remote.ts`): the daemon still listens on 127.0.0.1
+   * only; a proxy the owner runs (a mesh VPN's serve, an SSH tunnel) brings requests in, and the
+   * guard takes one from a host on the list with an allowed identity in the proxy's header.
+   */
+  remote: z
+    .object({
+      on: z.boolean().default(false),
+      hosts: z.array(z.string().trim().min(1).max(253)).max(20).default([]),
+      header: z
+        .string()
+        .trim()
+        .regex(/^[a-z0-9-]{1,64}$/i, "a header name")
+        .default("x-forwarded-user"),
+      allow: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+    })
+    .prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({
