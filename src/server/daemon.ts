@@ -212,7 +212,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         notifiers: [phone],
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes }),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
@@ -324,7 +324,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
           const unblock = p.runs.unblock();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now) });
+          const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now), lanes });
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
           const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
           stuck.set(p.project, { unblock, onTheWay });

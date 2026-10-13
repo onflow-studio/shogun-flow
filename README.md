@@ -288,7 +288,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
-  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30 },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
   "merge": { "auto": false, "method": "squash" }
@@ -296,6 +296,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 ```
 
 An issue carrying one of `skipLabels` (say `["blocked", "on hold"]`, whatever their case) never starts, to be built or planned, even when it is labelled `ready`: the queue shows it waiting, "labelled blocked".
+
+Serial lanes (`dispatch.lanes`, say `[{ "name": "db", "paths": ["packages/db/migrations/*"] }]`) keep pull requests that would conflict every time, two migrations or two edits of one generated file, from being open at once. A lane is held while an open pull request touches one of its paths, or while a builder works on an issue whose plan names it (`lane: db` on a line of its own; the planner writes it when the plan touches the lane's paths, and `{{lanes}}` tells it which). An issue in a held lane waits, "waits for the db lane (#41)", the lane's pull request merges first in the merge line, and a builder in a lane is told what it merges after. Patterns are from the repository's root: `*` matches within one segment, `**` across them, a bare file name matches it anywhere.
 
 While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
 
@@ -384,6 +386,8 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{base}}` | the base branch pull requests go to: `main` | everywhere |
 | `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back), and on a card of a run without one | `after-build`, `red`, `after-merge`, `card` |
 | `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
+| `{{lane}}` | for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise | `build` |
+| `{{lanes}}` | the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any | everywhere |
 | `{{card}}` | the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail | `card` |
 | `{{feed}}` | the run's feed: what its session did and said, oldest first | `card` |
 | `{{message}}` | the run's last message, or `(none)` | `card` |

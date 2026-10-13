@@ -14,7 +14,7 @@ You are a BUILDER working on issue {{issue}} of {{repo}}.
 
 ## Where you are
 
-You are in a git worktree of the repository, on branch `{{branch}}`, made from `origin/{{base}}`. Work only in this directory. Other agents are working on other issues in their own worktrees at the same time.
+You are in a git worktree of the repository, on branch `{{branch}}`, made from `origin/{{base}}`. Work only in this directory. Other agents are working on other issues in their own worktrees at the same time. {{lane}}
 
 ## What to do
 

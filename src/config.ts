@@ -76,6 +76,11 @@ export const ConfigSchema = z.object({
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
       /** How many days a finished run's folder in `.shogun/runs/` is kept; the daily sweep removes older ones. Its row in the database stays. */
       keepRunsDays: z.number().int().min(1).max(3650).default(30),
+      /** Serial lanes: pull requests touching one of a lane's paths merge one at a time, and an issue whose plan names the lane (`lane: db`) waits while another holds it. */
+      lanes: z
+        .array(z.strictObject({ name: z.string().trim().min(1).max(40).regex(/^[a-z0-9][a-z0-9-]*$/i, "a lane's name is letters, digits and dashes"), paths: z.array(z.string().trim().min(1).max(200)).min(1).max(50) }))
+        .max(20)
+        .default([]),
     })
     .prefault({}),
   roles: z
