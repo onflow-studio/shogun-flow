@@ -25,7 +25,7 @@ import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
-import { parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
+import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
@@ -560,7 +560,7 @@ export function makeApi(d: ApiDeps): Hono {
       project: p.project,
       baseBranch: p.baseBranch,
       mode: d.mode(p.project),
-      settings: settingsView(here(p), p.project),
+      settings: { ...settingsView(here(p), p.project), goalRead: p.roles().some((r) => r.prompt.includes("{{goal}}") && isOn(r, rolesOff(p.config, p.roles()))) },
       machine: d.machine(p),
       plan: p.plan,
       runs: live,

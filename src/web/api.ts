@@ -73,6 +73,8 @@ export interface Settings {
   nextLabel: string;
   /** The project's goal, what the product manager reads the backlog against; empty without one. */
   goal: string;
+  /** Whether a role on the project reads the goal (`{{goal}}`): Planning shows the goal only then, or once one is written. */
+  goalRead?: boolean;
 }
 
 export interface State {

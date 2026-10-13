@@ -74,9 +74,11 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
 
   return (
     <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "var(--page-x)" } as CSSProperties}>
-      <div className="flex items-start gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4" data-planning-goal>
-        <GoalEditor project={state.project} goal={state.settings.goal} compact onError={onError} />
-      </div>
+      {(state.settings.goalRead || state.settings.goal) && (
+        <div className="flex items-start gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4" data-planning-goal>
+          <GoalEditor project={state.project} goal={state.settings.goal} compact onError={onError} />
+        </div>
+      )}
       <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
         {!view ? reading : !view.waiting.length ? (
           <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">nothing ready to start: queue an issue to build below · <DocsLink section="what-it-does" /></div>
