@@ -832,15 +832,15 @@ describe("adapters and config", () => {
     const launch = new ClaudeAgent().launch({ runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: { SHOGUN_PORT_FILE: "/srv/shogun/port.json" }, hookCommand: (e) => e, guardCommand: "guard" });
     const deny: string[] = JSON.parse(launch.files["settings.json"]!).permissions.deny;
     const closed = ["~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.config/gh/**", "~/.codex/**", "~/.shogun/**", "~/.zshrc", "~/.bashrc", "~/.profile", "~/.bash_profile", "~/Library/LaunchAgents/**", "~/.config/systemd/**", "//srv/shogun/**"];
-    for (const path of closed) for (const tool of ["Read", "Edit", "Write"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);
-    for (const tool of ["Edit", "Write"]) {
-      expect(deny).toContain(`${tool}(~/.claude/**)`);
-      for (const own of ["settings.json", "launch.sh"]) expect(deny).toContain(`${tool}(//tmp/r1/${own})`);
-    }
+    for (const path of closed) for (const tool of ["Read", "Edit"]) expect(deny, `${tool} ${path}`).toContain(`${tool}(${path})`);
+    expect(deny).toContain("Edit(~/.claude/**)");
+    for (const own of ["settings.json", "launch.sh"]) expect(deny).toContain(`Edit(//tmp/r1/${own})`);
+    // An Edit rule covers every tool that edits a file; Claude Code matches no Write(path) rule, so none is written.
+    expect(deny.filter((d) => d.startsWith("Write("))).toEqual([]);
     expect(deny).toContain("Read(~/.claude/.credentials.json)");
     expect(deny).toContain("Read(~/.claude/*.json)");
     // The worktree (but its pointer to the git folder) stays open, the run's folder is read but its secret, and a builder keeps its file tools.
-    expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)", "Write(//tmp/w/.git)"]);
+    expect(deny.filter((d) => d.includes("/tmp/w"))).toEqual(["Edit(//tmp/w/.git)"]);
     expect(deny).not.toContain("Read(//tmp/r1/**)");
     expect(deny).toContain("Read(//tmp/r1/secret)");
     expect(deny).not.toContain("Edit");

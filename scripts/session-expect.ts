@@ -70,7 +70,9 @@ export function sessionProblems(f: SessionFiles): string[] {
   const deny = s.permissions?.deny ?? [];
   for (const t of [...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...(f.readOnly ? FILE_TOOLS : [])]) must(deny.includes(t), `settings.json does not deny ${t}`);
   must(deny.includes(`Read(${rule(`${f.runDir}/${SECRET_FILE}`)})`), "settings.json lets Read open the run's secret");
-  for (const own of [...RUN_OWNED, "settings.json", "launch.sh"]) for (const t of ["Edit", "Write"]) must(deny.includes(`${t}(${rule(`${f.runDir}/${own}`)})`), `settings.json lets ${t} change the run's ${own}`);
+  // An Edit rule covers every tool that edits a file; Claude Code matches no Write(path) rule, so one would only mislead.
+  for (const own of [...RUN_OWNED, "settings.json", "launch.sh"]) must(deny.includes(`Edit(${rule(`${f.runDir}/${own}`)})`), `settings.json lets Edit change the run's ${own}`);
+  must(!deny.some((d) => d.startsWith("Write(")), "settings.json denies a Write(path), which Claude Code never matches");
   must(new Set(deny).size === deny.length, "settings.json denies something twice");
 
   const sb = s.sandbox ?? {};

@@ -96,7 +96,6 @@ describe("what a Claude Code session loads", () => {
     const settings = JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!);
     for (const f of RUN_OWNED) {
       expect(settings.sandbox.filesystem.denyWrite).toContain(`/tmp/r1/${f}`);
-      expect(settings.permissions.deny).toContain(`Write(//tmp/r1/${f})`);
       expect(settings.permissions.deny).toContain(`Edit(//tmp/r1/${f})`);
     }
     const codex = new CodexAgent().launch(req());
