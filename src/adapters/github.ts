@@ -1,7 +1,7 @@
 // GitHub through the `gh` CLI, so there is no token to create: whoever is logged in to `gh` is who
 // shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
-import type { Checks, CodeHost, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
@@ -15,17 +15,31 @@ interface RollupItem {
   status?: string;
   conclusion?: string | null;
   state?: string;
+  /** A check run's name. */
+  name?: string;
+  /** A commit status's name. */
+  context?: string;
 }
 
 const RED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
 
+const isRed = (i: RollupItem) => RED.has(i.conclusion ?? "") || RED.has(i.state ?? "");
+
 /** One verdict for a pull request's checks (check runs and commit statuses alike). */
 export function rollup(items: RollupItem[]): Checks {
   if (!items.length) return "none";
-  if (items.some((i) => RED.has(i.conclusion ?? "") || RED.has(i.state ?? ""))) return "red";
+  if (items.some(isRed)) return "red";
   if (items.some((i) => (i.status !== undefined && i.status !== "COMPLETED") || i.state === "PENDING" || i.state === "EXPECTED")) return "pending";
   return "green";
 }
+
+/** The names of the checks that fail, each once. */
+export function failedNames(items: RollupItem[]): string[] {
+  return [...new Set(items.filter(isRed).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
+}
+
+/** The REST API says `completed` and `failure` where the pull request's rollup says `COMPLETED` and `FAILURE`. */
+const upper = (s: string | null | undefined) => (s == null ? s : s.toUpperCase());
 
 interface GhIssue {
   number: number;
@@ -256,6 +270,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       url: pr.url,
       state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
       checks: rollup(pr.statusCheckRollup ?? []),
+      failed: failedNames(pr.statusCheckRollup ?? []),
       mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
       branch: pr.headRefName,
       head: pr.headRefOid,
@@ -272,6 +287,28 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   async updateBranch(pr: number, head: string): Promise<void> {
     await this.gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+  }
+
+  /** The base branch's head, its check runs and its commit statuses there, as one rollup. */
+  async baseChecks(base: string): Promise<BaseChecks> {
+    const commit = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "--jq", "{sha, html_url}"])) as { sha: string; html_url: string };
+    const items = await this.checkItems(commit.sha);
+    return { head: commit.sha, checks: rollup(items), failed: failedNames(items), url: commit.html_url };
+  }
+
+  /** A commit's check runs and statuses, in the rollup's terms. */
+  private async checkItems(sha: string): Promise<Array<RollupItem & { id?: number }>> {
+    const runs = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "--jq", "[.check_runs[] | {id, name, status, conclusion}]"])) as Array<{ id: number; name: string; status: string; conclusion: string | null }>;
+    const statuses = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/status`, "--jq", "[.statuses[] | {context, state}]"])) as Array<{ context: string; state: string }>;
+    return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
+  }
+
+  /** Asks for each failing check run at the pull request's head again; a commit status cannot be asked for. */
+  async rerunChecks(pr: number): Promise<void> {
+    const { headRefOid } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "headRefOid"])) as { headRefOid: string };
+    const failed = (await this.checkItems(headRefOid)).filter((i) => isRed(i) && i.id != null);
+    if (!failed.length) throw new Error(`pull request #${pr} has no failing check run to run again`);
+    for (const i of failed) await this.gh(["api", "--method", "POST", `repos/{owner}/{repo}/check-runs/${i.id}/rerequest`]);
   }
 
   async behind(pr: number, head: string): Promise<boolean> {

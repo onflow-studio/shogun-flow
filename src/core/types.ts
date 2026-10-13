@@ -36,6 +36,19 @@ export interface PrState {
   held: boolean;
   /** The paths its diff changes; null when the code host could not list them all. */
   files: string[] | null;
+  /** The names of its checks that fail; left out when the code host does not name them. */
+  failed?: string[];
+}
+
+/** The base branch's checks at its head: what a red pull request is compared with. */
+export interface BaseChecks {
+  /** The commit at the tip of the base branch. */
+  head: string;
+  checks: Checks;
+  /** The names of the checks that fail there. */
+  failed: string[];
+  /** The commit's address, for the fixer's prompt. */
+  url: string;
 }
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -102,6 +115,10 @@ export interface CodeHost {
    * when it cannot be told; a code host without it runs no checks.
    */
   checksExpected?(): Promise<boolean>;
+  /** The base branch's checks at its head, with the names of the failing ones. A code host without it never finds the base red. */
+  baseChecks?(base: string): Promise<BaseChecks>;
+  /** Runs the pull request's failing checks again at its head, for one whose base went green without moving. Throws with the reason when it cannot. */
+  rerunChecks?(pr: number): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -357,8 +374,11 @@ export interface TokenStats extends Usage {
   merged: number;
 }
 
-/** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
+/**
+ * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
+ * ready issue waits for an issue nobody queued; the dispatcher's, on no run.
+ */
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "stuck";
 
 export interface Choice {
   label: string;
@@ -368,9 +388,13 @@ export interface Choice {
 export interface Card {
   id: number;
   project: string;
-  run_id: string;
+  /** The run it is about; null for the dispatcher's own (`stuck`), which is about an issue. */
+  run_id: string | null;
+  /** The issue a card without a run is about. */
+  issue: string | null;
   ts: number;
   kind: CardKind;
+  /** On a card without a run, the first line names the issue (`#204 Fix the widget`) and the rest is the question. */
   question: string;
   detail: string | null;
   choices: Choice[];
@@ -422,5 +446,6 @@ export interface EventRow {
 /** How the owner is reached beyond the board. */
 export interface Notifier {
   readonly kind: string;
-  cardOpened(card: Card, run: Run): Promise<void>;
+  /** A card opened; `run` is null for one on no run (`stuck`). */
+  cardOpened(card: Card, run: Run | null): Promise<void>;
 }

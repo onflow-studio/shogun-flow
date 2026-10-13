@@ -7,13 +7,15 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
+import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
+import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
-import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace } from "./types.ts";
+import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -85,6 +87,16 @@ const AFTER_MERGE_MS = 86_400_000;
 const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not now", description: "the issue stays as it is" }];
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
 const FIX_EVERY_MS = 86_400_000;
+/** The dispatcher's question on a ready issue stuck on blockers nobody queued: `<project>:stuck:<issue>` keeps what it saw (`StuckState`). */
+const STUCK = "stuck:";
+/** The blockers an issue no longer waits for, `<project>:unblock:<issue>`: the owner skipped the wait. */
+const UNBLOCK = "unblock:";
+/** What the dispatcher saw of a stuck issue: its blockers, the card once asked, and whether the phone was told. */
+interface StuckState {
+  blockers: string[];
+  card?: number;
+  phoned?: boolean;
+}
 /** How the outcome of a run whose session never started begins. */
 const NOT_STARTED = "the session did not start";
 /** Why a session is not started: it would start somewhere else. */
@@ -125,6 +137,12 @@ const REVIEWED = "reviewed, nothing must change";
 const FIX_CONFLICT = "fix.conflict";
 /** The event on a ci-fixer run started on a reviewed pull request whose checks failed once it was updated with its base. */
 const FIX_UPDATE = "fix.update";
+/** The event on a ci-fixer run started on a pull request red on its builder's push: what it pushes is read by a reviewer, as the builder's would have been. */
+const FIX_FRESH = "fix.fresh";
+/** The event on a run whose pull request waits for its checks: from when the wait for late ones is counted. */
+const CHECKS_WAIT = "checks.wait";
+/** The setting (`<project>:base.fix`): the base branch's head a ci-fixer was started on, so a red commit gets one fixer. */
+const BASE_FIX_SETTING = "base.fix";
 /**
  * The setting, per project and pull request (`<project>:merge.owner:<pr>`), that keeps the owner's
  * merge of one that is not up to date and green yet: the head its branch is being updated from,
@@ -293,6 +311,10 @@ export class RunManager {
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
   private fixing = new Set<number>();
+  /** Set while the base branch's ci-fixer is being started. */
+  private fixingBase = false;
+  /** The base branch's checks as last read, and when: asked again as often as a handed-over pull request is. */
+  private baseAsked: { at: number; value: BaseChecks | null } = { at: 0, value: null };
   /** One lock per issue: a start and the cleanup of an ended run on the same issue never overlap. */
   private issueLocks = new Map<string, Promise<unknown>>();
 
@@ -354,9 +376,9 @@ export class RunManager {
     return readsOnly(this.d.roles().find((r) => r.name === roleName), roleName);
   }
 
-  /** A run on a schedule works on the project as a whole: no issue in the tracker is its. */
+  /** A run on a schedule works on the project as a whole, and one fixing the base branch on a red commit: no issue in the tracker is theirs. */
   private onProject(run: Run): boolean {
-    return run.issue.startsWith(SCHEDULED);
+    return run.issue.startsWith(SCHEDULED) || run.issue.startsWith(BASE_FIX);
   }
 
   // ---- start ----
@@ -674,7 +696,7 @@ export class RunManager {
    */
   private rereadPlans(): void {
     for (const card of this.d.db.openCards(undefined, this.d.project)) {
-      if (card.kind !== "plan") continue;
+      if (card.kind !== "plan" || !card.run_id) continue;
       const run = this.d.db.getRun(card.run_id);
       if (!run) continue;
       let path: string;
@@ -900,14 +922,147 @@ export class RunManager {
     if (fixer && pr.mergeable === false) {
       return this.nudge(run, `Pull request #${pr.number} still does not merge cleanly with ${this.d.baseBranch}. Merge origin/${this.d.baseBranch} into the branch, resolve the conflicts, push, wait for green, then end with READY PR ${pr.number}.`, `pull request #${pr.number} still conflicts with ${this.d.baseBranch}`);
     }
+    // The agent ends at its push: checks not started yet are waited for, where pull requests get them.
+    const late = pr.checks === "none" && this.waitedForFresh(run) < NO_CHECKS_MS && (await this.checksExpected());
+    if (pr.checks === "pending" || late) return this.waitForChecks(run, pr);
     if (pr.checks === "green" || pr.checks === "none") {
-      const why = pr.checks === "none" ? "it has no checks" : "its checks are green";
-      // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge.
-      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE]) != null;
+      const why = pr.checks === "none" ? (this.d.db.latestEvent(run.id, [CHECKS_WAIT]) ? NO_CHECKS_LATE : "it has no checks") : "its checks are green";
+      // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge, or a pull request red on its builder's push.
+      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE, FIX_FRESH]) != null;
       return reread && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
-    if (pr.checks === "pending") return this.setStatus(run, "checking");
-    return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, wait for green, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+    if (!fixer) return this.fixFresh(run, pr);
+    return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+  }
+
+  /** The run waits for its pull request's checks, live in `checking`; the wait for late ones is counted from the first time. */
+  private waitForChecks(run: Run, pr: PrState): void {
+    if (run.status !== "checking" || !this.d.db.latestEvent(run.id, [CHECKS_WAIT])) this.event(run, "shogun", CHECKS_WAIT, `pull request #${pr.number}: waiting for its checks${pr.checks === "none" ? " to start" : ""}`);
+    this.setStatus(run, "checking");
+  }
+
+  /** How long a run in `checking` has waited for its pull request's checks, from when it was last told to wait. */
+  private waitedForFresh(run: Run): number {
+    const since = this.d.db.latestEvent(run.id, [CHECKS_WAIT]);
+    return since && run.status === "checking" ? Date.now() - since.ts : 0;
+  }
+
+  /**
+   * The builder's pull request is red on its push: the builder is done, and a ci-fixer takes the
+   * pull request at once, in the place its issue holds, with a reviewer after it. Unless the failing
+   * checks fail on the base branch too: then it waits for the base, which gets a fixer of its own.
+   * Without a ci-fixer, or when none starts, the builder itself is sent back.
+   */
+  private async fixFresh(run: Run, pr: PrState): Promise<void> {
+    if (await this.heldByBase(run, pr, false)) return this.waitForChecks(run, pr);
+    const fixerRole = this.roleAt("red");
+    const back = () => this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+    if (!fixerRole) return back();
+    if (this.fixing.has(pr.number)) return;
+    this.fixing.add(pr.number);
+    try {
+      const note = `Pull request #${pr.number} was just opened by a builder and its checks fail. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}. A reviewer reads it after you.`;
+      const fixer = await this.launch(await this.issueOf(run), fixerRole.name, "shogun", { branch: run.branch, pr: pr.number, note });
+      this.event(fixer, "shogun", FIX_FRESH, `pull request #${pr.number} is red on its builder's push: fix it, then a reviewer reads it`);
+      this.event(run, "shogun", "fix.start", `pull request #${pr.number} has failing checks · run ${fixer.id}`);
+    } catch (e) {
+      this.event(run, "shogun", "fix.skipped", `pull request #${pr.number} has failing checks, and no ${fixerRole.name} started: ${(e as Error).message}`);
+      return back();
+    } finally {
+      this.fixing.delete(pr.number);
+    }
+    this.setStatus(run, "done", { outcome: "fix", pr: pr.number });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    this.cleanup(run);
+  }
+
+  /**
+   * Whether a red pull request waits for the base branch: its failing checks fail on the base at
+   * its head too, so the pull request is not the problem. The hold is written once (`base.red`),
+   * no card is opened, and the base gets its fixer. Once the base no longer explains the red, the
+   * hold ends (`base.green`) and the pull request's checks are run again, on an update with the
+   * base when there is one: `handed` says whether it waits for the owner, and is updated as one
+   * kept up to date is. True while the base is to blame, and on the pass that ends the hold.
+   */
+  private async heldByBase(run: Run, pr: PrState, handed: boolean): Promise<boolean> {
+    const base = await this.baseState();
+    const name = this.d.baseBranch;
+    const held = this.d.db.latestEvent(run.id, ["base.red", "base.green"])?.type === "base.red";
+    if (base && failsOnBase(pr.failed, base.failed)) {
+      if (!held) this.event(run, "code-host", "base.red", `pull request #${pr.number} waits for ${name}'s checks: ${pr.failed!.join(", ")} fail on ${name} at ${short(base.head)} too`);
+      await this.fixBase(base);
+      return true;
+    }
+    if (!held) return false;
+    const why = base?.checks === "red" ? "its failing checks are its own now" : `${name} is green again${base ? ` at ${short(base.head)}` : ""}`;
+    this.event(run, "code-host", "base.green", `pull request #${pr.number} no longer waits for ${name}: ${why}; its checks run again`);
+    await this.checksAgain(run, pr, handed);
+    return true;
+  }
+
+  /** The base branch's checks, read again once they are older than a handed-over pull request's follow; null when the code host cannot say. */
+  private async baseState(): Promise<BaseChecks | null> {
+    if (!this.d.codeHost.baseChecks) return null;
+    if (this.baseAsked.at && Date.now() - this.baseAsked.at < (this.d.followEveryMs ?? 180_000)) return this.baseAsked.value;
+    const value = await this.d.codeHost.baseChecks(this.d.baseBranch).catch(() => null);
+    this.baseAsked = { at: Date.now(), value };
+    return value;
+  }
+
+  /**
+   * The base branch is red: one ci-fixer run on a branch from it, opening a pull request of its
+   * own against it, once per red commit, and never while one is live or its pull request is open,
+   * nor in a dry run. It starts whatever the cap: the runs held by the base are the ones filling it.
+   */
+  private async fixBase(base: BaseChecks): Promise<void> {
+    const fixerRole = this.roleAt("red");
+    const key = `${this.d.project}:${BASE_FIX_SETTING}`;
+    if (!fixerRole || !(this.d.live?.() ?? true) || this.fixingBase || this.d.db.setting(key) === base.head) return;
+    const onBase = (r: Run) => r.issue.startsWith(BASE_FIX);
+    if (this.d.db.liveRuns(this.d.project).some(onBase) || this.d.db.followedRuns(this.d.project).some(onBase)) return;
+    const name = this.d.baseBranch;
+    const failed = base.failed.join(", ");
+    this.fixingBase = true;
+    try {
+      const issue = baseIssue(name, base.head, base.failed, base.url);
+      const note = `There is no pull request yet: ${name} itself is red at ${base.head} (${failed} fail there), and every pull request waits for it. You are on a fresh branch from origin/${name}. Read why those checks fail on ${name}, fix it, run what the repository uses to check itself, commit, push the branch, open a pull request against ${name} with gh pr create, and end with READY PR <number>. Never push to ${name} itself.`;
+      const fixer = await this.launch(issue, fixerRole.name, "shogun", { branch: `${RUN_BRANCH}${issue.id}`, note });
+      this.d.db.setSetting(key, base.head);
+      this.event(fixer, "shogun", "fix.base", `${name} is red at ${short(base.head)} (${failed}): ${fixerRole.name} fixes it on a branch of its own`);
+    } catch (e) {
+      // Told once per red commit: the held pull requests say on Home what they wait for.
+      this.d.db.setSetting(key, base.head);
+      this.d.db.addEvent(this.d.project, null, "shogun", "fix.skipped", `${name} is red at ${short(base.head)} (${failed}), and no ${fixerRole.name} started: ${(e as Error).message}`);
+    } finally {
+      this.fixingBase = false;
+    }
+    this.d.changed();
+  }
+
+  /**
+   * The pull request's checks run again now that the base no longer explains them: its branch is
+   * updated with the base (a merge, no force-push), as one waiting for the owner is kept up to date;
+   * one with nothing to take in gets its failing checks run again at its head.
+   */
+  private async checksAgain(run: Run, pr: PrState, handed: boolean): Promise<void> {
+    if (handed) {
+      if (await this.bringUp(run, pr)) return;
+    } else {
+      try {
+        await this.d.codeHost.updateBranch(pr.number, pr.head);
+        this.event(run, "shogun", "merge.update", `pull request #${pr.number} is updated with ${this.d.baseBranch}, a merge, no force-push, so its checks run again`);
+        return;
+      } catch {
+        // Nothing to take in, or the code host refused: its checks are asked for again instead.
+      }
+    }
+    try {
+      if (!this.d.codeHost.rerunChecks) throw new Error("the code host cannot run checks again");
+      await this.d.codeHost.rerunChecks(pr.number);
+      this.event(run, "shogun", "checks.rerun", `pull request #${pr.number}: its failing checks are run again`);
+    } catch (e) {
+      this.event(run, "shogun", "checks.rerun.failed", `pull request #${pr.number}: its checks were not run again: ${(e as Error).message}`);
+    }
   }
 
   /**
@@ -1451,16 +1606,16 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
-    await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.cleanup(run);
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
+    if (!this.onProject(run)) await this.track(run, this.d.tracker.handOver(run.issue, pr, `Pull request #${pr} is ready for review (${why}).`), `handed ${issueRef(run.issue)} over: pull request #${pr} in review`, "hand-over failed");
     // Handed over again (a conflict resolved, an update read again): the owner keeps one card for it.
-    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report" && c.run_id !== run.id && this.d.db.getRun(c.run_id)?.pr === pr)) {
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report" && c.run_id && c.run_id !== run.id && this.d.db.getRun(c.run_id)?.pr === pr)) {
       this.d.db.closeCard(card.id, "answered", "handed over again");
       this.event(run, "shogun", "card.closed", `report: pull request #${pr} handed over again`);
     }
@@ -1550,7 +1705,8 @@ export class RunManager {
   async answer(cardId: number, a: { option?: number; text?: string }, by = "owner"): Promise<void> {
     const card = this.d.db.getCard(cardId);
     if (!card || card.status !== "open") return;
-    const run = this.d.db.getRun(card.run_id);
+    if (card.kind === "stuck") return this.answerStuck(card, a, by);
+    const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
     const close = () => {
@@ -1606,6 +1762,11 @@ export class RunManager {
     if (this.onProject(run) || place === "after-merge") {
       const role = this.d.roles().find((r) => r.name === run.role);
       if (!role) throw new Error(`the ${run.role} role is gone`);
+      // A run on the base branch's red commit starts again as it was: its own branch, its own issue.
+      if (run.issue.startsWith(BASE_FIX)) {
+        await this.launch({ id: run.issue, title: run.title, body: "", url: run.url, labels: [] }, role.name, "retry", { branch: run.branch, ...(run.pr ? { pr: run.pr } : {}) });
+        return;
+      }
       await this.launch(this.onProject(run) ? scheduledIssue(role) : await this.issueOf(run), role.name, "retry", { branch: this.d.baseBranch, ...(run.pr ? { pr: run.pr } : {}) });
       return;
     }
@@ -1863,7 +2024,7 @@ export class RunManager {
     }
     this.event(run, "owner", "pr.merged", `${run.reverts ? `revert of #${run.reverts}, ` : ""}pull request #${pr} merged (${method}) by the owner, green, no conflicts${after}`);
     // A revert leaves its issue open: the work it undid is to be done again.
-    if (!run.reverts) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    if (!run.reverts && !this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
     this.d.changed();
   }
 
@@ -2024,6 +2185,17 @@ export class RunManager {
     if (state.checks === "red") return false;
     const behind = await this.d.codeHost.behind(pr, state.head).catch(() => null);
     if (!behind) return false;
+    return this.bringUp(run, state);
+  }
+
+  /**
+   * Updates the branch of a pull request waiting for the owner with its base (a merge, no
+   * force-push), noting the head it is updated from (`KEEP_UP`); a conflict goes to a ci-fixer.
+   * True when it is being taken care of.
+   */
+  private async bringUp(run: Run, state: PrState): Promise<boolean> {
+    const pr = state.number;
+    const base = this.d.baseBranch;
     try {
       await this.d.codeHost.updateBranch(pr, state.head);
     } catch (e) {
@@ -2033,7 +2205,7 @@ export class RunManager {
       if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) this.event(run, "shogun", "merge.failed", summary);
       return false;
     }
-    this.d.db.setSetting(key, state.head);
+    this.d.db.setSetting(`${this.d.project}:${KEEP_UP}${pr}`, state.head);
     this.event(run, "shogun", "merge.update", `pull request #${pr} waits for the owner and is behind ${base}: its branch is updated with ${base}, a merge, no force-push`);
     this.d.changed();
     return true;
@@ -2132,7 +2304,7 @@ export class RunManager {
   private closeIssueCards(issue: string, kinds: CardKind[], why: string): boolean {
     let closed = false;
     for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => kinds.includes(c.kind))) {
-      const run = this.d.db.getRun(card.run_id);
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
       if (!run || run.issue !== issue) continue;
       this.closeMoved(run, card, why);
       closed = true;
@@ -2168,7 +2340,7 @@ export class RunManager {
       // Unknown: nothing moved on.
     }
     for (const card of cards) {
-      const run = this.d.db.getRun(card.run_id);
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
       if (!run || this.onProject(run) || this.d.db.getCard(card.id)?.status !== "open") continue;
       if (open && !open.has(run.issue) && (await this.d.tracker.issue(run.issue).catch(() => null))?.closed) {
         this.closeMoved(run, card, `${issueRef(run.issue)} is closed`);
@@ -2203,7 +2375,7 @@ export class RunManager {
   /** Reports left open on pull requests already recorded as merged or closed, from before they were closed with them. */
   private closeSettledReports(): void {
     for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report")) {
-      const run = this.d.db.getRun(card.run_id);
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
       if (run?.merged_at != null) this.closeReport(run, "merged");
       else if (run?.pr_closed_at != null) this.closeReport(run, "closed");
     }
@@ -2220,6 +2392,8 @@ export class RunManager {
     const conflicting = pr.mergeable === false;
     const fixerRole = this.roleAt("red");
     if (!fixerRole || (!red && !conflicting)) return;
+    // Red that is the base branch's: the pull request waits for the base, which gets a fixer of its own; no card. The base's own fix is never held by it.
+    if (red && !conflicting && !run.issue.startsWith(BASE_FIX) && (await this.heldByBase(run, pr, true))) return;
     // Waiting for the owner to go live, for a free place or for the machine is silent: the next pass looks again.
     if (!this.d.mayStart()) return;
     if (this.fixing.has(pr.number) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === run.issue)) return;
@@ -2473,5 +2647,114 @@ export class RunManager {
     for (const c of cards) this.d.db.closeCard(c.id, status, note);
     if (cards.length) this.d.changed();
     return cards.length > 0;
+  }
+
+  // ---- a ready issue stuck on blockers nobody queued ----
+
+  /** By issue, the blockers the owner chose to skip the wait on, for the dispatcher's plan (`DispatchInput.unblock`). */
+  unblock(): Record<string, string[]> {
+    const prefix = `${this.d.project}:${UNBLOCK}`;
+    return Object.fromEntries(this.d.db.settingsLike(prefix).map((s) => [s.key.slice(prefix.length), JSON.parse(s.value) as string[]]));
+  }
+
+  /**
+   * Called after each dispatch pass with the plan's stuck issues (`stuckOn`). One seen stuck on
+   * two passes in a row gets a card, once: queue the blockers too, plan them first, or skip the
+   * wait. The card closes itself once the issue is no longer stuck, whichever way (the blockers
+   * queued or closed, the issue itself gone from the queue), and reaches the phone only once it
+   * is a day old (`STUCK_PHONE_MS`): the notifier is told on open, when it sends nothing for a
+   * young stuck card, and again from here once the day has passed. A card the owner dismissed is
+   * not asked again until the issue stops being stuck and gets stuck again, or its blockers change.
+   */
+  async stuck(stuck: Stuck[], now = Date.now()): Promise<void> {
+    const { db, project } = this.d;
+    const prefix = `${project}:${STUCK}`;
+    const seen = new Map(db.settingsLike(prefix).map((s) => [s.key.slice(prefix.length), JSON.parse(s.value) as StuckState]));
+    const still = new Set(stuck.map((s) => s.issue.id));
+    const closeOf = (state: StuckState, note: string): Card | null => {
+      const card = state.card != null ? db.getCard(state.card) : null;
+      if (card?.status !== "open") return null;
+      db.closeCard(card.id, "dismissed", note);
+      this.d.changed();
+      return card;
+    };
+    for (const [issue, state] of seen) {
+      if (still.has(issue)) continue;
+      db.deleteSetting(`${prefix}${issue}`);
+      if (closeOf(state, "no longer stuck")) db.addEvent(project, null, "shogun", "card.closed", `${issueRef(issue)} is no longer stuck: what it waited for was queued or closed`);
+    }
+    for (const { issue, blockers } of stuck) {
+      const key = `${prefix}${issue.id}`;
+      const state = seen.get(issue.id);
+      if (!state || state.blockers.join() !== blockers.join()) {
+        // First sighting, or other blockers now: the card, if any, is asked afresh on the next pass.
+        if (state) closeOf(state, "replaced");
+        db.setSetting(key, JSON.stringify({ blockers }));
+        continue;
+      }
+      if (state.card != null) {
+        const card = db.getCard(state.card);
+        if (card?.status === "open" && !state.phoned && now - card.ts >= STUCK_PHONE_MS) {
+          db.setSetting(key, JSON.stringify({ ...state, phoned: true }));
+          this.notifyStuck(card);
+        }
+        continue;
+      }
+      const card = await this.openStuck(issue, blockers);
+      db.setSetting(key, JSON.stringify({ blockers, card: card.id }));
+    }
+  }
+
+  /** Opens the card: the issue on its first line, the question and its choices after. The blockers' titles are read for the detail, when the tracker has them. */
+  private async openStuck(issue: Issue, blockers: string[]): Promise<Card> {
+    const one = blockers.length === 1;
+    const refs = blockers.map(issueRef).join(" and ");
+    const them = one ? "it" : "them";
+    const about = await Promise.all(blockers.map((id) => this.d.tracker.issue(id).catch(() => null)));
+    const detail = `${issue.url}\n\n${blockers.map((id, i) => (about[i] ? `${issueRef(id)} ${about[i]!.title}\n${about[i]!.url}` : issueRef(id))).join("\n\n")}`;
+    const canPlan = !!this.roleAt("plan") && this.d.tracker.kind !== "linear";
+    const choices: Choice[] = [
+      { label: `queue ${refs} too`, description: `${refs} ${one ? "is" : "are"} queued to build; ${issueRef(issue.id)} starts once ${one ? "it is" : "they are"} done` },
+      ...(canPlan ? [{ label: `plan ${them} first`, description: `a planner writes ${refs} up first; the plan comes back to you to build` }] : []),
+      { label: "skip the wait", description: `${issueRef(issue.id)} starts on the next pass; ${refs} ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}` },
+    ];
+    const question = `${issueRef(issue.id)} ${issue.title}\nwaits for ${refs}, which ${one ? "isn't" : "aren't"} queued. Queue ${refs} too, ${canPlan ? `plan ${them} first, ` : ""}or skip the wait?`;
+    const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: issue.id, kind: "stuck", question: question.slice(0, 600), detail, choices });
+    this.d.db.addEvent(this.d.project, null, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    this.notifyStuck(card);
+    return card;
+  }
+
+  /** Tells the notifiers, which send a stuck card only once it is a day old. Not awaited: a slow send never holds the dispatch. */
+  private notifyStuck(card: Card): void {
+    for (const n of this.d.notifiers) void n.cardOpened(card, null).catch((e) => this.d.db.addEvent(this.d.project, null, n.kind, "notify.warn", `the stuck card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+  }
+
+  /** The owner's choice on a stuck card. A choice the tracker refuses throws, and the card stays open. */
+  private async answerStuck(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
+    const { db, project } = this.d;
+    const issue = card.issue!;
+    const key = `${project}:${STUCK}${issue}`;
+    const state = JSON.parse(db.setting(key) ?? "null") as StuckState | null;
+    const blockers = state?.blockers ?? [];
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    if (!choice || !blockers.length) return;
+    const refs = blockers.map(issueRef).join(", ");
+    if (choice.label.startsWith("queue")) {
+      for (const id of blockers) await this.d.tracker.mark(id, "ready", `The owner queued this issue to build from shogun-flow's inbox: ${issueRef(issue)} waits for it.`);
+      db.addEvent(project, null, by, "issues.mark", `queued ${refs} to build: ${issueRef(issue)} waits for ${blockers.length === 1 ? "it" : "them"}`);
+    } else if (choice.label.startsWith("plan")) {
+      for (const id of blockers) await this.d.tracker.mark(id, "plan", `The owner queued this issue to plan from shogun-flow's inbox: ${issueRef(issue)} waits for it, and a planner writes it up first.`);
+      db.addEvent(project, null, by, "issues.mark", `queued ${refs} to plan: ${issueRef(issue)} waits for ${blockers.length === 1 ? "it" : "them"}`);
+    } else {
+      const skipKey = `${project}:${UNBLOCK}${issue}`;
+      db.setSetting(skipKey, JSON.stringify([...new Set([...(JSON.parse(db.setting(skipKey) ?? "[]") as string[]), ...blockers])]));
+      db.addEvent(project, null, by, "issues.unblock", `${issueRef(issue)} no longer waits for ${refs}: the owner skipped the wait`);
+    }
+    db.closeCard(card.id, "answered", choice.label);
+    db.deleteSetting(key);
+    db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    this.d.changed();
   }
 }

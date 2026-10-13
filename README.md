@@ -10,7 +10,7 @@ Status: early. It runs from source; it is not on npm yet.
 
 1. You label a GitHub issue `ready`.
 2. Shogun Flow starts a Claude Code (or Codex) session on it, in a worktree and on a branch of its own.
-3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
+3. The agent implements the issue, opens a pull request and ends there. Shogun Flow waits for the checks; if they fail, the CI fixer takes the pull request at once, on the same branch. If what fails also fails on the base branch, the pull request is not the problem: it waits (Home says so, no card), one CI fixer run opens a pull request against the base, and the held ones get their checks run again once the base is green.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key. A card whose issue moved on without it closes itself: a plan once its issue is queued or built, a dead end once its pull request merged or closed, anything once its issue is closed.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; a second `REVIEW CHANGES` hands the pull request to you and never merges, with the findings on the card.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
@@ -18,7 +18,7 @@ Status: early. It runs from source; it is not on npm yet.
 
 An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
 
-Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A `ready` issue blocked by an issue nobody queued (not `ready`, not to plan, with no run or pull request) would wait forever: after two passes it asks you once, from the inbox, to queue the blocker too, plan it first, or skip the wait, and the card closes itself once the blocker is queued or closed by any other means; it reaches the phone only after a day. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -143,7 +143,7 @@ shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
-shogun-flow status          # whether the daemon runs, on which port, what it serves, and whether it is kept running
+shogun-flow status          # whether the daemon runs, on which port, what it serves, whether it is kept running, and the log's last lines
 shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 shogun-flow install         # keep the daemon running: at login, and again after a crash
 shogun-flow uninstall       # stop keeping it running
@@ -157,7 +157,7 @@ To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun
 
 ### Keep it running
 
-Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, starts it again after a crash, and logs to `~/.shogun/daemon.log`. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
+Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, and starts it again after a crash; its output goes to the daemon's own log, `~/.shogun/daemon.log`, so a crash lands next to what the daemon decided. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
 
 `shogun-flow stop` still stops it, until the next login. `shogun-flow uninstall` stops it and removes the agent or unit. `shogun-flow status`, and the board under **Settings → What it needs**, say whether it is kept running and the command that changes it.
 
@@ -305,6 +305,8 @@ The daemon's database, `~/.shogun/shogun.db`, keeps every run, card and event. E
 
 Once a day a sweep tidies up: the folder of a run that ended more than 30 days ago goes, while its row stays, so History, Done and the numbers keep their past; events older than 180 days go too, but merges, reverts and settings changes. Each sweep writes one event, under the daemon's kind on Activity ("kept 30 days: removed 120 run folders"). Change the 30 days with `dispatch.keepRunsDays`, or on Settings under Dispatch.
 
+The daemon's log, `~/.shogun/daemon.log`, says what each pass decided, one timestamped line each, however the daemon was started: a start line per start, a line per dispatch pass that started something or found a different reason not to (`dispatch: acme/widgets nothing ready · acme/gadgets #204 waits for #331 · 1 of 1 working`), each run's start and end, each review, merge, ci-fixer and hand-over, every error caught with its stack, the sweep, and the machine sleeping. It answers "why did nothing start in the last hour" without the database, and holds no secret. `shogun-flow status` shows its last 20 lines. It is never trimmed: delete it when it grows too large.
+
 ### Issues in Linear
 
 Issues can come from Linear while the code and its pull requests stay on GitHub. Set the tracker to Linear with your team's key, and set a personal API key (Linear's settings, Security & access) as `LINEAR_API_KEY`, on the board or in the environment (see Secrets). The key is never in the config file. On the board, **Check** tries the key, the team and its states.
@@ -363,7 +365,7 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `before-build` | on a ready issue, before the builder; the builder starts with its report | |
 | `build` | on a ready issue, ending on a pull request | builder |
 | `after-build` | on the builder's green pull request, next to the reviewer | reviewer |
-| `red` | on a handed-over pull request that turns red or stops merging | ci-fixer |
+| `red` | on a pull request that is red or stops merging: fresh from a builder, handed over, or the base branch itself | ci-fixer |
 | `after-merge` | on a pull request once it is merged, within a day | |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
@@ -388,7 +390,9 @@ The reviewer changes no code: it works in a worktree of its own, its session has
 
 On a pull request that changes the agents' instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/`) the reviewer only advises and you decide: auto-merge holds it for you, with the reviewer's findings on its card. A `.claude/` change is always held; a `CLAUDE.md` or `AGENTS.md` change merges on its own only when the reviewer says it just keeps a description in step (`SETUP DOCS ONLY`, see [auto-merge](#auto-merge)).
 
-The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. A pull request red on its builder's push gets one at once, in the place the issue holds, and a reviewer reads what it pushes as it would have read the builder's. On a handed-over pull request it is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room, and the pull request gets one CI fixer run a day at most: if it turns red again the same day, you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+
+A check that is broken on the base branch is nobody's pull request to fix: when a pull request's failing checks fail on the base at its head too, it waits for the base, with no card and no fixer of its own (Home lists it under stopped as waiting for the base's checks), and one CI fixer run starts on a branch from the base, once per red commit, whatever the cap, and opens its own pull request against the base for you to merge. Once the base is green, each held pull request is updated with it so its checks run again (or its failing checks are asked for again when there is nothing to take in), and it goes on from there.
 
 The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
 

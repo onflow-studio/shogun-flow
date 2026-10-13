@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
 CREATE INDEX IF NOT EXISTS runs_project_issue ON runs (project, issue);
 CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, issue TEXT, ts INTEGER NOT NULL,
   kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
   status TEXT NOT NULL, answer TEXT, answered_at INTEGER
 );
@@ -70,6 +70,33 @@ export class Db {
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
     for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
+    this.migrateCards();
+  }
+
+  /**
+   * Cards once belonged to a run (`run_id NOT NULL`); the dispatcher's own are about an issue.
+   * SQLite cannot drop the constraint, so an older table is rebuilt once, its rows and ids kept.
+   */
+  private migrateCards(): void {
+    const cards = this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string; notnull: number }>;
+    if (!cards.find((c) => c.name === "run_id")?.notnull && cards.some((c) => c.name === "issue")) return;
+    this.db.exec("BEGIN");
+    try {
+      if (!cards.some((c) => c.name === "issue")) this.db.exec("ALTER TABLE cards ADD COLUMN issue TEXT");
+      this.db.exec(`CREATE TABLE cards_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, issue TEXT, ts INTEGER NOT NULL,
+        kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
+        status TEXT NOT NULL, answer TEXT, answered_at INTEGER
+      )`);
+      const names = "id, project, run_id, issue, ts, kind, question, detail, choices, recommended, status, answer, answered_at";
+      this.db.exec(`INSERT INTO cards_new (${names}) SELECT ${names} FROM cards`);
+      this.db.exec("DROP TABLE cards");
+      this.db.exec("ALTER TABLE cards_new RENAME TO cards");
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   close(): void {
@@ -325,8 +352,12 @@ export class Db {
 
   // ---- events ----
 
+  /** Told of every event written, after it is: the daemon's log hangs here (`log.ts`), so every decision is one line there too. */
+  onEvent: ((project: string, runId: string | null, actor: string, type: string, summary: string) => void) | null = null;
+
   addEvent(project: string, runId: string | null, actor: string, type: string, summary: string): void {
     this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, Date.now(), actor, type, summary.slice(0, 500));
+    this.onEvent?.(project, runId, actor, type, summary.slice(0, 500));
   }
 
   /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */
@@ -388,11 +419,16 @@ export class Db {
   // ---- cards ----
 
   /** Opens a card; an open one of the same kind on the same run is replaced, so a run never stacks duplicates, unless `replace` is false. */
-  openCard(c: { project: string; run_id: string; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean }): Card {
-    if (c.replace !== false) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status = 'open'").run(Date.now(), c.run_id, c.kind);
+  /** Opens a card on a run or, with `run_id` null, on an issue; an open one of the kind on the same run or issue is replaced. */
+  openCard(c: { project: string; run_id: string | null; issue?: string | null; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean }): Card {
+    const issue = c.issue ?? null;
+    if (c.replace !== false) {
+      if (c.run_id) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status = 'open'").run(Date.now(), c.run_id, c.kind);
+      else this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id IS NULL AND project = ? AND issue IS ? AND kind = ? AND status = 'open'").run(Date.now(), c.project, issue, c.kind);
+    }
     const r = this.db
-      .prepare("INSERT INTO cards (project, run_id, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')")
-      .run(c.project, c.run_id, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null);
+      .prepare("INSERT INTO cards (project, run_id, issue, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')")
+      .run(c.project, c.run_id, issue, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null);
     return this.getCard(Number(r.lastInsertRowid))!;
   }
 

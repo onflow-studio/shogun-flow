@@ -701,6 +701,8 @@ export class ClaudeAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", ...SPOOL_FILES], gitDir, ownGitDir);
     // File tools write outside the sandbox: only in these, and never to git's config or a program's folder.
+    // An `Edit(path)` rule covers every tool that edits a file (Write, NotebookEdit too); a `Write(path)`
+    // rule is not matched by Claude Code's file permission checks, so none is written.
     const tmp = req.env.TMPDIR ?? req.env.CLAUDE_CODE_TMPDIR;
     const writable = [req.workdir, req.runDir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
@@ -708,7 +710,7 @@ export class ClaudeAgent implements Agent {
     const instructions = repoInstructions(req.workdir);
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
-    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.flatMap((f) => [`Edit(${f})`, `Write(${f})`])])];
+    const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.map((f) => `Edit(${f})`)])];
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),

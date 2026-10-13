@@ -54,7 +54,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   model: null,
   ...over,
 });
-const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
 
 function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "pipeline">> = {}): AttentionView {
   const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...p };
@@ -88,6 +88,18 @@ describe("needs you", () => {
 });
 
 describe("stopped", () => {
+  it("lists a pull request held by the base branch's checks as stopped, never as something you need or as red for hours", () => {
+    const handed = run("2", { status: "done", outcome: "ready", pr: 40, ended_at: NOW - 2 * HOUR });
+    const fresh = run("3", { status: "checking", pr: 41 });
+    const v = view({ live: [fresh], handed: [handed] }, { redSince: new Map([[40, NOW - 2 * HOUR]]), baseRed: new Map([[40, NOW - HOUR], [41, NOW - 30 * MIN]]), baseBranch: "main" });
+    expect(v.needs).toEqual([]);
+    expect(v.stopped.map((x) => [x.kind, x.issue, x.reason, x.page, x.since])).toEqual([
+      ["pr", "2", "pull request #40 waits for main's checks: the failing ones fail on main too", "/merge", NOW - HOUR],
+      ["pr", "3", "pull request #41 waits for main's checks: the failing ones fail on main too", `/development/${fresh.id}`, NOW - 30 * MIN],
+    ]);
+    expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
+  });
+
   it("names why a ready issue cannot start, and says when it only waits for a place", () => {
     const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "conflicts with a run" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
     const v = view({ plan }, { lastChange: NOW - 45 * MIN });
