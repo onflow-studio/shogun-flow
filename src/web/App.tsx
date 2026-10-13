@@ -298,7 +298,7 @@ export function App() {
         <span className="text-dim" aria-hidden="true">/</span>
         <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
-        {many && overview && <ProjectsStrip rows={overview.projects} cards={overview.cards} current={across || adding || missing ? null : state.project} view={view} id={id} onMore={() => setPicking((n) => n + 1)} />}
+        {many && overview && <ProjectsStrip rows={overview.projects} cards={overview.cards} current={across || adding || missing ? null : state.project} view={view} id={id} filter={route.filter ?? null} onMore={() => setPicking((n) => n + 1)} />}
       </header>
       {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
 

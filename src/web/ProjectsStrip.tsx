@@ -34,7 +34,7 @@ export function stripPulse(row: ProjectRow): Pulse {
   return "moving";
 }
 
-function Chip({ row, name, current, view, id, questions }: { row: ProjectRow; name: string; current: boolean; view: View; id: string | null; questions: number }) {
+function Chip({ row, name, current, view, id, questions, filter }: { row: ProjectRow; name: string; current: boolean; view: View; id: string | null; questions: number; filter: string | null }) {
   const pulse = stripPulse(row);
   const working = pulse === "working" ? workingIn(row) : 0;
   const dot = pulseOf(row);
@@ -42,7 +42,8 @@ function Chip({ row, name, current, view, id, questions }: { row: ProjectRow; na
   return (
     <Explain kind={`pulse:${pulse}`} facts={facts} focusable={false} className="flex-none" data-strip-chip={row.project} data-strip-pulse={pulse}>
       <a
-        href={switchTarget(row.project, view, id, row.started)}
+        // On the Inbox the chips are its filter: a chip filters to its project, the filtering one again clears it.
+        href={view === "inbox" ? (filter === row.project ? "#/inbox" : `#/inbox?project=${encodeURIComponent(row.project)}`) : switchTarget(row.project, view, id, row.started)}
         className={`strip-chip flex h-7 items-center gap-1.5 rounded-row px-2 text-12 no-underline ${current ? "bg-accent-dim text-text" : "text-muted hover:bg-raised hover:text-text"}`}
         aria-current={current ? "true" : undefined}
         title={`${row.project}: ${row.pulse.doing}`}
@@ -64,14 +65,14 @@ function Chip({ row, name, current, view, id, questions }: { row: ProjectRow; na
 }
 
 /** `cards`: every project's open cards, as the overview lists them: a chip's questions are the ones on its project, what the Inbox badge counts. */
-export function ProjectsStrip({ rows, cards, current, view, id, onMore }: { rows: ProjectRow[]; cards: Array<{ project: string }>; current: string | null; view: View; id: string | null; onMore(): void }) {
+export function ProjectsStrip({ rows, cards, current, view, id, onMore, filter = null }: { rows: ProjectRow[]; cards: Array<{ project: string }>; current: string | null; view: View; id: string | null; onMore(): void; filter?: string | null }) {
   if (rows.length < 2) return null;
   const names = railNames(rows.map((r) => r.project));
   // The current project always shows: it takes the last place when it is past the fold.
   let shown = rows.slice(0, STRIP_MAX);
   const rest = rows.length - STRIP_MAX;
   if (rest > 0 && current && !shown.some((r) => r.project === current)) shown = [...shown.slice(0, -1), rows.find((r) => r.project === current)!];
-  const chip = (row: ProjectRow) => <Chip key={row.project} row={row} name={names.get(row.project) ?? row.project} current={row.project === current} view={view} id={id} questions={cards.filter((c) => c.project === row.project).length} />;
+  const chip = (row: ProjectRow) => <Chip key={row.project} row={row} name={names.get(row.project) ?? row.project} current={view === "inbox" ? row.project === filter : row.project === current} view={view} id={id} filter={filter} questions={cards.filter((c) => c.project === row.project).length} />;
   // With teams, the chips shown sit under their team's name, a thin divider between groups; the names are hidden on a phone, the squares stay.
   const groups = teamsOf(shown.map((r) => r.project), (p) => shown.find((r) => r.project === p)?.team ?? null);
   const grouped = hasTeams(groups);

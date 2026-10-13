@@ -204,7 +204,10 @@ describe("reordering on the board", () => {
     await settle();
     expect(location.hash).toBe("#/inbox?project=acme/gadgets");
     expect(el.querySelector("nav[aria-label=menu] a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/inbox");
-    expect(el.querySelector("nav[aria-label='filter by project'] [aria-current=page]")!.getAttribute("href")).toBe("#/inbox?project=acme/gadgets");
+    // The header's strip is the Inbox's filter: the filtering project's chip is current, and clicking it again clears the filter.
+    expect(el.querySelector("[data-strip-chip='acme/gadgets'] a")!.getAttribute("aria-current")).toBe("true");
+    expect(el.querySelector("[data-strip-chip='acme/gadgets'] a")!.getAttribute("href")).toBe("#/inbox");
+    expect(el.querySelector("[data-inbox-filter]")!.textContent).toContain("all projects");
     done();
   });
 

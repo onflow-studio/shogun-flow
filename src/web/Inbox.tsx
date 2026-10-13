@@ -88,50 +88,6 @@ function useMergeFacts(items: InboxItem[]): MergeFacts {
   return facts;
 }
 
-/** A row that scrolls sideways when it does not fit, its hidden edges fading out. */
-function useFade<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [fade, setFade] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const measure = () => {
-      const left = el.scrollLeft > 1;
-      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-      setFade(left && right ? "both" : left ? "left" : right ? "right" : undefined);
-    };
-    measure();
-    el.addEventListener("scroll", measure, { passive: true });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    ro?.observe(el);
-    return () => {
-      el.removeEventListener("scroll", measure);
-      ro?.disconnect();
-    };
-  }, []);
-  return { ref, fade };
-}
-
-/** The projects as a segmented control: `all` first, each with its square, its short name and what needs you. */
-export function ProjectTabs({ projects, counts, total, filter }: { projects: string[]; counts: Map<string, number>; total: number; filter: string | null }) {
-  const { ref, fade } = useFade<HTMLElement>();
-  const names = railNames(projects);
-  const badge = (n: number) => (n ? <span className="tab-count">{n}</span> : null);
-  return (
-    <nav ref={ref} className="tabs" data-fade={fade} aria-label="filter by project">
-      <a href="#/inbox" className="tab" aria-current={filter ? undefined : "page"} title="every project">
-        all {badge(total)}
-      </a>
-      {projects.map((p) => (
-        <a key={p} href={link("/inbox", p)} className="tab" aria-current={filter === p ? "page" : undefined} title={p}>
-          <RoleSquare index={projectIndex(p)} />
-          <span className="verbatim">{names.get(p)}</span>
-          {badge(counts.get(p) ?? 0)}
-        </a>
-      ))}
-    </nav>
-  );
-}
 
 /** One item in the list: the verb, the issue's title, then what it is about, the project and when. */
 /** A time of day as the board says it (`14:20`). */
@@ -687,7 +643,14 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {many && <ProjectTabs projects={projects} counts={counts} total={total} filter={filter} />}
+      {many && filter && (
+        <div className="flex items-center gap-2 border-b border-border px-page py-1.5 text-12 text-muted" data-inbox-filter>
+          <RoleSquare index={projectIndex(filter)} />
+          <span className="verbatim">{railNames(projects).get(filter)}</span>
+          <span>· {counts.get(filter) ?? 0} of {total}</span>
+          <a href="#/inbox" className="ml-auto text-12 text-muted hover:text-text">all projects</a>
+        </div>
+      )}
       {items.length && item ? (
         <div className="flex min-h-0 flex-1">
           <div className={`relative flex-none overflow-y-auto border-r border-border max-md:w-full! max-md:border-r-0 ${opened ? "max-md:hidden" : ""}`} style={{ width }} data-inbox-list>
