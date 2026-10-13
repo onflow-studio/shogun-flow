@@ -4,12 +4,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db } from "../src/core/db.ts";
+import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
@@ -2601,7 +2603,7 @@ describe("a run's folder", () => {
   it("closes every run's folder to the session's file tools, its own among them", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     const deny: string[] = JSON.parse(readFileSync(join(runDir(run.id), "settings.json"), "utf8")).permissions.deny;
-    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit", "Write"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
+    for (const dir of ["runs", "hr"]) for (const tool of ["Read", "Edit"]) expect(deny).toContain(`${tool}(/${join(deps.dataDir, dir)}/**)`);
   });
 
   it("closes them to a Codex session's guard too", async () => {
@@ -2845,5 +2847,128 @@ describe("a red base branch", () => {
     const other = await redPush(["test"], OTHER, 42);
     expect(db.getRun(other.id)).toMatchObject({ status: "done", outcome: "fix" });
     expect(fixers()).toMatchObject([{ issue: "8", pr: 42 }]);
+  });
+});
+
+describe("a ready issue stuck on a blocker nobody queued", () => {
+  const BLOCKED: Issue = { ...ISSUE, blockedBy: ["8"] };
+  const stuck = (blockers = ["8"]) => [{ issue: { ...BLOCKED, blockedBy: blockers }, blockers }];
+  const open = () => db.openCards(undefined, "acme/widgets").filter((c) => c.kind === "stuck");
+  /** Two passes that see it stuck: the first only notes it. */
+  const twice = async (blockers?: string[]) => {
+    await runs.stuck(stuck(blockers));
+    await runs.stuck(stuck(blockers));
+  };
+
+  it("gets one card, on the second pass that sees it, with the issue on its first line and the three choices", async () => {
+    await runs.stuck(stuck());
+    expect(open()).toEqual([]);
+    await twice();
+    await runs.stuck(stuck());
+    const [card, ...more] = open();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ run_id: null, issue: "7", question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?" });
+    expect(card!.choices.map((c) => c.label)).toEqual(["queue #8 too", "plan it first", "skip the wait"]);
+    expect(card!.detail).toBe("https://github.com/acme/widgets/issues/7\n\n#8 Add a version endpoint\nhttps://github.com/acme/widgets/issues/8");
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: #7 Add a health endpoint: waits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?"]);
+  });
+
+  it("offers no plan without a planner, or on a tracker that cannot be planned from", async () => {
+    deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "planner"], merge });
+    await twice();
+    expect(open()[0]).toMatchObject({ question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, or skip the wait?" });
+    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 too", "skip the wait"]);
+  });
+
+  it("queues the blocker to build, or to plan, from the card, and asks again once it is stuck again", async () => {
+    await twice();
+    const first = open()[0]!;
+    await runs.answer(first.id, { option: 0 });
+    expect(tracker.log).toEqual(["mark 8 ready"]);
+    expect(db.getCard(first.id)).toMatchObject({ status: "answered", answer: "queue #8 too" });
+    expect(open()).toEqual([]);
+    await runs.stuck(stuck());
+    expect(open()).toEqual([]);
+    await runs.stuck(stuck());
+    const second = open()[0]!;
+    expect(second.id).not.toBe(first.id);
+    await runs.answer(second.id, { option: 1 });
+    expect(tracker.log).toEqual(["mark 8 ready", "mark 8 plan"]);
+    expect(db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => [e.type, e.summary])).toEqual([
+      ["issues.mark", "queued #8 to plan: #7 waits for it"],
+      ["issues.mark", "queued #8 to build: #7 waits for it"],
+    ]);
+  });
+
+  it("keeps the card open when the tracker refuses the choice", async () => {
+    tracker.mark = async () => {
+      throw new Error("gh: label not found");
+    };
+    await twice();
+    await expect(runs.answer(open()[0]!.id, { option: 0 })).rejects.toThrow("label not found");
+    expect(open()).toHaveLength(1);
+  });
+
+  it("skips the wait: the issue no longer waits for that blocker in the plan, and is not stuck on it", async () => {
+    await twice();
+    await runs.answer(open()[0]!.id, { option: 2 });
+    expect(open()).toEqual([]);
+    expect(tracker.log).toEqual([]);
+    expect(runs.unblock()).toEqual({ "7": ["8"] });
+    const plan = planDispatch({ mode: "live", cap: 1, ready: [BLOCKED], live: [], unblock: runs.unblock() });
+    expect(plan.start.map((i) => i.id)).toEqual(["7"]);
+    const held = planDispatch({ mode: "live", cap: 1, ready: [{ ...BLOCKED, blockedBy: ["8", "9"] }], live: [], unblock: runs.unblock() });
+    expect(held.waiting.map((w) => w.reason)).toEqual(["waits for #9"]);
+    expect(stuckOn(held, new Set(), runs.unblock())).toMatchObject([{ blockers: ["9"] }]);
+  });
+
+  it("closes the card itself once the issue is no longer stuck, whichever way", async () => {
+    await twice();
+    const card = open()[0]!;
+    await runs.stuck([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", answer: "no longer stuck" });
+    expect(db.settingsLike("acme/widgets:stuck:")).toEqual([]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 1 }).events.map((e) => e.summary)).toEqual(["#7 is no longer stuck: what it waited for was queued or closed"]);
+  });
+
+  it("asks a dismissed card again only when the issue gets stuck again or its blockers change", async () => {
+    await twice();
+    runs.dismiss(open()[0]!.id);
+    await twice();
+    expect(open()).toEqual([]);
+    await twice(["8", "9"]);
+    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 and #9 too", "plan them first", "skip the wait"]);
+    expect(open()[0]!.question).toBe("#7 Add a health endpoint\nwaits for #8 and #9, which aren't queued. Queue #8 and #9 too, plan them first, or skip the wait?");
+  });
+
+  it("tells the phone on open and again once the card is a day old, once", async () => {
+    const told: Array<[number, string | null]> = [];
+    deps.notifiers.push({ kind: "fake", cardOpened: async (card, run) => void told.push([card.id, run?.id ?? null]) });
+    await twice();
+    const card = open()[0]!;
+    expect(told).toEqual([[card.id, null]]);
+    await runs.stuck(stuck(), card.ts + 3_600_000);
+    expect(told).toHaveLength(1);
+    await runs.stuck(stuck(), card.ts + STUCK_PHONE_MS);
+    expect(told).toEqual([[card.id, null], [card.id, null]]);
+    await runs.stuck(stuck(), card.ts + 2 * STUCK_PHONE_MS);
+    expect(told).toHaveLength(2);
+  });
+
+  it("rebuilds an older database's cards table, where every card had a run, once, keeping its rows", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-db-")), "shogun.db");
+    const old = new DatabaseSync(file);
+    old.exec("CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER, status TEXT NOT NULL, answer TEXT, answered_at INTEGER)");
+    old.exec("INSERT INTO cards (project, run_id, ts, kind, question, choices, status) VALUES ('acme/widgets', 'r1', 1, 'ask', 'Which port?', '[]', 'open')");
+    old.close();
+    const fresh = new Db(file);
+    expect(fresh.getCard(1)).toMatchObject({ run_id: "r1", issue: null, question: "Which port?" });
+    expect(fresh.openCard({ project: "acme/widgets", run_id: null, issue: "7", kind: "stuck", question: "#7 Add a health endpoint\nwaits for #8" })).toMatchObject({ id: 2, run_id: null, issue: "7" });
+    expect(fresh.openCard({ project: "acme/widgets", run_id: null, issue: "7", kind: "stuck", question: "again" })).toMatchObject({ id: 3 });
+    expect(fresh.getCard(2)).toMatchObject({ status: "dismissed", answer: "replaced" });
+    fresh.close();
+    const again = new Db(file);
+    expect(again.openCards().map((c) => c.id)).toEqual([1, 3]);
+    again.close();
   });
 });

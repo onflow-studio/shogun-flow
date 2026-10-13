@@ -148,7 +148,7 @@ export function attentionView(i: AttentionInput): AttentionView {
   const readyPrs = new Set(ready.map((x) => x.pr));
   const needs: NeedItem[] = i.cards
     .filter((c) => !(c.kind === "report" && c.run?.pr != null && readyPrs.has(c.run.pr)))
-    .map((c) => ({ kind: "card", label: c.kind, issue: c.run?.issue ?? "", title: c.run?.title ?? "", detail: c.question.split("\n")[0]!.slice(0, 160), run: c.run_id, pr: c.run?.pr ?? null, page: "/inbox", at: c.ts }));
+    .map((c) => ({ kind: "card", label: c.kind, issue: c.run?.issue ?? c.issue ?? "", title: c.run?.title ?? "", detail: c.question.split("\n")[0]!.slice(0, 160), run: c.run_id, pr: c.run?.pr ?? null, page: "/inbox", at: c.ts }));
   for (const x of ready.filter((x) => !redLong(x.pr) && byBase(x.pr) == null)) {
     const since = red(x.pr);
     needs.push({ kind: "pr", label: "pr", issue: x.issue, title: x.title, detail: since != null ? `pull request #${x.pr} has failing checks` : `pull request #${x.pr} waits for you to merge`, run: x.run, pr: x.pr, page: "/merge", at: x.at ?? i.now });

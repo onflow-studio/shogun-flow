@@ -18,7 +18,7 @@ Status: early. It runs from source; it is not on npm yet.
 
 An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
 
-Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A `ready` issue blocked by an issue nobody queued (not `ready`, not to plan, with no run or pull request) would wait forever: after two passes it asks you once, from the inbox, to queue the blocker too, plan it first, or skip the wait, and the card closes itself once the blocker is queued or closed by any other means; it reaches the phone only after a day. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -143,7 +143,7 @@ shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
-shogun-flow status          # whether the daemon runs, on which port, what it serves, and whether it is kept running
+shogun-flow status          # whether the daemon runs, on which port, what it serves, whether it is kept running, and the log's last lines
 shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 shogun-flow install         # keep the daemon running: at login, and again after a crash
 shogun-flow uninstall       # stop keeping it running
@@ -157,7 +157,7 @@ To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun
 
 ### Keep it running
 
-Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, starts it again after a crash, and logs to `~/.shogun/daemon.log`. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
+Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, and starts it again after a crash; its output goes to the daemon's own log, `~/.shogun/daemon.log`, so a crash lands next to what the daemon decided. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
 
 `shogun-flow stop` still stops it, until the next login. `shogun-flow uninstall` stops it and removes the agent or unit. `shogun-flow status`, and the board under **Settings → What it needs**, say whether it is kept running and the command that changes it.
 
@@ -304,6 +304,8 @@ While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-min
 The daemon's database, `~/.shogun/shogun.db`, keeps every run, card and event. Each run also has a folder in the repository's `.shogun/runs/` (its prompt, launch script and settings), and each live issue a worktree in `.shogun/worktrees/`, let go a minute after its run ends.
 
 Once a day a sweep tidies up: the folder of a run that ended more than 30 days ago goes, while its row stays, so History, Done and the numbers keep their past; events older than 180 days go too, but merges, reverts and settings changes. Each sweep writes one event, under the daemon's kind on Activity ("kept 30 days: removed 120 run folders"). Change the 30 days with `dispatch.keepRunsDays`, or on Settings under Dispatch.
+
+The daemon's log, `~/.shogun/daemon.log`, says what each pass decided, one timestamped line each, however the daemon was started: a start line per start, a line per dispatch pass that started something or found a different reason not to (`dispatch: acme/widgets nothing ready · acme/gadgets #204 waits for #331 · 1 of 1 working`), each run's start and end, each review, merge, ci-fixer and hand-over, every error caught with its stack, the sweep, and the machine sleeping. It answers "why did nothing start in the last hour" without the database, and holds no secret. `shogun-flow status` shows its last 20 lines. It is never trimmed: delete it when it grows too large.
 
 ### Issues in Linear
 
