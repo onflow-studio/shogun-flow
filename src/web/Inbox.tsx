@@ -630,7 +630,7 @@ function ListEdge({ width, onWidth }: { width: number; onWidth(w: number): void 
  * What needs you, as a list and the open item, like a mail client. With more than one project: every
  * project's, each naming its project, or one project's when `filter` names it; tabs on top with counts.
  */
-export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopped, roleIndex, onError }: { cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null; roleIndex(role: string): number; onError(e: string): void }) {
+export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopped, roleIndex, onError, openId }: { openId?: string | null; cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null; roleIndex(role: string): number; onError(e: string): void }) {
   const many = projects.length > 1;
   const cards = filter ? every.filter((c) => c.project === filter) : every;
   const groups = useMemo(() => inboxView(cards), [cards]);
@@ -642,8 +642,12 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopp
   }, [every]);
   const total = [...counts.values()].reduce((a, b) => a + b, 0);
   const facts = useMergeFacts(items);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(openId ? Number(openId) : null);
   const [opened, setOpened] = useState(false);
+  // `#/inbox/<card>` lands on that card: a link from Home's floor, or the phone's.
+  useEffect(() => {
+    if (openId) setSelectedId(Number(openId));
+  }, [openId]);
   const [mergeArmed, setMergeArmed] = useState(false);
   const [width, setWidth] = useState(readListWidth);
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));

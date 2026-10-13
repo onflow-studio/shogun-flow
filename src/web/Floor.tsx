@@ -3,7 +3,7 @@
 // off its feed; the issues as dots moving left to right over the stages; and the pulse, the events per hour over
 // the last day. A quiet project folds to its header, its reason and its pulse.
 import { type CSSProperties } from "react";
-import { type FloorAgent, type FloorView, issueRef, link, projectIndex, type ProjectRow } from "./api.ts";
+import { type BoardCard, type FloorAgent, type FloorView, issueRef, link, projectIndex, type ProjectRow } from "./api.ts";
 import { Explain } from "./Explain.tsx";
 import { STAGES } from "./route.ts";
 import { Ago, Orb, roleHue, RoleSquare } from "./ui.tsx";
@@ -18,6 +18,29 @@ export function pulseOf(row: Pick<ProjectRow, "started" | "mode" | "runs" | "pul
   if (s === "stalled") return { hue: "var(--color-warning)", ring: false, live: false, label: "stalled" };
   if (row.mode !== "live") return { hue: "var(--color-warning)", ring: true, live: false, label: "off" };
   return { hue: "var(--color-accent)", ring: false, live: row.runs > 0, label: "moving" };
+}
+
+/** The address that opens a card in the Inbox. */
+export const cardLink = (card: Pick<BoardCard, "id">) => `#/inbox/${card.id}`;
+const firstLine = (text: string) => text.split("\n").find((l) => l.trim()) ?? text;
+
+/** A question on no run (the dispatcher's stuck card): its first line in the signal colour, opening the card. */
+function Question({ card, now }: { card: BoardCard; now?: number }) {
+  return (
+    <a href={cardLink(card)} className="floor-agent flex min-w-0 items-start gap-3 rounded-pop px-2 py-2 no-underline glow-signal hover:bg-raised" style={{ "--hue": "var(--color-signal)" } as CSSProperties} data-question={card.id}>
+      <span className="flex size-12 flex-none items-center justify-center max-md:size-8">
+        <span className="dot" role="img" aria-label="needs you" style={{ width: 12, height: 12, background: "var(--color-signal)" }} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex items-center gap-2 text-12">
+          <span className="text-text">{card.kind}</span>
+          {card.issue && <span className="text-muted">{issueRef(card.issue)}</span>}
+          <span className="ml-auto flex-none text-11 text-muted" data-ago><Ago ts={card.ts} now={now} /></span>
+        </span>
+        <span className="verbatim line-clamp-2 text-13 text-signal">{card.run_id ? firstLine(card.question) : card.question.split("\n").slice(1).join(" ").trim() || firstLine(card.question)}</span>
+      </span>
+    </a>
+  );
 }
 
 /** How many dots a stage shows before `+N`: four fit beside `+N` with six stages across a narrow panel. */
@@ -62,14 +85,14 @@ const roleIndex = (role: string) => {
 const STILL: Partial<Record<FloorAgent["status"], string>> = { waiting: "needs you", idle: "idle", failed: "failed", done: "done", stopped: "stopped" };
 
 /** One agent: its orb (or a dot while it is still), the role and the issue under it, its last line beside, and how long ago. */
-function Agent({ a, project, index, now }: { a: FloorAgent; project: string; index: number; now?: number }) {
+function Agent({ a, project, index, now, card }: { a: FloorAgent; project: string; index: number; now?: number; card?: BoardCard }) {
   const hue = roleHue(index);
-  const line = a.last ? lastLine(a.last) : { text: a.orb === "connecting" ? "starting" : "planning its work", className: "text-muted" };
-  const label = `${a.role} on ${issueRef(a.issue)}: ${a.orb ?? STILL[a.status] ?? a.status}`;
+  const line = card ? { text: `${card.kind === "permission" ? "asks to" : "asks:"} ${firstLine(card.question)}`, className: "text-signal" } : a.last ? lastLine(a.last) : { text: a.orb === "connecting" ? "starting" : "planning its work", className: "text-muted" };
+  const label = `${a.role} on ${issueRef(a.issue)}: ${card ? "needs you" : a.orb ?? STILL[a.status] ?? a.status}`;
   return (
-    <a href={link(`/development/${a.runId}`, project)} className={`floor-agent flex min-w-0 items-start gap-3 rounded-pop px-2 py-2 no-underline hover:bg-raised ${a.waits ? "glow-signal" : ""}`} style={{ "--hue": a.waits ? "var(--color-signal)" : hue } as CSSProperties} title={`${issueRef(a.issue)} ${a.title}`} data-agent={a.runId} data-orb={a.orb ?? "still"}>
+    <a href={card ? cardLink(card) : link(`/development/${a.runId}`, project)} className={`floor-agent flex min-w-0 items-start gap-3 rounded-pop px-2 py-2 no-underline hover:bg-raised ${a.waits || card ? "glow-signal" : ""}`} style={{ "--hue": a.waits || card ? "var(--color-signal)" : hue } as CSSProperties} title={`${issueRef(a.issue)} ${a.title}`} data-agent={a.runId} data-orb={a.orb ?? "still"}>
       <span className="floor-orb flex size-12 flex-none items-center justify-center max-md:size-8">
-        {a.orb ? <Orb state={a.orb} size={48} label={label} /> : <span className="dot" role="img" aria-label={label} style={{ width: 12, height: 12, background: a.waits ? "var(--color-signal)" : a.status === "failed" ? "var(--color-danger)" : "var(--color-warning)" }} />}
+        {a.orb ? <Orb state={a.orb} size={48} label={label} /> : <span className="dot" role="img" aria-label={label} style={{ width: 12, height: 12, background: a.waits || card ? "var(--color-signal)" : a.status === "failed" ? "var(--color-danger)" : "var(--color-warning)" }} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-center gap-2 text-12">
@@ -142,12 +165,15 @@ function panelClass(row: ProjectRow): { className: string; style?: CSSProperties
 }
 
 /** One project on the floor: its header, its agents, its strip and its pulse. A quiet one folds to the header, its reason and its pulse. */
-export function ProjectPanel({ row, name, now = Date.now() }: { row: ProjectRow; name: string; now?: number }) {
+export function ProjectPanel({ row, name, cards = [], now = Date.now() }: { row: ProjectRow; name: string; cards?: BoardCard[]; now?: number }) {
   const pulse = pulseOf(row);
   const hue = roleHue(projectIndex(row.project));
   const { floor } = row;
   const working = floor.agents.some((a) => a.orb !== null);
-  const quiet = floor.quiet || !row.started || !working;
+  const open = cards.filter((c) => c.status === "open");
+  const byRun = new Map(open.filter((c) => c.run_id).map((c) => [c.run_id, c]));
+  const loose = open.filter((c) => !byRun.has(c.run_id) || !floor.agents.some((a) => a.runId === c.run_id));
+  const quiet = floor.quiet || !row.started || (!working && !open.length);
   const panel = panelClass(row);
   const last = row.pulse.lastActivity;
   const reason = row.pulse.sentence.kind === "stalled" ? row.pulse.sentence.text.replace(/^Stalled: (?:[^·]+ · )?/, "") : row.pulse.doing;
@@ -171,22 +197,29 @@ export function ProjectPanel({ row, name, now = Date.now() }: { row: ProjectRow;
           <div className="floor-agents grid gap-1 px-1 pb-1" role="list" aria-label="agents at work">
             {floor.agents.map((a) => (
               <div key={a.runId} role="listitem" className="min-w-0">
-                <Agent a={a} project={row.project} index={roleIndex(a.role)} now={now} />
+                <Agent a={a} project={row.project} index={roleIndex(a.role)} now={now} card={byRun.get(a.runId)} />
               </div>
             ))}
-            {!floor.agents.length && (
+            {loose.map((c) => (
+              <div key={c.id} role="listitem" className="min-w-0">
+                <Question card={c} now={now} />
+              </div>
+            ))}
+            {!floor.agents.length && !loose.length && (
               <div className="flex items-center gap-3 px-2 py-2 text-13 text-muted">
                 <span className="dot flex-none" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
                 <span data-reason>{row.pulse.sentence.kind === "questions" ? row.pulse.sentence.text : reason}</span>
               </div>
             )}
           </div>
-          <div className="px-3 pt-2 pb-1">
-            <FlowStrip stages={floor.stages} project={row.started ? row.project : null} />
-          </div>
+          {working && (
+            <div className="px-3 pt-2 pb-1">
+              <FlowStrip stages={floor.stages} project={row.started ? row.project : null} />
+            </div>
+          )}
         </>
       )}
-      {!quiet && (
+      {working && (
         <div className="px-3 pt-2 pb-3">
           <PulseLine hours={floor.hours} hue={hue} now={now} />
         </div>

@@ -271,7 +271,7 @@ export function App() {
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
   const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null, state.project) }] : [
     { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? HOME : (view === "inbox" || view === "activity") && across ? `#/${view}` : link(`/${view}`) } : {}) },
-    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
+    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : view === "inbox" ? [] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
   // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
@@ -365,7 +365,7 @@ export function App() {
             {view === "overview" && overview && <Overview data={overview} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
-            {!setup && view === "inbox" && <Inbox cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}
+            {!setup && view === "inbox" && <Inbox openId={id} cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
             {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}

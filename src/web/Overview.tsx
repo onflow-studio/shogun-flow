@@ -224,7 +224,7 @@ export function Overview({ data }: { data: Data }) {
       <Sentence sentence={data.sentence} />
       <div className="floor grid items-start gap-3 px-page pb-4 lg:grid-cols-2" aria-label="projects" data-floor>
         {data.projects.map((row) => (
-          <ProjectPanel key={row.project} row={row} name={names.get(row.project) ?? row.project} />
+          <ProjectPanel key={row.project} row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} />
         ))}
         {!data.projects.length && <Empty title="no project is served" docs="several-repositories" />}
       </div>
