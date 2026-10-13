@@ -5,7 +5,8 @@ import type { Ending } from "../core/outcome.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { usePoll } from "./poll.ts";
-import { Ago, Button, Empty, Pill, RoleSquare, RunMark, Section, typing } from "./ui.tsx";
+import { Ago, Button, Empty, PanelEdge, Pill, RoleSquare, RunMark, Section, typing, usePanelWidth } from "./ui.tsx";
+import { RUN_PANEL_BOUNDS, RUN_PANEL_DEFAULT } from "./RunPanel.tsx";
 
 const DRAW = 25;
 
@@ -155,6 +156,7 @@ export function EndedHeader({ compact }: { compact: boolean }) {
 
 /** Every issue a run ended on, newest first: where it ended up, its runs under it. A live run lives on Development. */
 export function History({ project, openId, tick, role, roleIndex, onError }: { project: string; openId: string | null; tick: number; role: string | null; roleIndex(role: string): number; onError(e: string): void }) {
+  const panel = usePanelWidth("run", RUN_PANEL_BOUNDS);
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   useEffect(() => {
@@ -338,7 +340,8 @@ export function History({ project, openId, tick, role, roleIndex, onError }: { p
         </Section>
       </div>
       {openId && (
-        <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
+        <div className={`relative min-w-0 border-l border-border bg-surface ${panel.width === null ? "flex-1 lg:max-w-[60%] lg:flex-[1.4]" : "max-lg:flex-1 lg:flex-none"}`} style={panel.width === null ? undefined : { width: panel.width }} data-run-panel-width={panel.width ?? "default"}>
+          <PanelEdge side="left" label="resize the run panel" width={panel.width} fallback={RUN_PANEL_DEFAULT} bounds={RUN_PANEL_BOUNDS} onWidth={panel.set} onReset={panel.reset} />
           <RunPanel key={`${project}/${openId}`} project={project} base="history" id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
         </div>
       )}

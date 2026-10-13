@@ -5,7 +5,8 @@ import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { Explain } from "./Explain.tsx";
-import { Ago, Button, Empty, Live, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks } from "./ui.tsx";
+import { Ago, Button, Empty, Live, PanelEdge, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks, usePanelWidth } from "./ui.tsx";
+import { RUN_PANEL_BOUNDS, RUN_PANEL_DEFAULT } from "./RunPanel.tsx";
 
 /** A live run: its issue, role, what it is doing now and since when, its terminal and a stop. At work, it is lit in its role's hue; waiting for you, it glows in the signal. */
 export function LiveRow({ run, open, compact, roleIndex, now, onError }: { run: Run; open: boolean; compact: boolean; roleIndex: number; now?: number; onError(e: string): void }) {
@@ -70,6 +71,7 @@ function QueueHint({ readyLabel }: { readyLabel: string }) {
 
 /** The live runs (building, reviewing, fixing CI) and the queue that feeds them. A finished run lives on History. */
 export function Development({ state, openId, tick, roleIndex, onError }: { state: State; openId: string | null; tick: number; roleIndex(role: string): number; onError(e: string): void }) {
+  const panel = usePanelWidth("run", RUN_PANEL_BOUNDS);
   const plan = state.plan;
   const dry = state.mode === "dry";
   const { machine } = state;
@@ -142,7 +144,8 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
         </Section>
       </div>
       {openId && (
-        <div className="min-w-0 flex-1 border-l border-border bg-surface lg:max-w-[60%] lg:flex-[1.4]">
+        <div className={`relative min-w-0 border-l border-border bg-surface ${panel.width === null ? "flex-1 lg:max-w-[60%] lg:flex-[1.4]" : "max-lg:flex-1 lg:flex-none"}`} style={panel.width === null ? undefined : { width: panel.width }} data-run-panel-width={panel.width ?? "default"}>
+          <PanelEdge side="left" label="resize the run panel" width={panel.width} fallback={RUN_PANEL_DEFAULT} bounds={RUN_PANEL_BOUNDS} onWidth={panel.set} onReset={panel.reset} />
           <RunPanel key={`${state.project}/${openId}`} project={state.project} base="development" id={openId} tick={tick} roleIndex={roleIndex} onError={onError} />
         </div>
       )}
