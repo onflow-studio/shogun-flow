@@ -22,7 +22,7 @@ You are in a git worktree of the repository, on branch `{{branch}}`, made from `
 2. Understand the issue and the code around it before changing anything. Keep the change as small as the issue allows.
 3. Implement it. Add or update tests when the repository has tests.
 4. Run what the repository uses to check itself (tests, type check, lint) and fix what you broke.
-5. Commit, push the branch, and open a pull request against `{{base}}` with `gh pr create`. Say what changed and why, and put `Closes {{issue}}` in the description.
+5. Commit, push the branch, and open a pull request against `{{base}}` with `gh pr create`, each as a command line of its own (`git push` and `gh` reach the network only when nothing else is on their line). Say what changed and why, and put `Closes {{issue}}` in the description.
 6. End with `READY PR <number>`. Do not wait for the checks, rerun them or read their logs: shogun-flow watches them, and a CI fixer takes the pull request if they fail.
 
 ## Rules

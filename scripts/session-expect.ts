@@ -13,7 +13,7 @@ export interface SessionFiles {
   runDir: string;
   workdir: string;
   readOnly: boolean;
-  /** The repository has a CLAUDE.md, so the run carries `instructions.md`. */
+  /** The repository has a CLAUDE.md, so the run's `instructions.md` carries it after shogun-flow's own notes (every run has the file). */
   instructions: boolean;
   /** Every run's folder (`closedDirs`), closed to the session. */
   closedDirs?: string[];
@@ -53,7 +53,7 @@ export function sessionProblems(f: SessionFiles): string[] {
   must(!f.readOnly || exec.includes(`--disallowedTools=${shq(FILE_TOOLS.join(","))}`), "launch.sh of a reading role does not disallow the file tools");
   must(exec.includes(`--strict-mcp-config --mcp-config=${shq(`${f.runDir}/${MCP_FILE}`)}`), "launch.sh does not pin the MCP servers to the run's own file");
   must(/--permission-mode (bypassPermissions|acceptEdits)/.test(exec), "launch.sh names no permission mode");
-  must(exec.includes(`--append-system-prompt-file ${shq(`${f.runDir}/${INSTRUCTIONS_FILE}`)}`) === f.instructions, f.instructions ? "launch.sh does not append the repository's instructions" : "launch.sh appends instructions the repository does not have");
+  must(exec.includes(`--append-system-prompt-file ${shq(`${f.runDir}/${INSTRUCTIONS_FILE}`)}`), "launch.sh does not append the run's instructions (shogun-flow's notes and the repository's)");
   const unset = script.split("\n").find((l) => l.startsWith("unset "))?.split(" ") ?? [];
   for (const v of [...SESSION_MARKERS, ...TMUX_MARKERS]) must(unset.includes(v), `launch.sh does not unset ${v}`);
   must(script.includes(`cd ${shq(f.workdir)} ||`), "launch.sh does not go into the worktree before the session starts");

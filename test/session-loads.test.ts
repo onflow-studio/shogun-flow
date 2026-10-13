@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, SESSION_NOTES, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -49,16 +49,17 @@ describe("what a Claude Code session loads", () => {
     }
   });
 
-  it("passes no instructions when the repository has none, or only a symbolic link that could name any file", () => {
+  it("passes only shogun-flow's own notes when the repository has no instructions, or only a symbolic link that could name any file", () => {
     const none = new ClaudeAgent().launch(req({ workdir: tmp() }));
-    expect(none.script).not.toContain("--append-system-prompt-file");
-    expect(none.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    expect(none.script).toContain("--append-system-prompt-file");
+    expect(none.files[INSTRUCTIONS_FILE]).toBe(SESSION_NOTES);
+    expect(SESSION_NOTES).toContain("only when the whole command line is that one command");
     const dir = tmp();
     writeFileSync(join(dir, "secret"), "not for the prompt");
     symlinkSync(join(dir, "secret"), join(dir, "CLAUDE.md"));
     const linked = new ClaudeAgent().launch(req({ workdir: dir }));
-    expect(linked.script).not.toContain("--append-system-prompt-file");
-    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    expect(linked.files[INSTRUCTIONS_FILE]).toBe(SESSION_NOTES);
+    expect(linked.files[INSTRUCTIONS_FILE]).not.toContain("not for the prompt");
   });
 
   it("passes nothing read through a link that leaves the worktree: .claude as a link to the owner's folder", () => {
@@ -69,8 +70,7 @@ describe("what a Claude Code session loads", () => {
     symlinkSync(join(owner, ".claude-owner"), join(dir, ".claude"));
     expect(insideWorktree(dir, ".claude/CLAUDE.md")).toBeNull();
     const linked = new ClaudeAgent().launch(req({ workdir: dir }));
-    expect(linked.script).not.toContain("--append-system-prompt-file");
-    expect(linked.files[INSTRUCTIONS_FILE]).toBeUndefined();
+    expect(linked.files[INSTRUCTIONS_FILE]).toBe(SESSION_NOTES);
     // A link that stays inside the worktree is the repository's own.
     unlinkSync(join(dir, ".claude"));
     mkdirSync(join(dir, "docs", "claude"), { recursive: true });
@@ -158,6 +158,7 @@ describe("the expectations scripts/session-check.ts asks of a real run's files",
     expect(problems).toContain("settings.json does not deny WebFetch");
     expect(problems).toContain("settings.json does not keep the shell in the sandbox, or lets it leave");
     expect(problems).toContain("launch.sh does not unset TMUX");
+    expect(problems).toContain("launch.sh does not append the run's instructions (shogun-flow's notes and the repository's)");
     expect(problems.length).toBeGreaterThan(20);
     // A run folder allowed for writing is dead with the deny of every run's, and said so.
     const allowed = new ClaudeAgent().launch(req({ closedDirs: ["/tmp/runs"], runDir: "/tmp/runs/r1" }));

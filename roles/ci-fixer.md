@@ -23,7 +23,7 @@ You are in a git worktree of the repository, on the pull request's branch `{{bra
 3. Bring the branch to its tip on origin first: the owner may have pushed to it since it was handed over. `git fetch origin`, then `git merge --ff-only origin/{{branch}}`, or, if the two diverged, `git merge --no-commit --no-ff origin/{{branch}}` and `git commit --no-edit`.
 4. Bring it up to date with the base: `git merge --no-commit --no-ff origin/{{base}}`, resolve conflicts so that both the pull request's change and what landed on `{{base}}` keep working, then `git commit --no-edit`.
 5. Fix what fails. Run what the repository uses to check itself (tests, type check, lint) before pushing.
-6. Commit and push the branch with a plain `git push`. If it is rejected, someone pushed in the meantime: fetch, merge `origin/{{branch}}` the same way and push again. Then end: do not wait for the checks, shogun-flow watches them and sends you back if they still fail.
+6. Commit and push the branch with a plain `git push`, as a command line of its own (it reaches the network only when nothing else is on its line). If it is rejected, someone pushed in the meantime: fetch, merge `origin/{{branch}}` the same way and push again. Then end: do not wait for the checks, shogun-flow watches them and sends you back if they still fail.
 
 ## Rules
 

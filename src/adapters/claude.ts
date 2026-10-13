@@ -506,6 +506,15 @@ export function insideWorktree(workdir: string, rel: string): string | null {
   }
 }
 
+/**
+ * What every session is told about its shell, before the repository's own instructions: the
+ * commands that reach the network run outside the sandbox only as a line of their own. A builder
+ * that put `git push` behind `cd … &&` saw the push refused and stopped for the owner.
+ */
+export const SESSION_NOTES = `# How this session reaches the network
+
+\`gh …\`, \`git push …\`, \`git fetch …\`, \`git pull …\`, \`git ls-remote …\` and \`git commit …\` run outside the sandbox, where gh's login and the commit signing key are, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, redirection or \`$(…)\`). Run each of them as a command of its own, from the worktree, and read its output in the next step. A line that combines one of them with anything else runs inside the sandbox, where a push is refused and gh cannot read its login: that is not the owner's to fix and not a reason to stop. Run the command again on its own.`;
+
 /** The repository's instructions for a session in `workdir`, or null when it has none. */
 export function repoInstructions(workdir: string): string | null {
   const parts = INSTRUCTION_SOURCES.flatMap((f) => {
@@ -719,7 +728,8 @@ export class ClaudeAgent implements Agent {
     const writable = [req.workdir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
     const read = readRules(closed).map(rule);
-    const instructions = repoInstructions(req.workdir);
+    const repo = repoInstructions(req.workdir);
+    const instructions = repo ? `${SESSION_NOTES}\n\n${repo}` : SESSION_NOTES;
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.map((f) => `Edit(${f})`)])];
@@ -747,7 +757,7 @@ export class ClaudeAgent implements Agent {
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
       ...LOADS_NOTHING,
-      ...(instructions ? [`--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`] : []),
+      `--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`,
       ...mcpFlags(req.runDir),
       // `=`: these flags take a list, and with a space they would swallow the prompt that follows.
       `--tools=${shq(sessionTools(!!req.readOnly).join(","))}`,
@@ -765,7 +775,7 @@ export class ClaudeAgent implements Agent {
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers), ...(instructions ? { [INSTRUCTIONS_FILE]: instructions } : {}) }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers), [INSTRUCTIONS_FILE]: instructions }, script };
   }
 
   /**
