@@ -7,11 +7,9 @@ import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
-import { Ago, Empty, Fold, Orb, PanelEdge, ProjectName, Section, usePanelWidth } from "./ui.tsx";
+import { Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
 import { digestLabel } from "../digest.ts";
-import { pulseOf } from "./Floor.tsx";
-import { AgentsFeed } from "./AgentsFeed.tsx";
-import { HomeChart } from "./Chart.tsx";
+import { inboxView, type InboxItem } from "../inbox.ts";
 import { Graphs } from "./Graphs.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -178,49 +176,7 @@ function GridCell({ s, stage, href }: { s: StageSummary | undefined; stage: Stag
 }
 
 /**
- * Home's one sentence at 20: `Moving` in the slowly moving light, `Stalled: <reason>` in `--warning`, and `N questions
- * for you` in `--signal`, breathing, as a link to the inbox. The words are the server's.
- */
-export function Sentence({ sentence }: { sentence: HomeSentence }) {
-  if (sentence.kind === "questions")
-    return (
-      <h1 className="sentence" data-sentence={sentence.kind}>
-        <a href="#/inbox" className="pulse-signal text-signal no-underline hover:underline">{sentence.text}</a>
-      </h1>
-    );
-  return (
-    <h1 className={`sentence ${sentence.kind === "moving" ? "" : "text-warning"}`} data-sentence={sentence.kind}>
-      {sentence.kind === "moving" ? <span className="flow-text">{sentence.text}</span> : sentence.text}
-    </h1>
-  );
-}
-
-export { pulseOf } from "./Floor.tsx";
-
-/** One project on Home: its pulse, its name, what it is doing in a few words, and when it last worked. It opens its timeline. */
-export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; now?: number }) {
-  const pulse = pulseOf(row);
-  const last = row.pulse.lastActivity;
-  return (
-    <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="row gap-3 py-1.5 no-underline" data-pulse={pulse.label} title={row.project}>
-      <span className={`dot ${pulse.live ? "glow" : ""}`} role="img" aria-label={pulse.label} style={{ ...(pulse.ring ? { boxShadow: `inset 0 0 0 1px ${pulse.hue}` } : { background: pulse.hue }), ["--hue" as string]: pulse.hue } as CSSProperties} />
-      <ProjectName project={row.project} name={name} className="w-40 flex-none text-13 text-text max-md:w-auto" />
-      <span className="min-w-0 flex-1 truncate text-13" data-doing>{row.pulse.doing}</span>
-      <span className="flex-none text-right text-11 text-muted" data-last>{last != null ? <><Ago ts={last} now={now} /> ago</> : "nothing yet"}</span>
-    </a>
-  );
-}
-
-/**
- * Home: one sentence, then the org chart (the owner, a node per project, the roles under each) with the feed of what
- * the agents are doing beside it. The tables, what has stopped, recent and next, and the machine wait behind `more`.
- */
-/** The feed column's range when dragged; untouched, it is `clamp(340px, 24vw, 460px)`, which `FEED_DEFAULT` stands in for on the keys. */
-const FEED_BOUNDS = { min: 300, max: 720 };
-const FEED_DEFAULT = 420;
-
-/**
- * The latest digest (`src/digest.ts`) under the sentence, folded: "this morning's digest", its lines, a line
+ * The latest digest (`src/digest.ts`) on the Status page, folded: "this morning's digest", its lines, a line
  * about a card a link to it. Written at the machine's digest times; absent before the first.
  */
 export function DigestFold({ digest, now = Date.now(), open = false }: { digest: NonNullable<Data["digest"]>; now?: number; open?: boolean }) {
@@ -243,26 +199,98 @@ export function DigestFold({ digest, now = Date.now(), open = false }: { digest:
   );
 }
 
-export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
-  const feed = usePanelWidth("feed", FEED_BOUNDS);
-  const { cards, pipeline } = data;
-  const names = railNames(data.projects.map((r) => r.project));
-  // The held line opens the one project holding issues; held in several, each row says how many.
-  return (
-    <div className="flex h-full max-lg:h-auto max-lg:flex-col" data-home>
-      {/* Two panes from `lg`: the sentence, the chart and `more` scroll on the left; the feed stands at the page's full height on the right with a scroll of its own. */}
-      <div className="min-w-0 flex-1 lg:overflow-auto">
-      <Sentence sentence={data.sentence} />
-      {data.digest && <DigestFold digest={data.digest} />}
-      <div className="px-page pb-6" data-floor>
-        {data.projects.length ? <HomeChart rows={data.projects} names={names} cards={cards} needs={cards.length} /> : <Empty title="no project is served" docs="several-repositories" />}
-      </div>
+/** A project's dot on Home, by its state: the signal colour when it waits on the owner, cyan while agents work, warning when stopped or off, dim when quiet. */
+const DOTS: Record<ProjectRow["pulse"]["state"], { hue: string; ring: boolean; glow: boolean; label: string }> = {
+  needs: { hue: "var(--color-signal)", ring: false, glow: true, label: "waits on you" },
+  working: { hue: "var(--color-accent)", ring: false, glow: true, label: "working" },
+  stopped: { hue: "var(--color-warning)", ring: false, glow: false, label: "stopped" },
+  quiet: { hue: "var(--color-dim)", ring: false, glow: false, label: "quiet" },
+  off: { hue: "var(--color-warning)", ring: true, glow: false, label: "off" },
+  setup: { hue: "var(--color-warning)", ring: true, glow: false, label: "setting up" },
+};
 
+/** Home's second line: whether the work moves, how many agents are at it and what shipped in the last day. */
+export function workingLine(data: Pick<Data, "projects" | "live" | "sentence" | "working">): { kind: HomeSentence["kind"]; text: string } {
+  const shipped = data.projects.reduce((n, r) => n + (r.pulse.shippedToday ?? 0), 0);
+  const facts = [data.live ? plural(data.live, "agent at work", "agents at work") : null, shipped ? `${plural(shipped, "change", "changes")} shipped today` : null].filter(Boolean);
+  const working = data.working ?? data.sentence;
+  if (working.kind === "stalled") return { kind: "stalled", text: working.text };
+  if (!facts.length) return { kind: "moving", text: "All quiet: nothing is being worked on" };
+  return { kind: "moving", text: `Working · ${facts.join(" · ")}` };
+}
+
+/** What waits on the owner, one line each; several of one kind in one project are one line ("6 pull requests ready to merge"). */
+export type Need = { key: string; project: string; title: string; detail: string; verb: string; href: string; cards: number };
+
+const GROUPED: Partial<Record<InboxItem["verb"], (n: number) => string>> = {
+  MERGE: (n) => `${n} pull requests ready to merge`,
+  ANSWER: (n) => `${n} questions`,
+  DECIDE: (n) => `${n} decisions`,
+  ALLOW: (n) => `${n} permissions to allow`,
+  RETRY: (n) => `${n} runs to retry`,
+  UNBLOCK: (n) => `${n} issues to unblock`,
+  APPLY: (n) => `${n} changes to apply`,
+};
+
+export function needsOf(items: InboxItem[]): Need[] {
+  const groups = new Map<string, InboxItem[]>();
+  for (const i of items) {
+    const key = `${i.card.project} ${i.verb}`;
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  return [...groups].map(([key, group]) => {
+    const first = group[0]!;
+    if (group.length === 1) return { key, project: first.card.project, title: first.title, detail: first.needs, verb: first.verb.toLowerCase(), href: `#/inbox/${first.card.id}`, cards: 1 };
+    return { key, project: first.card.project, title: GROUPED[first.verb]?.(group.length) ?? `${group.length} decisions`, detail: group.map((i) => i.title).join(" · "), verb: first.verb.toLowerCase(), href: `#/inbox?project=${encodeURIComponent(first.card.project)}`, cards: group.length };
+  });
+}
+
+/** One line of what waits on the owner: the project, the work, what is asked; it opens the card, or the project's inbox for several. */
+function NeedRow({ need, name }: { need: Need; name: string }) {
+  return (
+    <a href={need.href} className="row gap-3 py-2 no-underline" data-need={need.cards}>
+      <ProjectName project={need.project} name={name} className="w-40 flex-none text-13 text-muted max-md:hidden" />
+      <span className="min-w-0 flex-1">
+        <span className={`block truncate text-13 text-text ${need.cards === 1 ? "verbatim" : ""}`}>{need.title}</span>
+        <span className="verbatim block truncate text-12 text-muted">{need.detail}</span>
+      </span>
+      <span className="flex-none text-12 font-medium text-signal">{need.verb} ›</span>
+    </a>
+  );
+}
+
+/** One project on Home: its dot, its name and what it is doing in one plain sentence. It opens its timeline. */
+function ProjectLine({ row, name }: { row: ProjectRow; name: string }) {
+  const dot = DOTS[row.pulse.state ?? "quiet"];
+  return (
+    <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="row gap-3 py-2 no-underline" data-project-line={dot.label} title={row.project}>
+      <span className={`dot ${dot.glow ? "glow" : ""}`} role="img" aria-label={dot.label} style={{ ...(dot.ring ? { boxShadow: `inset 0 0 0 1px ${dot.hue}` } : { background: dot.hue }), ["--hue" as string]: dot.hue } as CSSProperties} />
+      <ProjectName project={row.project} name={name} className="w-40 flex-none text-13 text-text max-md:w-28" />
+      <span className="verbatim min-w-0 flex-1 truncate text-13 text-muted" data-line>{row.pulse.line ?? row.pulse.doing}</span>
+    </a>
+  );
+}
+
+/**
+ * Home answers three things and nothing else: what needs the owner, whether the work moves, and what each project is
+ * doing in one plain sentence. The details are a click away: a decision opens in the Inbox, a project its timeline.
+ */
+export function Overview({ data }: { data: Data; tick?: number }) {
+  const names = railNames(data.projects.map((r) => r.project));
+  const items = inboxView(data.cards).flatMap((g) => g.items);
+  const needs = needsOf(items);
+  const working = workingLine(data);
+  return (
+    <div className="mx-auto w-full max-w-[1200px] py-4" data-home>
+      <Section title={items.length ? `needs you · ${items.length}` : "needs you"} right={items.length ? <a href="#/inbox" className="text-12 text-muted">inbox</a> : undefined}>
+        {needs.length ? needs.map((need) => <NeedRow key={need.key} need={need} name={names.get(need.project) ?? need.project} />) : <div className="px-page py-3 text-13 text-muted" data-needs-none>Nothing needs you.</div>}
+      </Section>
+      <div className={`px-page pb-6 text-15 ${working.kind === "stalled" ? "text-warning" : "text-text"}`} data-working={working.kind}>
+        {working.text.startsWith("Working") ? <span className="flow-text">{working.text}</span> : working.text}
       </div>
-      <aside className={`feed-pane relative min-w-0 flex-none border-border px-page py-4 lg:border-l ${feed.width === null ? "lg:w-[clamp(340px,24vw,460px)]" : ""}`} style={feed.width === null ? undefined : { width: feed.width }} aria-label="what the agents are doing" data-feed-width={feed.width ?? "default"}>
-        <PanelEdge side="left" label="resize the feed" width={feed.width} fallback={FEED_DEFAULT} bounds={FEED_BOUNDS} onWidth={feed.set} onReset={feed.reset} />
-        <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
-      </aside>
+      <Section title="projects" right={<a href="#/status" className="text-12 text-muted">status</a>}>
+        {data.projects.length ? data.projects.map((row) => <ProjectLine key={row.project} row={row} name={names.get(row.project) ?? row.project} />) : <Empty title="no project is served" docs="several-repositories" />}
+      </Section>
     </div>
   );
 }
@@ -280,6 +308,7 @@ export function Status({ data, tick = 0 }: { data: Data; tick?: number }) {
   return (
     <div className="flex min-h-full flex-col" data-status>
         <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
+        {data.digest && <DigestFold digest={data.digest} />}
         <Graphs tick={tick} />
         <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 

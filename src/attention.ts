@@ -361,6 +361,12 @@ export interface PulseInput {
 /** A project's row on Home: what it is doing in five words or fewer, when it last worked, and the sentence it would say alone. */
 export interface ProjectPulse {
   doing: string;
+  /** What the project is doing in one plain sentence, by the issues' titles rather than their numbers (Home's row). */
+  line: string;
+  /** Pull requests merged in the last 24 hours. */
+  shippedToday: number;
+  /** Home's dot: waits on the owner, agents at work, stopped, quiet, off or not set up. */
+  state: ProjectState;
   lastActivity: number | null;
   sentence: HomeSentence;
 }
@@ -453,6 +459,69 @@ export function projectDoing(p: PulseInput, now = Date.now()): string {
   return "nothing queued";
 }
 
+export type ProjectState = "needs" | "working" | "stopped" | "quiet" | "off" | "setup";
+
+/** What actually stops a project: the usage limit, or a stopped item that is not a place merely idle or a quiet wait. */
+const realStop = (p: Pick<PulseInput, "stopped">) => p.stopped.find((x) => x.kind === "limit") ?? p.stopped.find((x) => !x.quiet && x.kind !== "place");
+
+/** Whether there is work in the project at all: something live, stopped, or on a stage but merged. */
+const hasWork = (p: PulseInput) => p.live.length > 0 || realStop(p) != null || p.stages.some((s) => s.key !== "merged" && s.items.length > 0);
+
+/** A project's state on Home, one of six. */
+export function projectState(p: PulseInput): ProjectState {
+  if (!p.started) return "setup";
+  if (p.mode === "dry") return "off";
+  if (p.needs) return "needs";
+  if (realStop(p)) return "stopped";
+  if (p.live.some((r) => r.status !== "waiting" && r.status !== "idle")) return "working";
+  return "quiet";
+}
+
+/**
+ * Whether the work is moving over every project, leaving out the projects waiting on the owner (Home lists what they
+ * wait for above it) and the ones with nothing to do: a quiet project is not a stalled one.
+ */
+export function workingSentence(rows: PulseInput[], now: number): HomeSentence {
+  const busy = rows.filter((r) => r.started && r.mode !== "dry" && !r.needs && hasWork(r));
+  return busy.length ? homeSentence(busy, now) : { kind: "moving", text: "Moving" };
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/** Issues by their titles: `Add a health endpoint`, or `Add a health endpoint and 2 more`. */
+function titled(items: Array<{ title: string }>): string {
+  const first = items[0]!.title.trim();
+  return items.length > 1 ? `${first} and ${count(items.length - 1, "more", "more")}` : first;
+}
+
+/** What the project is doing in one plain sentence, by the work's titles: Home's row. */
+export function projectLine(p: PulseInput, now = Date.now()): string {
+  if (!p.started) return "Setting up.";
+  if (p.mode === "dry") return "Off.";
+  const limit = p.stopped.find((x) => x.kind === "limit");
+  if (limit) return `Paused: ${limit.reason}.`;
+  if (p.needs) return `Waiting on you: ${count(p.needs, "decision", "decisions")}.`;
+  const items = (key: StageKey) => p.stages.find((s) => s.key === key)?.items ?? [];
+  const parts: string[] = [];
+  const building = items("building");
+  if (building.length) parts.push(`Building: ${titled(building)}`);
+  const reviewing = items("reviewing");
+  if (reviewing.length) parts.push(`Reviewing: ${titled(reviewing)}`);
+  const merging = items("ready").filter((x) => x.line);
+  if (merging.length) parts.push(`Merging: ${titled(merging)}`);
+  const planning = items("planning").filter((x) => x.run);
+  if (planning.length) parts.push(`Planning: ${titled(planning)}`);
+  const stopped = realStop(p);
+  if (stopped) parts.push(`Stopped: ${stopped.title.trim() || stoppedShort(stopped)}`);
+  if (parts.length) return parts.slice(0, 2).join(" · ");
+  const merged = items("merged").filter((x) => x.at != null && now - x.at < DAY_MS);
+  if (merged.length) return `Shipped today: ${titled(merged)}`;
+  const waiting = [...items("waiting"), ...items("planning")];
+  if (waiting.length) return `${count(waiting.length, "issue waits", "issues wait")} for a place.`;
+  return "Quiet.";
+}
+
 export function projectPulse(p: PulseInput, now: number): ProjectPulse {
-  return { doing: projectDoing(p, now), lastActivity: p.lastActivity, sentence: homeSentence([p], now) };
+  const shippedToday = (p.stages.find((s) => s.key === "merged")?.items ?? []).filter((x) => x.at != null && now - x.at < DAY_MS).length;
+  return { doing: projectDoing(p, now), line: projectLine(p, now), shippedToday, state: projectState(p), lastActivity: p.lastActivity, sentence: homeSentence([p], now) };
 }

@@ -8,7 +8,6 @@ import type { ProjectRow } from "../src/web/api.ts";
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
 const { DigestFold, MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
-const { HomeChart } = await import("../src/web/Chart.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
 const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
@@ -29,7 +28,7 @@ const row = (project: string, s: StageSummary[], over: Partial<ProjectRow> = {})
   tokensToday: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   started: true,
   pipeline: pipeline(s),
-  pulse: { doing: "nothing queued", lastActivity: null, sentence: { kind: "stalled", text: "Stalled: no issues ready" } },
+  pulse: { doing: "nothing queued", line: "Quiet.", shippedToday: 0, state: "quiet", lastActivity: null, sentence: { kind: "stalled", text: "Stalled: no issues ready" } },
   floor: { agents: [], stages: [], hours: new Array(24).fill(0), quiet: true },
   roles: [],
   ...over,
@@ -110,24 +109,6 @@ describe("the overview's projects × stages grid", () => {
   });
 });
 
-describe("Home's chart with teams", () => {
-  const rows = (teams: Array<string | null>) => ["acme/widgets", "acme/gadgets", "acme/tools"].map((p, i) => row(p, stages({}), { team: teams[i] ?? null }));
-  it("groups the columns by team, each under its name with how many agents work there, the projects in no team last", () => {
-    const page = renderToStaticMarkup(h(HomeChart, { rows: rows(["Flow", null, "Flow"]), names: new Map(), cards: [], needs: 0 }));
-    expect(page).toContain('data-teams="true"');
-    expect([...page.matchAll(/data-team="([^"]*)"/g)].map((m) => m[1])).toEqual(["Flow", ""]);
-    expect(page).toContain("other projects");
-    expect([...page.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1])).toEqual(["acme/widgets", "acme/tools", "acme/gadgets"]);
-    expect(page).toContain("nothing working");
-  });
-  it("is one bar over every project when no project has a team", () => {
-    const page = renderToStaticMarkup(h(HomeChart, { rows: rows([null, null, null]), names: new Map(), cards: [], needs: 0 }));
-    expect(page).not.toContain("data-teams");
-    expect(page).not.toContain("data-team=");
-    expect([...page.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1])).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
-  });
-});
-
 describe("the overview's machine bar", () => {
   const machine = { loadPerCore: 2.5, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } };
   const bar = (data: { live: number; maxAgents: number; machine: typeof machine | null }) => new DOMParser().parseFromString(renderToStaticMarkup(h(MachineBar, { data })), "text/html");
@@ -155,29 +136,39 @@ describe("the overview's machine bar", () => {
     expect([...bar({ live: 0, maxAgents: 2, machine: null }).querySelectorAll("[data-gauge]")].map((g) => g.getAttribute("data-gauge"))).toEqual(["agents"]);
   });
 
-  it("shows the sentence and a node per project, nothing else: the tables and the machine are the Status page's, and no tokens", () => {
-    const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], sentence: { kind: "moving", text: "Moving" }, pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
+  it("says only what needs the owner, whether the work moves and one plain line per project; the tables, the machine and the digest are the Status page's", () => {
+    const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], sentence: { kind: "moving", text: "Moving" }, working: { kind: "moving", text: "Moving" }, pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
     const page = renderToStaticMarkup(h(Overview, { data: data as never }));
-    expect(page).toContain('data-sentence="moving"');
-    expect(page.match(/data-pulse=/g)).toHaveLength(projects.length);
-    expect(page).not.toContain("data-grid");
-    expect(page).not.toContain("data-machine");
-    expect(page).not.toContain("data-fold");
-    expect(page).not.toContain("tokens today");
-    // The latest digest folds under the sentence, its lines about cards as links to them.
+    expect(page).toContain("Nothing needs you.");
+    expect(page).toContain('data-working="moving"');
+    expect(page).toContain("All quiet: nothing is being worked on");
+    expect(page.match(/data-project-line=/g)).toHaveLength(projects.length);
+    expect(page).toContain("Quiet.");
+    for (const gone of ["data-grid", "data-machine", "data-fold", "data-digest", "tokens today"]) expect(page).not.toContain(gone);
+    // At work, with merges in the last day: the second line says so.
+    const busy = { ...data, live: 2, projects: projects.map((r, i) => (i ? r : { ...r, pulse: { ...r.pulse, shippedToday: 3 } })) };
+    expect(renderToStaticMarkup(h(Overview, { data: busy as never }))).toContain("Working · 2 agents at work · 3 changes shipped today");
+    // Stalled: the reason, never "working".
+    const stalled = { ...data, working: { kind: "stalled", text: "Stalled: widgets · usage limit" } };
+    expect(renderToStaticMarkup(h(Overview, { data: stalled as never }))).toContain("Stalled: widgets · usage limit");
+    // A card waiting on the owner is a line naming its work and what is asked, opening it in the Inbox.
+    const card = { id: 12, project: "acme/widgets", run_id: null, kind: "ask", question: "Keep the old name?", choices: null, status: "open", ts: 1, run: null };
+    const asked = renderToStaticMarkup(h(Overview, { data: { ...data, cards: [card] } as never }));
+    expect(asked).toContain('href="#/inbox/12"');
+    expect(asked).toContain("needs you · 1");
+    expect(asked).not.toContain("Nothing needs you.");
+    // The digest folds on the Status page now, its lines about cards as links to them.
     const at = new Date().setHours(8, 30, 0, 0);
     const digest = { at, lines: [{ text: "Shipped: 1 merge: widgets #41" }, { text: "1 decision waiting on you", href: "#/inbox" }, { text: "widgets: Keep the old name?", href: "#/inbox/12" }] };
-    const withDigest = renderToStaticMarkup(h(Overview, { data: { ...data, digest } as never }));
-    expect(withDigest).toContain('data-fold="digest"');
-    expect(withDigest).toContain("this morning");
-    // Closed by default: the lines wait behind the fold; opened, a line about a card links to it.
-    expect(withDigest).not.toContain('href="#/inbox/12"');
-    const opened = renderToStaticMarkup(h(DigestFold, { digest, open: true }));
-    expect(opened).toContain('href="#/inbox/12"');
-    expect(opened).toContain("Shipped: 1 merge: widgets #41");
-    const status = renderToStaticMarkup(h(Status, { data: data as never }));
+    const status = renderToStaticMarkup(h(Status, { data: { ...data, digest } as never }));
+    expect(status).toContain('data-fold="digest"');
+    expect(status).toContain("this morning");
     expect(status).toContain("data-grid");
     expect(status).toContain("data-machine");
     expect(status).not.toContain("tokens today");
+    const opened = renderToStaticMarkup(h(DigestFold, { digest, open: true }));
+    expect(opened).toContain('href="#/inbox/12"');
+    expect(opened).toContain("Shipped: 1 merge: widgets #41");
   });
+
 });

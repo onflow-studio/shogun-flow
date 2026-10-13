@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homeSentence, MOVING_MS, projectDoing, projectPulse, type PulseInput } from "../src/attention.ts";
+import { homeSentence, MOVING_MS, projectDoing, projectLine, projectPulse, type PulseInput, workingSentence } from "../src/attention.ts";
 import type { PipelineItem, PipelineStage, StageKey } from "../src/pipeline.ts";
 import type { Run } from "../src/core/types.ts";
 
@@ -81,6 +81,34 @@ describe("what a project is doing, in five words or fewer", () => {
   });
 
   it("gives a project its pulse: what it does, when it last worked, and its own sentence", () => {
-    expect(projectPulse(project({ lastActivity: NOW - 5 * MIN, stages: [stage("building", [item("585", { run: "r1" })])] }), NOW)).toEqual({ doing: "building #585", lastActivity: NOW - 5 * MIN, sentence: { kind: "moving", text: "Moving" } });
+    expect(projectPulse(project({ lastActivity: NOW - 5 * MIN, live: [live()], stages: [stage("building", [item("585", { run: "r1" })]), stage("merged", [item("100", { at: NOW - 2 * HOUR }), item("99", { at: NOW - 30 * HOUR })])] }), NOW)).toEqual({ doing: "building #585", line: "Building: issue 585", shippedToday: 1, state: "working", lastActivity: NOW - 5 * MIN, sentence: { kind: "moving", text: "Moving" } });
+  });
+
+  it("says what a project does in one plain line, by the work's titles, never its numbers", () => {
+    const cases: Array<[PulseInput, string]> = [
+      [project({ started: false }), "Setting up."],
+      [project({ mode: "dry", stages: [stage("waiting", [item("12")])] }), "Off."],
+      [project({ stopped: [stopped("everything resumes on its own", { kind: "limit", issue: null, title: "stalled: Claude's usage limit" })] }), "Paused: everything resumes on its own."],
+      [project({ stages: [stage("building", [item("585", { run: "r1" }), item("590", { run: "r2" })]), stage("reviewing", [item("591", { run: "r3" })])] }), "Building: issue 585 and 1 more · Reviewing: issue 591"],
+      [project({ stages: [stage("ready", [item("34", { run: "r5", pr: 34, line: "waiting for checks" })])] }), "Merging: issue 34"],
+      [project({ stages: [stage("planning", [item("12", { run: "r4", role: "planner" })])] }), "Planning: issue 12"],
+      [project({ stopped: [stopped("stuck")] }), "Stopped: issue 204"],
+      [project({ needs: 3, stages: [stage("building", [item("585", { run: "r1" })])] }), "Waiting on you: 3 decisions."],
+      [project({ stages: [stage("merged", [item("100", { at: NOW - 2 * HOUR })])] }), "Shipped today: issue 100"],
+      [project({ stages: [stage("waiting", [item("12"), item("13")])] }), "2 issues wait for a place."],
+      [project({ stages: [stage("merged", [item("99", { at: NOW - 30 * HOUR })])] }), "Quiet."],
+    ];
+    for (const [p, text] of cases) expect(projectLine(p, NOW)).toBe(text);
+  });
+
+  it("says whether the work moves, leaving out the projects waiting on the owner and the quiet ones", () => {
+    expect(workingSentence([project({ needs: 2, live: [live()] })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    // A project waiting on the owner is not stalled here: what it waits for is listed above the line.
+    expect(workingSentence([project({ needs: 1, stopped: [stopped("stuck")] })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    // A project with nothing to do is quiet, not stalled; one whose queued work does not move is.
+    expect(workingSentence([project({ needs: 2 })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(workingSentence([project({ stopped: [stopped("stuck")] })], NOW).kind).toBe("stalled");
+    expect(workingSentence([project({ stages: [stage("waiting", [item("12")])], live: [live({ last_event_at: NOW - 45 * MIN })] })], NOW).text).toBe("Stalled: nothing has moved for 45 min");
+    expect(workingSentence([project({ stopped: [stopped("", { kind: "place", issue: null, title: "1 place idle for 45 min" })] })], NOW)).toEqual({ kind: "moving", text: "Moving" });
   });
 });

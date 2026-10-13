@@ -139,6 +139,8 @@ export interface Overview {
   tokensToday: Usage;
   /** Home's one sentence over every project. */
   sentence: HomeSentence;
+  /** Whether the work is moving, the owner's questions left out: Home's second line. */
+  working: HomeSentence;
   projects: ProjectRow[];
   /** Every project's needs, stopped and stages added up. */
   pipeline: CombinedPipeline;

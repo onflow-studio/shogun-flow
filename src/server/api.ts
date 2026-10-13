@@ -39,7 +39,7 @@ import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githu
 import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
+import { attentionView, combinePipelines, homeSentence, workingSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
 import { windowHours } from "../core/metrics.ts";
@@ -474,6 +474,7 @@ export function makeApi(d: ApiDeps): Hono {
       machine: projects[0] ? d.machine(projects[0]) : null,
       tokensToday: total,
       sentence: homeSentence(pulses, now),
+      working: workingSentence(pulses, now),
       projects: projects.map((p, k) => ({
         project: p.project,
         hue: hue(p),
