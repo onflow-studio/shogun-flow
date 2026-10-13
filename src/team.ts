@@ -6,10 +6,10 @@ import { type Ending, endingOf } from "./core/outcome.ts";
 import { isOn, type Place, placeholdersIn, placeholderWarnings, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
 import type { EventRow, RoleStats, Run } from "./core/types.ts";
 
-export const TEAM_GROUPS = ["planning", "building", "after-merge", "scheduled", "never"] as const;
+export const TEAM_GROUPS = ["planning", "building", "after-merge", "inbox", "scheduled", "never"] as const;
 export type TeamGroup = (typeof TEAM_GROUPS)[number];
 
-const GROUP_NAMES: Record<TeamGroup, string> = { planning: "planning", building: "building", "after-merge": "after merge", scheduled: "scheduled", never: "never on its own" };
+const GROUP_NAMES: Record<TeamGroup, string> = { planning: "planning", building: "building", "after-merge": "after merge", inbox: "before the inbox", scheduled: "scheduled", never: "never on its own" };
 
 export interface RoleCard {
   name: string;
@@ -51,6 +51,7 @@ export interface TeamView {
 /** Where a role sits in the chart: by the place it runs in, or its schedule. */
 export function groupOf(role: Role): TeamGroup {
   if (role.trigger?.kind === "every") return "scheduled";
+  if (role.trigger?.kind === "card") return "inbox";
   const place = placeOf(role);
   if (place === "plan") return "planning";
   if (place === "after-merge") return "after-merge";
@@ -84,6 +85,7 @@ export function modelText(chosen: string | null, reported: string | null): strin
 export function whenText(t: Trigger | null): string {
   if (!t) return "on demand";
   if (t.kind === "place") return PLACE_WORDS[t.place];
+  if (t.kind === "card") return "when a card opens, before you see it";
   const m = t.text.match(/^every (\d+)([mh])$/);
   if (!m) return t.text;
   const n = Number(m[1]);
@@ -126,7 +128,7 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
 }
 
 /** The events the feed reads: what the agent does and says, the questions it asks and its pull requests. */
-export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged"];
+export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "triage.handled", "triage.question", "triage.note"];
 
 /** How far back a run's events are read: enough for its tool calls to be summed up. */
 export const FEED_PER_RUN = 80;
@@ -135,7 +137,7 @@ export const FEED_PER_RUN = 80;
 export interface FeedItem {
   id: number;
   ts: number;
-  kind: "said" | "note" | "tools" | "asked" | "opened" | "handed over" | "merged" | "sent back" | "passed";
+  kind: "said" | "note" | "tools" | "asked" | "opened" | "handed over" | "merged" | "sent back" | "passed" | "triaged";
   text: string;
 }
 
@@ -266,6 +268,13 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
       return { ...at, kind: "opened", text: s };
     case "pr.merged":
       return { ...at, kind: "merged", text: s.replace(/^pull request (#\d+) merged.*$/, "pull request $1") };
+    // Triage's line on a card: what it answered for the owner, asked them, or noted. The card's kind in front is dropped.
+    case "triage.handled":
+      return { ...at, kind: "triaged", text: `handled: ${s.replace(/^\w+: /, "")}` };
+    case "triage.question":
+      return { ...at, kind: "triaged", text: `asked you: ${s.replace(/^\w+: /, "")}` };
+    case "triage.note":
+      return { ...at, kind: "triaged", text: `note: ${s.replace(/^\w+: /, "")}` };
     default:
       return null;
   }

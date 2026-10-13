@@ -47,13 +47,14 @@ interface GhIssue {
   body: string | null;
   url: string;
   labels: Array<{ name: string }>;
+  state?: string;
 }
 
 function toIssue(i: GhIssue): Issue {
-  return { id: String(i.number), title: i.title, body: i.body ?? "", url: i.url, labels: i.labels.map((l) => l.name) };
+  return { id: String(i.number), title: i.title, body: i.body ?? "", url: i.url, labels: i.labels.map((l) => l.name), ...(i.state ? { closed: i.state !== "OPEN" } : {}) };
 }
 
-const ISSUE_FIELDS = "number,title,body,url,labels";
+const ISSUE_FIELDS = "number,title,body,url,labels,state";
 
 interface GhLinked {
   number: number;

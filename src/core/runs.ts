@@ -14,7 +14,8 @@ import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
-import { BUILT_IN_PLACES, fillPrompt, placeOf, readsOnly, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { answersText, cardText, checkVerdict, checksText, feedText, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
@@ -70,6 +71,10 @@ export interface RunDeps {
   keepRunsDays?(): number;
   /** Where each run's own temp folder is made (`makeRunTmp`); `/tmp` without it. */
   tmpRoot?: string;
+  /** Runs the role on cards over a card (`triageSession`); a test's stand-in. */
+  triageSession?(o: TriageSessionOptions): Promise<TriageSessionResult>;
+  /** How long triage gets to answer before the card goes through as written; `TRIAGE_TIMEOUT_MS` without it. */
+  triageTimeoutMs?: number;
 }
 
 /** The sweep of old run folders and events runs once in this long. */
@@ -388,6 +393,8 @@ export class RunManager {
     if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     const role = this.nextBeforeBuild(issue.id) ?? this.roleAt("build");
     if (!role) throw new Error("no role builds: give one role on: build");
+    // The plan's question is answered by the start itself.
+    this.closeIssueCards(issue.id, ["plan"], "the issue was queued");
     return this.launch(issue, role.name, via);
   }
 
@@ -468,7 +475,7 @@ export class RunManager {
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<PlaceholderName, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "" };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -1707,6 +1714,8 @@ export class RunManager {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    // Choices triage put on a card the agent gave none are the owner's words: the one chosen is typed to the session.
+    if (a.option !== undefined && card.before && !card.before.choices.length && card.choices.length) a = { text: label };
     const close = () => {
       this.d.db.closeCard(card.id, "answered", label);
       this.event(run, by, "answer", `${card.kind}: ${label}`.slice(0, 300));
@@ -2298,6 +2307,78 @@ export class RunManager {
     }
   }
 
+  /** Closes the open cards of these kinds on an issue, whichever run opened them; true when there was one. */
+  private closeIssueCards(issue: string, kinds: CardKind[], why: string): boolean {
+    let closed = false;
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => kinds.includes(c.kind))) {
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+      if (!run || run.issue !== issue) continue;
+      this.closeMoved(run, card, why);
+      closed = true;
+    }
+    return closed;
+  }
+
+  /** A card closed because its issue moved on without it: dismissed with the reason, one event. */
+  private closeMoved(run: Run, card: Card, why: string): void {
+    this.d.db.closeCard(card.id, "dismissed", why);
+    this.event(run, "shogun", "card.closed", `${card.kind}: ${why}`);
+    this.d.changed();
+  }
+
+  /**
+   * Cards whose issue moved on without them, closed so the inbox, the phone and the counts agree: a plan
+   * card once its issue is queued, being built, has a pull request or is closed; a blocked or failed card
+   * once its pull request merged or closed (the run is over with it); any card once its issue is closed,
+   * confirmed by the tracker (a live run held on it is stopped: nothing is wanted on a closed issue). The
+   * tracker not answering holds nothing.
+   */
+  private async closeMovedOn(): Promise<void> {
+    this.closeSettledReports();
+    const cards = this.d.db.openCards(undefined, this.d.project);
+    if (!cards.length) return;
+    const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
+    let open: Set<string> | null = null;
+    let ready: Set<string> | null = null;
+    try {
+      open = new Set((await this.d.tracker.open()).map((i) => i.id));
+      if (cards.some((c) => c.kind === "plan")) ready = new Set((await this.d.tracker.ready()).map((i) => i.id));
+    } catch {
+      // Unknown: nothing moved on.
+    }
+    for (const card of cards) {
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+      if (!run || this.onProject(run) || this.d.db.getCard(card.id)?.status !== "open") continue;
+      if (open && !open.has(run.issue) && (await this.d.tracker.issue(run.issue).catch(() => null))?.closed) {
+        this.closeMoved(run, card, `${issueRef(run.issue)} is closed`);
+        if (LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) await this.stop(run.id, "shogun");
+        continue;
+      }
+      if (card.kind === "plan") {
+        const pr = this.d.db.issueRuns(this.d.project, run.issue).find((r) => r.pr != null)?.pr;
+        const why = ready?.has(run.issue) ? "the issue was queued" : live.has(run.issue) ? "the issue is being built" : pr != null ? `the issue has pull request #${pr}` : null;
+        if (why) this.closeMoved(run, card, why);
+      } else if ((card.kind === "blocked" || card.kind === "failed") && run.pr != null) {
+        const pr = await this.d.codeHost.pr(run.pr).catch(() => null);
+        if (pr && pr.state !== "open") await this.settled(run, card, pr);
+      }
+    }
+  }
+
+  /** The pull request of a run held on a blocked or failed card merged or closed without it: the card closes, and the run is over. */
+  private async settled(run: Run, card: Card, pr: PrState): Promise<void> {
+    const now = Date.now();
+    const how = pr.state === "merged" ? "merged" : "closed without merging";
+    this.closeMoved(run, card, `pull request #${pr.number} ${how}`);
+    this.d.db.updateRun(run.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
+    this.event(run, "code-host", pr.state === "merged" ? "pr.merged" : "pr.closed", `pull request #${pr.number} ${how}`);
+    if (!LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) return;
+    this.setStatus(run, "done", { outcome: "ready", pr: pr.number });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} is over: pull request #${pr.number} was ${how}.`), `released ${issueRef(run.issue)}: pull request #${pr.number} ${how}`, "release failed");
+    this.cleanup(run);
+  }
+
   /** Reports left open on pull requests already recorded as merged or closed, from before they were closed with them. */
   private closeSettledReports(): void {
     for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report")) {
@@ -2461,6 +2542,7 @@ export class RunManager {
       const handed = this.handedOver();
       for (const group of handed.values()) await this.follow(group);
       for (const group of this.offBoard(handed).values()) await this.follow(group, false);
+      await this.closeMovedOn();
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
@@ -2557,18 +2639,120 @@ export class RunManager {
     }
   }
 
+  /**
+   * Opens a card. One the role on cards reads (`TRIAGED`, while the role is on and its agent can run
+   * headless) is pending until triage answers: it reaches neither the inbox nor the phone meanwhile.
+   * Any other is open at once and the notifiers get it.
+   */
   private async openCard(run: Run, kind: CardKind, question: string, extra: { detail?: string | null; choices?: Choice[]; recommended?: number | null } = {}): Promise<Card> {
-    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra });
+    const role = TRIAGED.includes(kind) ? roleOnCards(this.d.roles(), this.d.settings().off) : null;
+    const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
+    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open" });
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
     this.d.changed();
-    // Not awaited: a slow or failed send never holds the run or the hook that reported.
-    for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+    // Not awaited: neither triage nor a slow send holds the run or the hook that reported.
+    if (triage) void this.triage(card, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+    else this.notify(card, run);
     return card;
   }
 
-  /** Closes the run's open cards of these kinds; true when there was one. */
+  /** The notifiers get an open card; a failed send is an event, never an error. */
+  private notify(card: Card, run: Run): void {
+    for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${card.kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+  }
+
+  /**
+   * The role on cards reads a pending card in a headless session and the verdict is applied:
+   * `handled` answers the session as the owner's reply would (`answer`, by triage), `question` opens
+   * the card rewritten as the one line and choices the owner sees (the agent's text kept in `before`),
+   * `note` closes it with the line. No verdict in time, or one that does not fit the card, opens the
+   * card as written, with a `triage.failed` event. A card closed meanwhile (its run finished) is left.
+   */
+  private async triage(card: Card, run: Run, role: Role): Promise<void> {
+    const { db } = this.d;
+    const timeoutMs = this.d.triageTimeoutMs ?? TRIAGE_TIMEOUT_MS;
+    let result: TriageSessionResult;
+    try {
+      const settings = this.d.settings();
+      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role));
+      const session = (this.d.triageSession ?? triageSession)({
+        agent: this.agentOf(role.agent ?? null),
+        run,
+        role,
+        prompt,
+        permissions: settings.permissions,
+        model: role.model ?? settings.model,
+        env: this.d.env(run.id),
+        guardCommand: this.d.guardCommand,
+        envFile: this.d.envFile?.() ?? null,
+        closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
+        ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
+        ...(this.d.tmpRoot ? { tmp: this.d.tmpRoot } : {}),
+        timeoutMs,
+      });
+      let timer: NodeJS.Timeout | undefined;
+      result = await Promise.race([session, new Promise<TriageSessionResult>((resolve) => (timer = setTimeout(() => resolve({ error: `no answer in ${Math.round(timeoutMs / 1000)} s` }), timeoutMs)))]).finally(() => clearTimeout(timer));
+    } catch (e) {
+      result = { error: String((e as Error)?.message ?? e) };
+    }
+    if (db.getCard(card.id)?.status !== "pending") return;
+    const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
+    const verdict = "text" in result ? parseVerdict(result.text) : null;
+    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : checkVerdict(verdict, card, live);
+    if (refused !== null || !verdict) {
+      const opened = db.triageCard(card.id, { triage: "failed" });
+      this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
+      this.d.changed();
+      if (opened) this.notify(opened, run);
+      return;
+    }
+    const before = { question: card.question, detail: card.detail, choices: card.choices };
+    const why = verdict.why ? ` (${verdict.why})` : "";
+    if (verdict.verdict === "handled") {
+      db.triageCard(card.id, { triage: "handled", before });
+      this.event(run, "triage", "triage.handled", `${card.kind}: ${verdict.line}${why}`.slice(0, 300));
+      await this.answer(card.id, { text: verdict.answer! }, "triage");
+    } else if (verdict.verdict === "note") {
+      db.triageCard(card.id, { triage: "note", before });
+      db.closeCard(card.id, "dismissed", verdict.line);
+      this.event(run, "triage", "triage.note", `${card.kind}: ${verdict.line}${why}`.slice(0, 300));
+      this.d.changed();
+    } else {
+      const opened = db.triageCard(card.id, { triage: "question", ...rewritten(card, verdict), before });
+      this.event(run, "triage", "triage.question", `${card.kind}: ${verdict.line}`.slice(0, 300));
+      this.d.changed();
+      if (opened) this.notify(opened, run);
+    }
+  }
+
+  /** What the role on cards is told: the issue's placeholders as any role's, and the card's own (`ON_A_CARD`). */
+  private async triageVars(card: Card, run: Run, role: Role): Promise<Record<PlaceholderName, string | number>> {
+    const { db, project } = this.d;
+    const fresh = db.getRun(run.id) ?? run;
+    const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
+    const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
+    return {
+      ask: this.agentOf(role.agent ?? null).ask,
+      number: run.issue,
+      issue: issueRef(run.issue),
+      title: issue?.title ?? run.title,
+      body: issue?.body || "(no description)",
+      url: issue?.url ?? run.url,
+      repo: project,
+      branch: run.branch,
+      base: this.d.baseBranch,
+      pr: run.pr ?? "",
+      card: cardText(card, fresh),
+      feed: feedText(db.runEvents(run.id, 60)),
+      message: messageText(fresh),
+      checks: checksText(pr, this.d.baseBranch, run.pr),
+      answers: answersText(db.pastAnswers(project, card.kind)),
+    };
+  }
+
+  /** Closes the run's open cards of these kinds, those triage still reads too; true when there was one. */
   private closeCards(run: Run, kinds: CardKind[], status: "answered" | "dismissed", note: string): boolean {
-    const cards = this.d.db.openCards(run.id).filter((c) => kinds.includes(c.kind));
+    const cards = this.d.db.openCards(run.id, undefined, true).filter((c) => kinds.includes(c.kind));
     for (const c of cards) this.d.db.closeCard(c.id, status, note);
     if (cards.length) this.d.changed();
     return cards.length > 0;

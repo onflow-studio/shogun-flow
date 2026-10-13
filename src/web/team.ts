@@ -42,7 +42,7 @@ export function foldItems<T>(items: T[], open: boolean, shown = FEED_SHOWN): { s
 export function kindClass(kind: FeedItem["kind"]): string {
   if (kind === "asked") return "text-signal";
   if (kind === "merged") return "text-stage-merged";
-  if (kind === "sent back") return "text-info";
+  if (kind === "sent back" || kind === "triaged") return "text-info";
   if (kind === "opened" || kind === "handed over" || kind === "passed") return "text-accent";
   return "text-muted";
 }

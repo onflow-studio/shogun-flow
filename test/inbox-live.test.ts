@@ -60,6 +60,8 @@ const card = {
   status: "open" as const,
   answer: null,
   answered_at: null,
+  triage: null,
+  before: null,
   run,
 };
 const pr = (over: Partial<MergeItem>): MergeItem => ({

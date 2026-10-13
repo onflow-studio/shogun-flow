@@ -15,7 +15,7 @@ import type { Card, CardKind, CodeHost, Issue, Run, Sessions, Tracker, Workspace
 
 const TOPIC = "sample-topic-3f9a";
 const run = { id: "r1", project: "acme/widgets", issue: "7", title: "Add a health endpoint" } as Run;
-const card = (kind: CardKind, extra: Partial<Card> = {}): Card => ({ id: 1, project: "acme/widgets", run_id: "r1", issue: null, ts: 0, kind, question: "Which path?", detail: "$ cat .env\nTOKEN=abc\n+ a diff line", choices: [], recommended: null, status: "open", answer: null, answered_at: null, ...extra });
+const card = (kind: CardKind, extra: Partial<Card> = {}): Card => ({ id: 1, project: "acme/widgets", run_id: "r1", issue: null, ts: 0, kind, question: "Which path?", detail: "$ cat .env\nTOKEN=abc\n+ a diff line", choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, ...extra });
 
 /** A fake HTTP call that records what was posted. */
 function fakeHttp(status = 200) {
@@ -28,13 +28,28 @@ function fakeHttp(status = 200) {
 }
 
 describe("the ntfy notifier", () => {
-  it("sends the cards that block a run and not the report of a finished pull request", async () => {
+  it("sends the cards that block a run, never an idle one nor the report of a finished pull request", async () => {
     const http = fakeHttp();
     const notifier = new NtfyNotifier("https://ntfy.sh", TOPIC, http.send);
     const kinds: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "failed", "report"];
     for (const kind of kinds) await notifier.cardOpened(card(kind), run);
-    expect(http.posts.map((p) => p.body.priority)).toEqual([3, 3, 3, 3, 4, 4]);
+    expect(http.posts.map((p) => p.body.priority)).toEqual([3, 3, 3, 4, 4]);
     expect(ntfyMessage(TOPIC, card("report"), run)).toBeNull();
+    expect(ntfyMessage(TOPIC, card("idle"), run)).toBeNull();
+  });
+
+  it("with triage: a card it made a question of and a permission reach the phone; one it handled, noted or still reads does not", () => {
+    expect(ntfyMessage(TOPIC, card("blocked", { triage: "question", question: "#7: built, but main is red. Fix main first, or merge anyway?", choices: [{ label: "fix main first" }, { label: "merge anyway" }] }), run)).toMatchObject({ priority: 4, message: "#7: built, but main is red. Fix main first, or merge anyway?\n\na) fix main first\nb) merge anyway" });
+    expect(ntfyMessage(TOPIC, card("ask", { triage: "question" }), run)).not.toBeNull();
+    expect(ntfyMessage(TOPIC, card("permission"), run)).not.toBeNull();
+    expect(ntfyMessage(TOPIC, card("ask", { status: "pending" }), run)).toBeNull();
+    expect(ntfyMessage(TOPIC, card("ask", { triage: "handled", status: "answered" }), run)).toBeNull();
+    expect(ntfyMessage(TOPIC, card("blocked", { triage: "note", status: "dismissed" }), run)).toBeNull();
+    // A report rewritten by triage is still a report: not sent.
+    expect(ntfyMessage(TOPIC, card("report", { triage: "question" }), run)).toBeNull();
+    // Triage failed or never ran: the card goes through as before.
+    expect(ntfyMessage(TOPIC, card("blocked", { triage: "failed" }), run)).toMatchObject({ priority: 4 });
+    expect(ntfyMessage(TOPIC, card("ask"), run)).toMatchObject({ priority: 3 });
   });
 
   it("posts the question, the issue's title and the lettered choices, and nothing of the card's detail", async () => {
