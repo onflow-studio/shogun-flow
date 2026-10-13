@@ -48,7 +48,7 @@ export function inboxStopped(overview: Pick<Overview, "pipeline" | "projects"> |
   const project = route.filter ?? null;
   if (!project) return { count: overview.pipeline.stopped, href: "#/" };
   const row = overview.projects.find((r) => r.project === project);
-  return row ? { count: row.pipeline.stopped, href: link("/home", project) } : null;
+  return row ? { count: row.pipeline.stopped, href: link("/timeline", project) } : null;
 }
 
 /** The merge page's view of the pull requests the inbox asks to merge, per project. */
@@ -244,6 +244,8 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
   const run = card.run;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  // The agent's words wait behind one line: the item is the triage line and the choices.
+  const [note, setNote] = useState(false);
   const act = (p: Promise<unknown>) => {
     setBusy(true);
     p.catch((e: Error) => onError(e.message)).finally(() => setBusy(false));
@@ -375,12 +377,25 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
         </form>
       )}
 
-      {item.message && (
+      {item.message && card.kind === "stuck" && (
         <section className="mt-6">
-          <div className="label-caps">{card.kind === "report" ? `the ${run?.role ?? "agent"}'s report` : card.kind === "stuck" ? "what it waits for" : item.screen ? (card.kind === "proposal" ? "the change" : "on the screen") : `what the ${run?.role ?? "agent"} says`}</div>
+          <div className="label-caps">what it waits for</div>
           <div className="mt-2">
-            <Folded>{item.screen ? <pre className="screen screen-fit p-2 text-muted">{item.message}</pre> : <Markdown text={item.message} className="text-13" />}</Folded>
+            <Folded><Markdown text={item.message} className="text-13" /></Folded>
           </div>
+        </section>
+      )}
+      {item.message && card.kind !== "stuck" && (
+        <section className="mt-6">
+          <button type="button" className="flex items-center gap-2 text-12 text-accent hover:underline" aria-expanded={note} aria-controls="agent-note" onClick={() => setNote(!note)} data-note>
+            <span aria-hidden="true">{note ? "▾" : "▸"}</span>
+            {note ? "hide" : "show"} {card.kind === "report" ? `the ${run?.role ?? "agent"}'s report` : item.screen ? (card.kind === "proposal" ? "the change" : "the screen") : `the ${run?.role ?? "agent"}'s note`}
+          </button>
+          {note && (
+            <div id="agent-note" className="mt-2">
+              <Folded>{item.screen ? <pre className="screen screen-fit p-2 text-muted">{item.message}</pre> : <Markdown text={item.message} className="text-13" />}</Folded>
+            </div>
+          )}
         </section>
       )}
 
@@ -424,7 +439,7 @@ function useHomeStopped(given: StoppedCount | null | undefined): StoppedCount | 
     if (given !== undefined) return;
     let alive = true;
     get<HomeView>(scoped("/home"))
-      .then((v) => alive && setRead({ count: v.stopped.length, href: link("/home") }))
+      .then((v) => alive && setRead({ count: v.stopped.length, href: link("/timeline") }))
       .catch(() => {});
     return () => {
       alive = false;
@@ -506,7 +521,7 @@ export function InboxEmpty({ runs, merged, dry, stopped: given }: { runs: Run[];
           <span className="text-15 font-normal text-muted" data-inbox-stopped>
             {" · "}
             <a href={stopped.href} className="text-warning">
-              {`${stopped.count} ${stopped.count === 1 ? "thing has" : "things have"} stopped → ${stopped.href === "#/" ? "overview" : "home"}`}
+              {`${stopped.count} ${stopped.count === 1 ? "thing has" : "things have"} stopped → ${stopped.href === "#/" ? "home" : "timeline"}`}
             </a>
           </span>
         )}

@@ -1,7 +1,8 @@
 import { type AnimationEvent, type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
-import { get, issueRef, link, post, scoped, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem } from "./api.ts";
+import { get, issueRef, link, post, scoped, type HomeView, type NeedItem, type NextView, type RecentItem, type StageSummary, type State, type StoppedItem, useNow } from "./api.ts";
 import { activityLink } from "./Activity.tsx";
 import { Explain, useExplain } from "./Explain.tsx";
+import { type Heartbeat, heartbeatText } from "./heartbeat.ts";
 import { STAGE_ORB, stageHue } from "./hues.ts";
 import { FirstIssue } from "./Issues.tsx";
 import { STAGES } from "./route.ts";
@@ -255,7 +256,17 @@ export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
   );
 }
 
-export function Home({ state, tick }: { state: State; tick: number }) {
+/** The heartbeat, ticking every second: when the daemon last looked at the tracker, when it looks next, and how long it has run. */
+function Beat({ beat }: { beat: Heartbeat }) {
+  const now = useNow();
+  return <span className="text-11 text-muted" title="when the daemon last looked at the tracker for ready issues, when it looks next, and how long it has run" data-heartbeat>{heartbeatText(beat, now)}</span>;
+}
+
+/**
+ * What a project's timeline keeps behind `more`: the old Home. What needs you, what has stopped and why, the stage
+ * strip, recent and next, each a link to its page. Nothing is answered here.
+ */
+export function ProjectDetails({ state, tick }: { state: State; tick: number }) {
   const [view, setView] = useState<HomeView | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Read again when the board changes, and every minute: what has stopped depends on the time.
@@ -299,7 +310,7 @@ export function Home({ state, tick }: { state: State; tick: number }) {
       <Section title="recent" right={<a href={link("/done")} className="text-12 text-muted">done</a>}>
         {view.recent.length ? view.recent.map((x, i) => <RecentRow key={i} item={x} />) : <div className="px-page py-3 text-12 text-muted">nothing merged or handed over this week</div>}
       </Section>
-      <Section title="next">
+      <Section title="next" right={<Beat beat={state.heartbeat} />}>
         <NextRow next={view.next} />
         {!view.next.items.length && !view.stages.some((s) => (s.key === "waiting" || s.key === "planning") && s.count > 0) && (
           <div className="pr-(--page-x) pb-3 pl-[calc(var(--page-x)+24px)] text-12 text-muted">

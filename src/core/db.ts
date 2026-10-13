@@ -239,6 +239,12 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** The project's last sign of work: a run's last event, end or merge, whichever is latest; null when no run ever was. */
+  lastActivity(project: string): number | null {
+    const r = this.db.prepare("SELECT MAX(MAX(last_event_at, COALESCE(ended_at, 0), COALESCE(merged_at, 0))) AS at FROM runs WHERE project = ?").get(project) as { at: number | null };
+    return r.at ?? null;
+  }
+
   /** The pull requests the daemon merged on its own since `since` (auto-merge, not the owner). */
   autoMergedPrs(since: number, project?: string): number[] {
     return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND (? IS NULL OR p.project = ?)`).all(since, project ?? null, project ?? null) as Array<{ pr: number }>).map((r) => r.pr);
