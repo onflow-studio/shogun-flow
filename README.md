@@ -10,7 +10,7 @@ Status: early. It runs from source; it is not on npm yet.
 
 1. You label a GitHub issue `ready`.
 2. Shogun Flow starts a Claude Code (or Codex) session on it, in a worktree and on a branch of its own.
-3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
+3. The agent implements the issue, opens a pull request and ends there. Shogun Flow waits for the checks; if they fail, the CI fixer takes the pull request at once, on the same branch. If what fails also fails on the base branch, the pull request is not the problem: it waits (Home says so, no card), one CI fixer run opens a pull request against the base, and the held ones get their checks run again once the base is green.
 4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; a second `REVIEW CHANGES` hands the pull request to you and never merges, with the findings on the card.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
@@ -363,7 +363,7 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `before-build` | on a ready issue, before the builder; the builder starts with its report | |
 | `build` | on a ready issue, ending on a pull request | builder |
 | `after-build` | on the builder's green pull request, next to the reviewer | reviewer |
-| `red` | on a handed-over pull request that turns red or stops merging | ci-fixer |
+| `red` | on a pull request that is red or stops merging: fresh from a builder, handed over, or the base branch itself | ci-fixer |
 | `after-merge` | on a pull request once it is merged, within a day | |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
@@ -388,7 +388,9 @@ The reviewer changes no code: it works in a worktree of its own, its session has
 
 On a pull request that changes the agents' instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/`) the reviewer only advises and you decide: auto-merge holds it for you, with the reviewer's findings on its card. A `.claude/` change is always held; a `CLAUDE.md` or `AGENTS.md` change merges on its own only when the reviewer says it just keeps a description in step (`SETUP DOCS ONLY`, see [auto-merge](#auto-merge)).
 
-The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. A pull request red on its builder's push gets one at once, in the place the issue holds, and a reviewer reads what it pushes as it would have read the builder's. On a handed-over pull request it is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room, and the pull request gets one CI fixer run a day at most: if it turns red again the same day, you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+
+A check that is broken on the base branch is nobody's pull request to fix: when a pull request's failing checks fail on the base at its head too, it waits for the base, with no card and no fixer of its own (Home lists it under stopped as waiting for the base's checks), and one CI fixer run starts on a branch from the base, once per red commit, whatever the cap, and opens its own pull request against the base for you to merge. Once the base is green, each held pull request is updated with it so its checks run again (or its failing checks are asked for again when there is nothing to take in), and it goes on from there.
 
 The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
 

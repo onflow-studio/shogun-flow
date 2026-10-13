@@ -99,6 +99,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "ending:merged": { means: "The pull request this run worked on is merged.", next: "Nothing to do.", help: "what-it-does" },
   "ending:review ok": { means: "A reviewer passed the pull request.", next: `${NOTHING}it moves on to merge.`, help: "roles" },
   "ending:changes asked": { means: "A reviewer asked for changes; a builder takes them, once.", next: `${NOTHING}a builder starts on them when there is a free place.`, help: "roles" },
+  "ending:to ci-fixer": { means: "The pull request was red on the builder's push; a ci-fixer took it at once.", next: `${NOTHING}a reviewer reads what the ci-fixer pushes.`, help: "roles" },
   "ending:blocked": { means: "The agent could not go on and said why; a card holds its reason.", next: `${YOURS}answer it in the inbox.`, help: "the-board" },
   "ending:failed": { means: "The run failed before it reached an outcome.", next: `${YOURS}retry it from its card, or leave it.`, help: "the-board" },
   "ending:stopped": { means: "The run was stopped before it ended on its own; its branch is kept.", next: "Nothing to do, unless you want it started again.", help: "the-board" },

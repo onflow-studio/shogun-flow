@@ -84,6 +84,10 @@ export interface AttentionInput {
   lastChange: number | null;
   /** For a handed-over pull request, when its checks turned red; absent when they are not red. */
   redSince: Map<number, number>;
+  /** For a pull request whose failing checks fail on the base branch too, when the hold began; absent when it is not held. */
+  baseRed?: Map<number, number>;
+  /** The base branch's name, for what a held pull request waits for. */
+  baseBranch?: string;
   /** Whether the tracker lets an issue be queued to plan; with the planner on, a stuck issue offers it. */
   canPlan?: boolean;
   /** How the owner queues an issue, for next when nothing is ready: "label an issue `ready`". */
@@ -133,6 +137,10 @@ export function attentionView(i: AttentionInput): AttentionView {
     const since = red(pr);
     return since != null && i.now - since >= RED_MS;
   };
+  // Held by the base branch: its failing checks fail there too, so nobody is on it until the base is green.
+  const byBase = (pr: number | null) => (pr != null ? i.baseRed?.get(pr) : undefined);
+  const base = i.baseBranch ?? "the base branch";
+  const waitsForBase = `waits for ${base}'s checks: the failing ones fail on ${base} too`;
 
   // Needs you: every open card but a report on a pull request listed below, then the pull requests handed over.
   // What is in the merge line waits for shogun-flow, not for the owner.
@@ -141,7 +149,7 @@ export function attentionView(i: AttentionInput): AttentionView {
   const needs: NeedItem[] = i.cards
     .filter((c) => !(c.kind === "report" && c.run?.pr != null && readyPrs.has(c.run.pr)))
     .map((c) => ({ kind: "card", label: c.kind, issue: c.run?.issue ?? "", title: c.run?.title ?? "", detail: c.question.split("\n")[0]!.slice(0, 160), run: c.run_id, pr: c.run?.pr ?? null, page: "/inbox", at: c.ts }));
-  for (const x of ready.filter((x) => !redLong(x.pr))) {
+  for (const x of ready.filter((x) => !redLong(x.pr) && byBase(x.pr) == null)) {
     const since = red(x.pr);
     needs.push({ kind: "pr", label: "pr", issue: x.issue, title: x.title, detail: since != null ? `pull request #${x.pr} has failing checks` : `pull request #${x.pr} waits for you to merge`, run: x.run, pr: x.pr, page: "/merge", at: x.at ?? i.now });
   }
@@ -172,8 +180,16 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "place", issue: null, title: `${count(i.free, "place", "places")} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but none of the waiting issues can start`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
   }
 
+  // Pull requests waiting for the base branch to be green again: handed over, or fresh from a builder and held in checking.
+  for (const x of ready.filter((x) => byBase(x.pr) != null)) {
+    stopped.push({ kind: "pr", issue: x.issue, title: x.title, reason: `pull request #${x.pr} ${waitsForBase}`, quiet: false, run: x.run, pr: x.pr, page: "/merge", since: byBase(x.pr)! });
+  }
+  for (const r of i.live.filter((r) => r.status === "checking" && byBase(r.pr) != null)) {
+    stopped.push({ kind: "pr", issue: r.issue, title: r.title, reason: `pull request #${r.pr} ${waitsForBase}`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: byBase(r.pr)! });
+  }
+
   // Pull requests red for hours that nobody is on.
-  for (const x of ready.filter((x) => redLong(x.pr))) {
+  for (const x of ready.filter((x) => redLong(x.pr) && byBase(x.pr) == null)) {
     const since = red(x.pr)!;
     stopped.push({ kind: "pr", issue: x.issue, title: x.title, reason: `pull request #${x.pr} has been red for ${duration(i.now - since)}`, quiet: false, run: x.run, pr: x.pr, page: "/merge", since });
   }
