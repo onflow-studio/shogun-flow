@@ -1,8 +1,9 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, get, type MachineView, post, type SecretView, type ServiceView } from "./api.ts";
+import { ApiError, get, type MachineView, type Overview as OverviewData, post, type SecretView, type ServiceView, useNow } from "./api.ts";
+import { heartbeatText } from "./heartbeat.ts";
 import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
-import { Button } from "./ui.tsx";
+import { Button, Orb } from "./ui.tsx";
 
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 const noteClass = (n: Note) => `text-12 ${n.tone === "ok" ? "text-muted" : n.tone === "warning" ? "text-warning" : "text-danger"}`;
@@ -205,7 +206,23 @@ export function PhonePanel({ id, title = "Phone", about = "a push to your phone 
 }
 
 /** The machine's own settings, for every project: the phone, the cap, the port, whether the daemon is kept running. */
-export function Machine({ onError }: { onError(e: string): void }) {
+/** The daemon as the status line used to say it: how many agents work out of the cap, and how long it has run. */
+function DaemonLine({ overview }: { overview: Pick<OverviewData, "live" | "maxAgents" | "startedAt"> | null }) {
+  const now = useNow();
+  if (!overview) return null;
+  return (
+    <Line label="the daemon" hint="agents at work over every project, out of the machine's cap, and how long the daemon has run">
+      <span className="flex items-center gap-2 text-13 text-muted" data-daemon>
+        {overview.live > 0 && <Orb state="working" label="agents at work" />}
+        <span>{overview.live} of {overview.maxAgents} working</span>
+        <span>·</span>
+        <span>{heartbeatText({ startedAt: overview.startedAt }, now)}</span>
+      </span>
+    </Line>
+  );
+}
+
+export function Machine({ onError, overview = null }: { onError(e: string): void; overview?: Pick<OverviewData, "live" | "maxAgents" | "startedAt"> | null }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
   const [cap, setCap] = useState("");
@@ -246,6 +263,7 @@ export function Machine({ onError }: { onError(e: string): void }) {
       <div className="grid gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
         <PhonePanel onError={onError} />
         <Panel title="This machine" about="what every project on this machine shares">
+          <DaemonLine overview={overview} />
           {view ? (
             <>
               <Line label="machine-wide cap" hint={<>how many agents work at once, over every project, 1 to 50 <Def value={view.defaults.maxAgents} /></>} error={capError ?? undefined}>

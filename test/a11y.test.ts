@@ -216,7 +216,7 @@ describe("every page of the board", () => {
     "#/",
     "#/inbox",
     `#/inbox?project=${P}`,
-    ...["home", "planning", "development", "development/aaaa0001", "merge", "done", "history", "history/aaaa0002", "activity", "team", "team/builder"].map((x) => `#/p/${P}/${x}`),
+    ...["timeline", "timeline/8", "planning", "development", "development/aaaa0001", "merge", "done", "history", "history/aaaa0002", "activity", "team", "team/builder"].map((x) => `#/p/${P}/${x}`),
     ...["", "/tracker", "/agent", "/dispatch", "/labels", "/roles", "/phone", "/checks"].map((x) => `#/p/${P}/settings${x}`),
     ...[1, 2, 3, 4, 5, 6].map((n) => `#/p/acme/gadgets/setup/step-${n}`),
     "#/add",
@@ -225,7 +225,7 @@ describe("every page of the board", () => {
     const settle = async () => {
       for (let i = 0; i < 8; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
     };
-    location.hash = `#/p/${P}/home`;
+    location.hash = `#/p/${P}/timeline`;
     const el = document.createElement("div");
     document.body.append(el);
     const root = createRoot(el);

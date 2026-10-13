@@ -27,6 +27,7 @@ const row = (project: string, s: StageSummary[], over: Partial<ProjectRow> = {})
   tokensToday: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   started: true,
   pipeline: pipeline(s),
+  pulse: { doing: "nothing queued", lastActivity: null, sentence: { kind: "stalled", text: "Stalled: no issues ready" } },
   ...over,
 });
 
@@ -76,7 +77,7 @@ describe("the overview's projects × stages grid", () => {
     expect(cell("acme/sprockets", "planning").getAttribute("href")).toBe("#/p/acme/sprockets/planning");
     expect(cell("acme/widgets", "building").getAttribute("href")).toBe("#/p/acme/widgets/development");
     expect(cell("acme/widgets", "merged").getAttribute("href")).toBe("#/p/acme/widgets/activity/merges");
-    expect(doc.querySelector(`[data-grid-row="acme/gadgets"] a`)!.getAttribute("href")).toBe("#/p/acme/gadgets/home");
+    expect(doc.querySelector(`[data-grid-row="acme/gadgets"] a`)!.getAttribute("href")).toBe("#/p/acme/gadgets/timeline");
   });
 
   it("names each project's status and marks the ones with something in the inbox", () => {
@@ -132,10 +133,14 @@ describe("the overview's machine bar", () => {
     expect([...bar({ live: 0, maxAgents: 2, machine: null }).querySelectorAll("[data-gauge]")].map((g) => g.getAttribute("data-gauge"))).toEqual(["agents"]);
   });
 
-  it("has no tokens section on the overview", () => {
-    const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
+  it("shows the sentence and a row per project, nothing else above the fold: the tables and the machine wait behind more, and no tokens", () => {
+    const data = { cards: [], machine, live: 0, maxAgents: 2, projects, problems: [], sentence: { kind: "moving", text: "Moving" }, pipeline: { ...combinePipelines(projects.map((r) => r.pipeline)), headline: "all quiet", recent: [] }, tokensToday: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } };
     const page = renderToStaticMarkup(h(Overview, { data: data as never }));
+    expect(page).toContain('data-sentence="moving"');
+    expect(page.match(/data-pulse=/g)).toHaveLength(projects.length);
+    expect(page).not.toContain("data-grid");
+    expect(page).not.toContain("data-machine");
+    expect(page).toContain('data-fold="home"');
     expect(page).not.toContain("tokens today");
-    expect(page).toContain("data-machine");
   });
 });

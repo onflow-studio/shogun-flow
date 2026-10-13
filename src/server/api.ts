@@ -25,7 +25,7 @@ import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSett
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
 import { type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
-import { LIVE, type Card, type CodeHost, type Sessions, type Tracker } from "../core/types.ts";
+import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
@@ -33,9 +33,10 @@ import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githu
 import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { attentionView, combinePipelines, projectPipeline } from "../attention.ts";
+import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
+import { timelineView } from "../timeline.ts";
 import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
@@ -334,7 +335,12 @@ export function makeApi(d: ApiDeps): Hono {
     const projects = d.projects();
     const hue = huesOf();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
-    const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homeOf(p, now))]));
+    const homes = new Map(projects.map((p) => [p.project, homeOf(p, now)]));
+    const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homes.get(p.project)!)]));
+    const pulses: PulseInput[] = projects.map((p) => {
+      const home = homes.get(p.project)!;
+      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
+    });
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
@@ -347,7 +353,8 @@ export function makeApi(d: ApiDeps): Hono {
       runs: projects.flatMap((p) => db.liveRuns(p.project)),
       machine: projects[0] ? d.machine(projects[0]) : null,
       tokensToday: total,
-      projects: projects.map((p) => ({
+      sentence: homeSentence(pulses, now),
+      projects: projects.map((p, k) => ({
         project: p.project,
         hue: hue(p),
         mode: d.mode(p.project),
@@ -360,6 +367,7 @@ export function makeApi(d: ApiDeps): Hono {
         tokensToday: tokens.get(p.project),
         started: isStarted(db, p.project),
         pipeline: pipelines.get(p.project),
+        pulse: projectPulse(pulses[k]!, now),
       })),
       pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),
       problems: d.problems(),
@@ -442,9 +450,8 @@ export function makeApi(d: ApiDeps): Hono {
   /** How the owner queues an issue on this project's tracker, for Home's next when nothing is ready. */
   const howToQueue = (config: Served["config"]) => (config.tracker.kind === "linear" && config.tracker.readyState ? `move an issue to ${config.tracker.readyState}` : `label an issue \`${config.tracker.readyLabel}\``);
 
-  /** Home: what needs the owner, what has stopped and why, and the stage strip. */
-  const homeOf = (p: Served, now: number) => {
-    const { live, cards, handed, mode, view } = pipelineOf(p, now);
+  /** For each handed-over pull request, when its checks turned red (`redSince`), from its last run's events, and when the base branch's red began holding it (`baseRed`: a handed-over one, or a fresh one whose run waits in checking); absent while they are not. */
+  const redOf = (handed: RunRow[], live: RunRow[]) => {
     const last = new Map<number, string>();
     for (const r of handed) last.set(r.pr!, r.id);
     const redSince = new Map<number, number>();
@@ -453,17 +460,31 @@ export function makeApi(d: ApiDeps): Hono {
       const e = db.latestEvent(id, ["pr.red", "pr.green"]);
       if (e?.type === "pr.red") redSince.set(pr, e.ts);
     }
-    // Held by the base branch: a handed-over pull request, or a fresh one whose run waits in checking.
     for (const [pr, id] of [...last, ...live.filter((r) => r.status === "checking" && r.pr != null).map((r) => [r.pr!, r.id] as const)]) {
       const e = db.latestEvent(id, ["base.red", "base.green"]);
       if (e?.type === "base.red") baseRed.set(pr, e.ts);
     }
+    return { redSince, baseRed };
+  };
+
+  /** Home: what needs the owner, what has stopped and why, and the stage strip. */
+  const homeOf = (p: Served, now: number) => {
+    const { live, cards, handed, mode, view } = pipelineOf(p, now);
+    const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
     const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
+
+  /** The timeline: the project's issues in motion, one line each, newest first, from the pipeline, the runs, the cards and the pull requests. */
+  app.get("/api/p/:project/timeline", (c) => {
+    const p = served(c);
+    const now = Date.now();
+    const { live, cards, handed, view } = pipelineOf(p, now);
+    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, now }));
+  });
 
   /** What got merged: the counts (and how many shogun-flow merged on its own), touches and tokens per merged pull request, and the merged pull requests, newest first. */
   app.get("/api/p/:project/done", (c) => {
