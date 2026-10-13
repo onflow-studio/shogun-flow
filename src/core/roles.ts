@@ -43,6 +43,8 @@ export interface Role {
   model: string | null;
   /** The agent the role runs on; null = the one in the configuration. */
   agent: string | null;
+  /** The account the role's runs are pinned to (`src/core/accounts.ts`); null = the pool's choice. */
+  account: string | null;
   /** When the role runs; null when it says nothing it can be run on, or says it wrong (`error`). */
   trigger: Trigger | null;
   /** Why the role is refused: it never runs. */
@@ -98,6 +100,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     description: meta.description || "",
     model: meta.model || null,
     agent: meta.agent || null,
+    account: meta.account || null,
     trigger,
     error,
     prompt: (m ? m[2]! : text).trim(),

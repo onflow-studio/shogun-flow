@@ -8,6 +8,7 @@ import { projectIndex } from "./api.ts";
 import { heartbeatText } from "./heartbeat.ts";
 import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
 import { Button, Orb } from "./ui.tsx";
+import { AccountsPanel } from "./Accounts.tsx";
 
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 const noteClass = (n: Note) => `text-12 ${n.tone === "ok" ? "text-muted" : n.tone === "warning" ? "text-warning" : "text-danger"}`;
@@ -317,6 +318,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
       <div className="grid gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
         <PhonePanel onError={onError} />
         {onTeam && overview?.projects && overview.projects.length > 1 && <TeamsPanel rows={overview.projects} onTeam={onTeam} />}
+        {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
           {view ? (
@@ -341,7 +343,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
           </div>
         </Panel>
         <p className="px-1 text-11 leading-relaxed text-muted max-md:px-4 max-md:pb-6">
-          these save to <span className="verbatim text-muted">~/.shogun/config.json</span>, and the topic to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only. each project's own settings are on its settings page.
+          these save to <span className="verbatim text-muted">~/.shogun/config.json</span> (the accounts as names and folders, never a token), and the topic to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only. each project's own settings are on its settings page.
         </p>
       </div>
     </div>

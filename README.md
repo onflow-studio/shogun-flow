@@ -132,6 +132,10 @@ What stays behind, and how to remove it:
 - On GitHub, the labels it created: `gh label delete shogun:plan --yes`, and likewise `shogun:working`, `shogun:review` and `shogun:hold` (or the names you set), and `ready` if nothing else uses it.
 - On this machine, `~/.shogun/` (or `$SHOGUN_HOME`): the database, the list of projects, the secrets you set on the board and the daemon's log. `rm -rf ~/.shogun` removes them.
 
+## Accounts
+
+An agent's usage limit stops every session on that login until it resets. With a second account on the machine, shogun-flow keeps working: add it on the board's Machine page (a name, the agent, and where its login lives; left empty, a folder of its own under `~/.shogun/accounts/`), log it in once from a terminal with the command the page shows, and from then on a new run takes the account with the most headroom, and a run that hits its limit moves to the other account in the same worktree, told where it was. Dispatch pauses only when no account has headroom. A role may pin an account with `account:` in its frontmatter. The accounts are names and folders in `~/.shogun/config.json`, never a token; `shogun-flow accounts` lists them.
+
 ## Several repositories
 
 One daemon serves every repository on your list, with one database and one inbox. It lives in `~/.shogun/` (or `$SHOGUN_HOME`): its port and pid, the database, and `config.json` with the list.
@@ -148,6 +152,7 @@ shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 shogun-flow install         # keep the daemon running: at login, and again after a crash
 shogun-flow uninstall       # stop keeping it running
 shogun-flow doctor          # check what shogun-flow needs
+shogun-flow accounts        # the agents' accounts on this machine, each with its headroom
 shogun-flow --version
 ```
 

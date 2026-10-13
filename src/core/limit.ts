@@ -11,6 +11,8 @@ export interface AgentLimit {
 /** A limit the daemon's runs are stopped on: the agent whose limit it is, since when, and how many runs it holds. */
 export interface LimitState extends AgentLimit {
   agent: string;
+  /** The account the runs are stopped on; null on the owner's own login. */
+  account?: string | null;
   since: number;
   runs: number;
 }

@@ -12,6 +12,7 @@ import { Help } from "./Help.tsx";
 import { type HelpSection, OPEN_HELP } from "./help.ts";
 import { pageStage, stageHue } from "./hues.ts";
 import { Inbox, inboxStopped, lastMerged } from "./Inbox.tsx";
+import { RailAccounts } from "./Accounts.tsx";
 import { Machine } from "./Machine.tsx";
 import { Overview, Status } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
@@ -283,7 +284,7 @@ export function App() {
   const panels = across || settingUp || adding || missing ? null : (
     <>
       <DispatchPanel live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} />
-      <AccountsPanel agents={agents} limit={overview?.limit ?? null} />
+      <RailAccounts agents={agents} limit={overview?.limit ?? null} tick={tick} />
     </>
   );
 
@@ -448,27 +449,6 @@ function DispatchPanel({ live, working, cap, autoMerge, confirm, wouldStart, pro
   );
 }
 
-/** The rail's accounts panel: each agent the roles run on, `ok` or the usage limit's line. */
-function AccountsPanel({ agents, limit }: { agents: string[]; limit: string | null }) {
-  if (!agents.length) return null;
-  return (
-    <section className="rail-panel folded:hidden" aria-label="accounts" data-accounts>
-      <span className="label-caps">accounts</span>
-      <ul className="mt-1.5 flex flex-col gap-1">
-        {agents.map((a, i) => {
-          const hit = i === 0 && limit;
-          return (
-            <li key={a} className="flex items-center gap-2 text-12">
-              <span className="dot" style={{ width: 6, height: 6, background: hit ? "var(--color-warning)" : "var(--color-stage-merged)" }} aria-hidden="true" />
-              <span className="verbatim min-w-0 flex-1 truncate text-text">{a}</span>
-              <span className={`truncate text-11 ${hit ? "text-warning" : "text-muted"}`}>{hit ? limit : "ok"}</span>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
 
 /** The heads-up bar above the status line, only while something stalled: the reason and where to look. */
 function HeadsUp({ sentence, projects }: { sentence: HomeSentence; projects: OverviewData["projects"] }) {

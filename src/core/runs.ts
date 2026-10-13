@@ -12,6 +12,7 @@ import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { TriageLearning } from "./learn.ts";
+import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -78,6 +79,8 @@ export interface RunDeps {
   triageTimeoutMs?: number;
   /** The role files: the repository's own (`.shogun/roles/`, where a rule the owner confirmed is written) and the built-in ones. Without them, nothing is confirmed. */
   rolesDirs?: { repo: string; builtIn: string };
+  /** The agents' accounts on this machine (`src/core/accounts.ts`); none, or left out: each agent runs on the owner's own login. */
+  accounts?(): Account[];
 }
 
 /** The sweep of old run folders and events runs once in this long. */
@@ -149,6 +152,17 @@ const NO_VERDICT = "the turn ended without a verdict";
 const LIMIT_GRACE_MS = 5 * 60_000;
 const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do not repeat work that is already done.";
 /** Added to the role's prompt when a new session takes a run over. */
+/** What a session moved to another account is told first: where the run was. */
+const REHOMED = "This session continues a run that stopped on its account's usage limit; it now runs on another account. Work on this branch is already in progress: check `git log`, `git status` and the open pull request, then carry on from there. Do not repeat work that is already done.";
+
+/** The environment an account's session runs with: where its login lives, for the agent that reads it. */
+function accountEnv(account: Account | null): Record<string, string> {
+  if (!account) return {};
+  if (account.agent === "claude" && account.configDir) return { CLAUDE_CONFIG_DIR: account.configDir };
+  if (account.agent === "codex" && account.home) return { CODEX_HOME: account.home };
+  return {};
+}
+
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
 /** Why a reviewed pull request is handed over or merged. */
@@ -384,6 +398,77 @@ export class RunManager {
     return (kind && kind !== this.d.agent.kind ? this.d.agents?.[kind] : null) ?? this.d.agent;
   }
 
+  // ---- accounts ----
+
+  /** The accounts the owner keeps for an agent; none when the agent runs on the owner's own login. */
+  private accountsFor(agent: string): Account[] {
+    return accountsOf(this.d.accounts?.() ?? [], agent);
+  }
+
+  /** What the daemon knows of an account's window, from the setting it keeps. */
+  usageOf(name: string): AccountUsage {
+    return readUsage(this.d.db.setting(usageKey(name)));
+  }
+
+  private setUsage(name: string, usage: AccountUsage): void {
+    this.d.db.setSetting(usageKey(name), JSON.stringify(usage));
+  }
+
+  /** The account a new run of `agent` takes: the role's pinned one when it names one and has headroom, else the pool's choice. Null on the owner's own login. */
+  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, avoid: string[] = []): Account | null {
+    const pool = this.accountsFor(agent);
+    if (!pool.length) return null;
+    const now = Date.now();
+    if (role?.account) {
+      const named = pool.find((a) => a.name === role.account && !avoid.includes(a.name));
+      if (named && headroomOf(this.usageOf(named.name), now) > 0) return named;
+    }
+    return pickAccount(pool, (n) => this.usageOf(n), agent, now, avoid);
+  }
+
+  /** The account a run is on, as the pool has it now; null on the owner's own login or when it was removed. */
+  private accountOf(run: Pick<Run, "account" | "agent">): Account | null {
+    return run.account ? (this.accountsFor(this.agentOf(run.agent).kind).find((a) => a.name === run.account) ?? null) : null;
+  }
+
+  /**
+   * A run stopped on its account's usage limit, while another account of the agent has headroom: the
+   * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
+   * account, in the same worktree, told where it was. False when there is nowhere to go.
+   */
+  private async rehome(run: Run, limit: AgentLimit, now: number): Promise<boolean> {
+    const agent = this.agentOf(run.agent).kind;
+    const from = run.account;
+    if (from) this.setUsage(from, usageHit(this.usageOf(from), now, limit.resetsAt));
+    const next = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, from ? [from] : []);
+    if (!next) return false;
+    const runDir = join(this.d.dataDir, "runs", run.id);
+    this.limited.delete(run.id);
+    this.idleSince.delete(run.id);
+    this.d.db.updateRun(run.id, { account: next.name, session_id: null, resumed_at: null, last_event_at: now, stage: null });
+    run.account = next.name;
+    this.event(run, "shogun", "run.rehome", `${limitLine(limit, now)} on account ${from ?? "own"}: the run goes on on account ${next.name}`);
+    this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the run moved to another account");
+    this.resuming.add(run.id);
+    try {
+      run = await this.ensureWorkdir(run);
+      const promptFile = join(runDir, "rehome.txt");
+      writePrivate(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${REHOMED}\n`);
+      const script = this.launchScript(run, promptFile, { sessionId: null });
+      await this.d.sessions.kill(run.session);
+      if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
+      await this.d.sessions.start(run.session, run.workdir, script);
+    } catch (e) {
+      await this.fail(run, `the session did not start on account ${next.name}: ${(e as Error).message}`);
+      return true;
+    } finally {
+      this.resuming.delete(run.id);
+    }
+    this.setStatus(run, "starting");
+    this.d.changed();
+    return true;
+  }
+
   // ---- roles ----
 
   /** The role that runs at a place, unless the project turned it off; the first one listed when there are several. */
@@ -532,6 +617,7 @@ export class RunManager {
       tokens_cache_read: 0,
       tokens_cache_write: 0,
       model: null,
+      account: this.pickAccountFor(role.agent ?? this.d.agent.kind, role)?.name ?? null,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -545,6 +631,7 @@ export class RunManager {
     const readOnly = this.readOnly(run.role);
     const role = this.d.roles().find((r) => r.name === run.role);
     const agent = this.agentOf(run.agent);
+    const account = this.accountOf(run);
     const envFile = this.d.envFile?.() ?? null;
     if (envFile?.logins?.length) this.d.db.addEvent(this.d.project, run.id, "shogun", "env.logins-dropped", `not passed to the session: ${envFile.logins.join(", ")}, a GitHub login inside the sandbox`);
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
@@ -558,7 +645,8 @@ export class RunManager {
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
       model: role?.model ?? (agent === this.d.agent ? settings.model : null),
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
+      ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
@@ -862,7 +950,7 @@ export class RunManager {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
     } else if (limit) {
-      this.stoppedOnLimit(run, limit, Date.now());
+      await this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
       await this.stoppedOnApiError(run, apiError, messageTail(message));
     } else if (asks) {
@@ -1168,10 +1256,12 @@ export class RunManager {
    * The session stopped on the agent's usage limit, known to last: no card, no ping, one event, and the run's
    * line says it. The agent resumes the session on its own once the limit lifts; the monitor keeps watch meanwhile.
    */
-  private stoppedOnLimit(run: Run, limit: AgentLimit, now: number): void {
+  private async stoppedOnLimit(run: Run, limit: AgentLimit, now: number): Promise<void> {
     const seen = this.limited.get(run.id);
     this.idleSince.delete(run.id);
     this.apiErrors.delete(run.id);
+    // A pool with headroom elsewhere: the run moves instead of waiting.
+    if (!seen && !this.resuming.has(run.id) && (await this.rehome(run, limit, now))) return;
     if (seen) {
       // A reset time read later, or a later one, is the one kept.
       if (limit.resetsAt != null && (seen.limit.resetsAt == null || limit.resetsAt > seen.limit.resetsAt)) seen.limit = limit;
@@ -1194,6 +1284,7 @@ export class RunManager {
     const seen = this.limited.get(run.id);
     if (!seen) return false;
     this.limited.delete(run.id);
+    if (run.account) this.setUsage(run.account, usageLifted(this.usageOf(run.account), now));
     this.event(run, "shogun", "limit.lifted", `${seen.limit.what} lifted after ${span(now - seen.since)}: ${why}`);
     const patch: Partial<Run> = { last_event_at: now, ...(this.d.db.getRun(run.id)?.stage?.startsWith(ON_LIMIT) ? { stage: seen.stage } : {}) };
     this.d.db.updateRun(run.id, patch);
@@ -1217,7 +1308,7 @@ export class RunManager {
       return;
     }
     const still = agent.limit?.(screen, now) ?? null;
-    if (still) this.stoppedOnLimit(run, still, now);
+    if (still) await this.stoppedOnLimit(run, still, now);
     const resetsAt = seen.limit.resetsAt;
     if (resetsAt == null || now < resetsAt + LIMIT_GRACE_MS) return;
     if (!(await agent.reachable())) return;
@@ -1232,7 +1323,7 @@ export class RunManager {
     for (const [id, seen] of this.limited) {
       const run = this.d.db.getRun(id);
       if (!run || !LIVE.includes(run.status)) continue;
-      out.push({ ...seen.limit, agent: this.agentOf(run.agent).kind, since: seen.since, runs: 1 });
+      out.push({ ...seen.limit, agent: this.agentOf(run.agent).kind, account: run.account, since: seen.since, runs: 1 });
     }
     return out;
   }
@@ -2178,6 +2269,7 @@ export class RunManager {
       tokens_cache_read: 0,
       tokens_cache_write: 0,
       model: null,
+      account: null,
       reverts: pr,
     };
     this.d.db.insertRun(run);
@@ -2591,7 +2683,7 @@ export class RunManager {
         }
         const limit = this.agentOf(run.agent).limit?.(screen, now);
         if (limit) {
-          this.stoppedOnLimit(run, limit, now);
+          await this.stoppedOnLimit(run, limit, now);
           continue;
         }
         const text = run.last_message ?? "";
@@ -2607,7 +2699,7 @@ export class RunManager {
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
           const limit = this.agentOf(run.agent).limit?.(screen, now);
           if (limit) {
-            this.stoppedOnLimit(run, limit, now);
+            await this.stoppedOnLimit(run, limit, now);
             continue;
           }
           const error = this.agentOf(run.agent).apiError(screenExcerpt(screen));

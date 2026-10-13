@@ -28,7 +28,7 @@ function api(db?: Db, projects: () => Served[] = () => []) {
     setMode: () => {},
     machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
     maxAgents: () => 3,
-    home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }),
+    home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }),
     saveHome: () => {},
     reserve: async () => {},
     secrets: new SecretStore("/nonexistent/secrets.json", {}),
@@ -192,7 +192,7 @@ describe("an ended run's secret", () => {
     return {
       id, project: "acme/widgets", issue: "7", title: "issue 7", url: "https://github.com/acme/widgets/issues/7", role: "builder", role_version: "v1", agent: "claude", status, stage: null, pr: null,
       branch: "shogun/7", workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now - 3_600_000, ended_at,
-      last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null,
+      last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null,
     };
   }
 

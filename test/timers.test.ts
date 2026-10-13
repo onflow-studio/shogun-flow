@@ -41,6 +41,7 @@ const run: Run = {
   tokens_cache_read: 0,
   tokens_cache_write: 0,
   model: null,
+  account: null,
 };
 const detail: RunDetail = { run, events: [], cards: [], screen: "working", attach: "tmux attach -t s1" };
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });

@@ -43,6 +43,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   tokens_cache_read: 0,
   tokens_cache_write: 0,
   model: null,
+  account: null,
   ...over,
 });
 const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });

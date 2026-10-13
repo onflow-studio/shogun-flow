@@ -36,6 +36,7 @@ import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
+import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
@@ -1040,10 +1041,76 @@ export function makeApi(d: ApiDeps): Hono {
     return { phone, view: { set: phoneSetUp(d.secrets), on, server, check: phone.check() } };
   };
 
-  /** The machine's own settings: the cap, the port, the phone. */
-  app.get("/api/machine", (c) => {
+  /**
+   * The agents' accounts as the board shows them: each with its headroom (from the usage the run
+   * managers keep as a setting), when it resets and the live runs on it. Never a token: an account is a
+   * name and where its login lives.
+   */
+  const accountsView = (): AccountView[] => {
+    const now = Date.now();
+    const usage = (name: string) => readUsage(db.setting(usageKey(name)));
+    const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
+    return accountViews(d.home().accounts, usage, runsOn, now);
+  };
+  const machineView = () => {
     const home = d.home();
-    return c.json({ home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view });
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts") };
+  };
+
+  /** The machine's own settings: the cap, the port, the phone, the accounts. */
+  app.get("/api/machine", (c) => c.json(machineView()));
+
+  /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */
+  app.get("/api/accounts", (c) => c.json({ accounts: accountsView() }));
+
+  /**
+   * Adds an account: a name, the agent, and where its login lives (a config folder for Claude Code,
+   * a home for Codex; left out, `~/.shogun/accounts/<name>/`, which the owner logs into from a
+   * terminal). Nothing is logged in here: the page says the command to run.
+   */
+  app.post("/api/machine/accounts", async (c) => {
+    const body = z.object({ name: z.string().trim(), agent: z.enum(["claude", "codex"]), dir: z.string().trim().optional() }).parse(await c.req.json());
+    if (!ACCOUNT_NAME.test(body.name)) throw new FieldError("name", "letters, digits and dashes, 40 at most");
+    const home = d.home();
+    if (home.accounts.some((a) => a.name === body.name)) throw new FieldError("name", `${body.name} is on the list already`);
+    const dir = body.dir || join(d.homeDir ?? homeDir(), "accounts", body.name);
+    const expanded = expandPath(dir, d.userHome ?? homedir());
+    if (!expanded) throw new FieldError("dir", "the folder must be absolute, or start with ~/");
+    const account = { name: body.name, agent: body.agent, ...(body.agent === "claude" ? { configDir: expanded } : { home: expanded }) };
+    const parsed = HomeConfigSchema.safeParse({ ...home, accounts: [...home.accounts, account] });
+    if (!parsed.success) throw new FieldError("name", parsed.error.issues.map((i) => i.message).join("; "));
+    mkdirSync(expanded, { recursive: true, mode: 0o700 });
+    d.saveHome(parsed.data);
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.add", `account ${body.name} (${body.agent}) added, its login at ${expanded}`);
+    d.changed();
+    return c.json({ accounts: accountsView(), login: loginHint(body.agent, expanded) });
+  });
+
+  /** Removes an account from the list; its folder and login stay where they are. */
+  app.delete("/api/machine/accounts/:name", (c) => {
+    const name = c.req.param("name");
+    const home = d.home();
+    if (!home.accounts.some((a) => a.name === name)) throw new NotFound(`no account ${name}`);
+    d.saveHome({ ...home, accounts: home.accounts.filter((a) => a.name !== name) });
+    db.deleteSetting(usageKey(name));
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.remove", `account ${name} removed from the list`);
+    d.changed();
+    return c.json({ accounts: accountsView() });
+  });
+
+  /** Pins an account (every run of its agent takes it while it has headroom) or unpins it. */
+  app.post("/api/machine/accounts/:name", async (c) => {
+    const name = c.req.param("name");
+    const body = z.object({ pinned: z.boolean() }).parse(await c.req.json());
+    const home = d.home();
+    const account = home.accounts.find((a) => a.name === name);
+    if (!account) throw new NotFound(`no account ${name}`);
+    // One pinned account per agent: pinning one unpins the others of its kind.
+    const accounts = home.accounts.map((a) => (a.name === name ? { ...a, pinned: body.pinned } : a.agent === account.agent && body.pinned ? { ...a, pinned: false } : a));
+    d.saveHome({ ...home, accounts });
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.pin", `account ${name} ${body.pinned ? "pinned: every run of its agent takes it" : "unpinned"}`);
+    d.changed();
+    return c.json({ accounts: accountsView() });
   });
 
   app.post("/api/machine", async (c) => {
@@ -1067,7 +1134,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);
     void d.dispatch();
     d.changed();
-    return c.json({ home: { maxAgents: next.maxAgents, port: next.port }, phone: machinePhone().view });
+    return c.json(machineView());
   });
 
   /** A test to the phone with the machine's settings, whichever project is open; says why when the phone is off. */
@@ -1357,6 +1424,11 @@ function buildId(index: string): () => string | null {
       return null;
     }
   };
+}
+
+/** How the owner logs an added account in: a terminal command, with the folder the login lands in. */
+export function loginHint(agent: "claude" | "codex", dir: string): string {
+  return agent === "claude" ? `CLAUDE_CONFIG_DIR=${JSON.stringify(dir)} claude /login` : `CODEX_HOME=${JSON.stringify(dir)} codex login`;
 }
 
 class NotFound extends Error {}

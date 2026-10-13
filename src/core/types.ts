@@ -200,6 +200,11 @@ export interface LaunchRequest {
   envFile?: { path: string; command: string };
   /** The run reads and reports only: the session gets no tool that changes files. */
   readOnly?: boolean;
+  /**
+   * The account the session runs on, when the owner keeps several: where its login lives (a config
+   * folder for Claude Code, a home for Codex). The session may read that one and no other account's.
+   */
+  account?: { name: string; configDir?: string; home?: string };
   /** Files no tool of the session may read, beyond the secret store and the environment file. */
   unreadable?: string[];
   /** Hosts the session's shell may reach beyond GitHub and the package registries (`agent.hosts`). */
@@ -340,6 +345,8 @@ export interface Run {
   tokens_cache_write: number;
   /** The model the run's session last used, as the agent names it. */
   model: string | null;
+  /** The account the run's session is on (`src/core/accounts.ts`); null on the owner's own login. */
+  account: string | null;
   /** On the owner's revert: the merged pull request its pull request reverts. Never merged on its own. */
   reverts?: number | null;
 }

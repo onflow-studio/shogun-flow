@@ -18,6 +18,7 @@ import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
+import { TOKEN_HEADER } from "./token.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -300,6 +301,29 @@ export async function main(args: string[]): Promise<void> {
     const stopped = await stopDaemon();
     const kept = (await serviceStatus()).loaded ? " it starts again at login (shogun-flow uninstall stops that)." : "";
     console.log(stopped ? `stopped shogun-flow (pid ${stopped.pid}, port ${stopped.port}). agent sessions go on in tmux; shogun-flow start watches them again.${kept}` : "shogun-flow is not running");
+    return;
+  }
+  if (command === "accounts") {
+    const home = loadHome();
+    if (!home.accounts.length) {
+      console.log("no account added: every agent runs on your own login. add one on the board's Machine page.");
+      return;
+    }
+    const running = runningDaemon();
+    let views: Array<{ name: string; agent: string; headroom: number; exhausted: boolean; resetsAt: number | null; heardAt: number | null; runs: number; pinned?: boolean; configDir?: string; home?: string }> = home.accounts.map((a) => ({ ...a, headroom: 1, exhausted: false, resetsAt: null, heardAt: null, runs: 0 }));
+    if (running?.token) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${running.port}/api/accounts`, { headers: { [TOKEN_HEADER]: running.token } });
+        if (r.ok) views = ((await r.json()) as { accounts: typeof views }).accounts;
+      } catch {
+        /* the list from the file, without headroom */
+      }
+    }
+    for (const a of views) {
+      const state = a.exhausted ? `at its limit${a.resetsAt ? `, resets ${new Date(a.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : a.heardAt == null ? "ok" : `${Math.round(a.headroom * 100)}% left`;
+      console.log(`${a.name.padEnd(16)} ${a.agent.padEnd(7)} ${state.padEnd(24)} ${a.runs} live${a.pinned ? "  pinned" : ""}  ${a.configDir ?? a.home ?? ""}`);
+    }
+    if (!running) console.log("(the daemon is not running: headroom unknown)");
     return;
   }
   if (command === "status") {

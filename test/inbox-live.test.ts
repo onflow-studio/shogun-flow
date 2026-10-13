@@ -45,6 +45,7 @@ const run = {
   tokens_cache_read: 0,
   tokens_cache_write: 0,
   model: null,
+  account: null,
 };
 const card = {
   id: 1,

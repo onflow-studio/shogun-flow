@@ -18,6 +18,7 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { accountsOf, anyHeadroom, readUsage, usageKey } from "../core/accounts.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -142,7 +143,18 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
    * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
    * account's, so one project's sessions hitting it holds every project on that agent. Null when none.
    */
-  const limitOf = (p: Served): LimitState | null => limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(p.config.agent.kind) ?? null;
+  /**
+   * With a pool of accounts for the agent, a limit holds dispatch only while no account has headroom:
+   * a run that hit it moved on, and new runs take the account with room. Without a pool, the limit is the one login's.
+   */
+  const limitOf = (p: Served): LimitState | null => {
+    const kind = p.config.agent.kind;
+    const l = limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(kind) ?? null;
+    if (!l) return null;
+    const pool = accountsOf(home().accounts, kind);
+    if (!pool.length) return l;
+    return anyHeadroom(pool, (n) => readUsage(db.setting(usageKey(n))), kind, Date.now()) ? null : l;
+  };
   const limitLineOf = (p: Served, now: number): string | null => {
     const l = limitOf(p);
     return l ? limitLine(l, now) : null;
@@ -230,6 +242,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         },
         changed,
         keepRunsDays: () => config.dispatch.keepRunsDays,
+        accounts: () => home().accounts,
       }),
       hr: new HrChat({
         db,

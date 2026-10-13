@@ -1,3 +1,4 @@
+import type { AccountView } from "../core/accounts.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AttentionView, CombinedPipeline, HomeSentence, NeedItem, NextView, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
@@ -19,6 +20,7 @@ export type { ChartRole };
 
 /** `GET /api/feed`: a run in the feed across every project, with its project. */
 export type FeedEntry = FeedRun & { project: string };
+export type { AccountView } from "../core/accounts.ts";
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
@@ -153,7 +155,12 @@ export interface MachineView {
   home: { maxAgents: number; port: number };
   defaults: { maxAgents: number; server: string };
   phone: MachinePhone;
+  /** The agents' accounts with their headroom (`src/core/accounts.ts`). */
+  accounts: AccountView[];
+  /** Where an added account's login lives when the owner gives no folder. */
+  accountsDir: string;
 }
+
 
 export interface Check {
   name: string;
@@ -412,6 +419,13 @@ export async function get<T>(path: string, signal?: AbortSignal, ms = 15_000): P
     clearTimeout(late);
     signal?.removeEventListener("abort", cancel);
   }
+}
+
+export async function del<T = unknown>(path: string): Promise<T> {
+  const r = await fetch(path, { method: "DELETE", headers: { "content-type": "application/json" } });
+  const out = (await r.json().catch(() => ({}))) as T & { error?: string; fields?: Record<string, string> };
+  if (!r.ok) throw new ApiError(out.error ?? r.statusText, out.fields);
+  return out;
 }
 
 export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {

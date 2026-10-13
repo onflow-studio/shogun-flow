@@ -13,7 +13,7 @@ function run(id: string, role: string, over: Partial<Run> = {}): Run {
   return {
     id, project: P, issue: id.replace(/\D/g, "") || "1", title: `issue ${id}`, url: `https://github.com/${P}/issues/1`, role, role_version: "v1", agent: "claude", status: "done", stage: null, pr: null,
     branch: `shogun/${id}`, workdir: "/tmp/w", session: `sf-${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: now - 3_600_000, ended_at: now - 60_000,
-    last_event_at: now - 60_000, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over,
+    last_event_at: now - 60_000, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null, ...over,
   };
 }
 
