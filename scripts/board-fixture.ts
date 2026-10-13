@@ -90,6 +90,17 @@ function waiting(project: string, from: number, count: number, reason: string): 
   return Array.from({ length: count }, (_, i) => ({ issue: { id: String(from + i), title: `Sample issue ${from + i}: tidy the widget list`, body: "", url: `https://github.com/${project}/issues/${from + i}`, labels: ["ready"] }, reason }));
 }
 
+/** Two days of the machine's samples, one every 10 minutes, with a working-hours bulge, so Status's graphs show lines. */
+function sampleTwoDays(db: Db): void {
+  const now = Date.now();
+  for (let t = now - 2 * 86_400_000; t <= now; t += 10 * MIN) {
+    const hour = new Date(t).getHours();
+    const day = hour >= 9 && hour <= 18 ? 1 : 0.2;
+    const wave = (Math.sin(t / 3_600_000) + 1) / 2;
+    db.sample({ ts: t, agents: Math.round(4 * day * wave), merges: Math.round(3 * day * (1 - wave)), opened: Math.round(2 * day * wave), answered: Math.round(2 * day * (1 - wave) * 0.8), load: 0.3 + 1.2 * day * wave, memory: 0.6 - 0.3 * day * wave, headroom: { main: 1 - 0.6 * wave, spare: 0.9 } });
+  }
+}
+
 export function fixtureApi(webDir?: string) {
   const db = new Db(":memory:");
   // widgets: five agents at work, three questions open and pull requests waiting; gadgets: everything merged, the last a moment ago; tools: never ran anything.
@@ -119,6 +130,7 @@ export function fixtureApi(webDir?: string) {
     });
     return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 3, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
   });
+  sampleTwoDays(db);
   return makeApi({
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},
     machine: () => ({ loadPerCore: 0.4, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }), maxAgents: () => 4,

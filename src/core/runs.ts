@@ -22,6 +22,7 @@ import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch,
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
+import { KEEP_METRICS_MS } from "./metrics.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
@@ -1960,8 +1961,10 @@ export class RunManager {
       }
     }
     const events = this.d.db.pruneEvents(this.d.project, now - KEEP_EVENTS_DAYS * 86_400_000, KEPT_EVENTS);
+    // The machine's samples are everyone's: whichever project sweeps first drops the week-old ones.
+    const samples = this.d.db.pruneMetrics(now - KEEP_METRICS_MS);
     const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-    this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}`);
+    this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}${samples ? `, ${plural(samples, "sample")} older than a week` : ""}`);
     // Written once the work is done: a sweep that failed is tried again on the next pass.
     this.d.db.setSetting(`${this.d.project}:swept`, String(now));
     // What the runs left behind: not awaited, so a slow process table never holds the sweep's pass.

@@ -40,6 +40,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
+import { windowHours } from "../core/metrics.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
@@ -1187,6 +1188,13 @@ export function makeApi(d: ApiDeps): Hono {
       throw new FieldError("name", e.message);
     });
     return c.json({ removed: name, note, worktrees: await worktreesLeft() });
+  });
+
+  /** The machine's samples over the last day (`?hours=24`) or week (`?hours=168`), thinned for the graphs on Status. */
+  app.get("/api/metrics", (c) => {
+    const hours = windowHours(c.req.query("hours"));
+    const now = Date.now();
+    return c.json({ hours, since: now - hours * 3_600_000, until: now, samples: db.metrics(now - hours * 3_600_000, now) });
   });
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */

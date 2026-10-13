@@ -11,6 +11,7 @@ import { Ago, Empty, Orb, PanelEdge, ProjectName, Section, usePanelWidth } from 
 import { pulseOf } from "./Floor.tsx";
 import { AgentsFeed } from "./AgentsFeed.tsx";
 import { HomeChart } from "./Chart.tsx";
+import { Graphs } from "./Graphs.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -244,7 +245,7 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
  * Status (`#/status`), the page under Home: everything Home once kept behind `more`. The headline, what is held,
  * every project's stages in one grid, what has stopped, recent, next, and the machine pinned to the bottom.
  */
-export function Status({ data }: { data: Data }) {
+export function Status({ data, tick = 0 }: { data: Data; tick?: number }) {
   const { cards, pipeline } = data;
   // The held line opens the one project holding issues; held in several, each row says how many.
   const holding = data.projects.filter((row) => row.pipeline.held);
@@ -253,6 +254,7 @@ export function Status({ data }: { data: Data }) {
   return (
     <div className="flex min-h-full flex-col" data-status>
         <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
+        <Graphs tick={tick} />
         <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
         <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
