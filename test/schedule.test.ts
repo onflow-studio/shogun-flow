@@ -6,6 +6,13 @@ import { whenText } from "../src/team.ts";
 const on = (trigger: string, extra = "") => parseRole("watch.md", `---\nname: watch\non: ${trigger}\n${extra}\n---\nWatch {{repo}}`, "repository");
 
 describe("a role's trigger", () => {
+  it("keeps the role's own on: over a built-in name's place, and a built-in name's place beside also:", () => {
+    const named = (name: string, front: string) => parseRole(`${name}.md`, `---\nname: ${name}\n${front}\n---\nRead #{{number}}`, "repository");
+    expect(named("triage", "on: before-build").trigger).toEqual({ kind: "place", place: "before-build" });
+    expect(named("triage", "").trigger).toEqual({ kind: "card" });
+    expect(named("builder", "also: on issue.opened").trigger).toEqual({ kind: "place", place: "build" });
+  });
+
   it("reads a time of day, with a day of the week and several slots", () => {
     expect(parseTrigger("at 07:00")).toEqual({ kind: "at", slots: [{ hour: 7, minute: 0 }], text: "at 07:00" });
     expect(parseTrigger("at 08:30, 18:30")).toEqual({ kind: "at", slots: [{ hour: 8, minute: 30 }, { hour: 18, minute: 30 }], text: "at 08:30, 18:30" });

@@ -124,13 +124,13 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
   let also: Role["also"] = null;
   try {
     if (meta.on) trigger = parseTrigger(meta.on);
+    else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
+    else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
     if (meta.also) {
       const t = parseTrigger(meta.also);
       if (t.kind !== "event") throw new Error(`also: ${meta.also}: only an event goes beside a schedule (also: on issue.opened)`);
       also = t;
     }
-    else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
-    else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
     if (meta.cooldown) {
       cooldownMs = parseSpan(meta.cooldown);
       if (cooldownMs === null) throw new Error(`cooldown: ${meta.cooldown}: a cooldown is written 20m, 2h or 1d`);
