@@ -30,13 +30,13 @@ describe("stage hues", () => {
 });
 
 describe("motion", () => {
-  it("every utility exists, and every loop is 6 to 10 s", () => {
+  it("every utility exists, and every loop is 3 to 10 s", () => {
     for (const cls of ["flow-text", "flow-edge", "flow-edge-top", "flow-border", "glow", "glow-merged", "glow-signal", "afterglow-merged"]) expect(css).toContain(`.${cls}`);
     const loops = [...css.matchAll(/animation:\s*[\w-]+\s+(\d+)(m?s)[^;]*infinite/g)].filter((m) => !m[0].includes("blink"));
     expect(loops.length).toBeGreaterThan(0);
     for (const m of loops) {
       const s = m[2] === "ms" ? Number(m[1]) / 1000 : Number(m[1]);
-      expect(s, m[0]).toBeGreaterThanOrEqual(6);
+      expect(s, m[0]).toBeGreaterThanOrEqual(3);
       expect(s, m[0]).toBeLessThanOrEqual(10);
     }
   });

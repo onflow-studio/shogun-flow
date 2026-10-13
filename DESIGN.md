@@ -76,7 +76,7 @@ Only live things move. The board is still until something works, and then it mov
 - What moves: what is live now (a run at work, a stage that moves), the calm-state light (setup's moving light, `.flow-text`, `.flow-bar`), and the traces: a new inbox card glows `--signal` and a pull request that just merged glows merged green (`.afterglow-merged`), each fading over 1200ms. Nothing else, and never decoration.
 - The utilities, in `index.css`, each in a hue from `--hue` (a stage, a role, `--signal`) or else the signature light: `.flow-edge`, a 2px moving gradient on a row's left (`.flow-edge-top` for a pane's top); `.flow-border`, a 1px moving gradient around a card; `.glow` and `.glow-<stage>` / `.glow-signal`, a soft outer glow that breathes. The left edge is focus's at rest; a live row lends it to its hue while it works.
 - `Live` (`ui.tsx`) wraps anything at work: its hue's edge, its glow and its orb while it works, nothing at rest. Pages use it rather than each lighting their own.
-- Loops last 6 to 10 s (the light 8 s, the glow 6 s, the border 10 s) and ease with `--ease-snap`, back and forth rather than in jumps. The orbs and the header's cursor keep their own pace.
+- Loops last 6 to 10 s (the light 8 s, the glow 6 s, the border 10 s), but the light turning around a live card on Home (`.spin-border`, 4 s, so a working agent looks alive); they ease with `--ease-snap`, back and forth rather than in jumps. The orbs and the header's cursor keep their own pace.
 - Under `prefers-reduced-motion` nothing animates, edges and glows included: the light holds still and transitions are instant.
 
 ## Layout

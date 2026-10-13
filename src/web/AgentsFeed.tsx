@@ -19,7 +19,30 @@ function hueIndex(feed: FeedEntry[]): (role: string) => number {
   return (role) => Math.max(0, order.indexOf(role));
 }
 
-function Block({ entry, index, name, now }: { entry: FeedEntry; index: number; name: string; now?: number }) {
+/** The feed with one block per agent and issue: a role that ran several times on the same issue in one project is one block, its lines joined newest first, under its newest run. */
+export function mergeRuns(feed: FeedEntry[]): Array<FeedEntry & { runs: number }> {
+  const out: Array<FeedEntry & { runs: number }> = [];
+  const at = new Map<string, number>();
+  for (const f of feed) {
+    const key = `${f.project}\u0000${f.run.role}\u0000${f.run.issue}`;
+    const i = at.get(key);
+    if (i === undefined) {
+      at.set(key, out.length);
+      out.push({ ...f, runs: 1 });
+    } else {
+      const m = out[i]!;
+      m.items = [...m.items, ...f.items].sort((a, b) => b.ts - a.ts);
+      m.runs++;
+      if (m.run.ended_at !== null && f.run.ended_at === null) m.run = f.run;
+    }
+  }
+  return out;
+}
+
+/** A time to the minute: two items in the same minute say it once. */
+const minute = (ts: number) => Math.floor(ts / 60_000);
+
+function Block({ entry, index, name, now }: { entry: FeedEntry & { runs: number }; index: number; name: string; now?: number }) {
   const [open, setOpen] = useState(false);
   const { run, items } = entry;
   const hue = roleHue(index);
@@ -33,22 +56,22 @@ function Block({ entry, index, name, now }: { entry: FeedEntry; index: number; n
           <span className="flex items-center gap-2">
             <span className="truncate text-13 font-semibold" style={{ color: hue }}>{run.role}</span>
             {working && <Orb state={roleOrb(run.role)} size={14} label={`${run.role} at work`} />}
-            <span className="flex-none text-11 text-muted">{items.length === 1 ? "1 update" : `${items.length} updates`}</span>
+            <span className="flex-none text-11 text-muted">{items.length === 1 ? "1 update" : `${items.length} updates`}{entry.runs > 1 ? ` · ${entry.runs} runs` : ""}</span>
           </span>
           <span className="flex items-center gap-2 text-11 text-muted">
             <span className="verbatim truncate">{name}</span>
             <span className="mono flex-none">{issueRef(run.issue)}</span>
           </span>
         </span>
-        <span className="flex-none text-11 text-muted" data-ago>{items[0] ? <Ago ts={items[0].ts} now={now} /> : <Ago ts={run.started_at} now={now} />}</span>
+        <span className="mono flex-none text-[10px] text-dim" data-ago>{items[0] ? <Ago ts={items[0].ts} now={now} /> : <Ago ts={run.started_at} now={now} />}</span>
       </a>
       {shown.length ? (
         <ul className="feed-thread mt-2.5 flex flex-col gap-2">
-          {shown.map((e) => (
+          {shown.map((e, i) => (
             <li key={e.id} className="feed-item text-12" data-kind={e.kind}>
               <span className="flex items-center gap-2">
                 <span className={`font-medium ${kindClass(e.kind) === "text-muted" ? "text-text" : kindClass(e.kind)}`}>{e.kind}</span>
-                <span className="ml-auto flex-none text-11 text-muted" data-ago><Ago ts={e.ts} now={now} /></span>
+                {minute(e.ts) !== minute(i === 0 ? items[0]!.ts : shown[i - 1]!.ts) && <span className="mono ml-auto flex-none text-[10px] text-dim" data-ago><Ago ts={e.ts} now={now} /></span>}
               </span>
               {e.kind === "said" || e.kind === "note" || e.kind === "asked" ? (
                 <div className={`feed-bubble verbatim text-12 ${e.kind === "asked" ? "text-signal" : ""}`} style={e.kind === "asked" ? ({ "--hue": "var(--color-signal)" } as CSSProperties) : undefined}>{e.text}</div>
@@ -87,7 +110,7 @@ export function AgentsFeed({ tick, projects }: { tick: number; projects: string[
   const names = railNames(projects);
   const index = hueIndex(feed ?? []);
   const roles = [...new Set((feed ?? []).map((f) => f.run.role))];
-  const shown = picked.length ? (feed ?? []).filter((f) => picked.includes(f.run.role)) : (feed ?? []);
+  const shown = mergeRuns(picked.length ? (feed ?? []).filter((f) => picked.includes(f.run.role)) : (feed ?? []));
   return (
     <div data-agents-feed>
       <div className="feed-head sticky top-0 z-10 flex items-center gap-2 px-1 pb-2">

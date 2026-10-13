@@ -106,9 +106,11 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
         {rows.map((row) => (
           <section key={row.project} role="listitem" aria-label={row.project} className="min-w-0" data-panel={row.project}>
             <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
-            <ProjectNode row={row} name={names.get(row.project) ?? row.project} now={now} />
+            <div className={`rounded-pop ${row.roles.some((r) => r.live > 0 && r.waiting === 0) ? "spin-border" : ""}`} style={{ "--hue": "var(--color-accent)" } as CSSProperties} data-project-live={row.roles.some((r) => r.live > 0) || undefined}>
+              <ProjectNode row={row} name={names.get(row.project) ?? row.project} now={now} />
+            </div>
             {row.started && row.roles.length > 0 && (
-              <ul className="chart-spine ml-5 mt-2 flex flex-col gap-1.5 pl-3">
+              <ul className="chart-spine ml-5 mt-3 flex flex-col gap-2 pl-3">
                 {row.roles.filter((r) => r.live > 0 || r.waiting > 0).map((r) => (
                   <li key={r.name} className="chart-twig relative">
                     <RoleNode role={r} project={row.project} cards={cards.filter((c) => c.project === row.project)} />
