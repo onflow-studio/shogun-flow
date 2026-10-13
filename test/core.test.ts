@@ -1005,7 +1005,7 @@ describe("adapters and config", () => {
   it("refuses a role whose trigger it does not know, saying what it knows", () => {
     const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
     expect(role.trigger).toBeNull();
-    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge) or a schedule (every 30m, every 2h)');
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, or a schedule (every 30m, every 2h)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
   });
 

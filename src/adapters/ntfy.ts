@@ -36,10 +36,21 @@ export function phoneSetUp(secrets: Secrets): boolean {
   }
 }
 
-/** The cards a run waits on. A report of a finished pull request waits on nobody. */
-const BLOCKING: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
+/**
+ * The cards the phone gets: a permission, and a card the role on cards read and made a question of.
+ * One triage never read (the role is off, or its agent cannot run headless) or could not answer
+ * goes through as it did before triage: the kinds a run waits on. Never an idle one (the daemon
+ * resumes or stops the session itself), never a report of a finished pull request.
+ */
+const BLOCKING: CardKind[] = ["ask", "permission", "screen", "blocked", "failed"];
 /** The cards of a run that cannot go on at all. */
 const URGENT: CardKind[] = ["blocked", "failed"];
+
+/** Whether a card is one the phone gets. */
+export function reachesPhone(card: Pick<Card, "kind" | "triage" | "status">): boolean {
+  if (card.status !== "open" || !BLOCKING.includes(card.kind)) return false;
+  return card.kind === "permission" || card.triage === "question" || card.triage === null || card.triage === "failed";
+}
 const SEND_TIMEOUT_MS = 10_000;
 
 export interface NtfyMessage {
@@ -62,7 +73,7 @@ function question(card: Card): string {
 
 /** What is sent for a card, or null when the card is not one to send. Never the card's detail: that holds screens and diffs. */
 export function ntfyMessage(topic: string, card: Card, run: Run): NtfyMessage | null {
-  if (!BLOCKING.includes(card.kind)) return null;
+  if (!reachesPhone(card)) return null;
   const choices = card.choices.map((c, i) => `${String.fromCharCode(97 + i)}) ${c.label}`);
   return {
     topic,

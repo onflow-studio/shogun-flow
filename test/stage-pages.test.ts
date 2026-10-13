@@ -211,7 +211,7 @@ describe("history", () => {
 
 describe("inbox", () => {
   it("shows a row's verb in its colour, the issue's own title and what it is about", () => {
-    const card = { id: 1, project: "acme/widgets", run_id: "r1", ts: NOW, kind: "ask" as const, question: "Which port?", detail: null, choices: [{ label: "3000" }, { label: "8080" }], recommended: 1, status: "open" as const, answer: null, answered_at: null, run: run() };
+    const card = { id: 1, project: "acme/widgets", run_id: "r1", ts: NOW, kind: "ask" as const, question: "Which port?", detail: null, choices: [{ label: "3000" }, { label: "8080" }], recommended: 1, status: "open" as const, answer: null, answered_at: null, triage: null, before: null, run: run() };
     const html = renderToStaticMarkup(h(ItemRow, { item: inboxItem(card), selected: false, fresh: false, named: false, onSelect: noop }));
     expect(html).toContain('data-verb="ANSWER"');
     expect(html).toContain("--hue:var(--color-signal)");

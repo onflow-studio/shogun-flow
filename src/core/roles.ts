@@ -1,7 +1,7 @@
 // A role is a markdown file: frontmatter (name, title, description, model, agent, on) and the
 // prompt a session starts with. The built-in ones ship in the package; a file of the same name in
 // the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
-// when the role runs: a place in the pipeline, or a schedule.
+// when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,7 +24,8 @@ export const SINGLE_PLACES: Place[] = ["plan", "build", "red"];
 /** Places whose sessions write: a checkout on the run's branch, and a push. Every other role reads and reports. */
 export const WRITING_PLACES: Place[] = ["build", "red"];
 
-export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string };
+/** `card`: when a card opens, before the inbox and the phone see it (triage); one role at most. */
+export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string } | { kind: "card" };
 
 /** The schedule's bounds: often enough to be useful, rare enough not to fill the machine. */
 const MIN_EVERY_MS = 5 * 60_000;
@@ -32,6 +33,8 @@ const MAX_EVERY_MS = 7 * 86_400_000;
 
 /** The place a built-in role holds when its file names none, so a repository file replacing one keeps it. */
 export const BUILT_IN_PLACES: Record<string, Place> = { planner: "plan", builder: "build", reviewer: "after-build", "ci-fixer": "red" };
+/** The built-in role on cards, which a repository file replacing it keeps on them. */
+export const BUILT_IN_ON_CARDS = "triage";
 
 export interface Role {
   name: string;
@@ -56,6 +59,7 @@ const UNITS: Record<string, number> = { m: 60_000, min: 60_000, minute: 60_000, 
 export function parseTrigger(text: string): Trigger {
   const t = text.trim().toLowerCase();
   if ((PLACES as readonly string[]).includes(t)) return { kind: "place", place: t as Place };
+  if (t === "card") return { kind: "card" };
   const every = t.match(/^every\s+(\d+)\s*([a-z]+)$/);
   if (every && UNITS[every[2]!]) {
     const n = Number(every[1]);
@@ -63,12 +67,12 @@ export function parseTrigger(text: string): Trigger {
     if (ms < MIN_EVERY_MS || ms > MAX_EVERY_MS) throw new Error(`on: ${text}: a schedule runs every 5 minutes at the most often and every 7 days at the least`);
     return { kind: "every", ms, text: `every ${n}${UNITS[every[2]!] === 60_000 ? "m" : "h"}` };
   }
-  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}) or a schedule (every 30m, every 2h)`);
+  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}), card, or a schedule (every 30m, every 2h)`);
 }
 
 /** How a trigger is written. */
 export function triggerText(t: Trigger | null): string {
-  return !t ? "never on its own" : t.kind === "place" ? t.place : t.text;
+  return !t ? "never on its own" : t.kind === "place" ? t.place : t.kind === "card" ? "card" : t.text;
 }
 
 export function parseRole(file: string, text: string, source: Role["source"]): Role {
@@ -84,6 +88,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
   try {
     if (meta.on) trigger = parseTrigger(meta.on);
     else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
+    else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
   } catch (e) {
     error = `${file}: ${(e as Error).message}`;
   }
@@ -119,12 +124,20 @@ export function loadRoles(builtInDir: string, repoDir: string): Role[] {
     const [first, ...more] = all.filter((r) => !r.error && placeOf(r) === place);
     for (const r of more) r.error = `on: ${place} is ${first!.name}'s place: one role at most runs there. replace ${first!.name}.md, or pick another place`;
   }
+  // Cards are read by one role: a second one claiming them is refused.
+  const [first, ...more] = all.filter((r) => !r.error && r.trigger?.kind === "card");
+  for (const r of more) r.error = `on: card is ${first!.name}'s: one role at most reads the cards. replace ${first!.name}.md, or pick a place`;
   return all;
 }
 
 /** The place a role runs in, when it runs in one. */
 export function placeOf(role: Role): Place | null {
   return role.trigger?.kind === "place" ? role.trigger.place : null;
+}
+
+/** The role that reads every card before the inbox does (`on: card`), when one is on. */
+export function roleOnCards(roles: Role[], off: string[] = []): Role | null {
+  return roles.find((r) => r.trigger?.kind === "card" && isOn(r, off)) ?? null;
 }
 
 /** Whether the role runs: it is not refused, says when, and the project did not turn it off. */
@@ -143,12 +156,13 @@ export function readsOnly(role: Role | undefined, name: string): boolean {
   return !place || !WRITING_PLACES.includes(place);
 }
 
-/** Where a placeholder may be filled: a place in the pipeline, or `every` for a role on a schedule. */
-export type FilledAt = Place | "every";
+/** Where a placeholder may be filled: a place in the pipeline, `every` for a role on a schedule, or `card` for the one on cards. */
+export type FilledAt = Place | "every" | "card";
 
-const ALL: readonly FilledAt[] = [...PLACES, "every"];
-const ON_AN_ISSUE: readonly FilledAt[] = PLACES;
-const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge"];
+const ALL: readonly FilledAt[] = [...PLACES, "every", "card"];
+const ON_AN_ISSUE: readonly FilledAt[] = [...PLACES, "card"];
+const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge", "card"];
+const ON_A_CARD: readonly FilledAt[] = ["card"];
 
 /**
  * The placeholders a role's prompt may use, what each holds and where it is filled: the one list
@@ -163,11 +177,19 @@ export const PLACEHOLDERS = [
   { name: "repo", holds: "the repository's slug: `acme/widgets`", filled: ALL },
   { name: "branch", holds: "the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule", filled: ALL },
   { name: "base", holds: "the base branch pull requests go to: `main`", filled: ALL },
-  { name: "pr", holds: "the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back)", filled: ON_A_PR },
+  { name: "pr", holds: "the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back), and on a card of a run without one", filled: ON_A_PR },
   { name: "ask", holds: "how the role's agent asks the owner a question, one clause", filled: ALL },
+  { name: "card", holds: "the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail", filled: ON_A_CARD },
+  { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
+  { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },
+  { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
+  { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first; `(none yet)` without any", filled: ON_A_CARD },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 
 export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
+
+/** The placeholders only a card fills: what triage reads. */
+export const CARD_PLACEHOLDERS = ["card", "feed", "message", "checks", "answers"] as const satisfies readonly PlaceholderName[];
 
 /** The placeholders a prompt uses, each once, in the order they first appear. */
 export function placeholdersIn(prompt: string): string[] {
@@ -176,8 +198,8 @@ export function placeholdersIn(prompt: string): string[] {
 
 /** What is wrong with a role's placeholders: one that does not exist, or one its trigger leaves empty. */
 export function placeholderWarnings(prompt: string, trigger: Trigger | null): string[] {
-  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" ? "every" : trigger.place;
-  const where = at === "every" ? "on a schedule" : `at ${at}`;
+  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" ? "every" : trigger.kind === "card" ? "card" : trigger.place;
+  const where = at === "every" ? "on a schedule" : at === "card" ? "on a card" : `at ${at}`;
   return placeholdersIn(prompt).flatMap((name) => {
     const known = PLACEHOLDERS.find((p) => p.name === name);
     if (!known) return [`{{${name}}} is not a placeholder: it stays as written`];

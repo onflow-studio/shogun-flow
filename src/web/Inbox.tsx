@@ -379,7 +379,31 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
           </div>
         </section>
       )}
+
+      {item.note && <AgentNote note={item.note} role={run?.role ?? "agent"} />}
     </article>
+  );
+}
+
+/** On a card triage rewrote: what the agent itself wrote, behind "show the agent's note". */
+function AgentNote({ note, role }: { note: string; role: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="mt-6" data-agent-note>
+      <button type="button" className="text-12 text-accent hover:underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "hide the agent's note" : "show the agent's note"}
+      </button>
+      {open && (
+        <div className="mt-2">
+          <div className="label-caps">what the {role} wrote</div>
+          <div className="mt-2">
+            <Folded>
+              <Markdown text={note} className="text-13" />
+            </Folded>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

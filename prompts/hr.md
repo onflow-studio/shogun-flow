@@ -14,7 +14,7 @@ model: (optional) the model, as the agent names it
 agent: (optional) claude or codex; the project's agent when left out
 ---
 
-The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}}, {{pr}} and {{ask}}.
+The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}}, {{pr}} and {{ask}}; a role on cards (`on: card`, triage) also {{card}}, {{feed}}, {{message}}, {{checks}} and {{answers}}.
 ```
 
 `on:` says when the role runs, a place in the pipeline or a schedule:
@@ -25,9 +25,10 @@ The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{re
 - `after-build`: on the builder's green pull request, next to the reviewer; the pull request waits for every after-build role. A role here ends with `REVIEW OK` or `REVIEW CHANGES: <one sentence>`, like the reviewer.
 - `red`: on a handed-over pull request that turned red (the ci-fixer). One role at most.
 - `after-merge`: on a merged pull request.
+- `card`: when a card opens, before the inbox and the phone see it (triage, in a headless session that reads only). One role at most. It ends on one line of JSON: `{"verdict":"handled"|"question"|"note","line":"…","answer":"…","choices":[…],"why":"…"}`.
 - `every 30m`, `every 2h`: on a schedule, on the project as a whole (5 minutes to 7 days).
 
-Only `build` and `red` roles change code; every other role reads and reports. The built-in roles are `planner`, `builder`, `reviewer` and `ci-fixer`. A file in `.shogun/roles/` with a built-in role's name replaces it; any other file there adds a role. Read the built-in reviewer with `shogun-hr role-show reviewer` before you write a role that reviews, and follow its shape.
+Only `build` and `red` roles change code; every other role reads and reports. The built-in roles are `planner`, `builder`, `reviewer`, `ci-fixer` and `triage`. A file in `.shogun/roles/` with a built-in role's name replaces it; any other file there adds a role. Read the built-in reviewer with `shogun-hr role-show reviewer` before you write a role that reviews, and follow its shape.
 
 The settings live in `shogun.config.json` (read it). Among them: `agent.kind` and `agent.model` (the project's agent and model), `dispatch.maxAgents`, `tracker.readyLabel`, `tracker.skipLabels`, `roles.off` (roles turned off, by name), `roles.review`, `roles.plan`, `roles.ciFixer`, `merge.auto`, `merge.method`, `notify.ntfy.enabled`.
 

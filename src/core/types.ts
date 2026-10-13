@@ -241,6 +241,12 @@ export interface Agent {
   usage?(payload: Record<string, unknown>): SessionUsage | null;
   /** The last thing the agent said, read from its transcript (a hook payload's `transcript_path`); "" when there is none. */
   lastMessage?(transcriptPath: string): string;
+  /**
+   * A headless one-shot session that reads and answers (triage): the run's sandbox and guard, no
+   * tool that writes, no hooks to the daemon, its stream on stdout; it ends on its own. An agent
+   * without it runs no triage.
+   */
+  oneShotLaunch?(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string };
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -353,6 +359,12 @@ export interface TokenStats extends Usage {
 /** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
 
+/**
+ * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
+ * one plain question), `note` (closed, a line on the board), `failed` (it went through as written).
+ */
+export type TriageVerdict = "handled" | "question" | "note" | "failed";
+
 export interface Choice {
   label: string;
   description?: string;
@@ -369,9 +381,14 @@ export interface Card {
   choices: Choice[];
   /** Index of the choice the agent recommends. */
   recommended: number | null;
-  status: "open" | "answered" | "dismissed";
+  /** `pending`: triage reads it; it reaches neither the inbox nor the phone until it has. */
+  status: "open" | "pending" | "answered" | "dismissed";
   answer: string | null;
   answered_at: number | null;
+  /** What triage made of it; null when triage never read it. */
+  triage: TriageVerdict | null;
+  /** The card as the agent wrote it, kept when triage rewrote it, so the owner can still read the agent's note. */
+  before: { question: string; detail: string | null; choices: Choice[] } | null;
 }
 
 /**

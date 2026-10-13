@@ -760,6 +760,15 @@ export class ClaudeAgent implements Agent {
    * that write, no hooks to the daemon, a few turns at most. It ends on its own.
    */
   probeLaunch(req: LaunchRequest): { files: Record<string, string>; script: string } {
+    return this.oneShotLaunch(req, { maxTurns: 4, comment: "sandbox probe" });
+  }
+
+  /**
+   * A headless one-shot session (the probe's, triage's): a run's sandbox and guard, the read hook a
+   * run's session has, no file tools that write, no hooks to the daemon, `maxTurns` turns at most,
+   * its stream on stdout. It ends on its own.
+   */
+  oneShotLaunch(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string } {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
@@ -784,14 +793,14 @@ export class ClaudeAgent implements Agent {
       // Its first line lists the session's tools: one outside a reading role's list (`toolLeak`), or an `mcp__` one (`mcpLeak`), is a leak.
       "--output-format stream-json",
       "--verbose",
-      "--max-turns 4",
+      `--max-turns ${o.maxTurns}`,
       `--tools=${shq(READ_ONLY_TOOLS.join(","))}`,
       "--allowedTools=Bash",
       `--disallowedTools=${shq(FILE_TOOLS.join(","))}`,
     ];
     const script = [
       "#!/bin/bash",
-      "# shogun-flow sandbox probe",
+      `# shogun-flow ${o.comment}`,
       ...envFileLines(req),
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)

@@ -96,6 +96,27 @@ export function Panel({ id, title, about, mark, right, children }: { id?: string
   );
 }
 
+/** The role on cards (triage), as the agent section says it: which role, on which agent and model, and whether it is on. Turned off on Roles. */
+export function TriageLine({ roles, agent, off }: { roles: Role[]; agent: string; off: string[] }) {
+  const triage = roles.find((r) => r.trigger?.kind === "card");
+  if (!triage) return null;
+  const on = !triage.error && !off.includes(triage.name);
+  return (
+    <Line label="triage" hint={<>reads every card before you do: answers what an engineer would, asks you one plain question, or leaves a note on the board. its rule of thumb is in the role's file; change it on team or in .shogun/roles/</>} error={triage.error ?? undefined}>
+      <span className="text-13">
+        <a href={link("/team")} className="text-accent hover:underline">
+          {triage.title}
+        </a>
+        <span className="text-muted"> on </span>
+        <span className="verbatim">{triage.agent ?? agent}</span>
+        <span className="text-muted">, model </span>
+        <span className="verbatim">{triage.model ?? "the agent's default"}</span>
+        <span className="text-muted">{on ? "" : ": off, so every card reaches you as written"}</span>
+      </span>
+    </Line>
+  );
+}
+
 export function Line({ label, hint, error, children }: { label: string; hint?: React.ReactNode; error?: string; children: React.ReactNode }) {
   return (
     <div className="grid gap-x-8 gap-y-3 border-b border-border px-6 py-4 md:grid-cols-[minmax(0,19rem)_minmax(0,1fr)] max-md:px-4">
@@ -833,6 +854,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           />
         </Line>
         <ModelPick key={String(d("agent.kind"))} kind={String(d("agent.kind"))} value={String(d("agent.model") ?? "")} error={errors["agent.model"]} onChange={(v) => set("agent.model", v)} />
+        <TriageLine roles={roles} agent={String(d("agent.kind"))} off={(d("roles.off") as string[] | undefined) ?? []} />
         {codex && secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <McpServers value={saved.agent.mcpServers} />

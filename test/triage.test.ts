@@ -1,0 +1,396 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { CodexAgent } from "../src/adapters/codex.ts";
+import { ntfyMessage } from "../src/adapters/ntfy.ts";
+import { Db } from "../src/core/db.ts";
+import { loadRoles, parseRole, parseTrigger, placeholderWarnings, roleOnCards, triggerText } from "../src/core/roles.ts";
+import { RunManager, type RunDeps } from "../src/core/runs.ts";
+import { answersText, cardText, checksText, checkVerdict, feedText, parseVerdict, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
+import type { Card, CodeHost, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import { inboxItem, inboxView, words } from "../src/inbox.ts";
+import { groupOf, whenText } from "../src/team.ts";
+
+const ISSUE: Issue = { id: "7", title: "Add a health endpoint", body: "GET /health returns ok", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"] };
+
+class FakeTracker implements Tracker, CodeHost {
+  kind = "fake";
+  log: string[] = [];
+  checks: PrState["checks"] = "green";
+  repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
+  setup = async () => [];
+  ready = async () => [ISSUE];
+  issue = async (id: string) => (id === ISSUE.id ? ISSUE : null);
+  claim = async (n: string) => void this.log.push(`claim ${n}`);
+  handOver = async (n: string, pr: number) => void this.log.push(`handOver ${n} ${pr}`);
+  release = async (n: string) => void this.log.push(`release ${n}`);
+  toPlan = async () => [];
+  markReady = async (n: string) => void this.log.push(`markReady ${n}`);
+  open = async () => [ISSUE];
+  mark = async () => {};
+  prForBranch = async () => null;
+  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] } : null);
+  merge = async () => {};
+  updateBranch = async () => {};
+  behind = async () => false;
+  touched = async () => [];
+  revert = async () => ({ number: 43, url: "https://github.com/acme/widgets/pull/43", branch: "revert" });
+  merged = async (n: string) => void this.log.push(`merged ${n}`);
+  reopen = async (n: string) => void this.log.push(`reopen ${n}`);
+}
+
+class FakeWorkspace implements Workspace {
+  kind = "fake";
+  root = mkdtempSync(join(tmpdir(), "shogun-triage-wt-"));
+  prepare = async (n: string) => {
+    mkdirSync(join(this.root, `issue-${n}`), { recursive: true });
+    return join(this.root, `issue-${n}`);
+  };
+  head = async () => "1f3a9c0";
+  release = async () => "removed";
+}
+
+class FakeSessions implements Sessions {
+  alive = new Map<string, { dead: boolean; exitStatus: number | null }>();
+  sent: string[] = [];
+  start = async (name: string) => void this.alive.set(name, { dead: false, exitStatus: null });
+  list = async () => this.alive;
+  capture = async () => "";
+  sendText = async (_: string, text: string) => void this.sent.push(`text:${text}`);
+  sendKeys = async (_: string, keys: string[]) => void this.sent.push(`keys:${keys.join(",")}`);
+  kill = async (name: string) => void this.alive.delete(name);
+  attachCommand = (name: string) => `attach ${name}`;
+}
+
+/** A phone that records what reached it. */
+class FakePhone implements Notifier {
+  kind = "fake-phone";
+  got: Array<{ kind: string; question: string }> = [];
+  cardOpened = async (card: Card) => void this.got.push({ kind: card.kind, question: card.question });
+}
+
+const TRIAGE_ROLE = parseRole("triage.md", "---\nname: triage\non: card\nmodel: claude-sonnet-5-5\n---\nTriage {{issue}}: {{card}}\n\nFEED {{feed}}\n\nMESSAGE {{message}}\n\nCHECKS {{checks}}\n\nANSWERS {{answers}}", "built-in");
+
+let db: Db;
+let tracker: FakeTracker;
+let sessions: FakeSessions;
+let phone: FakePhone;
+let deps: RunDeps;
+let runs: RunManager;
+/** What the fake triage session answers; the prompts it was given. */
+let verdict: () => Promise<TriageSessionResult>;
+let prompts: string[];
+let off: string[];
+
+beforeEach(() => {
+  db = new Db(":memory:");
+  tracker = new FakeTracker();
+  sessions = new FakeSessions();
+  phone = new FakePhone();
+  prompts = [];
+  off = [];
+  verdict = async () => ({ text: "nothing" });
+  deps = {
+    db,
+    project: "acme/widgets",
+    baseBranch: "main",
+    dataDir: mkdtempSync(join(tmpdir(), "shogun-triage-test-")),
+    tmpRoot: mkdtempSync(join(tmpdir(), "shogun-triage-tmp-")),
+    tracker,
+    codeHost: tracker,
+    workspace: new FakeWorkspace(),
+    agent: new ClaudeAgent(),
+    agents: { codex: new CodexAgent() },
+    sessions,
+    notifiers: [phone],
+    roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), TRIAGE_ROLE],
+    settings: () => ({ permissions: "auto", model: null, off: [...off, "reviewer", "ci-fixer"], merge: { auto: false, method: "squash" } }),
+    mayStart: () => true,
+    hookCommand: (e) => `hook ${e}`,
+    guardCommand: "guard",
+    env: (id) => ({ SHOGUN_RUN_ID: id }),
+    changed: () => {},
+    cleanupDelayMs: 0,
+    followEveryMs: 0,
+    triageSession: (o: TriageSessionOptions) => {
+      prompts.push(o.prompt);
+      return verdict();
+    },
+    triageTimeoutMs: 200,
+  };
+  runs = new RunManager(deps);
+});
+
+const json = (v: Record<string, unknown>) => ({ text: `I read it.\n${JSON.stringify(v)}` });
+const events = (type: string) => db.events(100).filter((e) => e.type === type);
+/** Waits for triage to end: the card is no longer pending. */
+const triaged = (id: number) => vi.waitFor(() => expect(db.getCard(id)!.status).not.toBe("pending"));
+const blocked = async (reason = "PR #34308 is open but CI stays red on tripProposer.test.js, which fails on main as well; the endpoint itself is done and its own tests pass") => {
+  const run = await runs.start(ISSUE, "dispatcher");
+  await runs.onHook(run.id, "Stop", { last_assistant_message: `I built the weekly-review endpoint.\n\nBLOCKED: ${reason}` });
+  const card = db.openCards(run.id, undefined, true)[0]!;
+  return { run, card };
+};
+
+describe("the verdict", () => {
+  it("is the last line of JSON, with its fields trimmed", () => {
+    expect(parseVerdict('Thinking...\n{"verdict":"question","line":" #7: built, but main is red. Fix main first, or merge anyway? ","choices":["fix main first"," merge anyway"],"why":"main is red"}')).toEqual({ verdict: "question", line: "#7: built, but main is red. Fix main first, or merge anyway?", answer: null, choices: ["fix main first", "merge anyway"], why: "main is red" });
+    expect(parseVerdict('{"verdict":"handled","line":"told it to merge main in","answer":"Bring main in and carry on."}\n')).toMatchObject({ verdict: "handled", answer: "Bring main in and carry on." });
+    expect(parseVerdict("no json here")).toBeNull();
+    expect(parseVerdict('{"verdict":"merge","line":"x"}')).toBeNull();
+    expect(parseVerdict("{not json}")).toBeNull();
+  });
+
+  it("must fit the card: one short line, two or three short choices where the agent gave none, handled only where a session waits", () => {
+    const blockedCard = { kind: "blocked" as const, choices: [] };
+    const ok = { verdict: "question" as const, line: "#7: built, but main is red. Fix main first, or merge anyway?", answer: null, choices: ["fix main first", "merge anyway"], why: "" };
+    expect(checkVerdict(ok, blockedCard, true)).toBeNull();
+    expect(checkVerdict({ ...ok, line: "" }, blockedCard, true)).toBe("no line");
+    expect(checkVerdict({ ...ok, line: "a".repeat(161) }, blockedCard, true)).toMatch(/161 characters, over 160/);
+    expect(checkVerdict({ ...ok, line: "one\ntwo" }, blockedCard, true)).toMatch(/2 lines/);
+    expect(checkVerdict({ ...ok, choices: ["only one"] }, blockedCard, true)).toMatch(/1 choices/);
+    expect(checkVerdict({ ...ok, choices: ["a", "b", "c", "d"] }, blockedCard, true)).toMatch(/4 choices/);
+    expect(checkVerdict({ ...ok, choices: ["a", "b".repeat(41)] }, blockedCard, true)).toMatch(/over 40 characters/);
+    // A card with choices of its own keeps them: the agent's are not checked.
+    expect(checkVerdict({ ...ok, choices: [] }, { kind: "blocked", choices: [{ label: "try again" }, { label: "stop the run" }] }, true)).toBeNull();
+    expect(checkVerdict({ ...ok, choices: [] }, { kind: "failed", choices: [{ label: "retry" }, { label: "leave it" }] }, false)).toBeNull();
+    // A report is two lines at most, no choices.
+    expect(checkVerdict({ ...ok, line: "The endpoint is built and reviewed.\nNothing is on you: merge it when you like.", choices: [] }, { kind: "report", choices: [] }, false)).toBeNull();
+    expect(checkVerdict({ ...ok, line: "one\ntwo\nthree", choices: [] }, { kind: "report", choices: [] }, false)).toMatch(/3 lines/);
+    // Handled needs an answer and someone to give it to.
+    const handled = { ...ok, verdict: "handled" as const, answer: "Bring main in and carry on.", choices: [] };
+    expect(checkVerdict(handled, blockedCard, true)).toBeNull();
+    expect(checkVerdict({ ...handled, answer: null }, blockedCard, true)).toBe("handled without an answer");
+    expect(checkVerdict(handled, blockedCard, false)).toMatch(/the run has ended/);
+    expect(checkVerdict(handled, { kind: "report", choices: [] }, true)).toMatch(/can only be rewritten, not handled/);
+    expect(checkVerdict({ ...ok, verdict: "note", choices: [] }, { kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] }, true)).toMatch(/can only be rewritten, not note/);
+  });
+
+  it("rewrites the card: the line as its text, the agent's choices only where it had none", () => {
+    const v = { verdict: "question" as const, line: "  #7: built, but main is red.  Fix main first, or merge anyway? ", answer: null, choices: ["fix main first", "merge anyway"], why: "" };
+    expect(rewritten({ kind: "blocked", choices: [] }, v)).toEqual({ question: "#7: built, but main is red. Fix main first, or merge anyway?", choices: [{ label: "fix main first" }, { label: "merge anyway" }] });
+    const own = [{ label: "try again" }, { label: "stop the run" }];
+    expect(rewritten({ kind: "blocked", choices: own }, v)).toEqual({ question: "#7: built, but main is red. Fix main first, or merge anyway?", choices: own });
+    expect(rewritten({ kind: "report", choices: [] }, { ...v, line: "What changed: the endpoint.\n\nNothing is on you." })).toEqual({ question: "What changed: the endpoint.\nNothing is on you.", choices: [] });
+  });
+
+  it("is read from the stream's result line", () => {
+    expect(resultText('{"type":"system","subtype":"init"}\n{"type":"assistant"}\n{"type":"result","result":"done\\n{\\"verdict\\":\\"note\\",\\"line\\":\\"x\\"}"}\n')).toBe('done\n{"verdict":"note","line":"x"}');
+    expect(resultText("nothing\n")).toBeNull();
+  });
+});
+
+describe("what the prompt gets", () => {
+  it("says the card, whether its run waits, the feed oldest first, the checks and the past answers", () => {
+    expect(cardText({ kind: "blocked", question: "CI is red", detail: "the tail", choices: [] }, { status: "idle", role: "builder" })).toBe("kind: blocked (the builder's session is paused on it: a handled answer goes to the session)\n\nCI is red\n\ndetail:\nthe tail");
+    expect(cardText({ kind: "blocked", question: "CI is red", detail: null, choices: [{ label: "try again" }, { label: "stop the run" }] }, { status: "failed", role: "builder" })).toContain("choices (the owner's, kept as they are):\na) try again\nb) stop the run");
+    expect(cardText({ kind: "report", question: "ready", detail: null, choices: [] }, { status: "done", role: "builder" })).toMatch(/^kind: report \(a report: it can only be rewritten\)/);
+    expect(feedText([{ id: 2, project: "p", run_id: "r", ts: 0, actor: "agent", type: "turn.end", summary: "BLOCKED: x" }, { id: 1, project: "p", run_id: "r", ts: 0, actor: "agent", type: "tool", summary: "Bash: pnpm test" }])).toBe("00:00 agent tool: Bash: pnpm test\n00:00 agent turn.end: BLOCKED: x");
+    expect(feedText([])).toBe("(nothing yet)");
+    expect(checksText(null, "main", null)).toBe("(no pull request)");
+    expect(checksText({ number: 41, url: "u", state: "open", checks: "red", branch: "b", head: "h", mergeable: false, held: false, files: null }, "main", 41)).toMatch(/^pull request #41 \(u\): open, checks red, conflicts with its base\nthe base branch is main/);
+    expect(answersText([])).toBe("(none yet)");
+    expect(answersText([{ question: "which framework", answer: "the one in package.json", ts: 0 }])).toBe('- 1970-01-01: asked "which framework" → answered "the one in package.json"');
+  });
+
+  it("the database keeps the owner's answers by kind, never triage's own, newest first", () => {
+    const a = db.openCard({ project: "acme/widgets", run_id: "r1", kind: "blocked", question: "first", replace: false });
+    db.closeCard(a.id, "answered", "merge main in");
+    const b = db.openCard({ project: "acme/widgets", run_id: "r2", kind: "blocked", question: "second", replace: false, status: "pending" });
+    db.triageCard(b.id, { triage: "handled", before: { question: "second", detail: null, choices: [] } });
+    db.closeCard(b.id, "answered", "Bring main in.");
+    const c = db.openCard({ project: "acme/widgets", run_id: "r3", kind: "blocked", question: "third", replace: false, status: "pending" });
+    db.triageCard(c.id, { triage: "question", question: "#7: short?", before: { question: "third, at length", detail: null, choices: [] } });
+    db.closeCard(c.id, "answered", "fix main first");
+    const d = db.openCard({ project: "acme/widgets", run_id: "r4", kind: "ask", question: "other kind", replace: false });
+    db.closeCard(d.id, "answered", "yes");
+    const e = db.openCard({ project: "acme/widgets", run_id: "r5", kind: "blocked", question: "dismissed", replace: false });
+    db.closeCard(e.id, "dismissed", "the run finished");
+    expect(db.pastAnswers("acme/widgets", "blocked").map((r) => [r.question, r.answer])).toEqual([
+      ["third, at length", "fix main first"],
+      ["first", "merge main in"],
+    ]);
+  });
+});
+
+describe("triage on a card", () => {
+  it("holds the card pending, off the inbox and the phone, while the role reads it", async () => {
+    let answer!: (r: TriageSessionResult) => void;
+    verdict = () => new Promise((resolve) => (answer = resolve));
+    const { run, card } = await blocked();
+    expect(card.status).toBe("pending");
+    expect(db.openCards()).toEqual([]);
+    expect(db.openCards(run.id, undefined, true)).toHaveLength(1);
+    expect(inboxView(db.openCards().map((c) => ({ ...c, run })))).toEqual([]);
+    expect(phone.got).toEqual([]);
+    await vi.waitFor(() => expect(prompts).toHaveLength(1));
+    expect(prompts[0]).toContain("Triage #7: kind: blocked (the builder's session is paused on it");
+    expect(prompts[0]).toContain("CI stays red on tripProposer.test.js");
+    expect(prompts[0]).toContain("MESSAGE I built the weekly-review endpoint.");
+    expect(prompts[0]).toContain("CHECKS (no pull request)");
+    expect(prompts[0]).toContain("ANSWERS (none yet)");
+    answer(json({ verdict: "question", line: "#7: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?", choices: ["fix main first", "merge anyway"], why: "main is red" }));
+    await triaged(card.id);
+  });
+
+  it("question: the owner sees one plain line and the choices, the agent's note behind them, and the phone gets it", async () => {
+    verdict = async () => json({ verdict: "question", line: "#7: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?", choices: ["fix main first", "merge anyway"], why: "main is red" });
+    const { run, card } = await blocked();
+    await triaged(card.id);
+    const now = db.getCard(card.id)!;
+    expect(now).toMatchObject({ status: "open", triage: "question", question: "#7: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?", choices: [{ label: "fix main first" }, { label: "merge anyway" }] });
+    expect(now.before).toMatchObject({ question: expect.stringContaining("PR #34308 is open but CI stays red"), choices: [] });
+    expect(phone.got).toEqual([{ kind: "blocked", question: now.question }]);
+    expect(events("triage.question")).toHaveLength(1);
+    const item = inboxItem({ ...now, run: db.getRun(run.id) });
+    expect(item.needs).toBe(now.question);
+    expect(item.what).toBe(words(now.question));
+    expect(item.message).toBeNull();
+    expect(item.note).toContain("PR #34308 is open but CI stays red on tripProposer.test.js");
+    expect(item.note).toContain("I built the weekly-review endpoint.");
+    // A choice triage put on the card is the owner's words: the one chosen is typed to the session.
+    await runs.answer(now.id, { option: 1 });
+    expect(sessions.sent).toEqual(["text:merge anyway"]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "merge anyway" });
+    expect(db.getRun(run.id)!.status).toBe("working");
+  });
+
+  it("handled: the session gets the answer as the owner's reply would, a line on the board, nothing on the phone", async () => {
+    verdict = async () => json({ verdict: "handled", line: "told the builder to bring main in and carry on", answer: "Bring main in and carry on; CI covers the rest.", why: "an engineer would" });
+    const { run, card } = await blocked();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", triage: "handled", answer: "Bring main in and carry on; CI covers the rest." });
+    expect(sessions.sent).toEqual(["text:Bring main in and carry on; CI covers the rest."]);
+    expect(db.getRun(run.id)!.status).toBe("working");
+    expect(phone.got).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    expect(events("triage.handled").map((e) => [e.actor, e.summary])).toEqual([["triage", "blocked: told the builder to bring main in and carry on (an engineer would)"]]);
+    expect(events("answer").map((e) => e.actor)).toEqual(["triage"]);
+  });
+
+  it("note: the card closes as a line on the board", async () => {
+    verdict = async () => json({ verdict: "note", line: "the builder stopped on a check that is red on main too; nothing to do", why: "" });
+    const { card } = await blocked();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", triage: "note", answer: "the builder stopped on a check that is red on main too; nothing to do" });
+    expect(phone.got).toEqual([]);
+    expect(sessions.sent).toEqual([]);
+    expect(events("triage.note")).toHaveLength(1);
+  });
+
+  it("no answer in time: the card goes through as written, with a triage.failed event", async () => {
+    verdict = () => new Promise(() => {});
+    const { card } = await blocked();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", question: expect.stringContaining("PR #34308"), before: null });
+    expect(events("triage.failed").map((e) => e.summary)).toEqual(["blocked: no answer in 0 s"]);
+    expect(phone.got).toEqual([{ kind: "blocked", question: card.question }]);
+  });
+
+  it("a verdict that does not fit, or no verdict, fails the same way", async () => {
+    verdict = async () => json({ verdict: "question", line: "x".repeat(200), choices: ["a", "b"] });
+    const { run, card } = await blocked();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed" });
+    expect(events("triage.failed")[0]!.summary).toMatch(/200 characters, over 160/);
+    verdict = async () => ({ text: "I could not decide." });
+    await runs.stop(run.id);
+    const second = await blocked("something else");
+    await triaged(second.card.id);
+    expect(events("triage.failed").map((e) => e.summary)).toContain("blocked: no verdict on the session's last line");
+    verdict = async () => ({ error: "the session ended without an answer: not logged in" });
+    await runs.stop(second.run.id);
+    const third = await blocked("a third thing");
+    await triaged(third.card.id);
+    expect(events("triage.failed").map((e) => e.summary)).toContain("blocked: the session ended without an answer: not logged in");
+    expect(phone.got).toHaveLength(3);
+  });
+
+  it("a card closed while triage reads it is left closed", async () => {
+    let answer!: (r: TriageSessionResult) => void;
+    verdict = () => new Promise((resolve) => (answer = resolve));
+    const { run, card } = await blocked();
+    await runs.stop(run.id);
+    expect(db.getCard(card.id)!.status).toBe("dismissed");
+    answer(json({ verdict: "handled", line: "x", answer: "carry on" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", triage: null });
+    expect(sessions.sent).toEqual([]);
+  });
+
+  it("a report is rewritten to two plain lines and still merges from the inbox; its hold is still read from the agent's text", async () => {
+    verdict = async () => json({ verdict: "question", line: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge." });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Opened the pull request.\n\nREADY PR 41" });
+    await vi.waitFor(() => expect(db.openCards(run.id, undefined, true).some((c) => c.kind === "report")).toBe(true));
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    const now = db.getCard(card.id)!;
+    expect(now).toMatchObject({ status: "open", triage: "question", question: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", choices: [] });
+    expect(now.before!.question).toMatch(/^#7 Add a health endpoint: pull request #41 is ready, /);
+    const item = inboxItem({ ...now, run: db.getRun(run.id) });
+    expect(item).toMatchObject({ verb: "MERGE", group: "merge", what: "The health endpoint is built, reviewed and green.", needs: "The health endpoint is built, reviewed and green. Nothing is on you but the merge.", prUrl: "https://github.com/acme/widgets/pull/41" });
+    expect(item.note).toMatch(/^#7 Add a health endpoint: pull request #41 is ready/);
+    expect(ntfyMessage("topic", now, db.getRun(run.id)!)).toBeNull();
+  });
+
+  it("an idle card never reaches triage, and a permission goes straight through", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "I am looking into it." });
+    const [idle] = db.openCards(run.id, undefined, true);
+    expect(idle).toBeUndefined();
+    expect(TRIAGED).not.toContain("idle");
+    expect(TRIAGED).not.toContain("permission");
+    expect(prompts).toEqual([]);
+  });
+
+  it("with the role off, or on an agent that cannot run headless, every card opens as written", async () => {
+    off = ["triage"];
+    const { run, card } = await blocked();
+    expect(card).toMatchObject({ status: "open", triage: null });
+    expect(phone.got).toHaveLength(1);
+    off = [];
+    deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork", "built-in"), parseRole("triage.md", "---\nname: triage\non: card\nagent: codex\n---\nTriage", "repository")];
+    runs = new RunManager(deps);
+    await runs.stop(run.id);
+    const second = await blocked("another");
+    expect(second.card).toMatchObject({ status: "open", triage: null });
+    expect(prompts).toEqual([]);
+  });
+
+  it("the owner's past answers of the kind are in the prompt", async () => {
+    verdict = async () => json({ verdict: "note", line: "noted" });
+    const first = db.openCard({ project: "acme/widgets", run_id: "old", kind: "blocked", question: "which framework?", replace: false });
+    db.closeCard(first.id, "answered", "the one in package.json");
+    const { card } = await blocked();
+    await triaged(card.id);
+    expect(prompts[0]).toContain('asked "which framework?" → answered "the one in package.json"');
+  });
+});
+
+describe("the role on cards", () => {
+  it("is the card trigger, one role at most, read only, with its own placeholders", () => {
+    expect(parseTrigger("card")).toEqual({ kind: "card" });
+    expect(triggerText({ kind: "card" })).toBe("card");
+    expect(whenText({ kind: "card" })).toBe("when a card opens, before you see it");
+    const triage = parseRole("triage.md", "---\nname: triage\n---\nx", "repository");
+    expect(triage.trigger).toEqual({ kind: "card" });
+    expect(groupOf(triage)).toBe("inbox");
+    expect(placeholderWarnings("{{card}} {{feed}} {{checks}} {{answers}} {{message}} {{pr}} {{issue}}", { kind: "card" })).toEqual([]);
+    expect(placeholderWarnings("{{card}}", { kind: "place", place: "build" })).toEqual(["{{card}} is empty at build"]);
+    expect(roleOnCards([TRIAGE_ROLE], [])).toBe(TRIAGE_ROLE);
+    expect(roleOnCards([TRIAGE_ROLE], ["triage"])).toBeNull();
+  });
+
+  it("a second role on cards is refused", () => {
+    const dir = mkdtempSync(join(tmpdir(), "shogun-triage-roles-"));
+    const repo = mkdtempSync(join(tmpdir(), "shogun-triage-repo-roles-"));
+    writeFileSync(join(dir, "triage.md"), "---\nname: triage\non: card\n---\nx");
+    writeFileSync(join(repo, "gate.md"), "---\nname: gate\non: card\n---\ny");
+    const roles = loadRoles(dir, repo);
+    expect(roles.find((r) => r.name === "triage")!.error).toBeNull();
+    expect(roles.find((r) => r.name === "gate")!.error).toBe("on: card is triage's: one role at most reads the cards. replace triage.md, or pick a place");
+  });
+});

@@ -36,6 +36,11 @@ export interface InboxItem {
   prUrl: string | null;
   /** The card's own text without the addresses already shown as links; null when there is none. */
   message: string | null;
+  /**
+   * The agent's own words on a card triage rewrote (what it wrote, then its detail), shown behind
+   * "show the agent's note"; null when triage left the card as written.
+   */
+  note: string | null;
   /** The message is a screen (a terminal's lines), not markdown. */
   screen: boolean;
   /** What dismissing it means, or null when its choices already say so. */
@@ -99,15 +104,28 @@ function messageOf(card: InboxCard): string | null {
   return rest || null;
 }
 
-/** One card as the inbox shows it. */
+/**
+ * One card as the inbox shows it. On a card triage rewrote, the line and choices the owner sees are
+ * triage's, and what the agent wrote (its text, then its detail) is the note behind "show the
+ * agent's note"; what the card is about (a hand-over's hold, say) is still read from the agent's text.
+ */
 export function inboxItem(card: InboxCard): InboxItem {
+  const item = writtenItem(card);
+  if (card.triage !== "question" || !card.before) return item;
+  const lines = card.question.split("\n").filter(Boolean);
+  return { ...item, what: words(lines[0] ?? ""), needs: lines.join(" "), message: null, note: [card.before.question, item.message].filter(Boolean).join("\n\n") || null };
+}
+
+/** The card as the agent wrote it (`before`, when triage rewrote it). */
+function writtenItem(card: InboxCard): InboxItem {
   const run = card.run;
   const role = run?.role ?? "agent";
   const live = !!run && LIVE.includes(run.status);
   const verb = card.kind === "report" && !run?.pr ? "UNBLOCK" : VERBS[card.kind];
-  const title = run?.title ?? words(card.question.split("\n")[0]!, 120);
-  const first = card.question.split("\n")[0]!;
-  const base = { card, verb, title, hold: null, paused: false, prUrl: prUrlOf(card.detail), message: messageOf(card), screen: false, takesText: false };
+  const written = card.before?.question ?? card.question;
+  const title = run?.title ?? words(written.split("\n")[0]!, 120);
+  const first = written.split("\n")[0]!;
+  const base = { card, verb, title, hold: null, paused: false, prUrl: prUrlOf(card.detail), message: messageOf(card), note: null, screen: false, takesText: false };
   switch (card.kind) {
     case "ask":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };

@@ -45,7 +45,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   ...over,
 });
 let id = 0;
-const card = (kind: Card["kind"], question: string, over: Partial<Card & { run: Run | null }> = {}) => ({ id: ++id, project: "acme/widgets", run_id: "r1", ts: NOW - id * 1000, kind, question, detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, run: run(), ...over });
+const card = (kind: Card["kind"], question: string, over: Partial<Card & { run: Run | null }> = {}) => ({ id: ++id, project: "acme/widgets", run_id: "r1", ts: NOW - id * 1000, kind, question, detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, triage: null, before: null, run: run(), ...over });
 
 const done = run({ status: "done", ended_at: NOW - 1000, pr: 218 });
 const every = [
