@@ -10,7 +10,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
-import type { CodeHost, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { CodeHost, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { BUILT_IN_ROLES } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -52,14 +52,36 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
   }
   for (let i = 0; i < live; i++) {
     const n = 50 + i;
-    db.insertRun(run(project, n, { role: ROLES[i % ROLES.length], status: "working", outcome: null, ended_at: null, started_at: now - (i + 1) * 7 * MIN, last_message: null }));
+    // The first waits on a card (when there are cards), the third watches its checks: the floor shows each in its own way.
+    const status = i === 0 && cards ? "waiting" : i === 2 ? "checking" : "working";
+    const r = run(project, n, { role: ROLES[i % ROLES.length], status, outcome: null, ended_at: null, started_at: now - (i + 1) * 7 * MIN, last_message: null, pr: status === "checking" ? 600 + i : null });
+    db.insertRun(r);
+    // Its feed, oldest first: what a person reads on the floor and on Team.
+    const t = (m: number) => now - m * MIN;
+    db.addEvent(project, r.id, r.role, "tool", "Read: src/widgets/list.ts", t(6));
+    db.addEvent(project, r.id, r.role, "tool", "Grep: list", t(5));
+    db.addEvent(project, r.id, r.role, "tool", "Edit: src/widgets/list.ts", t(4));
+    db.addEvent(project, r.id, r.role, "tool", "Bash: pnpm test", t(3));
+    if (i % 3 === 1) db.addEvent(project, r.id, r.role, "note", `The list keeps its order on a refresh now; checking the widget tests next.`, t(2));
+    if (status === "checking") db.addEvent(project, r.id, r.role, "pr", `pull request #${600 + i} opened`, t(1));
+    if (status === "waiting") db.addEvent(project, r.id, r.role, "card", `ask: Which table should sample issue ${n} use?`, t(1));
   }
   for (let i = 0; i < cards; i++) db.openCard({ project, run_id: run(project, 50 + i, { role: ROLES[i % ROLES.length] }).id, kind: "ask", question: `Which table should sample issue ${50 + i} use?`, choices: [{ label: "widgets" }, { label: "gadgets" }] as never, recommended: 0 });
   const types = ["run.started", "tool.used", "tool.used", "tool.used", "pr.opened", "pr.green", "merge.done", "card.opened", "card.answered", "tracker"];
+  // Ten thousand events over the last day, busier in the afternoon: the pulse line has a shape.
+  const DAY = 24 * 60 * MIN;
   for (let i = 0; i < 10_000 && done; i++) {
     const r = run(project, 100 + (i % done), {});
-    db.addEvent(project, r.id, i % 5 ? "builder" : "daemon", types[i % types.length]!, `sample event ${i} on src/widgets/list-${i % 40}.ts`);
+    const hour = Math.floor(((i * 7919) % 1000) / 1000 * 24);
+    const weight = 0.3 + 0.7 * Math.sin((hour / 24) * Math.PI) ** 2;
+    if (((i * 104729) % 1000) / 1000 > weight) continue;
+    db.addEvent(project, r.id, i % 5 ? "builder" : "daemon", types[i % types.length]!, `sample event ${i} on src/widgets/list-${i % 40}.ts`, now - DAY + hour * 60 * MIN + ((i * 31) % 60) * MIN);
   }
+}
+
+/** Issues queued and waiting for a place, for the plan the fixture's dispatcher would hold. */
+function waiting(project: string, from: number, count: number, reason: string): Array<{ issue: Issue; reason: string }> {
+  return Array.from({ length: count }, (_, i) => ({ issue: { id: String(from + i), title: `Sample issue ${from + i}: tidy the widget list`, body: "", url: `https://github.com/${project}/issues/${from + i}`, labels: ["ready"] }, reason }));
 }
 
 export function fixtureApi(webDir?: string) {
@@ -78,7 +100,7 @@ export function fixtureApi(webDir?: string) {
       db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace: empty<Workspace>("worktree"), agent: new ClaudeAgent(), sessions, notifiers: [], roles,
       settings: () => ({ permissions: "auto", model: null, off: [], merge: { auto: false, method: "squash" } }), mayStart: () => false, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", env: () => ({}), changed: () => {},
     });
-    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: [], waiting: [], free: 0, held: null, at: Date.now(), error: null } };
+    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 3, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
   });
   return makeApi({
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},

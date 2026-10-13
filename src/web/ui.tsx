@@ -145,11 +145,13 @@ export function Fold({ name, label = "more", open: forced = false, children }: {
 }
 
 /** An agent at work, as a dotted orb (thinking-orbs): light ink, since the board is dark only. */
-export function Orb({ state, size = 20, label }: { state: OrbState; size?: 20 | 64 | 160; label?: string }) {
+export function Orb({ state, size = 20, label, className = "" }: { state: OrbState; size?: 14 | 20 | 48 | 64 | 160; label?: string; className?: string }) {
   // A canvas with `role="img"`: read as its label; without one, the text beside it says the same, and it is hidden.
-  // The library tunes 20 and 64 only: the empty inbox's 160 is the 64 drawn larger (its canvas holds twice the pixels).
-  const big = size === 160 ? { width: 160, height: 160 } : undefined;
-  return <ThinkingOrb state={state} size={size === 160 ? 64 : size} theme="dark" aria-label={label} aria-hidden={label ? undefined : true} className="flex-none" style={big} />;
+  // The library tunes 20 and 64 only: the empty inbox's 160 is the 64 drawn larger (its canvas holds twice the pixels),
+  // the floor's 48 the 64 drawn smaller, and the header's 14 the 20 drawn smaller.
+  const tuned = size === 160 || size === 48 ? 64 : size === 14 ? 20 : size;
+  const drawn = tuned === size ? undefined : { width: size, height: size };
+  return <ThinkingOrb state={state} size={tuned} theme="dark" aria-label={label} aria-hidden={label ? undefined : true} className={`flex-none ${className}`} style={drawn} />;
 }
 
 /** How a role thinks while it works, as an orb: each role in its own way. */

@@ -8,6 +8,7 @@ import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
 import { Ago, Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
+import { ProjectPanel, pulseOf } from "./Floor.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -190,15 +191,7 @@ export function Sentence({ sentence }: { sentence: HomeSentence }) {
   );
 }
 
-/** A project's pulse: the dot's hue and whether it breathes, from its own sentence and state. */
-export function pulseOf(row: Pick<ProjectRow, "started" | "mode" | "runs" | "pulse">): { hue: string; ring: boolean; live: boolean; label: string } {
-  if (!row.started) return { hue: "var(--color-warning)", ring: true, live: false, label: "setting up" };
-  const s = row.pulse.sentence.kind;
-  if (s === "questions") return { hue: "var(--color-signal)", ring: false, live: true, label: "questions for you" };
-  if (s === "stalled") return { hue: "var(--color-warning)", ring: false, live: false, label: "stalled" };
-  if (row.mode !== "live") return { hue: "var(--color-warning)", ring: true, live: false, label: "off" };
-  return { hue: "var(--color-accent)", ring: false, live: row.runs > 0, label: "moving" };
-}
+export { pulseOf } from "./Floor.tsx";
 
 /** One project on Home: its pulse, its name, what it is doing in a few words, and when it last worked. It opens its timeline. */
 export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; now?: number }) {
@@ -229,9 +222,9 @@ export function Overview({ data }: { data: Data }) {
   return (
     <div className="flex min-h-full flex-col">
       <Sentence sentence={data.sentence} />
-      <div role="list" aria-label="projects" className="border-t border-border">
+      <div className="floor grid items-start gap-3 px-page pb-4 lg:grid-cols-2" aria-label="projects" data-floor>
         {data.projects.map((row) => (
-          <PulseRow key={row.project} row={row} name={names.get(row.project) ?? row.project} />
+          <ProjectPanel key={row.project} row={row} name={names.get(row.project) ?? row.project} />
         ))}
         {!data.projects.length && <Empty title="no project is served" docs="several-repositories" />}
       </div>

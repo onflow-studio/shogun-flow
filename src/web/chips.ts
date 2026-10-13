@@ -9,6 +9,9 @@ import type { HelpSection } from "./help.ts";
 import type { IssueState } from "./history.ts";
 import type { Run } from "../core/types.ts";
 
+/** A project's pulse on the header's strip, by name: the same strings `PULSES` in ProjectsStrip.tsx lists. */
+type Pulse = "moving" | "working" | "questions" | "stalled" | "off" | "setting-up";
+
 /** What a chip says about itself: its meaning in a sentence, what happens next (and whether the owner is needed), and the help section that says more. */
 export interface ChipMeaning {
   means: string;
@@ -46,7 +49,8 @@ export type ChipKind =
   | `stage:${StageKey}`
   | `status:${Run["status"]}`
   | `flag:${AuditIssue["flags"][number]}`
-  | `audit:${Exclude<AuditIssue["state"], "open">}`;
+  | `audit:${Exclude<AuditIssue["state"], "open">}`
+  | `pulse:${Pulse}`;
 
 /** A line as a sentence: capitalised, with its full stop. */
 const sentence = (line: string) => `${line[0]!.toUpperCase()}${line.slice(1)}.`;
@@ -144,6 +148,12 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "audit:working": { means: "A run is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
   "audit:review": { means: "The issue's pull request is handed over to you.", next: `${YOURS}merge it on Merge.`, help: "merging-from-the-board" },
   "audit:skipped": { means: "A skip label keeps the issue from starting at all.", next: `${YOURS}take the label off to let it be queued.`, help: "the-board" },
+  "pulse:moving": { means: "The project moves: something worked in the last 30 minutes and nothing waits on you.", next: "Nothing to do.", help: "several-repositories" },
+  "pulse:working": { means: "Agents are at work in the project right now; the number is how many.", next: "Nothing to do: Home shows what each one is doing.", help: "several-repositories" },
+  "pulse:questions": { means: "The project has cards open for you; the number is how many.", next: `${YOURS}answer them in the inbox.`, help: "several-repositories" },
+  "pulse:stalled": { means: "The project stopped: nothing worked in the last 30 minutes, or something holds it.", next: "Home names the reason under the project.", help: "several-repositories" },
+  "pulse:off": { means: "The project is off: nothing new starts there.", next: `${YOURS}go live from its header switch.`, help: "several-repositories" },
+  "pulse:setting-up": { means: "The project was added but not started yet.", next: `${YOURS}finish its setup.`, help: "several-repositories" },
 };
 
 /** The checks' chip kind; null when the code host did not say. */

@@ -17,6 +17,7 @@ import { Overview } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { ProjectSelector } from "./ProjectSelector.tsx";
+import { ProjectsStrip } from "./ProjectsStrip.tsx";
 import { applyWidth, dragWidth, MORE_PAGES, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railPx, readWidth, stepWidth, writeWidth } from "./rail.ts";
 import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
@@ -287,6 +288,7 @@ export function App() {
         <span className="text-dim" aria-hidden="true">/</span>
         <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
+        {many && overview && <ProjectsStrip rows={overview.projects} cards={overview.cards} current={across || adding || missing ? null : state.project} view={view} id={id} onMore={() => setPicking((n) => n + 1)} />}
         {across || settingUp || adding || missing ? null : (
           <>
             {confirmLive && (

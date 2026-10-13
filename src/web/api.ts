@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AttentionView, CombinedPipeline, HomeSentence, NeedItem, NextView, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
+import type { FloorAgent, FloorView } from "../floor.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
 import type { Role as CoreRole } from "../core/roles.ts";
@@ -11,6 +12,7 @@ import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats,
 
 export type { Card, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
+export type { FloorAgent, FloorView };
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
@@ -88,6 +90,8 @@ export interface ProjectRow {
   pipeline: ProjectPipeline;
   /** Its row on Home: what it is doing in five words or fewer, when it last worked, and its own sentence. */
   pulse: ProjectPulse;
+  /** Its panel on Home's floor: the agents at work, the issues on the stages, the pulse line. */
+  floor: FloorView;
 }
 
 export interface Overview {

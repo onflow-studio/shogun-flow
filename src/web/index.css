@@ -1397,3 +1397,59 @@ main {
 @utility measure {
   max-width: 80ch;
 }
+
+/* ---- Home's floor: one panel per project that draws what is happening there ---- */
+.floor-panel {
+  transition: border-color 300ms var(--ease-snap);
+}
+/* The agents in a panel: two beside each other when the panel is wide enough, one under the other otherwise. */
+.floor-agents {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+.floor-agent {
+  transition: background-color 150ms var(--ease-snap);
+}
+/* An issue on the strip: a dot in its stage's hue, lit softly; a stage with none keeps one dim mark so the row never collapses. */
+.floor-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 6px -1px color-mix(in srgb, var(--hue, var(--color-accent)) 60%, transparent);
+  animation: floor-dot-in 300ms var(--ease-snap);
+}
+.floor-dot-empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-dim);
+  animation: none;
+}
+@keyframes floor-dot-in {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .floor-dot,
+  .floor-panel,
+  .floor-agent {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* ---- the header's projects strip: every project on every page, the current one with the light under it ---- */
+.strip-chip {
+  position: relative;
+  transition:
+    background-color 150ms var(--ease-snap),
+    color 150ms var(--ease-snap);
+}
+.strip-chip[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: var(--light-x);
+  pointer-events: none;
+}

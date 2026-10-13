@@ -14,6 +14,7 @@ import { CHECKS, LINE } from "../src/web/Merge.tsx";
 import { STAGES } from "../src/web/route.ts";
 import { NextRow, StagePane } from "../src/web/Home.tsx";
 import { DOT, Pill } from "../src/web/ui.tsx";
+import { PULSES } from "../src/web/ProjectsStrip.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,6 +46,7 @@ function rendered(): ChipKind[] {
     ...Object.entries(STATE)
       .filter(([, v]) => v)
       .map(([s]) => `audit:${s}` as ChipKind),
+    ...PULSES.map((p) => `pulse:${p}` as ChipKind),
   ];
 }
 

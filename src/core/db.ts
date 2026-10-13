@@ -249,6 +249,18 @@ export class Db {
     return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
   }
 
+  /** A run's latest events of these types, newest first: enough for its newest feed line to be summed up. */
+  runEventsOf(runId: string, types: string[], limit: number): EventRow[] {
+    return this.db.prepare(`SELECT * FROM events WHERE run_id = ? AND type IN (${types.map(() => "?").join(",")}) ORDER BY id DESC LIMIT ?`).all(runId, ...types, limit) as unknown as EventRow[];
+  }
+
+  /** The project's events per hour from `since`, but the plumbing: `hour` is the bin from `since` (0 the first), a row only for the hours that had any. */
+  eventsByHour(project: string, since: number, hourMs: number): Array<{ hour: number; count: number }> {
+    const plumbing = PLUMBING.types.map(() => "?").join(",");
+    const rows = this.db.prepare(`SELECT CAST((ts - ?) / ? AS INTEGER) AS hour, COUNT(*) AS count FROM events WHERE project = ? AND ts >= ? AND type NOT IN (${plumbing}) GROUP BY hour`).all(since, hourMs, project, since, ...PLUMBING.types) as Array<{ hour: number; count: number }>;
+    return rows.map((r) => ({ hour: Number(r.hour), count: Number(r.count) }));
+  }
+
   /** The project's last sign of work: a run's last event, end or merge, whichever is latest; null when no run ever was. */
   lastActivity(project: string): number | null {
     const r = this.db.prepare("SELECT MAX(MAX(last_event_at, COALESCE(ended_at, 0), COALESCE(merged_at, 0))) AS at FROM runs WHERE project = ?").get(project) as { at: number | null };
@@ -373,8 +385,8 @@ export class Db {
   /** Told of every event written, after it is: the daemon's log hangs here (`log.ts`), so every decision is one line there too. */
   onEvent: ((project: string, runId: string | null, actor: string, type: string, summary: string) => void) | null = null;
 
-  addEvent(project: string, runId: string | null, actor: string, type: string, summary: string): void {
-    this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, Date.now(), actor, type, summary.slice(0, 500));
+  addEvent(project: string, runId: string | null, actor: string, type: string, summary: string, at = Date.now()): void {
+    this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, at, actor, type, summary.slice(0, 500));
     this.onEvent?.(project, runId, actor, type, summary.slice(0, 500));
   }
 

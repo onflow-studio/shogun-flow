@@ -40,6 +40,7 @@ import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
 import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
+import { floorView, HOUR_MS, pulseBins, pulseSince } from "../floor.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
 import { ENDED_GRACE_MS, runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
@@ -369,6 +370,7 @@ export function makeApi(d: ApiDeps): Hono {
         started: isStarted(db, p.project),
         pipeline: pipelines.get(p.project),
         pulse: projectPulse(pulses[k]!, now),
+        floor: floorView({ live: pulses[k]!.live.map((run) => ({ run, events: db.runEventsOf(run.id, FEED_TYPES, FEED_PER_RUN) })), stages: homes.get(p.project)!.stages, hours: pulseBins(db.eventsByHour(p.project, pulseSince(now), HOUR_MS)), needs: pulses[k]!.needs }),
       })),
       pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),
       problems: d.problems(),
