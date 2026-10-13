@@ -797,6 +797,97 @@ describe("a usage limit", () => {
   });
 });
 
+describe("a card whose issue moved on", () => {
+  const says = (id: string, message: string) => runs.onHook(id, "Stop", { last_assistant_message: message });
+  const planCard = async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    await says(run.id, "The plan adds GET /version next to /health.\n\nPLAN READY");
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "plan", status: "open" });
+    return { run, card: card! };
+  };
+  const closed = (id: number) => db.getCard(id)!;
+
+  it("closes a plan card once its issue is queued, on the tracker or by a builder starting on it", async () => {
+    const { run, card } = await planCard();
+    await runs.monitor();
+    expect(closed(card.id).status).toBe("open");
+    tracker.ready = async () => [ISSUE, OTHER];
+    await runs.monitor();
+    expect(closed(card.id)).toMatchObject({ status: "dismissed", answer: "the issue was queued" });
+    expect(db.runEvents(run.id).map((e) => [e.type, e.summary])).toContainEqual(["card.closed", "plan: the issue was queued"]);
+
+    const second = await planCard();
+    await runs.start(OTHER, "dispatcher");
+    expect(closed(second.card.id)).toMatchObject({ status: "dismissed", answer: "the issue was queued" });
+    // Being built already when the daemon looks: the same, said so.
+    tracker.ready = async () => [ISSUE];
+    const third = db.openCard({ project: "acme/widgets", run_id: second.run.id, kind: "plan", question: "#8 Add a version endpoint: the plan is written, build it?" });
+    await runs.monitor();
+    expect(closed(third.id)).toMatchObject({ status: "dismissed", answer: "the issue is being built" });
+  });
+
+  it("closes any card once its issue is closed, confirmed by the tracker, and stops a run held on it", async () => {
+    const { card } = await planCard();
+    const run = await runs.start(ISSUE, "dispatcher");
+    await says(run.id, "BLOCKED: the issue does not say which port");
+    const blocked = db.openCards().find((c) => c.kind === "blocked")!;
+    // Missing from the open issues alone is not closed: the tracker's list has a limit.
+    tracker.open = async () => [];
+    await runs.monitor();
+    expect(db.openCards().map((c) => c.status)).toEqual(["open", "open"]);
+    tracker.issue = async (id) => ({ ...(id === "8" ? OTHER : ISSUE), closed: true });
+    await runs.monitor();
+    expect(closed(card.id)).toMatchObject({ status: "dismissed", answer: "#8 is closed" });
+    expect(closed(blocked.id)).toMatchObject({ status: "dismissed", answer: "#7 is closed" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "stopped by shogun" });
+    expect(tracker.log).toContain("release 7");
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("closes a blocked card once its pull request merged, and the run is over with it", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    db.updateRun(run.id, { pr: 41 });
+    await says(run.id, "BLOCKED: the issue does not say which port");
+    const [card] = db.openCards();
+    await runs.monitor();
+    expect(closed(card!.id).status).toBe("open");
+    tracker.mergedPrs.add(41);
+    await runs.monitor();
+    expect(closed(card!.id)).toMatchObject({ status: "dismissed", answer: "pull request #41 merged" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.getRun(run.id)!.merged_at).not.toBeNull();
+    expect(db.runEvents(run.id).map((e) => e.type)).toEqual(expect.arrayContaining(["card.closed", "pr.merged"]));
+    expect(tracker.log).toContain("release 7");
+    expect(db.openCards()).toEqual([]);
+    expect(db.liveRuns()).toEqual([]);
+  });
+
+  it("closes a failed card once its pull request was closed", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { status: "failed", outcome: "the session died", pr: 41, ended_at: Date.now() });
+    const card = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "failed", question: "the session died", choices: [{ label: "retry" }, { label: "leave it" }] });
+    await runs.monitor();
+    expect(closed(card.id).status).toBe("open");
+    tracker.state = "closed";
+    await runs.monitor();
+    expect(closed(card.id)).toMatchObject({ status: "dismissed", answer: "pull request #41 closed without merging" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "failed" });
+    expect(db.getRun(run.id)!.pr_closed_at).not.toBeNull();
+  });
+
+  it("holds every card while the tracker does not answer", async () => {
+    const { card } = await planCard();
+    tracker.open = async () => {
+      throw new Error("gh: connection refused");
+    };
+    tracker.ready = async () => [ISSUE, OTHER];
+    await runs.monitor();
+    expect(closed(card.id).status).toBe("open");
+  });
+});
+
 describe("a start", () => {
   it("holds a place while its workspace is prepared", async () => {
     let done!: () => void;

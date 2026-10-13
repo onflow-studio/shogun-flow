@@ -366,6 +366,8 @@ export class RunManager {
     if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     const role = this.nextBeforeBuild(issue.id) ?? this.roleAt("build");
     if (!role) throw new Error("no role builds: give one role on: build");
+    // The plan's question is answered by the start itself.
+    this.closeIssueCards(issue.id, ["plan"], "the issue was queued");
     return this.launch(issue, role.name, via);
   }
 
@@ -2126,6 +2128,78 @@ export class RunManager {
     }
   }
 
+  /** Closes the open cards of these kinds on an issue, whichever run opened them; true when there was one. */
+  private closeIssueCards(issue: string, kinds: CardKind[], why: string): boolean {
+    let closed = false;
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => kinds.includes(c.kind))) {
+      const run = this.d.db.getRun(card.run_id);
+      if (!run || run.issue !== issue) continue;
+      this.closeMoved(run, card, why);
+      closed = true;
+    }
+    return closed;
+  }
+
+  /** A card closed because its issue moved on without it: dismissed with the reason, one event. */
+  private closeMoved(run: Run, card: Card, why: string): void {
+    this.d.db.closeCard(card.id, "dismissed", why);
+    this.event(run, "shogun", "card.closed", `${card.kind}: ${why}`);
+    this.d.changed();
+  }
+
+  /**
+   * Cards whose issue moved on without them, closed so the inbox, the phone and the counts agree: a plan
+   * card once its issue is queued, being built, has a pull request or is closed; a blocked or failed card
+   * once its pull request merged or closed (the run is over with it); any card once its issue is closed,
+   * confirmed by the tracker (a live run held on it is stopped: nothing is wanted on a closed issue). The
+   * tracker not answering holds nothing.
+   */
+  private async closeMovedOn(): Promise<void> {
+    this.closeSettledReports();
+    const cards = this.d.db.openCards(undefined, this.d.project);
+    if (!cards.length) return;
+    const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
+    let open: Set<string> | null = null;
+    let ready: Set<string> | null = null;
+    try {
+      open = new Set((await this.d.tracker.open()).map((i) => i.id));
+      if (cards.some((c) => c.kind === "plan")) ready = new Set((await this.d.tracker.ready()).map((i) => i.id));
+    } catch {
+      // Unknown: nothing moved on.
+    }
+    for (const card of cards) {
+      const run = this.d.db.getRun(card.run_id);
+      if (!run || this.onProject(run) || this.d.db.getCard(card.id)?.status !== "open") continue;
+      if (open && !open.has(run.issue) && (await this.d.tracker.issue(run.issue).catch(() => null))?.closed) {
+        this.closeMoved(run, card, `${issueRef(run.issue)} is closed`);
+        if (LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) await this.stop(run.id, "shogun");
+        continue;
+      }
+      if (card.kind === "plan") {
+        const pr = this.d.db.issueRuns(this.d.project, run.issue).find((r) => r.pr != null)?.pr;
+        const why = ready?.has(run.issue) ? "the issue was queued" : live.has(run.issue) ? "the issue is being built" : pr != null ? `the issue has pull request #${pr}` : null;
+        if (why) this.closeMoved(run, card, why);
+      } else if ((card.kind === "blocked" || card.kind === "failed") && run.pr != null) {
+        const pr = await this.d.codeHost.pr(run.pr).catch(() => null);
+        if (pr && pr.state !== "open") await this.settled(run, card, pr);
+      }
+    }
+  }
+
+  /** The pull request of a run held on a blocked or failed card merged or closed without it: the card closes, and the run is over. */
+  private async settled(run: Run, card: Card, pr: PrState): Promise<void> {
+    const now = Date.now();
+    const how = pr.state === "merged" ? "merged" : "closed without merging";
+    this.closeMoved(run, card, `pull request #${pr.number} ${how}`);
+    this.d.db.updateRun(run.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
+    this.event(run, "code-host", pr.state === "merged" ? "pr.merged" : "pr.closed", `pull request #${pr.number} ${how}`);
+    if (!LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) return;
+    this.setStatus(run, "done", { outcome: "ready", pr: pr.number });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} is over: pull request #${pr.number} was ${how}.`), `released ${issueRef(run.issue)}: pull request #${pr.number} ${how}`, "release failed");
+    this.cleanup(run);
+  }
+
   /** Reports left open on pull requests already recorded as merged or closed, from before they were closed with them. */
   private closeSettledReports(): void {
     for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "report")) {
@@ -2287,6 +2361,7 @@ export class RunManager {
       const handed = this.handedOver();
       for (const group of handed.values()) await this.follow(group);
       for (const group of this.offBoard(handed).values()) await this.follow(group, false);
+      await this.closeMovedOn();
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
