@@ -126,7 +126,7 @@ function byPr(runs: Run[]): Run[] {
 export function pipelineView(i: PipelineInput): PipelineView {
   const planOn = i.config.roles.plan;
   const cardFor = new Map<string, Card>();
-  for (const c of i.cards) if (!cardFor.has(c.run_id)) cardFor.set(c.run_id, c);
+  for (const c of i.cards) if (c.run_id && !cardFor.has(c.run_id)) cardFor.set(c.run_id, c);
 
   const issueItem = (issue: Issue, held: string | null): PipelineItem => {
     const item: PipelineItem = { issue: issue.id, title: issue.title, url: issue.url, run: null, role: null, pr: null, held, at: null };
