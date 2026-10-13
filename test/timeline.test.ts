@@ -129,6 +129,18 @@ describe("the timeline", () => {
   });
 });
 
+describe("a parked issue", () => {
+  it("stays on the timeline with what it waits for and since when, with or without runs", () => {
+    const park = { issue: "590", probe: { kind: "url" as const, url: "https://x" }, since: NOW - 2 * HOUR, line: "waiting for https://x since Tuesday", what: "https://x" };
+    const blocked = run("590", { status: "stopped", outcome: "stopped by owner", started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const v = view({}, { ended: [blocked], parks: [park] });
+    expect(lines(v)).toEqual(["#590  building → stopped → waiting for https://x since Tuesday"]);
+    expect(v.days[0]!.items[0]!.steps.at(-1)).toEqual({ text: "waiting for https://x since Tuesday", at: NOW - 2 * HOUR, stage: "stopped" });
+    const alone = view({}, { parks: [{ ...park, issue: "591" }] });
+    expect(lines(alone)).toEqual(["#591  waiting for https://x since Tuesday"]);
+  });
+});
+
 describe("the fixture", () => {
   const headers = { host: "127.0.0.1:4700", "x-shogun-token": TOKEN };
   it("shows each of Home's three sentences across its projects: questions, moving, stalled", async () => {

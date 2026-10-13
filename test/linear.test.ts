@@ -139,7 +139,7 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
   return { fetch, calls, issues, labels, relations, issue };
 }
 
-const OPTIONS: LinearOptions = { team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: true };
+const OPTIONS: LinearOptions = { team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: true, waiting: { label: "waiting" } };
 
 function linear(over: Partial<LinearOptions> = {}, fake = fakeLinear()) {
   const t = new LinearTracker(KEY, () => ({ ...OPTIONS, ...over }), fake.fetch, ENDPOINT);

@@ -51,7 +51,7 @@ describe("the daemon's heartbeat", () => {
       config,
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: {} as RunManager,
+      runs: { parks: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

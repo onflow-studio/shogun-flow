@@ -47,6 +47,20 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
     }
   };
 
+  const unpark = async (issue: string) => {
+    setBusy(`${issue}:unpark`);
+    setError(null);
+    try {
+      await post(scoped(`/park/${encodeURIComponent(issue)}/unpark`));
+      setRefresh((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
+      onError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const view = audit ? planningView(audit, pipeline, state.runs.map((r) => r.issue), { plan: state.plan, cap: state.settings.maxAgents }) : null;
   const canPlan = !!audit?.canPlan && !!view?.planOn;
   const reading = (
@@ -103,6 +117,23 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
         )}
         {error && <div className="verbatim border-t border-border px-[var(--gutter,1.5rem)] py-3 text-13 text-danger max-md:px-4">{error}</div>}
       </Section>
+
+      {state.parks.length > 0 && (
+        <Section title={`parked · ${state.parks.length}`} right={<span className="text-11 text-muted max-md:hidden">waiting for something outside the repository; shogun-flow probes hourly and queues them again when it clears</span>}>
+          <ul>
+            {state.parks.map((park) => (
+              <li key={park.issue} className="flex min-h-9 items-center gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5" data-park={park.issue}>
+                <span className="dot" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
+                <span className="verbatim w-12 flex-none text-12 text-muted">{issueRef(park.issue)}</span>
+                <span className="verbatim min-w-0 flex-1 truncate text-12 text-muted" title={park.what}>{park.line}</span>
+                <Button disabled={busy === `${park.issue}:unpark`} onClick={() => unpark(park.issue)} title="queued to build on the next pass">
+                  unpark now
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <IssuesPanel id="not-queued" chrome="section" title="not queued yet" about="the open issues no agent will start, and what in them would stall one" unqueued refresh={refresh} onAudit={setAudit} onError={onError} />
     </div>

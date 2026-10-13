@@ -72,7 +72,7 @@ export interface Tracker {
   /** Every open issue, oldest first, with its labels, its description and what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
   open(): Promise<Issue[]>;
   /** The owner queued the issue from the board: to be built (it joins the ready queue), to be planned first, or off both queues. */
-  mark(issue: string, as: "ready" | "plan" | "off", note: string): Promise<void>;
+  mark(issue: string, as: "ready" | "plan" | "off" | "waiting", note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */
@@ -121,6 +121,10 @@ export interface CodeHost {
   baseChecks?(base: string): Promise<BaseChecks>;
   /** Runs the pull request's failing checks again at its head, for one whose base went green without moving. Throws with the reason when it cannot. */
   rerunChecks?(pr: number): Promise<void>;
+  /** For a parked issue's probe: the state of an issue in any repository the login can read; null when it cannot be read. */
+  issueState?(repo: string, number: number): Promise<"open" | "closed" | null>;
+  /** For a parked issue's probe: the state of a pull request in any repository the login can read; null when it cannot be read. */
+  prState?(repo: string, number: number): Promise<"open" | "closed" | "merged" | null>;
 }
 
 /** Where a run happens. */
@@ -406,6 +410,8 @@ export type TriageVerdict = "handled" | "question" | "note" | "failed";
 export interface Choice {
   label: string;
   description?: string;
+  /** The owner types the answer rather than clicking it: the inbox shows the text field with the choice's description as its hint. */
+  takesText?: boolean;
 }
 
 export interface Card {

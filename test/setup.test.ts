@@ -220,7 +220,7 @@ describe("the setup page through the API", () => {
       config,
       tracker: { kind: config.tracker.kind, open: async () => void opened.n++, working: async () => o.working ?? [] } as unknown as Tracker,
       codeHost: { setup: async () => [] } as unknown as CodeHost,
-      runs: { mergeLineView: () => [] } as unknown as RunManager,
+      runs: { mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),

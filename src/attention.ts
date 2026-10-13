@@ -1,6 +1,7 @@
 // Home's question, "is anything stuck or waiting on me?", from what the pipeline already knows: what
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
+import { type ParkView } from "./core/park.ts";
 import type { Mode } from "./core/dispatcher.ts";
 import { type Card, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { issueRef } from "./core/outcome.ts";
@@ -77,6 +78,8 @@ export interface AttentionView {
 export interface AttentionInput {
   mode: Mode;
   pipeline: PipelineView;
+  /** The issues the owner parked on something outside the repository (`RunManager.parks`): held by the owner, each with its line. */
+  parks?: ParkView[];
   /** The project's open cards, each with its run. */
   cards: Array<Card & { run: Run | null }>;
   live: Run[];
@@ -160,6 +163,8 @@ export function attentionView(i: AttentionInput): AttentionView {
 
   const stopped: StoppedItem[] = [];
   const held: StoppedItem[] = [];
+  // Parked issues wait by the owner's choice: held, never stalled, each saying what it waits for and since when.
+  for (const park of i.parks ?? []) held.push({ kind: "issue", issue: park.issue, title: "", reason: park.line, quiet: true, run: null, pr: null, page: "/planning", since: park.since });
   // The agent's usage limit, once: the sessions stopped on it and the places it holds are not stopped on their own.
   if (i.limit) {
     const waits = i.limit.runs ? `${count(i.limit.runs, "session waits", "sessions wait")} on it and no new one starts` : "no new session starts";
