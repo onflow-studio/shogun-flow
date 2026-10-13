@@ -13,6 +13,8 @@ export interface Issue {
   blockedBy?: string[];
   /** Its open sub-issues, by id; left out when the tracker does not say. */
   openChildren?: string[];
+  /** The tracker's workflow state, by name (`Backlog`, `In Progress`); left out where the tracker has none (GitHub). */
+  state?: string;
   /** True when the issue is closed; left out when the tracker does not say. */
   closed?: boolean;
 }

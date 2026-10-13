@@ -371,6 +371,11 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `after-merge` | on a pull request once it is merged, within a day | |
 | `card` | when a card opens, before the inbox and the phone see it; one role at most, in a headless session that reads only | triage |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
+| `every 2h when idle` | once per period, and only while no builder is at work and nothing ready could start | |
+| `at 07:00`, `at 08:30, 18:30`, `at 07:30 mon` | on the project, once per time of day (the machine's local time); with a day of the week, on that day; a day missed is not made up | |
+| `on deploy.failed`, `on pr.red`, any event type | on the project, when the daemon writes the event for it, the event in `{{event}}`; never on an event a run of the role itself wrote | |
+
+Three more lines of frontmatter shape a role on a clock or an event: `cooldown: 20m` (not again within the window after a start), `once: false` (several live runs at a time; `true`, the default, is one), and `only: { label: "Bug report" }` or `only: { state: "Backlog" }` (start only while such open issues exist; they are listed in `{{issues}}`; a state is Linear's, GitHub issues have none).
 
 The prompt may use placeholders, filled when a run starts. One that does not exist stays as written, and one the role's trigger leaves empty is empty. A role's page on Team lists the placeholders its prompt uses and warns about both.
 
@@ -394,8 +399,10 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{checks}}` | the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one | `card` |
 | `{{answers}}` | the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any | `card` |
 | `{{rules}}` | what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any | `card` |
+| `{{event}}` | the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`) | `event` |
+| `{{issues}}` | the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:` | `every`, `event` |
 
-`plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
+`plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge`, on a schedule or on an event is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room, and for its own cooldown, for a live run of it to end and for an issue its `only:` matches. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 

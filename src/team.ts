@@ -2,6 +2,7 @@
 // grouped by where it runs, and the feed of what the agents are doing. Pure: the daemon reads the
 // roles, the config and the database and hands them in.
 import type { Config } from "./config.ts";
+import { eventWords, slotsWords } from "./core/schedule.ts";
 import type { RulesView } from "./core/rules.ts";
 import { type Ending, endingOf } from "./core/outcome.ts";
 import { isOn, type Place, placeholdersIn, placeholderWarnings, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
@@ -53,7 +54,7 @@ export interface TeamView {
 
 /** Where a role sits in the chart: by the place it runs in, or its schedule. */
 export function groupOf(role: Role): TeamGroup {
-  if (role.trigger?.kind === "every") return "scheduled";
+  if (role.trigger?.kind === "every" || role.trigger?.kind === "at" || role.trigger?.kind === "event") return "scheduled";
   if (role.trigger?.kind === "card") return "inbox";
   const place = placeOf(role);
   if (place === "plan") return "planning";
@@ -89,11 +90,13 @@ export function whenText(t: Trigger | null): string {
   if (!t) return "on demand";
   if (t.kind === "place") return PLACE_WORDS[t.place];
   if (t.kind === "card") return "when a card opens, before you see it";
-  const m = t.text.match(/^every (\d+)([mh])$/);
+  if (t.kind === "at") return slotsWords(t.slots);
+  if (t.kind === "event") return eventWords(t.type);
+  const m = t.text.match(/^every (\d+)([mh])/);
   if (!m) return t.text;
   const n = Number(m[1]);
   const unit = m[2] === "h" ? "hour" : "minute";
-  return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`;
+  return `${n === 1 ? `every ${unit}` : `every ${n} ${unit}s`}${t.idle ? ", when idle" : ""}`;
 }
 
 export function teamView({ roles, off, config, stats, rules = null }: { roles: Role[]; off: string[]; config: Config; stats: RoleStats[]; rules?: RulesView | null }): TeamView {

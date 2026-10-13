@@ -165,7 +165,8 @@ describe("when a role runs", () => {
     const when = Object.fromEntries(team.groups.flatMap((g) => g.roles).map((r) => [r.name, r.when]));
     expect(when).toEqual({ planner: "plans the issues marked to plan", builder: "takes ready issues", reviewer: "after the builder", "ci-fixer": "when a pull request turns red", notes: "after merge", audit: "every hour" });
     expect(whenText(null)).toBe("on demand");
-    expect(whenText({ kind: "every", ms: 1_800_000, text: "every 30m" })).toBe("every 30 minutes");
-    expect(whenText({ kind: "every", ms: 7_200_000, text: "every 2h" })).toBe("every 2 hours");
+    expect(whenText({ kind: "every", ms: 1_800_000, text: "every 30m", idle: false })).toBe("every 30 minutes");
+    expect(whenText({ kind: "every", ms: 7_200_000, text: "every 2h", idle: false })).toBe("every 2 hours");
+    expect(whenText({ kind: "every", ms: 7_200_000, text: "every 2h when idle", idle: true })).toBe("every 2 hours, when idle");
   });
 });

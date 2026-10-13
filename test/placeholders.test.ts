@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 
 /** How the README writes where a placeholder is filled. */
 function filledText(filled: readonly FilledAt[]): string {
-  if (filled.length === PLACES.length + 2) return "everywhere";
+  if (filled.length === PLACES.length + 3) return "everywhere";
   if (filled.length === PLACES.length + 1 && !filled.includes("every")) return "every place and `card`, not a schedule";
   return filled.map((f) => `\`${f}\``).join(", ");
 }

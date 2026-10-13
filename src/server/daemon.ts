@@ -106,9 +106,12 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const db = new Db(homeFiles.db);
   // Every event written is a line in the log too, but the agent's chatter: one place, every decision.
   const log = opts.log ?? new FileLog(homeFiles.log);
+  // The roles on events (`on deploy.failed`) hang here too, once the projects are served (below).
+  let onEventRoles: ((project: string, runId: string | null, actor: string, type: string, summary: string) => void) | null = null;
   db.onEvent = (project, runId, actor, type, summary) => {
     const text = eventLine(project, runId, actor, type, summary);
     if (text) log.line(text);
+    onEventRoles?.(project, runId, actor, type, summary);
   };
   const secrets = new SecretStore(homeFiles.secrets);
   const token = daemonToken(homeFiles.token);
@@ -135,6 +138,13 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
 
   // ---- projects ----
   const served = new Map<string, Served & { wasHolding: boolean; dispatchedAt: number }>();
+  // A role on the event starts in that project; the writer never waits for it.
+  onEventRoles = (project, runId, actor, type, summary) => {
+    for (const s of served.values()) {
+      if (s.project !== project) continue;
+      void s.runs.onEvent({ runId, actor, type, summary }).catch((e: Error) => log.error(`a role on ${type} did not start: ${e.message}`, e));
+    }
+  };
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
@@ -218,6 +228,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         // guard. It waits while a dispatch runs.
         mayStart: (): boolean => !dispatching && mode(project) === "live" && holds(self) < config.dispatch.maxAgents && holdsAll() < home().maxAgents && heldReason(gauge.last(), limits(self)) === null,
         live: (): boolean => mode(project) === "live",
+        // A role `when idle` runs only while the dispatcher's plan would start nothing.
+        idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
         hookCommand,
         guardCommand,
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,

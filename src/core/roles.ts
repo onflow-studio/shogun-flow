@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { eventWords, parseSlots, parseSpan, slotsText, type Slot } from "./schedule.ts";
 
 /**
  * Where in the pipeline a role runs:
@@ -24,8 +25,14 @@ export const SINGLE_PLACES: Place[] = ["plan", "build", "red"];
 /** Places whose sessions write: a checkout on the run's branch, and a push. Every other role reads and reports. */
 export const WRITING_PLACES: Place[] = ["build", "red"];
 
-/** `card`: when a card opens, before the inbox and the phone see it (triage); one role at most. */
-export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string } | { kind: "card" };
+/**
+ * When a role runs: a place; a period (`every 30m`, `every 2h when idle`: only while no builder is
+ * at work and nothing ready could start); a time of day (`at 07:00`, `at 08:30, 18:30`, `at 07:30
+ * mon`, the machine's local time, once per slot); an event the daemon writes for the project
+ * (`on deploy.failed`, any event type, its summary in `{{event}}`); or `card`: when a card opens,
+ * before the inbox and the phone see it (triage); one role at most.
+ */
+export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string; idle: boolean } | { kind: "at"; slots: Slot[]; text: string } | { kind: "event"; type: string; text: string } | { kind: "card" };
 
 /** The schedule's bounds: often enough to be useful, rare enough not to fill the machine. */
 const MIN_EVERY_MS = 5 * 60_000;
@@ -47,6 +54,12 @@ export interface Role {
   trigger: Trigger | null;
   /** Why the role is refused: it never runs. */
   error: string | null;
+  /** `cooldown: 20m`: not again within the window after a start; null for none. */
+  cooldownMs: number | null;
+  /** `once: true` (the default): one live run of the role at a time. */
+  once: boolean;
+  /** `only: { label: "Bug report" }` or `only: { state: "Backlog" }`: start only while such open issues exist, listed in `{{issues}}`. */
+  only: { label?: string; state?: string } | null;
   prompt: string;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
@@ -55,25 +68,37 @@ export interface Role {
 
 const UNITS: Record<string, number> = { m: 60_000, min: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
 
-/** `after-build`, `every 30m`, `every 2 hours`; throws with what is wrong and what is known. */
+/** `after-build`, `every 30m`, `every 2h when idle`, `at 07:00`, `at 07:30 mon`, `on deploy.failed`, `card`; throws with what is wrong and what is known. */
 export function parseTrigger(text: string): Trigger {
   const t = text.trim().toLowerCase();
   if ((PLACES as readonly string[]).includes(t)) return { kind: "place", place: t as Place };
   if (t === "card") return { kind: "card" };
-  const every = t.match(/^every\s+(\d+)\s*([a-z]+)$/);
+  const every = t.match(/^every\s+(\d+)\s*([a-z]+?)(\s+when\s+idle)?$/);
   if (every && UNITS[every[2]!]) {
     const n = Number(every[1]);
     const ms = n * UNITS[every[2]!]!;
     if (ms < MIN_EVERY_MS || ms > MAX_EVERY_MS) throw new Error(`on: ${text}: a schedule runs every 5 minutes at the most often and every 7 days at the least`);
-    return { kind: "every", ms, text: `every ${n}${UNITS[every[2]!] === 60_000 ? "m" : "h"}` };
+    const idle = !!every[3];
+    return { kind: "every", ms, text: `every ${n}${UNITS[every[2]!] === 60_000 ? "m" : "h"}${idle ? " when idle" : ""}`, idle };
   }
-  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}), card, or a schedule (every 30m, every 2h)`);
+  const at = t.match(/^at\s+(.+)$/);
+  if (at) {
+    const slots = parseSlots(at[1]!);
+    if (!slots) throw new Error(`on: ${text}: a time of day is written at 07:00, at 08:30, 18:30 or at 07:30 mon`);
+    return { kind: "at", slots, text: slotsText(slots) };
+  }
+  const on = t.match(/^on\s+([a-z][a-z0-9_.-]*)$/);
+  if (on) return { kind: "event", type: on[1]!, text: `on ${on[1]}` };
+  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)`);
 }
 
 /** How a trigger is written. */
 export function triggerText(t: Trigger | null): string {
   return !t ? "never on its own" : t.kind === "place" ? t.place : t.kind === "card" ? "card" : t.text;
 }
+
+/** An event trigger's type in words, for the Team page. */
+export { eventWords };
 
 export function parseRole(file: string, text: string, source: Role["source"]): Role {
   const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -85,10 +110,20 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
   const name = meta.name || file.replace(/\.md$/, "");
   let trigger: Trigger | null = null;
   let error: string | null = null;
+  let cooldownMs: number | null = null;
+  let only: Role["only"] = null;
   try {
     if (meta.on) trigger = parseTrigger(meta.on);
     else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
     else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
+    if (meta.cooldown) {
+      cooldownMs = parseSpan(meta.cooldown);
+      if (cooldownMs === null) throw new Error(`cooldown: ${meta.cooldown}: a cooldown is written 20m, 2h or 1d`);
+    }
+    if (meta.only) {
+      only = parseOnly(meta.only);
+      if (!only) throw new Error(`only: ${meta.only}: written only: { label: "Bug report" } or only: { state: "Backlog" }`);
+    }
   } catch (e) {
     error = `${file}: ${(e as Error).message}`;
   }
@@ -100,10 +135,23 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     agent: meta.agent || null,
     trigger,
     error,
+    cooldownMs,
+    once: meta.once === undefined ? true : !/^(false|no|off|0)$/i.test(meta.once),
+    only,
     prompt: (m ? m[2]! : text).trim(),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,
   };
+}
+
+/** `{ label: "Bug report" }`, `{ state: "Backlog" }`, or both; null when it says neither. */
+function parseOnly(text: string): Role["only"] {
+  const out: NonNullable<Role["only"]> = {};
+  for (const m of text.matchAll(/(label|state)\s*:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s][^,}]*))/g)) {
+    const value = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+    if (value) out[m[1] as "label" | "state"] = value;
+  }
+  return out.label || out.state ? out : null;
 }
 
 export function loadRoles(builtInDir: string, repoDir: string): Role[] {
@@ -156,14 +204,16 @@ export function readsOnly(role: Role | undefined, name: string): boolean {
   return !place || !WRITING_PLACES.includes(place);
 }
 
-/** Where a placeholder may be filled: a place in the pipeline, `every` for a role on a schedule, or `card` for the one on cards. */
-export type FilledAt = Place | "every" | "card";
+/** Where a placeholder may be filled: a place in the pipeline, `every` for a role on a clock (a period or a time of day), `event` for one on an event, or `card` for the one on cards. */
+export type FilledAt = Place | "every" | "event" | "card";
 
-const ALL: readonly FilledAt[] = [...PLACES, "every", "card"];
+const ALL: readonly FilledAt[] = [...PLACES, "every", "event", "card"];
 const ON_AN_ISSUE: readonly FilledAt[] = [...PLACES, "card"];
 const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge", "card"];
 const ON_A_CARD: readonly FilledAt[] = ["card"];
 const ON_BUILD: readonly FilledAt[] = ["build"];
+const ON_THE_PROJECT: readonly FilledAt[] = ["every", "event"];
+const ON_AN_EVENT: readonly FilledAt[] = ["event"];
 
 /**
  * The placeholders a role's prompt may use, what each holds and where it is filled: the one list
@@ -188,6 +238,8 @@ export const PLACEHOLDERS = [
   { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
   { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any", filled: ON_A_CARD },
   { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },
+  { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`)", filled: ON_AN_EVENT },
+  { name: "issues", holds: "the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:`", filled: ON_THE_PROJECT },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 
 export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
@@ -202,8 +254,8 @@ export function placeholdersIn(prompt: string): string[] {
 
 /** What is wrong with a role's placeholders: one that does not exist, or one its trigger leaves empty. */
 export function placeholderWarnings(prompt: string, trigger: Trigger | null): string[] {
-  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" ? "every" : trigger.kind === "card" ? "card" : trigger.place;
-  const where = at === "every" ? "on a schedule" : at === "card" ? "on a card" : `at ${at}`;
+  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" || trigger.kind === "at" ? "every" : trigger.kind === "event" ? "event" : trigger.kind === "card" ? "card" : trigger.place;
+  const where = at === "every" ? "on a schedule" : at === "event" ? "on an event" : at === "card" ? "on a card" : `at ${at}`;
   return placeholdersIn(prompt).flatMap((name) => {
     const known = PLACEHOLDERS.find((p) => p.name === name);
     if (!known) return [`{{${name}}} is not a placeholder: it stays as written`];
