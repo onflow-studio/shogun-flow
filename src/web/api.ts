@@ -169,6 +169,18 @@ export interface MachineView {
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */
   accountsDir: string;
+  /** Remote access over a private network (`src/remote.ts`): the settings, the last use, one line, and the instructions per way of serving. */
+  remote: RemoteView;
+}
+
+export interface RemoteView {
+  on: boolean;
+  hosts: string[];
+  header: string;
+  allow: string[];
+  last: { identity: string; at: number } | null;
+  line: string;
+  instructions: Array<{ kind: "mesh" | "ssh"; title: string; command: string; lines: string[] }>;
 }
 
 

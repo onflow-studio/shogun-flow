@@ -267,6 +267,17 @@ What else your user can read stays readable to them. Codex has no such rules, so
 
 A session's environment holds nothing worth taking: its run's secret, which its hooks send to the daemon, is in a file in the run's folder (mode 600) that only the hooks read.
 
+### Remote access
+
+The board answers this machine only, and that does not change. To use it from another device, run a proxy of your own on a private network and let the guard know about it: `shogun-flow remote on`, then on the board's Machine page the host the proxy answers on and who may come through it.
+
+Two ways, both yours to run:
+
+- A mesh VPN's serve command, which puts the board on this machine's private name with TLS and tells the daemon who is calling in a header (`x-forwarded-user` by default; the Machine page can name another). Add that name to the hosts list and the identities the proxy sends to the allow list. The usual one looks like `<mesh> serve --bg --https=443 http://127.0.0.1:4700`.
+- An SSH tunnel from the device you are on: `ssh -N -L 4700:127.0.0.1:4700 <machine>`, then `http://127.0.0.1:4700` there. It arrives as local and needs nothing on the board; close the tunnel and the board is local again.
+
+Through the proxy the guard is the same guard: the token cookie on every request, same origin, JSON only; and on top of it the host must be on the list and the identity header must name someone on the allow list, else the request is refused like any other. An empty allow list lets nobody in. Secrets are never read or written through the proxy, and the remote settings themselves change only from this machine. `shogun-flow remote status --check https://<host>` says whether the proxy answers; the Machine page says when it was last used and by whom. Nothing here exposes the daemon to the public internet, and shogun-flow never binds to another interface.
+
 ### The board's port
 
 The board listens on `127.0.0.1` only. Its API wants the daemon's token on every request: the board's page sets it in a cookie (`HttpOnly`, `SameSite=Strict`, for `/api` only), never in the page's text, and only when a browser opens the page itself (it sends `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`): a plain `curl` of the page gets the page and no cookie. The CLI reads the token from `~/.shogun/daemon.json`. A request a browser marks as coming from another site is refused, and no page may hold the board in a frame. The token stops other websites open in your browser and a casual call from a local process; a local process set on faking a browser's headers is not stopped, since anything running as you can send them. Keeping agents off the port is the sandbox's job: a session's shell can neither read the token nor reach the port, and the guard refuses commands that name either.

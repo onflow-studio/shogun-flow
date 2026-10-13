@@ -83,7 +83,7 @@ describe("shareCap", () => {
 describe("the list of projects", () => {
   it("adds a repository once, and removes it", () => {
     const home = mkdtempSync(join(tmpdir(), "shogun-home-"));
-    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } });
+    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, phone: { on: true, server: "https://ntfy.sh" } });
     expect(addProject("/src/widgets", home)).toBe(true);
     expect(addProject("/src/widgets/", home)).toBe(false);
     expect(addProject("/src/gadgets", home)).toBe(true);
@@ -187,7 +187,7 @@ describe("the API", () => {
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
-      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }),
+      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, phone: { on: true, server: "https://ntfy.sh" } }),
       saveHome: () => {},
       reserve: async () => {},
       secrets: new SecretStore("/nonexistent/secrets.json", {}),

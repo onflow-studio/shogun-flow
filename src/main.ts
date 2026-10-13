@@ -11,13 +11,14 @@ import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles } from "./core/roles.ts";
-import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject } from "./home.ts";
+import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
 import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
 import { moveHint, noteToDaemon, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
+import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteLine } from "./remote.ts";
 import { TOKEN_HEADER } from "./token.ts";
 import { permissionsPrompt } from "./trust.ts";
 
@@ -32,6 +33,8 @@ usage
   shogun-flow note <path> "…"  a note to every agent of that repository: typed into its live sessions, told to its new ones
   shogun-flow note <path> --clear  clear it
   shogun-flow list           the repositories on the list
+  shogun-flow remote on|off  serve the board through a proxy you run (a mesh VPN's serve, an SSH tunnel); the daemon stays on 127.0.0.1
+  shogun-flow remote status [--check <url>]  whether it is on, who may, and whether the board answers at that address
   shogun-flow start          start the board for every repository on the list
   shogun-flow stop           stop the daemon; agent sessions go on in tmux
   shogun-flow status         whether the daemon runs, where, what it serves, and whether it is kept running
@@ -223,6 +226,20 @@ function machinePhone(): HomeConfig["phone"] {
   }
 }
 
+/** The last use through the proxy, from the database (`REMOTE_LAST`); null without one or without a database. */
+function remoteLastOf(): RemoteLast | null {
+  const file = homePaths().db;
+  if (!existsSync(file)) return null;
+  try {
+    const db = new Db(file);
+    const raw = db.setting(REMOTE_LAST);
+    db.close();
+    return raw ? (JSON.parse(raw) as RemoteLast) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function main(args: string[]): Promise<void> {
   const command = args[0] && !args[0].startsWith("-") ? args[0] : "";
   const open = !args.includes("--no-open");
@@ -303,6 +320,39 @@ export async function main(args: string[]): Promise<void> {
     if (!running) throw new Error("the daemon is not running: start it with shogun-flow start");
     const r = await noteToDaemon(running, repo, args[2] === "--clear" ? null : text);
     console.log(r);
+    return;
+  }
+  if (command === "remote") {
+    const what = args[1];
+    if (!what || !["on", "off", "status"].includes(what)) throw new Error("usage: shogun-flow remote on | off | status [--check <url>]");
+    const home = loadHome();
+    if (what === "on" || what === "off") {
+      const next = { ...home, remote: { ...home.remote, on: what === "on" } };
+      saveHome(next);
+      const running = runningDaemon();
+      if (running) await reloadDaemon(running).catch(() => false);
+      console.log(what === "on" ? `remote access is on. the daemon still listens on 127.0.0.1:${home.port} only: a proxy you run brings the board to your other devices.` : "remote access is off: the board answers this machine only.");
+      if (what === "on") {
+        for (const kind of REMOTE_KINDS) {
+          const i = remoteInstructions(home.port, kind);
+          console.log(`\n${i.title}:\n  ${i.command}\n${i.lines.map((l) => `  ${l}`).join("\n")}`);
+        }
+        console.log(`\nhosts: ${next.remote.hosts.length ? next.remote.hosts.join(", ") : "none yet"} · allowed: ${next.remote.allow.length ? next.remote.allow.join(", ") : "nobody yet"} · header: ${next.remote.header}\nset them on the board's Machine page.`);
+      }
+      return;
+    }
+    console.log(remoteLine(home.remote, remoteLastOf()));
+    const at = args.indexOf("--check");
+    const url = at >= 0 ? args[at + 1] : undefined;
+    if (url) {
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: "manual" });
+        console.log(`${url} answers (${r.status}): the proxy is up${r.status === 403 ? "; the guard refused it, so the host or the identity is not on the list" : ""}`);
+      } catch (e) {
+        console.log(`${url} does not answer: ${(e as Error).message}. is the proxy running?`);
+        process.exitCode = 1;
+      }
+    }
     return;
   }
   if (command === "list") {
