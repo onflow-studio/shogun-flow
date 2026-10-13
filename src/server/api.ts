@@ -28,6 +28,7 @@ import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.t
 import { issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
@@ -277,15 +278,41 @@ export function makeApi(d: ApiDeps): Hono {
     return (p: Served) => kept[p.repo] ?? slugHash(p.project);
   };
 
+  /** Each project's team, as kept on the list by path; null for one in no team. */
+  const teamsOf = () => {
+    const kept = d.home().teams;
+    return (p: Served) => teamName(kept[p.repo]);
+  };
+
   app.get("/api/projects", (c) => {
     const hue = huesOf();
+    const team = teamsOf();
     return c.json({
       build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
-      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, hue: hue(p), mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
+      projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, hue: hue(p), team: team(p), mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
       problems: d.problems(),
     });
+  });
+
+  /** A project's team, written to the list in `~/.shogun/config.json`: null, or an empty name, takes it out of its team. */
+  app.post("/api/projects/team", async (c) => {
+    const body = z.object({ project: z.string().min(1).max(200), team: z.string().max(80).nullable() }).parse(await c.req.json());
+    const served = d.projects().find((p) => p.project === body.project || p.repo === body.project);
+    if (!served) throw new FieldError("project", "no such project on the list");
+    const home = d.home();
+    const was = teamName(home.teams[served.repo]);
+    const team = teamName(body.team);
+    if (team !== was) {
+      const teams = { ...home.teams };
+      if (team) teams[served.repo] = team;
+      else delete teams[served.repo];
+      d.saveHome({ ...home, teams });
+      db.addEvent(served.project, null, "owner", "project.team", team ? `in the team ${team}` : was ? `out of the team ${was}` : "in no team");
+      d.changed();
+    }
+    return c.json({ project: served.project, team });
   });
 
   /** The owner's order of the projects, every served one named once: the list in `~/.shogun/config.json` takes it. */
@@ -342,6 +369,7 @@ export function makeApi(d: ApiDeps): Hono {
     const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
     const hue = huesOf();
+    const team = teamsOf();
     const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
     const homes = new Map(projects.map((p) => [p.project, homeOf(p, now)]));
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homes.get(p.project)!)]));
@@ -365,6 +393,7 @@ export function makeApi(d: ApiDeps): Hono {
       projects: projects.map((p, k) => ({
         project: p.project,
         hue: hue(p),
+        team: team(p),
         mode: d.mode(p.project),
         permissions: permissionsHere(db, p.project, p.config),
         maxAgents: p.config.dispatch.maxAgents,

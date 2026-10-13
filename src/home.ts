@@ -37,6 +37,8 @@ export const HomeConfigSchema = z.object({
   projects: z.array(z.string().min(1)).default([]),
   /** Each repository's hue, by path: picked once when it is first served (`hues.ts`), never by its place in the list. */
   hues: z.record(z.string(), z.number().int().min(0)).default({}),
+  /** Each repository's team, by path: the owner's grouping on the board (`teams.ts`); a repository without one is in no team. */
+  teams: z.record(z.string(), z.string().min(1).max(40)).default({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({
@@ -85,6 +87,7 @@ export function removeProject(repo: string, home = homeDir()): boolean {
   if (!config.projects.includes(path)) return false;
   config.projects = config.projects.filter((p) => p !== path);
   delete config.hues[path];
+  delete config.teams[path];
   saveHome(config, home);
   return true;
 }

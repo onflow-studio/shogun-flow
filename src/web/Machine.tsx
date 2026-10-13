@@ -1,6 +1,10 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, get, type MachineView, type Overview as OverviewData, post, type SecretView, type ServiceView, useNow } from "./api.ts";
+import { ApiError, get, type MachineView, type Overview as OverviewData, post, type ProjectRow, type SecretView, type ServiceView, useNow } from "./api.ts";
+import { teamName, teamNames, teamsOf } from "../teams.ts";
+import { railNames } from "./rail.ts";
+import { RoleSquare } from "./ui.tsx";
+import { projectIndex } from "./api.ts";
 import { heartbeatText } from "./heartbeat.ts";
 import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
 import { Button, Orb } from "./ui.tsx";
@@ -222,7 +226,57 @@ function DaemonLine({ overview }: { overview: Pick<OverviewData, "live" | "maxAg
   );
 }
 
-export function Machine({ onError, overview = null }: { onError(e: string): void; overview?: Pick<OverviewData, "live" | "maxAgents" | "startedAt"> | null }) {
+/** One project's team, typed in a field with the names in use to pick from; written on Enter or when the field is left. */
+function TeamField({ row, name, known, onTeam }: { row: Pick<ProjectRow, "project" | "team">; name: string; known: string[]; onTeam(project: string, team: string | null): void }) {
+  const [value, setValue] = useState(row.team ?? "");
+  useEffect(() => setValue(row.team ?? ""), [row.team]);
+  const commit = () => {
+    const team = teamName(value);
+    if (team !== (row.team ?? null)) onTeam(row.project, team);
+  };
+  return (
+    <div className="flex items-center gap-3 border-b border-border px-6 py-3 max-md:px-4" data-team-row={row.project}>
+      <RoleSquare index={projectIndex(row.project)} />
+      <span className="verbatim min-w-0 flex-1 truncate text-13" title={row.project}>{name}</span>
+      <input
+        className="field w-56 max-md:w-40"
+        aria-label={`team of ${row.project}`}
+        placeholder="no team"
+        list="shogun-teams"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+      />
+      <datalist id="shogun-teams">
+        {known.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
+    </div>
+  );
+}
+
+/** Teams: each project's team, by name, on the Machine page. The list is grouped by them on Home, in the header's strip and in the selector. */
+export function TeamsPanel({ rows, onTeam }: { rows: Array<Pick<ProjectRow, "project" | "team">>; onTeam(project: string, team: string | null): void }) {
+  const names = railNames(rows.map((r) => r.project));
+  const known = teamNames(teamsOf(rows.map((r) => r.project), (p) => rows.find((r) => r.project === p)?.team ?? null));
+  return (
+    <Panel title="Teams" about="group your projects: a team's name on each one. Home, the header and the selector show them together; an empty field takes a project out of its team">
+      {rows.map((r) => (
+        <TeamField key={r.project} row={r} name={names.get(r.project) ?? r.project} known={known} onTeam={onTeam} />
+      ))}
+      {!rows.length && <div className="px-6 py-4 text-13 text-muted max-md:px-4">no project is served</div>}
+    </Panel>
+  );
+}
+
+export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
   const [cap, setCap] = useState("");
@@ -262,6 +316,7 @@ export function Machine({ onError, overview = null }: { onError(e: string): void
     <div className="h-full overflow-auto">
       <div className="grid gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
         <PhonePanel onError={onError} />
+        {onTeam && overview?.projects && overview.projects.length > 1 && <TeamsPanel rows={overview.projects} onTeam={onTeam} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
           {view ? (

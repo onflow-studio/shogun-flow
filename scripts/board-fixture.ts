@@ -105,7 +105,8 @@ export function fixtureApi(webDir?: string) {
   return makeApi({
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},
     machine: () => ({ loadPerCore: 0.4, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }), maxAgents: () => 4,
-    home: () => ({ maxAgents: 4, port: 4700, projects: [], hues: {}, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
+    // Two teams, so the board shows its grouping: widgets and gadgets under "acme", tools under "labs".
+    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
     reserve: async () => {}, secrets: store, dispatch: async () => {}, reload: async () => {}, changed: () => {}, listeners: new Set(),
     service: async () => ({ installed: false, running: false }) as never, ...(webDir ? { webDir } : {}),
   });

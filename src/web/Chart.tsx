@@ -4,6 +4,8 @@
 import { type CSSProperties } from "react";
 import { type BoardCard, type ChartRole, link, projectIndex, type ProjectRow } from "./api.ts";
 import { cardLink, pulseOf } from "./Floor.tsx";
+import { hasTeams, teamsOf } from "../teams.ts";
+import { workingIn } from "./ProjectsStrip.tsx";
 import { Ago, Orb, roleHue, roleOrb, RoleSquare } from "./ui.tsx";
 
 const percent = (n: number | null) => (n === null ? "–" : `${Math.round(n * 100)}%`);
@@ -91,10 +93,55 @@ function ProjectNode({ row, name, cards, now }: { row: ProjectRow; name: string;
   );
 }
 
-/** The chart: the owner, the bar, a column per project with its node and its roles. */
-export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; needs: number; now?: number }) {
+/** One project's column: the stub from the bar, its node, and its roles hanging off the spine. */
+function ProjectColumn({ row, name, cards, now }: { row: ProjectRow; name: string; cards: BoardCard[]; now?: number }) {
   return (
-    <div data-chart>
+    <section role="listitem" aria-label={row.project} className="min-w-0" data-panel={row.project}>
+      <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
+      <div className={`rounded-pop ${row.roles.some((r) => r.live > 0 && r.waiting === 0) ? "spin-border" : ""}`} style={{ "--hue": "var(--color-accent)" } as CSSProperties} data-project-live={row.roles.some((r) => r.live > 0) || undefined}>
+        <ProjectNode row={row} name={name} cards={cards} now={now} />
+      </div>
+      {row.started && row.roles.length > 0 && (
+        <ul className="chart-spine ml-5 mt-3 flex flex-col gap-2 pl-3">
+          {row.roles.filter((r) => r.live > 0 || r.waiting > 0).map((r) => (
+            <li key={r.name} className="chart-twig relative">
+              <RoleNode role={r} project={row.project} cards={cards} />
+            </li>
+          ))}
+          {row.roles.filter((r) => r.live === 0 && r.waiting === 0).map((r) => (
+            <li key={r.name} className="chart-twig relative">
+              <IdleRole role={r} project={row.project} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** The columns of a group of projects, side by side under one bar. */
+function Columns({ rows, names, cards, now, label }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; now?: number; label: string }) {
+  return (
+    <div className="chart-bar grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-x-3" role="list" aria-label={label}>
+      {rows.map((row) => (
+        <ProjectColumn key={row.project} row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The chart: the owner, then the projects. With teams (`teamsOf`: the owner's grouping, a team where
+ * its first project is, the projects in no team last as "other projects"), the stem splits into one
+ * row per team, each under its name in small caps with how many agents work there, and its own bar
+ * over its columns. Without any team, one bar over every project, as before.
+ */
+export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; needs: number; now?: number }) {
+  const groups = teamsOf(rows.map((r) => r.project), (p) => rows.find((r) => r.project === p)?.team ?? null);
+  const teams = hasTeams(groups);
+  const rowsOf = (projects: string[]) => projects.map((p) => rows.find((r) => r.project === p)!);
+  return (
+    <div data-chart data-teams={teams || undefined}>
       <section aria-label="the owner" className="chart-owner card mx-auto max-w-xs px-4 py-3 text-center">
         <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-top text-15 font-semibold text-text" aria-hidden="true">
           you
@@ -110,30 +157,25 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
         )}
       </section>
       <div className="chart-stem mx-auto h-5 w-px" aria-hidden="true" />
-      <div className="chart-bar grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-x-3" role="list" aria-label="projects">
-        {rows.map((row) => (
-          <section key={row.project} role="listitem" aria-label={row.project} className="min-w-0" data-panel={row.project}>
-            <div className="chart-stub ml-5 h-4 w-px" aria-hidden="true" />
-            <div className={`rounded-pop ${row.roles.some((r) => r.live > 0 && r.waiting === 0) ? "spin-border" : ""}`} style={{ "--hue": "var(--color-accent)" } as CSSProperties} data-project-live={row.roles.some((r) => r.live > 0) || undefined}>
-              <ProjectNode row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
-            </div>
-            {row.started && row.roles.length > 0 && (
-              <ul className="chart-spine ml-5 mt-3 flex flex-col gap-2 pl-3">
-                {row.roles.filter((r) => r.live > 0 || r.waiting > 0).map((r) => (
-                  <li key={r.name} className="chart-twig relative">
-                    <RoleNode role={r} project={row.project} cards={cards.filter((c) => c.project === row.project)} />
-                  </li>
-                ))}
-                {row.roles.filter((r) => r.live === 0 && r.waiting === 0).map((r) => (
-                  <li key={r.name} className="chart-twig relative">
-                    <IdleRole role={r} project={row.project} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        ))}
-      </div>
+      {teams ? (
+        <div className="chart-teams flex flex-col gap-6">
+          {groups.map((g) => {
+            const members = rowsOf(g.projects);
+            const working = members.reduce((n, r) => n + workingIn(r), 0);
+            return (
+              <section key={g.name ?? ""} className="chart-team" aria-label={g.name ?? "other projects"} data-team={g.name ?? ""}>
+                <div className="chart-team-head flex items-center gap-3">
+                  <span className="label-caps">{g.name ?? "other projects"}</span>
+                  <span className="text-11 text-muted" data-team-working>{working ? `${working} ${working === 1 ? "agent" : "agents"} working` : "nothing working"}</span>
+                </div>
+                <Columns rows={members} names={names} cards={cards} now={now} label={g.name ?? "other projects"} />
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <Columns rows={rows} names={names} cards={cards} now={now} label="projects" />
+      )}
     </div>
   );
 }

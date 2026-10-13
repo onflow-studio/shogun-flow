@@ -8,6 +8,7 @@ import type { ProjectRow } from "../src/web/api.ts";
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
 const { MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
+const { HomeChart } = await import("../src/web/Chart.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
 const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
@@ -17,6 +18,7 @@ const pipeline = (s: StageSummary[]): ProjectPipeline => ({ needs: 0, stopped: 0
 const row = (project: string, s: StageSummary[], over: Partial<ProjectRow> = {}): ProjectRow => ({
   project,
   hue: 0,
+  team: null,
   mode: "live",
   permissions: "auto",
   maxAgents: 2,
@@ -105,6 +107,24 @@ describe("the overview's projects × stages grid", () => {
     const d = new DOMParser().parseFromString(renderToStaticMarkup(h(StageGrid, { stages: stages({}), projects: touched, inInbox: () => 0, needs: 0, stopped: 0 })), "text/html");
     expect(d.querySelector("[data-figure='per pr']")!.children[1]!.textContent).toBe("1");
     expect([...d.querySelectorAll("[data-col='per-pr']")].map((x) => x.textContent)).toEqual(["0.5", "2"]);
+  });
+});
+
+describe("Home's chart with teams", () => {
+  const rows = (teams: Array<string | null>) => ["acme/widgets", "acme/gadgets", "acme/tools"].map((p, i) => row(p, stages({}), { team: teams[i] ?? null }));
+  it("groups the columns by team, each under its name with how many agents work there, the projects in no team last", () => {
+    const page = renderToStaticMarkup(h(HomeChart, { rows: rows(["Flow", null, "Flow"]), names: new Map(), cards: [], needs: 0 }));
+    expect(page).toContain('data-teams="true"');
+    expect([...page.matchAll(/data-team="([^"]*)"/g)].map((m) => m[1])).toEqual(["Flow", ""]);
+    expect(page).toContain("other projects");
+    expect([...page.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1])).toEqual(["acme/widgets", "acme/tools", "acme/gadgets"]);
+    expect(page).toContain("nothing working");
+  });
+  it("is one bar over every project when no project has a team", () => {
+    const page = renderToStaticMarkup(h(HomeChart, { rows: rows([null, null, null]), names: new Map(), cards: [], needs: 0 }));
+    expect(page).not.toContain("data-teams");
+    expect(page).not.toContain("data-team=");
+    expect([...page.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1])).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
   });
 });
 

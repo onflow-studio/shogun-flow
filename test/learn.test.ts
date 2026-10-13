@@ -215,7 +215,7 @@ beforeEach(() => {
     setMode: () => {},
     machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
     maxAgents: () => 3,
-    home: () => ({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: false, server: "https://ntfy.sh" } }),
+    home: () => ({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: false, server: "https://ntfy.sh" } }),
     saveHome: () => {},
     reserve: async () => {},
     secrets: { view: () => [], get: () => null, set: () => {}, remove: () => {} } as unknown as Parameters<typeof makeApi>[0]["secrets"],

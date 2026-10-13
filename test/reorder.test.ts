@@ -79,7 +79,7 @@ describe("reordering on the board", () => {
     return { project, repo, baseBranch: "main", config, tracker: { kind: "github", open: async () => [] } as unknown as Tracker, codeHost: {} as CodeHost, runs: { mergeQueue: async () => [], mergeLineView: () => [] } as unknown as RunManager, roles: () => [], rolesDir: "", phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Served["phone"], plan: null };
   };
   const served = [serve("acme/widgets"), serve("acme/gadgets"), serve("acme/tools")];
-  saveHome({ maxAgents: 3, port: 4700, projects: served.map((p) => p.repo), hues: { [served[0]!.repo]: 5, [served[1]!.repo]: 2, [served[2]!.repo]: 7 }, phone: { on: true, server: "https://ntfy.sh" } }, home);
+  saveHome({ maxAgents: 3, port: 4700, projects: served.map((p) => p.repo), hues: { [served[0]!.repo]: 5, [served[1]!.repo]: 2, [served[2]!.repo]: 7 }, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
   for (const p of served) db.setSetting(`${p.project}:started`, "yes");
   // As the daemon does: the served projects in the order of the list.
   const projects = () => {
@@ -243,5 +243,25 @@ describe("reordering on the board", () => {
     expect(list()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
     expect(loadHome(home).projects).toEqual([served[2]!.repo, served[1]!.repo, served[0]!.repo]);
     done();
+  });
+
+  it("keeps a project's team on the list, with an event, and reads it back on the projects list and the overview", async () => {
+    const team = (body: unknown) => request("/api/projects/team", { method: "POST", headers: { "content-type": "application/json", "x-shogun-token": "test-token" }, body: JSON.stringify(body) });
+    expect((await team({ project: "acme/nothing", team: "Flow" })).status).toBe(400);
+    expect((await team({ project: "acme/widgets", team: "  Flow  " })).status).toBe(200);
+    expect((await team({ project: served[1]!.repo, team: "Flow" })).status).toBe(200);
+    expect(loadHome(home).teams).toEqual({ [served[0]!.repo]: "Flow", [served[1]!.repo]: "Flow" });
+    const list = (await (await request("/api/projects", { headers: { "x-shogun-token": "test-token" } })).json()) as { projects: Array<{ project: string; team: string | null }> };
+    expect(Object.fromEntries(list.projects.map((p) => [p.project, p.team]))).toEqual({ "acme/widgets": "Flow", "acme/gadgets": "Flow", "acme/tools": null });
+    // An empty name takes it out; the same team again writes nothing.
+    expect((await team({ project: "acme/gadgets", team: "" })).status).toBe(200);
+    expect((await team({ project: "acme/widgets", team: "Flow" })).status).toBe(200);
+    expect(loadHome(home).teams).toEqual({ [served[0]!.repo]: "Flow" });
+    const said = db.activity(["acme/widgets", "acme/gadgets"], { kind: "settings", q: null, before: null }).events.map((e) => `${e.project} ${e.type} ${e.summary}`);
+    expect(said.filter((l) => l.includes("project.team")).sort()).toEqual(["acme/gadgets project.team in the team Flow", "acme/gadgets project.team out of the team Flow", "acme/widgets project.team in the team Flow"]);
+    const overview = (await (await request("/api/overview", { headers: { "x-shogun-token": "test-token" } })).json()) as { projects: Array<{ project: string; team: string | null }> };
+    expect(Object.fromEntries(overview.projects.map((p) => [p.project, p.team]))).toEqual({ "acme/widgets": "Flow", "acme/gadgets": null, "acme/tools": null });
+    // Back to no team for what follows.
+    await team({ project: "acme/widgets", team: null });
   });
 });

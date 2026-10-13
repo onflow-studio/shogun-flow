@@ -117,7 +117,7 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
     const sent: Array<{ url: string; body: { topic: string; message: string } }> = [];

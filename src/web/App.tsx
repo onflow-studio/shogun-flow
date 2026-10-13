@@ -98,7 +98,7 @@ function useRoute(): Route {
 
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, outdated, tick, reload, reorder } = useBoard(route.project);
+  const { state, overview, projects, offline, empty, outdated, tick, reload, reorder, setTeam } = useBoard(route.project);
   // "later" hides the reload banner until the page loads again.
   const [later, setLater] = useState(false);
   const many = projects.length > 1;
@@ -303,7 +303,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} panels={panels} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
+          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} panels={panels} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} onTeam={(project, team) => setTeam(project, team).catch((e: Error) => onError(`the team was not kept: ${e.message}`))} />
         ) : (
           <nav className="rail flex flex-none flex-col" aria-label="menu">
             <div className="rail-top">
@@ -354,7 +354,7 @@ export function App() {
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
-            {view === "machine" && <Machine onError={onError} overview={overview} />}
+            {view === "machine" && <Machine onError={onError} overview={overview} onTeam={(project, team) => setTeam(project, team).catch((e: Error) => onError(`the team was not kept: ${e.message}`))} />}
               </>
             )}
           </PageBoundary>
@@ -651,7 +651,7 @@ function AddLink({ adding }: { adding: boolean }) {
  * that project's pages (no inbox of its own: the main one, filtered, is its): Timeline, Team, Settings and `more`.
  * A project being set up has Setup and Settings.
  */
-function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, panels, onReorder }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; panels?: ReactNode; onReorder(order: string[]): void }) {
+function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, panels, onReorder, onTeam }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; panels?: ReactNode; onReorder(order: string[]): void; onTeam(project: string, team: string | null): void }) {
   const all = overview?.cards.length ?? 0;
   const row = overview?.projects.find((r) => r.project === project) ?? null;
   const started = row?.started ?? true;
@@ -662,7 +662,7 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
       <div className="rail-top">
         <RailTop view={view} needs={all} here={!here} />
       </div>
-      <ProjectSelector projects={projects} rows={overview?.projects ?? []} current={project} view={view} id={id} picking={picking} onReorder={onReorder} />
+      <ProjectSelector projects={projects} rows={overview?.projects ?? []} current={project} view={view} id={id} picking={picking} onReorder={onReorder} onTeam={onTeam} />
       {started ? (
         <>
           <ProjectPages project={project} view={view} working={working} page={page} />
