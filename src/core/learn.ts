@@ -111,6 +111,7 @@ export class TriageLearning {
   }
 
   /** The owner dismissed the proposal card: not now. The count starts again. */
+  // A snooze is neither an answer nor a dismissal: nothing here counts it; the card comes back as it was.
   dismissed(card: Card): void {
     const rule = this.ruleOf(card);
     this.d.db.updateTriageRule(rule.id, { status: "counting", applied: 0, cards: [], proposal: null });

@@ -102,6 +102,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
 export const INBOX_SHORTCUTS: Shortcut[] = [
   { keys: "j k", does: "move" },
   { keys: "a b c", does: "answer" },
+  { keys: "z", does: "snooze 4 h" },
   { keys: "enter", does: "open run" },
 ];
 
@@ -117,6 +118,7 @@ const PAGE_SHORTCUTS: Shortcut[] = [
   { keys: "a b c", does: "answer with that choice: inbox" },
   { keys: "m", does: "merge, then m again to confirm: inbox (merge items)" },
   { keys: "o", does: "open the pull request: inbox" },
+  { keys: "z", does: "snooze the card for four hours: inbox" },
 ];
 
 export const HELP_SHORTCUTS: Shortcut[] = [

@@ -88,6 +88,12 @@ export function fixFirst(answer: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** How long a snoozed card stays out of the inbox, the counts and the phone. */
+export const SNOOZE_MS = 4 * 3_600_000;
+
+/** A time of day as the board says it (`14:20`), in the machine's local time. */
+const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
 /** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
 export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
@@ -1871,6 +1877,30 @@ export class RunManager {
     await (place === "plan" ? this.plan(issue, "retry") : this.start(issue, "retry"));
   }
 
+  /**
+   * The owner snoozes an open card: it leaves the inbox, the counts and the phone for `SNOOZE_MS`,
+   * then comes back as new (the monitor wakes it: `card.woke`, the notifiers told again). Its run
+   * stays as it is: one waiting on the card keeps waiting. Triage's learning never counts a snooze.
+   */
+  snooze(cardId: number, by = "owner", now = Date.now()): void {
+    const card = this.d.db.getCard(cardId);
+    if (!card || card.status !== "open" || (card.snoozed_until ?? 0) > now) return;
+    const until = now + SNOOZE_MS;
+    this.d.db.snoozeCard(card.id, until);
+    this.d.db.addEvent(card.project, card.run_id, by, "card.snoozed", `${card.kind}: back at ${clockOf(until)}: ${card.question}`.slice(0, 200));
+    this.d.changed();
+  }
+
+  /** The snoozed cards whose time has come, each back as new: an event, the notifiers told again. */
+  private wakeSnoozed(now: number): void {
+    for (const card of this.d.db.wakeSnoozed(this.d.project, now)) {
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+      this.d.db.addEvent(card.project, card.run_id, "shogun", "card.woke", `${card.kind}: back from its snooze: ${card.question}`.slice(0, 200));
+      for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.d.db.addEvent(card.project, card.run_id, n.kind, "notify.warn", `the ${card.kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+      this.d.changed();
+    }
+  }
+
   dismiss(cardId: number, by = "owner"): void {
     const card = this.d.db.getCard(cardId);
     if (!card || card.status !== "open") return;
@@ -2538,6 +2568,7 @@ export class RunManager {
     this.caughtUp = true;
     if (first) this.rereadPlans();
     if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
+    this.wakeSnoozed(now);
     // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
     const waking = now - this.wokeAt < WAKE_GRACE_MS;
     for (const listed of this.d.db.liveRuns(this.d.project)) {

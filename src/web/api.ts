@@ -71,6 +71,8 @@ export interface State {
   touches: TouchStats[];
   tokens: TokenStats[];
   cards: BoardCard[];
+  /** The cards the owner snoozed, soonest back first: the inbox's folded section, out of every count. */
+  snoozed: BoardCard[];
   /** False until the project is started from its setup page: the board shows setup instead of home. */
   started: boolean;
   /** When the daemon last looked at the tracker, when it looks next, and when it started. */
@@ -122,6 +124,8 @@ export interface Overview {
   pipeline: CombinedPipeline;
   problems: Array<{ repo: string; error: string }>;
   cards: BoardCard[];
+  /** Every project's snoozed cards, soonest back first. */
+  snoozed: BoardCard[];
 }
 
 export interface RunDetail {

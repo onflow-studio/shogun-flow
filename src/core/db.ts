@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, issue TEXT, ts INTEGER NOT NULL,
   kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
-  status TEXT NOT NULL, answer TEXT, answered_at INTEGER
+  status TEXT NOT NULL, answer TEXT, answered_at INTEGER, snoozed_until INTEGER
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hr_messages (
@@ -59,7 +59,7 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null };
 }
 
 function triageRule(r: Row): TriageRule {
@@ -83,6 +83,7 @@ export class Db {
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
     for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
+    if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
   }
 
   /**
@@ -470,12 +471,30 @@ export class Db {
     return r ? card(r) : null;
   }
 
-  /** Open cards: of one run, of one project, or every one; with `pending`, those triage still reads too. */
-  openCards(runId?: string, project?: string, pending = false): Card[] {
+  /** Open cards: of one run, of one project, or every one; with `pending`, those triage still reads too. A snoozed one is left out until its time. */
+  openCards(runId?: string, project?: string, pending = false, now = Date.now()): Card[] {
     const rows = this.db
-      .prepare("SELECT * FROM cards WHERE (status = 'open' OR (? AND status = 'pending')) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
-      .all(pending ? 1 : 0, runId ?? null, runId ?? null, project ?? null, project ?? null);
+      .prepare("SELECT * FROM cards WHERE (status = 'open' OR (? AND status = 'pending')) AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
+      .all(pending ? 1 : 0, now, runId ?? null, runId ?? null, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
+  }
+
+  /** The open cards the owner snoozed and whose time has not come, soonest back first: of one project, or every one. */
+  snoozedCards(project?: string, now = Date.now()): Card[] {
+    const rows = this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND snoozed_until > ? AND (? IS NULL OR project = ?) ORDER BY snoozed_until, id").all(now, project ?? null, project ?? null);
+    return (rows as Row[]).map(card);
+  }
+
+  /** Snoozes an open card until `until`; false when it is not open. */
+  snoozeCard(id: number, until: number): boolean {
+    return this.db.prepare("UPDATE cards SET snoozed_until = ? WHERE id = ? AND status = 'open'").run(until, id).changes > 0;
+  }
+
+  /** The snoozed cards whose time has come, woken (their snooze cleared) and returned, oldest first: of one project, or every one. */
+  wakeSnoozed(project?: string, now = Date.now()): Card[] {
+    const due = (this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND snoozed_until IS NOT NULL AND snoozed_until <= ? AND (? IS NULL OR project = ?) ORDER BY id").all(now, project ?? null, project ?? null) as Row[]).map(card);
+    for (const c of due) this.db.prepare("UPDATE cards SET snoozed_until = NULL WHERE id = ?").run(c.id);
+    return due.map((c) => ({ ...c, snoozed_until: null }));
   }
 
   /**

@@ -422,6 +422,8 @@ export interface Card {
   before: { question: string; detail: string | null; choices: Choice[] } | null;
   /** The situation in triage's few words, on a card it handled or asked about: what a rule is made of. */
   pattern?: string | null;
+  /** The owner snoozed it: out of the inbox, the counts and the phone until then, back as new after. Null otherwise. */
+  snoozed_until?: number | null;
 }
 
 /**

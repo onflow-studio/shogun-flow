@@ -340,6 +340,12 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ projects: d.projects().map((p) => p.project), problems: d.problems() });
   });
 
+  /** Every served project's snoozed cards, soonest back first, each with its run: the inbox's folded section. */
+  const snoozed = (project?: string) => {
+    const names = new Set(d.projects().map((p) => p.project));
+    return db.snoozedCards(project).filter((card) => names.has(card.project)).map((card) => ({ ...card, run: card.run_id ? db.getRun(card.run_id) : null }));
+  };
+
   /** Every served project's open cards, oldest first. */
   const inbox = () => {
     const names = new Set(d.projects().map((p) => p.project));
@@ -350,7 +356,7 @@ export function makeApi(d: ApiDeps): Hono {
       return { ...card, choices, run };
     });
   };
-  app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
+  app.get("/api/inbox", (c) => c.json({ cards: inbox(), snoozed: snoozed() }));
 
   /** The Activity page: `?kind=` one kind, `?q=` a search, `?before=` an event id to read on from. */
   const activity = (c: Context, projects: Served[]) => {
@@ -411,6 +417,7 @@ export function makeApi(d: ApiDeps): Hono {
       pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),
       problems: d.problems(),
       cards: inbox(),
+      snoozed: snoozed(),
     });
   });
 
@@ -482,6 +489,7 @@ export function makeApi(d: ApiDeps): Hono {
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
       cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (byId.get(card.run_id) ?? db.getRun(card.run_id)) : null })),
+      snoozed: snoozed(p.project),
       started: isStarted(db, p.project),
       heartbeat: heartbeat(p),
     });
@@ -608,6 +616,14 @@ export function makeApi(d: ApiDeps): Hono {
     await p.runs.answer(card.id, body);
     // A stuck issue's answer changes the plan: the next pass is now, not in a minute.
     if (card.kind === "stuck") void d.dispatch();
+    return c.json({ ok: true });
+  });
+
+  /** The owner snoozes a card: out of the inbox, the counts and the phone for four hours, then back as new. */
+  app.post("/api/p/:project/cards/:id/snooze", (c) => {
+    const p = served(c);
+    const card = cardOf(p, c.req.param("id"));
+    p.runs.snooze(card.id);
     return c.json({ ok: true });
   });
 

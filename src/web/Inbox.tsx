@@ -10,7 +10,7 @@ import { Explain } from "./Explain.tsx";
 import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import type { Route } from "./route.ts";
-import { Ago, Button, DocsLink, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
+import { Ago, Button, DocsLink, Fold, Orb, Pill, ProjectName, RoleSquare, roleHue, Ticks, typing } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
 
@@ -134,6 +134,40 @@ export function ProjectTabs({ projects, counts, total, filter }: { projects: str
 }
 
 /** One item in the list: the verb, the issue's title, then what it is about, the project and when. */
+/** A time of day as the board says it (`14:20`). */
+const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/**
+ * The cards the owner snoozed, folded at the foot of the list: each its issue and title and when it
+ * comes back. They are out of every count meanwhile, so the fold is the one place that still names them.
+ */
+export function Snoozed({ cards, named, open = false }: { cards: BoardCard[]; named: boolean; open?: boolean }) {
+  if (!cards.length) return null;
+  const items = inboxView(cards).flatMap((g) => g.items).sort((a, b) => (a.card.snoozed_until ?? 0) - (b.card.snoozed_until ?? 0));
+  return (
+    <Fold name="inbox-snoozed" label={`snoozed · ${items.length}`} open={open}>
+      <ul className="pb-2" aria-label="snoozed cards" data-snoozed>
+        {items.map((i) => (
+          <li key={i.card.id} className="row cursor-default gap-2 text-12" data-snoozed-card={i.card.id}>
+            <VerbChip verb={i.verb} focusable={false} />
+            <span className="wrap-words verbatim min-w-0 flex-1 text-muted">
+              {i.issue && <span>{issueRef(i.issue.id)} </span>}
+              {i.title}
+              {named && (
+                <>
+                  <span className="text-dim" aria-hidden="true"> · </span>
+                  <ProjectName project={i.card.project} name={i.card.project.slice(i.card.project.indexOf("/") + 1)} className="align-middle" />
+                </>
+              )}
+            </span>
+            <span className="mono flex-none text-11 text-dim" data-back-at>{i.card.snoozed_until != null ? `back at ${clockOf(i.card.snoozed_until)}` : ""}</span>
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  );
+}
+
 export function ItemRow({ item, selected, fresh, named, onSelect }: { item: InboxItem; selected: boolean; fresh: boolean; named: boolean; onSelect(): void }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -252,6 +286,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
   };
   const answer = (body: { option?: number; text?: string }) => act(post(scoped(`/cards/${card.id}/answer`, card.project), body));
   const dismiss = () => act(card.kind === "report" ? post(scoped(`/cards/${card.id}/answer`, card.project), {}) : post(scoped(`/cards/${card.id}/dismiss`, card.project)));
+  const snooze = () => act(post(scoped(`/cards/${card.id}/snooze`, card.project)));
   const prUrl = merge?.item.prUrl ?? item.prUrl;
   const refused = item.verb === "MERGE" ? (merge ? merge.item.refused : "reading the pull request") : null;
   const doMerge = () => {
@@ -357,6 +392,9 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
             {item.dismiss}
           </Button>
         )}
+        <Button variant="ghost" shortcut="z" disabled={busy} onClick={snooze} title="out of the inbox, the counts and the phone for four hours, then back as new" data-snooze>
+          snooze 4 h
+        </Button>
       </div>
       {refused && item.verb === "MERGE" && merge && <p className="wrap-words mt-2 text-12 text-warning">{`cannot merge: ${refused}`}</p>}
 
@@ -630,9 +668,10 @@ function ListEdge({ width, onWidth }: { width: number; onWidth(w: number): void 
  * What needs you, as a list and the open item, like a mail client. With more than one project: every
  * project's, each naming its project, or one project's when `filter` names it; tabs on top with counts.
  */
-export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopped, roleIndex, onError, openId }: { openId?: string | null; cards: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null; roleIndex(role: string): number; onError(e: string): void }) {
+export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filter, runs, merged, dry, stopped, roleIndex, onError, openId }: { openId?: string | null; cards: BoardCard[]; snoozed?: BoardCard[]; projects: string[]; filter: string | null; runs: Run[]; merged: LastMerged | null; dry: boolean; stopped?: StoppedCount | null; roleIndex(role: string): number; onError(e: string): void }) {
   const many = projects.length > 1;
   const cards = filter ? every.filter((c) => c.project === filter) : every;
+  const snoozed = filter ? everySnoozed.filter((c) => c.project === filter) : everySnoozed;
   const groups = useMemo(() => inboxView(cards), [cards]);
   const items = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const counts = useMemo(() => {
@@ -682,6 +721,8 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopp
         const url = mergeOf(item)?.item.prUrl ?? item.prUrl;
         if (!url) return;
         window.open(url, "_blank", "noopener,noreferrer");
+      } else if (e.key === "z") {
+        post(scoped(`/cards/${card.id}/snooze`, card.project)).catch((err: Error) => onError(err.message));
       } else if (e.key === "m" && item.verb === "MERGE") {
         const merge = mergeOf(item);
         if (!merge || merge.item.refused || merge.item.queued || !card.run?.pr) return;
@@ -725,6 +766,7 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopp
                 ))}
               </section>
             ))}
+            <Snoozed cards={snoozed} named={many && !filter} />
             <ListEdge width={width} onWidth={setWidth} />
           </div>
           <div className={`min-w-0 flex-1 overflow-y-auto ${opened ? "" : "max-md:hidden"}`} data-inbox-detail>
@@ -734,6 +776,9 @@ export function Inbox({ cards: every, projects, filter, runs, merged, dry, stopp
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <InboxEmpty runs={runs} merged={merged} dry={dry} stopped={stopped} />
+          <div className="px-page">
+            <Snoozed cards={snoozed} named={many} />
+          </div>
         </div>
       )}
     </div>
