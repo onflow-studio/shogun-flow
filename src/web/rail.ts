@@ -10,17 +10,19 @@ export function railNames(projects: string[]): Map<string, string> {
   return new Map(projects.map((p) => [p, seen.get(repo(p).toLowerCase())! > 1 ? p : repo(p)]));
 }
 
-/** A project's pages under the selector, in the rail's order. Its inbox is the main one's, filtered. */
-export const PROJECT_PAGES: View[] = ["home", "planning", "development", "merge", "done", "history", "activity", "team", "settings"];
+/** A project's pages under the selector, in the rail's order: the timeline, Team and Settings, then the rest behind `more`. Its inbox is the main one's, filtered. */
+export const PROJECT_PAGES: View[] = ["timeline", "team", "settings", ...(["planning", "development", "merge", "done", "history", "activity"] as View[])];
+/** The project's pages the rail keeps behind `more`, folded until one of them is open. */
+export const MORE_PAGES: View[] = ["planning", "development", "merge", "done", "history", "activity"];
 
 /**
  * Where picking `project` goes from the page being looked at: the same page in it (Merge to its Merge,
- * a settings section or an activity filter kept), its Home when that page is not a project's, its Setup
+ * a settings section or an activity filter kept), its timeline when that page is not a project's, its Setup
  * while it is being set up (but Settings, which it has).
  */
 export function switchTarget(project: string, view: View, id: string | null, started: boolean): string {
   const keep = view === "settings" || (started && PROJECT_PAGES.includes(view));
-  const page: View = keep ? view : started ? "home" : "setup";
+  const page: View = keep ? view : started ? "timeline" : "setup";
   const sub = keep && id && (view === "settings" || view === "activity") ? `/${encodeURIComponent(id)}` : "";
   return `#/p/${project}/${page}${sub}`;
 }

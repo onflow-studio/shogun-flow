@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { homeSentence, MOVING_MS, projectDoing, projectPulse, type PulseInput } from "../src/attention.ts";
+import type { PipelineItem, PipelineStage, StageKey } from "../src/pipeline.ts";
+import type { Run } from "../src/core/types.ts";
+
+const NOW = Date.UTC(2026, 9, 8, 12);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+const item = (issue: string, over: Partial<PipelineItem> = {}): PipelineItem => ({ issue, title: `issue ${issue}`, url: "", run: null, role: null, pr: null, held: null, at: null, ...over });
+const stage = (key: StageKey, items: PipelineItem[] = []): PipelineStage => ({ key, count: items.length, detail: "", state: items.length ? "moving" : "empty", items });
+const live = (over: Partial<Run> = {}): Run => ({ id: "r1", project: "acme/widgets", issue: "585", title: "issue 585", url: "", role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: "b", workdir: "/tmp/w", session: "s", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: NOW - HOUR, ended_at: null, last_event_at: NOW - MIN, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, ...over });
+const project = (over: Partial<PulseInput> = {}): PulseInput => ({ project: "acme/widgets", started: true, mode: "live", needs: 0, stopped: [], stages: [], next: { line: "nothing ready: label an issue `ready`", items: [] }, live: [], lastActivity: null, ...over });
+const stopped = (reason: string, over = {}) => ({ kind: "issue" as const, issue: "204", title: "issue 204", reason, quiet: false, run: null, pr: null, page: "/planning", since: null, ...over });
+
+describe("home's one sentence", () => {
+  it("counts the questions first: anything that waits on the owner, over every project", () => {
+    expect(homeSentence([project({ needs: 1 })], NOW)).toEqual({ kind: "questions", text: "1 question for you" });
+    expect(homeSentence([project({ needs: 2, stopped: [stopped("stuck")] }), project({ project: "acme/gadgets", needs: 1 })], NOW)).toEqual({ kind: "questions", text: "3 questions for you" });
+  });
+
+  it("says moving when something worked in the last 30 minutes and nothing waits on the owner", () => {
+    expect(homeSentence([project({ live: [live()] })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(homeSentence([project({ lastActivity: NOW - 10 * MIN })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(homeSentence([project({ lastActivity: NOW - MOVING_MS + 1 })], NOW).kind).toBe("moving");
+    // A run paused on the owner, or idle, is not work.
+    expect(homeSentence([project({ live: [live({ status: "waiting" })] })], NOW).kind).toBe("stalled");
+  });
+
+  it("names the one reason when a project stalled: what stopped, else why nothing works", () => {
+    expect(homeSentence([project({ live: [live()], stopped: [stopped("stuck: waits for #331, which isn't queued")] })], NOW)).toEqual({ kind: "stalled", text: "Stalled: stuck: waits for #331, which isn't queued" });
+    expect(homeSentence([project()], NOW)).toEqual({ kind: "stalled", text: "Stalled: no issues ready" });
+    expect(homeSentence([project({ next: { line: "nothing can start: 1 issue waits · labelled blocked", items: [] } })], NOW).text).toBe("Stalled: nothing can start: 1 issue waits · labelled blocked");
+    expect(homeSentence([project({ next: { line: "the next pass starts 2 issues", items: [{ issue: "1", title: "", plan: false }, { issue: "2", title: "", plan: false }] } })], NOW).text).toBe("Stalled: 2 issues wait for the next pass");
+    expect(homeSentence([project({ mode: "dry" })], NOW).text).toBe("Stalled: off");
+    expect(homeSentence([project({ started: false })], NOW).text).toBe("Stalled: not set up yet");
+    expect(homeSentence([project({ live: [live({ last_event_at: NOW - 45 * MIN })] })], NOW).text).toBe("Stalled: nothing has moved for 45 min");
+    // What only waits for a place is quiet, not a stall.
+    expect(homeSentence([project({ lastActivity: NOW - MIN, stopped: [stopped("only waits for a place", { quiet: true })] })], NOW).kind).toBe("moving");
+  });
+
+  it("names the project with more than one, and the first stalled one speaks", () => {
+    const rows = [project({ lastActivity: NOW - MIN }), project({ project: "acme/gadgets", stopped: [stopped("pull request #41 has been red for 3 hours", { kind: "pr", pr: 41 })] }), project({ project: "acme/tools" })];
+    expect(homeSentence(rows, NOW)).toEqual({ kind: "stalled", text: "Stalled: gadgets · pull request #41 has been red for 3 hours" });
+    expect(homeSentence(rows.map((r) => ({ ...r, stopped: [], lastActivity: NOW - MIN })), NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(homeSentence([], NOW)).toEqual({ kind: "moving", text: "Moving" });
+  });
+});
+
+describe("what a project is doing, in five words or fewer", () => {
+  const words = (s: string) => s.split(/\s+/).length;
+  it("says the questions, else what stopped, else the busiest stage, else what waits", () => {
+    const cases: Array<[PulseInput, string]> = [
+      [project({ started: false }), "setting up"],
+      [project({ needs: 2 }), "2 questions for you"],
+      [project({ stopped: [stopped("stuck", { fix: { ids: ["331"], plan: true } })] }), "stuck on #331"],
+      [project({ stopped: [stopped("conflicts with a run")] }), "#204 cannot start"],
+      [project({ stopped: [stopped("", { kind: "place", issue: null, title: "1 place idle for 45 min" })] }), "a place idle"],
+      [project({ stopped: [stopped("", { kind: "pr", pr: 41 })] }), "pr #41 red"],
+      [project({ stopped: [stopped("", { kind: "run", run: "r1" })] }), "#204 gone quiet"],
+      [project({ stages: [stage("building", [item("585", { run: "r1" }), item("590", { run: "r2" })]), stage("reviewing", [item("591", { run: "r3" })])] }), "building #585, #590"],
+      [project({ stages: [stage("building", [item("1", { run: "a" }), item("2", { run: "b" }), item("3", { run: "c" })])] }), "building 3 issues"],
+      [project({ stages: [stage("reviewing", [item("591", { run: "r3" })])] }), "reviewing #591"],
+      [project({ stages: [stage("planning", [item("12", { run: "r4", role: "planner" })])] }), "planning #12"],
+      [project({ stages: [stage("ready", [item("34", { run: "r5", pr: 34, line: "waiting for checks" })])] }), "merging #34"],
+      [project({ stages: [stage("waiting", [item("12")])] }), "#12 waiting to start"],
+      [project({ mode: "dry", stages: [stage("waiting", [item("12")])] }), "off"],
+      [project({ stages: [stage("merged", [item("100", { run: "r6", pr: 500, at: NOW - 2 * MIN }), item("99", { run: "r7", pr: 499, at: NOW - 2 * HOUR })])] }), "merged #100"],
+      [project(), "nothing queued"],
+    ];
+    for (const [p, text] of cases) {
+      expect(projectDoing(p, NOW)).toBe(text);
+      expect(words(text), text).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it("gives a project its pulse: what it does, when it last worked, and its own sentence", () => {
+    expect(projectPulse(project({ lastActivity: NOW - 5 * MIN, stages: [stage("building", [item("585", { run: "r1" })])] }), NOW)).toEqual({ doing: "building #585", lastActivity: NOW - 5 * MIN, sentence: { kind: "moving", text: "Moving" } });
+  });
+});

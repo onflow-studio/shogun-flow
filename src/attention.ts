@@ -3,7 +3,8 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import type { Mode } from "./core/dispatcher.ts";
 import { type Card, ON_BACKGROUND, type Run } from "./core/types.ts";
-import { holdOf, mergedLine, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
+import { issueRef } from "./core/outcome.ts";
+import { holdOf, mergedLine, type PipelineItem, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */
 export interface NeedItem {
@@ -289,4 +290,119 @@ export function combinePipelines(rows: Array<ProjectPipeline & { project?: strin
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT);
   return { headline: headline(needs, stopped), needs, stopped, held, stages, recent };
+}
+
+// ---- Home's one sentence and each project's pulse ----
+
+/** Something worked this recently: the project moves. */
+export const MOVING_MS = 30 * MINUTE;
+
+/** Home's one sentence: everything moves, something stalled and the one reason, or how many things wait on the owner. */
+export interface HomeSentence {
+  kind: "moving" | "stalled" | "questions";
+  /** `Moving`, `Stalled: no issues ready`, `2 questions for you`. */
+  text: string;
+}
+
+/** One project as Home's sentence and its row read it. */
+export interface PulseInput {
+  project: string;
+  started: boolean;
+  mode: Mode;
+  /** What needs the owner there: open cards and pull requests handed over. */
+  needs: number;
+  stopped: StoppedItem[];
+  stages: PipelineStage[];
+  next: NextView;
+  live: Run[];
+  /** The last sign of work: a run's last event, end or merge; null when no run ever was. */
+  lastActivity: number | null;
+}
+
+/** A project's row on Home: what it is doing in five words or fewer, when it last worked, and the sentence it would say alone. */
+export interface ProjectPulse {
+  doing: string;
+  lastActivity: number | null;
+  sentence: HomeSentence;
+}
+
+const shortName = (project: string) => project.slice(project.indexOf("/") + 1);
+const refs = (ids: string[]) => ids.map(issueRef).join(", ");
+
+/** Whether anything worked in the last 30 minutes: a run at work with a recent event, or a run that ended or merged. */
+function worked(p: Pick<PulseInput, "live" | "lastActivity">, now: number): boolean {
+  if (p.live.some((r) => r.status !== "waiting" && r.status !== "idle" && now - r.last_event_at < MOVING_MS)) return true;
+  return p.lastActivity != null && now - p.lastActivity < MOVING_MS;
+}
+
+/** Why a project with nothing stopped and nothing working stands still. */
+function quietReason(p: PulseInput, now: number): string {
+  if (!p.started) return "not set up yet";
+  if (p.mode === "dry") return "off";
+  if (p.live.length) return `nothing has moved for ${duration(now - Math.max(...p.live.map((r) => r.last_event_at)))}`;
+  if (p.next.items.length) return `${count(p.next.items.length, "issue waits", "issues wait")} for the next pass`;
+  if (p.next.line.startsWith("nothing ready")) return "no issues ready";
+  return p.next.line;
+}
+
+/** The first thing that stalled a project: what stopped there, else why nothing works; null while it moves. */
+function stallOf(p: PulseInput, now: number): string | null {
+  const stopped = p.stopped.find((x) => !x.quiet);
+  if (stopped) return stopped.reason;
+  return worked(p, now) ? null : quietReason(p, now);
+}
+
+/**
+ * Home's one sentence over every project: `N questions for you` when anything waits on the owner (it opens the inbox),
+ * else `Stalled: <one reason>` when a project stopped or nothing worked in the last 30 minutes (the project named with
+ * more than one), else `Moving`.
+ */
+export function homeSentence(rows: PulseInput[], now: number): HomeSentence {
+  const needs = rows.reduce((n, r) => n + r.needs, 0);
+  if (needs) return { kind: "questions", text: `${count(needs, "question", "questions")} for you` };
+  for (const r of rows) {
+    const reason = stallOf(r, now);
+    if (reason) return { kind: "stalled", text: `Stalled: ${rows.length > 1 ? `${shortName(r.project)} · ` : ""}${reason}` };
+  }
+  return { kind: "moving", text: "Moving" };
+}
+
+/** What a stopped item is, in a few words. */
+function stoppedShort(x: StoppedItem): string {
+  if (x.kind === "issue") return x.fix ? `stuck on ${refs(x.fix.ids)}` : `${issueRef(x.issue!)} cannot start`;
+  if (x.kind === "place") return "a place idle";
+  if (x.kind === "pr") return `pr #${x.pr} red`;
+  return `${x.issue ? issueRef(x.issue) : "a run"} gone quiet`;
+}
+
+/** A stage's issues in a few words: `#585`, `#585, #590`, `3 issues`. */
+function few(items: PipelineItem[]): string {
+  return items.length > 2 ? count(items.length, "issue", "issues") : refs(items.map((x) => x.issue));
+}
+
+/** What the project is doing, in five words or fewer. */
+export function projectDoing(p: PulseInput, now = Date.now()): string {
+  if (!p.started) return "setting up";
+  if (p.needs) return `${count(p.needs, "question", "questions")} for you`;
+  const stopped = p.stopped.find((x) => !x.quiet);
+  if (stopped) return stoppedShort(stopped);
+  const items = (key: StageKey) => p.stages.find((s) => s.key === key)?.items ?? [];
+  const building = items("building");
+  if (building.length) return `building ${few(building)}`;
+  const reviewing = items("reviewing");
+  if (reviewing.length) return `reviewing ${few(reviewing)}`;
+  const planning = items("planning").filter((x) => x.run);
+  if (planning.length) return `planning ${few(planning)}`;
+  const inLine = items("ready").filter((x) => x.line);
+  if (inLine.length) return `merging ${few(inLine)}`;
+  const waiting = [...items("waiting"), ...items("planning")].filter((x) => !x.run);
+  if (p.mode === "dry") return "off";
+  if (waiting.length) return `${few(waiting)} waiting to start`;
+  const merged = items("merged").filter((x) => x.at != null && now - x.at < MOVING_MS);
+  if (merged.length) return `merged ${few(merged)}`;
+  return "nothing queued";
+}
+
+export function projectPulse(p: PulseInput, now: number): ProjectPulse {
+  return { doing: projectDoing(p, now), lastActivity: p.lastActivity, sentence: homeSentence([p], now) };
 }

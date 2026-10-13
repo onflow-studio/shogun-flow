@@ -7,14 +7,15 @@ describe("the rail's project selector", () => {
     expect([...names.values()]).toEqual(["acme/widgets", "gadgets", "example/Widgets"]);
   });
 
-  it("keeps the page when switching, or opens Home where the page is not a project's, or Setup while it is set up", () => {
+  it("keeps the page when switching, or opens the timeline where the page is not a project's, or Setup while it is set up", () => {
     expect(switchTarget("acme/tools", "merge", null, true)).toBe("#/p/acme/tools/merge");
     expect(switchTarget("acme/tools", "development", "r42", true)).toBe("#/p/acme/tools/development");
     expect(switchTarget("acme/tools", "settings", "agent", true)).toBe("#/p/acme/tools/settings/agent");
     expect(switchTarget("acme/tools", "activity", "prs", true)).toBe("#/p/acme/tools/activity/prs");
-    expect(switchTarget("acme/tools", "overview", null, true)).toBe("#/p/acme/tools/home");
-    expect(switchTarget("acme/tools", "inbox", null, true)).toBe("#/p/acme/tools/home");
-    expect(switchTarget("acme/tools", "setup", "step-2", true)).toBe("#/p/acme/tools/home");
+    expect(switchTarget("acme/tools", "timeline", "585", true)).toBe("#/p/acme/tools/timeline");
+    expect(switchTarget("acme/tools", "overview", null, true)).toBe("#/p/acme/tools/timeline");
+    expect(switchTarget("acme/tools", "inbox", null, true)).toBe("#/p/acme/tools/timeline");
+    expect(switchTarget("acme/tools", "setup", "step-2", true)).toBe("#/p/acme/tools/timeline");
     expect(switchTarget("acme/tools", "merge", null, false)).toBe("#/p/acme/tools/setup");
     expect(switchTarget("acme/tools", "settings", "phone", false)).toBe("#/p/acme/tools/settings/phone");
   });

@@ -216,7 +216,7 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .then((v) => {
         setSandboxAsk(null);
         setView(v);
-        location.hash = link("/home");
+        location.hash = link("/timeline");
         onStarted();
       })
       .catch((e: Error) => (e instanceof ApiError && e.ask === "sandbox" ? setSandboxAsk(e.message) : e instanceof ApiError ? setStartError(e.message) : onError(e.message)))

@@ -37,8 +37,9 @@ export const HOW_IT_WORKS: string[] = [
 
 /** Each page in one line. */
 export const PAGES: Array<{ page: string; shows: string }> = [
-  { page: "home", shows: "what needs you, what has stopped and why, and the stages" },
+  { page: "home", shows: "one sentence: moving, stalled and why, or how many questions wait for you; a row per project; more behind more" },
   { page: "inbox", shows: "what needs you, blocking first: the only place you answer anything" },
+  { page: "timeline", shows: "a project's issues in motion, one line each, newest first; open a line for its steps, runs, cards and pull request" },
   { page: "planning", shows: "what waits to start, what is being planned, the issues not queued yet" },
   { page: "development", shows: "the runs at work and the queue; open one to read its screen or stop it" },
   { page: "merge", shows: "the pull requests handed to you, what stands before each merge, a merge button" },
@@ -79,6 +80,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
         ]
       : []),
     { keys: "g h", does: "home" },
+    { keys: "g l", does: "timeline" },
     { keys: "g i", does: "inbox: every project's" },
     { keys: "g p", does: "planning" },
     { keys: "g d", does: "development" },

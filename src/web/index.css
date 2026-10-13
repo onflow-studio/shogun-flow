@@ -909,6 +909,43 @@ main {
   text-transform: uppercase;
   color: var(--color-muted);
 }
+/* What a surface keeps behind `more`: one quiet row that opens it. */
+.fold-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--page-x, 12px);
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 80ms;
+}
+.fold-row:hover {
+  background: color-mix(in srgb, var(--color-raised) 50%, transparent);
+}
+.fold-row:focus-visible {
+  outline: none;
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+/* Home's sentence: one line at 20, and the rows under it. */
+.sentence {
+  padding: 32px var(--page-x, 12px) 24px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+/* A timeline line's steps: the last one in the stage's hue, the others muted, `→` between them. */
+.steps > span + span::before {
+  content: "→";
+  margin: 0 8px;
+  color: var(--color-muted);
+}
+.steps > span:last-child {
+  color: var(--hue, var(--color-text));
+}
 
 .screen {
   background: var(--color-status);

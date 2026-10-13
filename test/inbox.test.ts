@@ -165,13 +165,13 @@ describe("the empty inbox", () => {
   it("agrees with the overview: what has stopped, with the way there", () => {
     const html = renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 2, href: "#/" } }));
     expect(html).toContain("Nothing needs you.");
-    expect(html).toContain("2 things have stopped → overview");
+    expect(html).toContain("2 things have stopped → home");
     expect(renderToStaticMarkup(h(InboxEmpty, { runs: [], merged: null, dry: false, stopped: { count: 0, href: "#/" } }))).not.toContain("stopped");
     const overview = { pipeline: { stopped: 3 }, projects: [{ project: "acme/widgets", pipeline: { stopped: 1 } }] } as unknown as Parameters<typeof inboxStopped>[0];
     expect(inboxStopped(overview, parseRoute("#/inbox"))).toEqual({ count: 3, href: "#/" });
-    // Filtered to one project, or reached by its old address: that project's count, to its Home.
+    // Filtered to one project, or reached by its old address: that project's count, to its timeline.
     for (const hash of ["#/inbox?project=acme/widgets", "#/p/acme/widgets/inbox"]) {
-      expect(inboxStopped(overview, parseRoute(hash))).toEqual({ count: 1, href: expect.stringMatching(/\/home$/) });
+      expect(inboxStopped(overview, parseRoute(hash))).toEqual({ count: 1, href: expect.stringMatching(/\/timeline$/) });
     }
     expect(inboxStopped(null, parseRoute("#/inbox"))).toBeNull();
   });

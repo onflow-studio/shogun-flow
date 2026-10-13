@@ -1,4 +1,5 @@
-import { link, type Overview as Data, type ProjectRow, type StageSummary } from "./api.ts";
+import { type CSSProperties } from "react";
+import { link, type HomeSentence, type Overview as Data, type ProjectRow, type StageSummary } from "./api.ts";
 import { activityLink } from "./Activity.tsx";
 import { useExplain } from "./Explain.tsx";
 import { countColor, Headline, HeldLine, MergedWindow, NextRow, RecentRow, StagePane, stageFacts, StoppedRow } from "./Home.tsx";
@@ -6,7 +7,7 @@ import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
-import { Empty, Orb, ProjectName, Section } from "./ui.tsx";
+import { Ago, Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -124,7 +125,7 @@ export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stage
           const { needs, stopped } = row.pipeline;
           return (
             <div key={row.project} className="contents" data-grid-row={row.project}>
-              <a href={link("/home", row.project)} className={`${pinned} flex items-center px-page py-1.5 no-underline hover:bg-raised`} title={row.project}>
+              <a href={link("/timeline", row.project)} className={`${pinned} flex items-center px-page py-1.5 no-underline hover:bg-raised`} title={row.project}>
                 <ProjectName project={row.project} name={names.get(row.project)} className="text-12 text-text" />
               </a>
               {stages.map(({ key }) => (
@@ -133,7 +134,7 @@ export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stage
               <a href={`#/inbox?project=${encodeURIComponent(row.project)}`} className={`${cell} hover:bg-raised ${needs ? "font-medium text-signal" : "text-muted"}`} title="open cards and pull requests handed over to you" data-col="needs">
                 {needs}
               </a>
-              <a href={link("/home", row.project)} className={`${cell} hover:bg-raised ${stopped ? "text-warning" : "text-muted"}`} title="what quietly stopped moving: listed on its home with why" data-col="stopped">
+              <a href={link("/timeline", row.project)} className={`${cell} hover:bg-raised ${stopped ? "text-warning" : "text-muted"}`} title="what quietly stopped moving: listed under its timeline with why" data-col="stopped">
                 {stopped}
               </a>
               <span className={`${cell} text-muted`} title={touchesText(row.touches)} data-col="per-pr">
@@ -171,8 +172,55 @@ function GridCell({ s, stage, href }: { s: StageSummary | undefined; stage: Stag
   );
 }
 
+/**
+ * Home's one sentence at 20: `Moving` in the slowly moving light, `Stalled: <reason>` in `--warning`, and `N questions
+ * for you` in `--signal`, breathing, as a link to the inbox. The words are the server's.
+ */
+export function Sentence({ sentence }: { sentence: HomeSentence }) {
+  if (sentence.kind === "questions")
+    return (
+      <h1 className="sentence" data-sentence={sentence.kind}>
+        <a href="#/inbox" className="pulse-signal text-signal no-underline hover:underline">{sentence.text}</a>
+      </h1>
+    );
+  return (
+    <h1 className={`sentence ${sentence.kind === "moving" ? "" : "text-warning"}`} data-sentence={sentence.kind}>
+      {sentence.kind === "moving" ? <span className="flow-text">{sentence.text}</span> : sentence.text}
+    </h1>
+  );
+}
+
+/** A project's pulse: the dot's hue and whether it breathes, from its own sentence and state. */
+export function pulseOf(row: Pick<ProjectRow, "started" | "mode" | "runs" | "pulse">): { hue: string; ring: boolean; live: boolean; label: string } {
+  if (!row.started) return { hue: "var(--color-warning)", ring: true, live: false, label: "setting up" };
+  const s = row.pulse.sentence.kind;
+  if (s === "questions") return { hue: "var(--color-signal)", ring: false, live: true, label: "questions for you" };
+  if (s === "stalled") return { hue: "var(--color-warning)", ring: false, live: false, label: "stalled" };
+  if (row.mode !== "live") return { hue: "var(--color-warning)", ring: true, live: false, label: "off" };
+  return { hue: "var(--color-accent)", ring: false, live: row.runs > 0, label: "moving" };
+}
+
+/** One project on Home: its pulse, its name, what it is doing in a few words, and when it last worked. It opens its timeline. */
+export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; now?: number }) {
+  const pulse = pulseOf(row);
+  const last = row.pulse.lastActivity;
+  return (
+    <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="row gap-3 py-1.5 no-underline" data-pulse={pulse.label} title={row.project}>
+      <span className={`dot ${pulse.live ? "glow" : ""}`} role="img" aria-label={pulse.label} style={{ ...(pulse.ring ? { boxShadow: `inset 0 0 0 1px ${pulse.hue}` } : { background: pulse.hue }), ["--hue" as string]: pulse.hue } as CSSProperties} />
+      <ProjectName project={row.project} name={name} className="w-40 flex-none text-13 text-text max-md:w-auto" />
+      <span className="min-w-0 flex-1 truncate text-13" data-doing>{row.pulse.doing}</span>
+      <span className="flex-none text-right text-11 text-muted" data-last>{last != null ? <><Ago ts={last} now={now} /> ago</> : "nothing yet"}</span>
+    </a>
+  );
+}
+
+/**
+ * Home: one sentence, a row per project, nothing else above the fold. The tables, what has stopped, recent and next,
+ * and the machine wait behind `more`, folded until opened.
+ */
 export function Overview({ data }: { data: Data }) {
   const { cards, pipeline } = data;
+  const names = railNames(data.projects.map((r) => r.project));
   // The held line opens the one project holding issues; held in several, each row says how many.
   const holding = data.projects.filter((row) => row.pipeline.held);
   const heldIn = holding.length === 1 ? holding[0]!.project : null;
@@ -180,47 +228,52 @@ export function Overview({ data }: { data: Data }) {
 
   return (
     <div className="flex min-h-full flex-col">
-      <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
-      <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
-
-      <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
-        {data.projects.length ? (
-          <StageGrid stages={pipeline.stages} projects={data.projects} inInbox={(p) => cards.filter((c) => c.project === p).length} needs={pipeline.needs} stopped={pipeline.stopped} />
-        ) : (
-          <Empty title="no project is served" docs="several-repositories" />
-        )}
-        {data.problems.map((p) => (
-          <div key={p.repo} className="row cursor-default text-12">
-            <span className="verbatim min-w-0 flex-1 truncate text-muted" title={p.repo}>{p.repo}</span>
-            <span className="verbatim truncate text-danger" title={p.error}>{p.error}</span>
-          </div>
+      <Sentence sentence={data.sentence} />
+      <div role="list" aria-label="projects" className="border-t border-border">
+        {data.projects.map((row) => (
+          <PulseRow key={row.project} row={row} name={names.get(row.project) ?? row.project} />
         ))}
-        <a href="#/add" className="row text-12 text-muted no-underline hover:text-muted">
-          + add a repository
-        </a>
-      </Section>
+        {!data.projects.length && <Empty title="no project is served" docs="several-repositories" />}
+      </div>
 
-      {stopped.length > 0 && (
-        <Section title="stopped" right={<span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{stopped.length}</span>}>
-          {stopped.map(({ project, item }, i) => (
-            <StoppedRow key={i} item={item} project={project} />
+      <Fold name="home" count={pipeline.needs + pipeline.stopped}>
+        <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
+        <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
+
+        <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>
+          {data.projects.length > 0 && <StageGrid stages={pipeline.stages} projects={data.projects} inInbox={(p) => cards.filter((c) => c.project === p).length} needs={pipeline.needs} stopped={pipeline.stopped} />}
+          {data.problems.map((p) => (
+            <div key={p.repo} className="row cursor-default text-12">
+              <span className="verbatim min-w-0 flex-1 truncate text-muted" title={p.repo}>{p.repo}</span>
+              <span className="verbatim truncate text-danger" title={p.error}>{p.error}</span>
+            </div>
           ))}
+          <a href="#/add" className="row text-12 text-muted no-underline hover:text-muted">
+            + add a repository
+          </a>
         </Section>
-      )}
 
-      <Section title="recent">
-        {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} />) : <div className="px-page py-3 text-12 text-muted">nothing merged or handed over this week</div>}
-      </Section>
+        {stopped.length > 0 && (
+          <Section title="stopped" right={<span className="text-12 font-medium text-warning" title="what quietly stopped moving, each with why">{stopped.length}</span>}>
+            {stopped.map(({ project, item }, i) => (
+              <StoppedRow key={i} item={item} project={project} />
+            ))}
+          </Section>
+        )}
 
-      {data.projects.length > 0 && (
-        <Section title="next">
-          {data.projects.map((row) => (
-            <NextRow key={row.project} next={row.pipeline.next} project={row.project} />
-          ))}
+        <Section title="recent" right={<a href={activityLink(null)} className="text-12 text-muted">activity</a>}>
+          {pipeline.recent.length ? pipeline.recent.map((x, i) => <RecentRow key={i} item={x} project={x.project} />) : <div className="px-page py-3 text-12 text-muted">nothing merged or handed over this week</div>}
         </Section>
-      )}
 
-      <MachineBar data={data} />
+        {data.projects.length > 0 && (
+          <Section title="next">
+            {data.projects.map((row) => (
+              <NextRow key={row.project} next={row.pipeline.next} project={row.project} />
+            ))}
+          </Section>
+        )}
+        <MachineBar data={data} />
+      </Fold>
     </div>
   );
 }

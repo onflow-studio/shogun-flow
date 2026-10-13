@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import { ConfigSchema } from "../src/config.ts";
+import type { Card, Issue, Run } from "../src/core/types.ts";
+import { pipelineView, type PipelineInput } from "../src/pipeline.ts";
+import { LINE_STEPS, timelineLine, timelineView, type TimelineInput } from "../src/timeline.ts";
+import { fixtureApi, PROJECTS, TOKEN } from "../scripts/board-fixture.ts";
+
+const NOW = Date.UTC(2026, 9, 8, 12);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const issue = (id: string, extra: Partial<Issue> = {}): Issue => ({ id, title: `issue ${id}`, body: "", url: `https://example.com/acme/widgets/issues/${id}`, labels: ["ready"], ...extra });
+let n = 0;
+const run = (issueId: string, over: Partial<Run> = {}): Run => ({
+  id: `r${++n}`,
+  project: "acme/widgets",
+  issue: issueId,
+  title: `issue ${issueId}`,
+  url: `https://example.com/acme/widgets/issues/${issueId}`,
+  role: "builder",
+  role_version: "v1",
+  agent: "claude",
+  status: "working",
+  stage: null,
+  pr: null,
+  branch: `shogun/${issueId}`,
+  workdir: "/tmp/x",
+  session: `s${n}`,
+  session_id: null,
+  resumes: 0,
+  resumed_at: null,
+  last_message: null,
+  outcome: null,
+  started_at: NOW - HOUR,
+  ended_at: null,
+  last_event_at: NOW - MIN,
+  cleaned_at: null,
+  merged_at: null,
+  pr_closed_at: null,
+  head: null,
+  tokens_in: 0,
+  tokens_out: 0,
+  tokens_cache_read: 0,
+  tokens_cache_write: 0,
+  model: null,
+  ...over,
+});
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, ts: NOW - 5 * MIN, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+
+function view(p: Partial<PipelineInput> = {}, t: Partial<TimelineInput> = {}) {
+  const pin: PipelineInput = { config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged: [], now: NOW, ...p };
+  const ended = [...(p.handed ?? []), ...(p.merged ?? []), ...(t.ended ?? [])];
+  return timelineView({ pipeline: pipelineView(pin), live: pin.live, ended, cards: pin.cards, redSince: new Map(), autoMerged: [], autoMerge: false, now: NOW, ...t });
+}
+const lines = (v: ReturnType<typeof view>) => v.days.flatMap((d) => d.items.map(timelineLine));
+
+describe("the timeline", () => {
+  it("is empty for a project with nothing in motion", () => {
+    expect(view()).toEqual({ days: [], count: 0, moving: 0 });
+  });
+
+  it("reads one line per issue: the steps so far, joined by arrows, the last one what it does now", () => {
+    const building = run("585", { started_at: NOW - 20 * MIN });
+    const checking = run("586", { status: "checking", pr: 608, started_at: NOW - 50 * MIN });
+    const handed = run("587", { status: "done", outcome: "ready", pr: 609, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const reviewer = run("587", { role: "reviewer", pr: 609, started_at: NOW - 90 * MIN, last_event_at: NOW - 2 * MIN });
+    const v = view({ live: [building, checking, reviewer], handed: [handed] });
+    expect(lines(v)).toEqual(["#585  building", "#586  building → PR #608 → waiting on checks", "#587  building → built → PR #609 → in review"]);
+    const third = v.days[0]!.items[2]!;
+    expect(third).toMatchObject({ stage: "reviewing", now: "in review", pr: 609, merged: false, page: "/development" });
+    expect(third.runs.map((r) => [r.role, r.ending])).toEqual([["builder", "handed over"], ["reviewer", null]]);
+    expect(third.steps.map((s) => [s.text, s.stage, s.at])).toEqual([
+      ["building", "building", NOW - 3 * HOUR],
+      ["built", "reviewing", NOW - 2 * HOUR],
+      ["PR #609", "reviewing", NOW - 2 * HOUR],
+      ["in review", "reviewing", NOW - 90 * MIN],
+    ]);
+    expect(v.moving).toBe(3);
+  });
+
+  it("says what a run waits for: a card for the owner, the merge, red checks, its place in the line", () => {
+    const asking = run("1", { status: "waiting" });
+    const handed = run("2", { status: "done", outcome: "ready", pr: 40, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const red = run("3", { status: "done", outcome: "ready", pr: 41, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const v = view({ live: [asking], handed: [handed, red], cards: [card(asking, "ask", "which table holds the widgets?\nmore")] }, { redSince: new Map([[41, NOW - 20 * MIN]]) });
+    // Newest movement first: the red checks turned 20 minutes ago, the hand-over two hours ago.
+    expect(lines(v)).toEqual(["#1  building → waiting on you: which table holds the widgets?", "#3  building → built → PR #41 → red checks", "#2  building → built → PR #40 → waits for you to merge"]);
+    expect(v.days[0]!.items[0]!.cards).toEqual([{ id: expect.any(Number), kind: "ask", question: "which table holds the widgets?", ts: NOW - 5 * MIN }]);
+    // With auto-merge on, a handed-over pull request is ready to merge, not the owner's.
+    expect(lines(view({ config: ConfigSchema.parse({ merge: { auto: true } }), handed: [handed] }, { autoMerge: true }))).toEqual(["#2  building → built → PR #40 → ready to merge"]);
+  });
+
+  it("lists the issues queued and not started, with what holds them", () => {
+    const plan = { start: [issue("7")], planning: [], waiting: [{ issue: issue("8"), reason: "the cap of 2 is reached" }, { issue: issue("9", { blockedBy: ["5"] }), reason: "waits for #5" }] };
+    const v = view({ plan });
+    expect(lines(v)).toEqual(["#7  queued → starts on the next pass", "#8  queued → the cap of 2 is reached", "#9  queued → stuck: waits for #5, which isn't queued"]);
+    expect(v.days[0]!.items.map((x) => [x.stage, x.page, x.steps[0]!.at])).toEqual([["waiting", "/planning", null], ["waiting", "/planning", null], ["waiting", "/planning", null]]);
+  });
+
+  it("puts the merged ones at the bottom of their day, greyed, and keeps the merge as one step after the runs", () => {
+    const builder = run("10", { status: "done", outcome: "ready", pr: 50, started_at: NOW - 5 * HOUR, ended_at: NOW - 4 * HOUR, merged_at: NOW - 10 * MIN });
+    const reviewer = run("10", { role: "reviewer", status: "done", outcome: "ok", pr: 50, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR, merged_at: NOW - 10 * MIN });
+    const live = run("11", { started_at: NOW - 4 * HOUR, last_event_at: NOW - 3 * HOUR });
+    const v = view({ live: [live], merged: [builder, reviewer] }, { autoMerged: [50] });
+    expect(lines(v)).toEqual(["#11  building", "#10  … → PR #50 → in review → review ok → merged on its own"]);
+    const merged = v.days[0]!.items[1]!;
+    expect(merged).toMatchObject({ merged: true, auto: true, stage: "merged", page: "/done", at: NOW - 10 * MIN });
+    expect(merged.steps.filter((s) => s.text.startsWith("merged"))).toHaveLength(1);
+    expect(merged.steps.map((s) => s.text)).toHaveLength(LINE_STEPS + 2);
+    expect(v.moving).toBe(1);
+  });
+
+  it("keeps a stopped issue a week, by its day, and drops older ones nothing holds", () => {
+    const blocked = run("20", { status: "stopped", last_message: "BLOCKED: the schema is not decided", started_at: NOW - 2 * DAY, ended_at: NOW - 2 * DAY + HOUR });
+    const old = run("21", { status: "failed", outcome: "the session is gone", started_at: NOW - 9 * DAY, ended_at: NOW - 8 * DAY });
+    const v = view({}, { ended: [blocked, old] });
+    expect(v.days.map((d) => [d.day, d.items.map(timelineLine)])).toEqual([["Tue 6 Oct", ["#20  building → blocked: the schema is not decided"]]]);
+    expect(v.days[0]!.items[0]).toMatchObject({ stage: "stopped", page: "/history", merged: false });
+    expect(v.moving).toBe(0);
+  });
+
+  it("orders the days newest first and the lines within a day by their last movement", () => {
+    const today = run("30", { started_at: NOW - HOUR, last_event_at: NOW - 2 * MIN });
+    const earlier = run("31", { started_at: NOW - 2 * HOUR, last_event_at: NOW - 30 * MIN });
+    const yesterday = run("32", { status: "done", outcome: "ready", pr: 60, started_at: NOW - 30 * HOUR, ended_at: NOW - 26 * HOUR });
+    const v = view({ live: [today, earlier], handed: [yesterday] });
+    expect(v.days.map((d) => [d.day, d.items.map((x) => x.issue)])).toEqual([["today", ["30", "31"]], ["yesterday", ["32"]]]);
+  });
+});
+
+describe("the fixture", () => {
+  const headers = { host: "127.0.0.1:4700", "x-shogun-token": TOKEN };
+  it("shows each of Home's three sentences across its projects: questions, moving, stalled", async () => {
+    const app = fixtureApi();
+    const o = (await (await app.request("/api/overview", { headers })).json()) as { sentence: { kind: string; text: string }; projects: Array<{ project: string; pulse: { doing: string; sentence: { kind: string; text: string } } }> };
+    expect(o.sentence.kind).toBe("questions");
+    expect(o.sentence.text).toMatch(/^\d+ questions for you$/);
+    expect(Object.fromEntries(o.projects.map((p) => [p.project, p.pulse.sentence.kind]))).toEqual({ "acme/widgets": "questions", "acme/gadgets": "moving", "acme/tools": "stalled" });
+    expect(o.projects.map((p) => p.pulse.sentence.text)).toEqual([expect.stringMatching(/questions for you$/), "Moving", "Stalled: no issues ready"]);
+    expect(o.projects.map((p) => p.pulse.doing)).toEqual([expect.stringMatching(/questions for you$/), "merged #100", "nothing queued"]);
+  });
+
+  it("answers a timeline for each project, the merged lines last in their day", async () => {
+    const app = fixtureApi();
+    for (const p of PROJECTS) {
+      const r = await app.request(`/api/p/${encodeURIComponent(p)}/timeline`, { headers });
+      expect(r.status).toBe(200);
+      const t = (await r.json()) as { count: number; days: Array<{ items: Array<{ merged: boolean; line: string }> }> };
+      for (const d of t.days) {
+        const flags = d.items.map((x) => x.merged);
+        expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+      }
+      if (p === "acme/gadgets") expect(t.days[0]!.items[0]!.line).toBe("… → PR #500 → in review → review ok → merged");
+    }
+  });
+});
