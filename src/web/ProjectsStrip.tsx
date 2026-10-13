@@ -48,7 +48,7 @@ function Chip({ row, name, current, view, id, questions }: { row: ProjectRow; na
         title={`${row.project}: ${row.pulse.doing}`}
       >
         <RoleSquare index={projectIndex(row.project)} />
-        <span className="verbatim max-md:hidden">{name}</span>
+        <span className="verbatim max-[1500px]:hidden">{name}</span>
         {pulse === "working" ? (
           <>
             <Orb state="working" size={14} label={`${working} ${working === 1 ? "agent" : "agents"} at work`} />
@@ -81,7 +81,7 @@ export function ProjectsStrip({ rows, cards, current, view, id, onMore }: { rows
         ? groups.map((g, i) => (
             <span key={g.name ?? ""} className="strip-group flex min-w-0 items-center gap-1 max-md:gap-0.5" role="group" aria-label={g.name ?? "other projects"} data-strip-team={g.name ?? ""}>
               {i > 0 && <span className="strip-divider" aria-hidden="true" />}
-              <span className="strip-team max-md:hidden" aria-hidden="true">{g.name ?? "other"}</span>
+              <span className="strip-team max-[1500px]:hidden" aria-hidden="true">{g.name ?? "other"}</span>
               {g.projects.map((p) => chip(shown.find((r) => r.project === p)!))}
             </span>
           ))

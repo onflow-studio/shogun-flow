@@ -227,7 +227,7 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
       </div>
 
       </div>
-      <aside className="feed-pane min-w-0 flex-none border-border px-page py-4 lg:w-[400px] lg:border-l" aria-label="what the agents are doing">
+      <aside className="feed-pane min-w-0 flex-none border-border px-page py-4 lg:w-[clamp(340px,24vw,460px)] lg:border-l" aria-label="what the agents are doing">
         <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
       </aside>
     </div>

@@ -56,11 +56,11 @@ function RoleNode({ role, project, cards }: { role: ChartRole; project: string; 
 /** A role with nothing live, on one line: its avatar, its name and its runs; it opens the role's page on Team. */
 function IdleRole({ role, project }: { role: ChartRole; project: string }) {
   return (
-    <a href={link(`/team/${encodeURIComponent(role.name)}`, project)} className="card flex items-center gap-2 px-2.5 py-1.5 no-underline hover:bg-top" data-role={role.name} data-quiet="" title={`${role.title}: nothing live, ${role.runs} runs`}>
+    <a href={link(`/team/${encodeURIComponent(role.name)}`, project)} className="card flex items-center gap-2 px-2.5 py-1 no-underline hover:bg-top" data-role={role.name} data-quiet="" title={`${role.title}: nothing live, ${role.runs} runs`}>
       <Avatar index={role.index} initials={role.initials} small />
       <span className="min-w-0 flex-1 truncate text-12 text-text">{role.title}</span>
-      <span className="flex-none text-11 text-muted">
-        {role.runs > 0 ? <><span className="mono text-text">{role.runs}</span> runs{role.success != null ? ` · ${percent(role.success)}` : ""}</> : "idle"}
+      <span className="flex-none text-[10px] text-muted">
+        {role.runs > 0 ? <><span className="mono text-11 text-text">{role.runs}</span> runs{role.success != null ? ` · ${percent(role.success)}` : ""}</> : "idle"}
       </span>
     </a>
   );
@@ -73,14 +73,18 @@ function ProjectNode({ row, name, cards, now }: { row: ProjectRow; name: string;
   const questions = row.pulse.sentence.kind === "questions";
   // What it is doing opens the question itself when there is one (the one card, or the inbox filtered to the project); the name opens the timeline.
   const ask = questions ? (cards.length === 1 ? cardLink(cards[0]!) : `#/inbox?project=${encodeURIComponent(row.project)}`) : null;
-  const doing = <span className={`block truncate text-12 ${questions ? "text-signal" : row.pulse.sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-doing>{row.pulse.doing}</span>;
+  const doing = (
+    <span className="flex items-baseline gap-2">
+      <span className={`min-w-0 flex-1 truncate text-12 ${questions ? "text-signal" : row.pulse.sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-doing>{row.pulse.doing}</span>
+      <span className="mono flex-none text-[10px] text-dim" data-last-activity>{last != null ? <Ago ts={last} now={now} /> : "nothing yet"}</span>
+    </span>
+  );
   return (
     <div className="card px-3 py-2.5" data-pulse={pulse.label} data-project-node={row.project}>
       <a href={link(row.started ? "/timeline" : "/setup", row.project)} className="flex items-center gap-2 no-underline" title={`${row.project}: open its timeline`}>
         <span className={`dot flex-none ${pulse.live ? "glow" : ""}`} role="img" aria-label={pulse.label} style={{ ...(pulse.ring ? { boxShadow: `inset 0 0 0 1px ${pulse.hue}` } : { background: pulse.hue }), ["--hue" as string]: pulse.hue } as CSSProperties} />
         <RoleSquare index={projectIndex(row.project)} />
         <span className="verbatim min-w-0 flex-1 truncate text-15 font-semibold text-text">{name}</span>
-        <span className="flex-none text-11 text-muted" data-last-activity>{last != null ? <><Ago ts={last} now={now} /> ago</> : "nothing yet"}</span>
       </a>
       {ask ? (
         <a href={ask} className="mt-1 block no-underline hover:underline" title="open the question" data-ask>
@@ -102,7 +106,7 @@ function ProjectColumn({ row, name, cards, now }: { row: ProjectRow; name: strin
         <ProjectNode row={row} name={name} cards={cards} now={now} />
       </div>
       {row.started && row.roles.length > 0 && (
-        <ul className="chart-spine ml-5 mt-3 flex flex-col gap-2 pl-3">
+        <ul className="chart-spine ml-5 mt-2.5 flex flex-col gap-1.5 pl-3">
           {row.roles.filter((r) => r.live > 0 || r.waiting > 0).map((r) => (
             <li key={r.name} className="chart-twig relative">
               <RoleNode role={r} project={row.project} cards={cards} />
@@ -122,9 +126,9 @@ function ProjectColumn({ row, name, cards, now }: { row: ProjectRow; name: strin
 /** The columns of a group of projects, side by side under one bar. */
 function Columns({ rows, names, cards, now, label }: { rows: ProjectRow[]; names: Map<string, string>; cards: BoardCard[]; now?: number; label: string }) {
   return (
-    <div className="chart-bar flex flex-wrap gap-x-3" role="list" aria-label={label}>
+    <div className="chart-bar flex flex-wrap gap-x-2" role="list" aria-label={label}>
       {rows.map((row) => (
-        <div key={row.project} className="chart-col w-[min(100%,250px)] flex-none">
+        <div key={row.project} className="chart-col w-[232px] max-w-full flex-none">
           <ProjectColumn row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} now={now} />
         </div>
       ))}
@@ -160,7 +164,7 @@ export function HomeChart({ rows, names, cards, needs, now }: { rows: ProjectRow
       </section>
       <div className="chart-stem mx-auto h-5 w-px" aria-hidden="true" />
       {teams ? (
-        <div className="chart-teams chart-bar flex flex-wrap gap-x-8 gap-y-6">
+        <div className="chart-teams chart-bar mx-auto flex w-fit max-w-full flex-wrap justify-center gap-x-6 gap-y-6">
           {groups.map((g) => {
             const members = rowsOf(g.projects);
             const working = members.reduce((n, r) => n + workingIn(r), 0);
