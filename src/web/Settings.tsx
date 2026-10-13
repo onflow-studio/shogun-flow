@@ -3,6 +3,7 @@ import { BOUNDARY, CLOSED_FILES, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CH
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
+import { teamName, teamNames, teamsOf } from "../teams.ts";
 
 const MODES = [
   { value: "auto", title: "prompts off", text: PROMPTS_OFF },
@@ -113,6 +114,56 @@ export function TriageLine({ roles, agent, off }: { roles: Role[]; agent: string
         <span className="verbatim">{triage.model ?? "the agent's default"}</span>
         <span className="text-muted">{on ? "" : ": off, so every card reaches you as written"}</span>
       </span>
+    </Line>
+  );
+}
+
+/** The project's team, as on the Machine page: typed in a field with the names in use to pick from, written on Enter or when the field is left. */
+export function TeamLine({ project, onError }: { project: string; onError(e: string): void }) {
+  const [rows, setRows] = useState<Array<{ project: string; team: string | null }> | null>(null);
+  const [value, setValue] = useState("");
+  const load = () =>
+    get<{ projects: Array<{ project: string; team: string | null }> }>("/api/projects")
+      .then((r) => {
+        setRows(r.projects);
+        setValue(r.projects.find((p) => p.project === project)?.team ?? "");
+      })
+      .catch((e: Error) => onError(e.message));
+  useEffect(() => {
+    void load();
+  }, [project]);
+  if (!rows || rows.length < 2) return null;
+  const known = teamNames(teamsOf(rows.map((r) => r.project), (p) => rows.find((r) => r.project === p)?.team ?? null));
+  const kept = rows.find((p) => p.project === project)?.team ?? null;
+  const commit = () => {
+    const team = teamName(value);
+    if (team === kept) return;
+    post("/api/projects/team", { project, team })
+      .then(() => load())
+      .catch((e: Error) => onError(e.message));
+  };
+  return (
+    <Line label="team" hint={<>groups this project with others on Home, in the header and in the selector; kept on <a href="#/machine">the machine</a>, not in the repository</>}>
+      <input
+        className="field w-56 max-md:w-full"
+        aria-label="team"
+        placeholder="no team"
+        list="shogun-teams-settings"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+      />
+      <datalist id="shogun-teams-settings">
+        {known.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
     </Line>
   );
 }
@@ -981,6 +1032,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
         <Text path="dispatch.keepRunsDays" value={d("dispatch.keepRunsDays")} error={errors["dispatch.keepRunsDays"]} onChange={set} label="keep run folders" hint="days a finished run's folder in .shogun/runs stays; its history stays on the board" def={defaults.dispatch.keepRunsDays} />
+        <TeamLine project={state.project} onError={onError} />
         <Footer section="dispatch">{hint("a new base branch applies to runs that start after it")}</Footer>
       </Panel>
     ),

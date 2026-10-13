@@ -456,6 +456,23 @@ kbd,
   border-top: 1px solid;
   border-image: linear-gradient(90deg, color-mix(in srgb, var(--color-info) 25%, transparent), color-mix(in srgb, var(--color-info) 45%, transparent), color-mix(in srgb, var(--color-info) 25%, transparent)) 1;
 }
+/* A team on the chart: its name in small caps above its own bar; a short stub down the middle joins one team's row to the next. */
+.chart-team {
+  position: relative;
+}
+.chart-team + .chart-team::before {
+  content: "";
+  position: absolute;
+  top: -24px;
+  left: 50%;
+  height: 24px;
+  width: 1px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 12%, transparent), color-mix(in srgb, var(--color-info) 40%, transparent));
+  pointer-events: none;
+}
+.chart-team-head {
+  padding: 0 0 6px 4px;
+}
 .chart-stub {
   background: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 45%, transparent), color-mix(in srgb, var(--color-info) 25%, transparent));
 }
@@ -1764,6 +1781,33 @@ main {
 }
 
 /* ---- the header's projects strip: every project on every page, the current one with the light under it ---- */
+/* The strip's teams: a thin divider between groups and the team's name at 10px before its chips. */
+.strip-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: color-mix(in srgb, #fff 22%, transparent);
+  flex: none;
+}
+.strip-team {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: color-mix(in srgb, #fff 62%, transparent);
+  padding: 0 2px 0 4px;
+  flex: none;
+}
+/* The selector's list grouped by team: a small header over each group. */
+.selector-group-head {
+  padding: 8px 12px 2px;
+  font-size: 10px;
+  letter-spacing: 1.2px;
+}
+.selector-group + .selector-group .selector-group-head {
+  border-top: 1px solid var(--color-border);
+  margin-top: 4px;
+}
 .strip-chip {
   position: relative;
   transition:

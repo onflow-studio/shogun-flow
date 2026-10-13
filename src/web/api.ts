@@ -82,6 +82,8 @@ export interface ProjectRow {
   project: string;
   /** Its hue, kept with it on the daemon's list. */
   hue: number;
+  /** Its team, the owner's grouping kept on the daemon's list; null in no team. */
+  team: string | null;
   mode: Mode;
   permissions: "auto" | "ask" | null;
   maxAgents: number;
@@ -425,7 +427,7 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void>; reorder(order: string[]): Promise<void> } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void>; reorder(order: string[]): Promise<void>; setTeam(project: string, team: string | null): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
@@ -528,7 +530,16 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       await reload.current();
     }
   }).current;
-  return { state, overview, projects, offline, empty, outdated, tick, reload: again, reorder };
+  // A project's team shows at once; the daemon keeps it.
+  const setTeam = useRef(async (project: string, team: string | null) => {
+    setOverview((o) => o && { ...o, projects: o.projects.map((r) => (r.project === project ? { ...r, team } : r)) });
+    try {
+      await post("/api/projects/team", { project, team });
+    } finally {
+      await reload.current();
+    }
+  }).current;
+  return { state, overview, projects, offline, empty, outdated, tick, reload: again, reorder, setTeam };
 }
 
 export function ago(ts: number, now = Date.now()): string {

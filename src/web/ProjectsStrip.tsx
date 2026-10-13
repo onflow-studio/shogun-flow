@@ -4,6 +4,7 @@
 // chip sits on `--accent-dim` with the light under it. A click goes to that project keeping the page, as the
 // selector does; past six, the rest fold into a `+N` that opens the selector. Quiet: no glow, only the orb moves.
 import { type ProjectRow, projectIndex } from "./api.ts";
+import { hasTeams, teamsOf } from "../teams.ts";
 import { Explain } from "./Explain.tsx";
 import { pulseOf } from "./Floor.tsx";
 import { railNames, switchTarget } from "./rail.ts";
@@ -70,11 +71,21 @@ export function ProjectsStrip({ rows, cards, current, view, id, onMore }: { rows
   let shown = rows.slice(0, STRIP_MAX);
   const rest = rows.length - STRIP_MAX;
   if (rest > 0 && current && !shown.some((r) => r.project === current)) shown = [...shown.slice(0, -1), rows.find((r) => r.project === current)!];
+  const chip = (row: ProjectRow) => <Chip key={row.project} row={row} name={names.get(row.project) ?? row.project} current={row.project === current} view={view} id={id} questions={cards.filter((c) => c.project === row.project).length} />;
+  // With teams, the chips shown sit under their team's name, a thin divider between groups; the names are hidden on a phone, the squares stay.
+  const groups = teamsOf(shown.map((r) => r.project), (p) => shown.find((r) => r.project === p)?.team ?? null);
+  const grouped = hasTeams(groups);
   return (
-    <nav className="flex min-w-0 items-center gap-1 max-md:gap-0.5" aria-label="projects" data-strip>
-      {shown.map((row) => (
-        <Chip key={row.project} row={row} name={names.get(row.project) ?? row.project} current={row.project === current} view={view} id={id} questions={cards.filter((c) => c.project === row.project).length} />
-      ))}
+    <nav className="flex min-w-0 items-center gap-1 max-md:gap-0.5" aria-label="projects" data-strip data-teams={grouped || undefined}>
+      {grouped
+        ? groups.map((g, i) => (
+            <span key={g.name ?? ""} className="strip-group flex min-w-0 items-center gap-1 max-md:gap-0.5" role="group" aria-label={g.name ?? "other projects"} data-strip-team={g.name ?? ""}>
+              {i > 0 && <span className="strip-divider" aria-hidden="true" />}
+              <span className="strip-team max-md:hidden" aria-hidden="true">{g.name ?? "other"}</span>
+              {g.projects.map((p) => chip(shown.find((r) => r.project === p)!))}
+            </span>
+          ))
+        : shown.map(chip)}
       {rest > 0 && (
         <button type="button" className="strip-chip flex h-7 flex-none items-center rounded-row px-2 text-12 text-muted hover:bg-raised hover:text-text" onClick={onMore} title={`${rest} more: open the list`} data-strip-more>
           +{rest}

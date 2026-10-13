@@ -1,5 +1,6 @@
 import { type KeyboardEvent as KeyEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ProjectRow, projectIndex } from "./api.ts";
+import { hasTeams, teamAt, teamsOf } from "../teams.ts";
 import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTo, railNames, selectorLine, stepProject, switchTarget } from "./rail.ts";
 import type { View } from "./route.ts";
 import { HUES, Orb, typing } from "./ui.tsx";
@@ -12,7 +13,7 @@ const square = (project: string) => <span aria-hidden="true" className="inline-b
  * the page. `[` and `]` go to the previous and next project, `g j` opens it. In the list a project moves
  * by drag (a long press for a finger) or Alt+arrows; the daemon keeps the order.
  */
-export function ProjectSelector({ projects, rows, current, view, id, picking = 0, onReorder }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void }) {
+export function ProjectSelector({ projects, rows, current, view, id, picking = 0, onReorder, onTeam }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void; /** A project dropped inside another team joins it. */ onTeam?(project: string, team: string | null): void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const box = useRef<HTMLDivElement>(null);
@@ -23,6 +24,7 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
   const target = (p: string) => switchTarget(p, view, id, rowOf(p)?.started ?? true);
   const row = rowOf(current);
   const line = selectorLine(row);
+  const teamOf = (p: string) => rowOf(p)?.team ?? null;
 
   // ---- opening and closing ----
   const close = (focusButton = false) => {
@@ -105,6 +107,9 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
     if (keep && p.order.join("\n") !== projects.join("\n")) {
       onReorder(p.order);
       setSaid(movedText(names.get(p.project) ?? p.project, p.order, p.project));
+      // Dropped inside another team, it joins it.
+      const team = teamAt(p.order, p.project, teamOf);
+      if (team !== teamOf(p.project)) onTeam?.(p.project, team);
     }
   };
   // While a project is lifted, a finger moves it rather than scrolling the list, and Escape puts it back.
@@ -225,11 +230,22 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
             }}
           />
           <ul ref={list} className="min-h-0 overflow-y-auto">
-            {shown.map((p) => (
-              <li key={p}>
-                <ProjectOption project={p} name={names.get(p) ?? p} row={rowOf(p)} href={target(p)} current={p === current} moving={drag?.project === p} move={handlers(p)} />
-              </li>
-            ))}
+            {(() => {
+              const groups = filtering ? [] : teamsOf(shown, teamOf);
+              const grouped = !filtering && hasTeams(groups);
+              const option = (p: string) => (
+                <li key={p}>
+                  <ProjectOption project={p} name={names.get(p) ?? p} row={rowOf(p)} href={target(p)} current={p === current} moving={drag?.project === p} move={handlers(p)} />
+                </li>
+              );
+              if (!grouped) return shown.map(option);
+              return groups.map((g) => (
+                <li key={g.name ?? ""} className="selector-group" data-team={g.name ?? ""}>
+                  <div className="selector-group-head label-caps" aria-hidden="true">{g.name ?? "other projects"}</div>
+                  <ul>{g.projects.map(option)}</ul>
+                </li>
+              ));
+            })()}
             {!shown.length && <li className="px-3 py-2 text-12 text-muted">no project matches</li>}
           </ul>
           <a href="#/add" className="border-t border-border text-muted">
@@ -238,7 +254,7 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
             </svg>
             <span className="flex-1">add a repository</span>
           </a>
-          <p className="px-3 pt-1 pb-1.5 text-11 text-muted max-md:hidden">drag or Alt+arrows to reorder</p>
+          <p className="px-3 pt-1 pb-1.5 text-11 text-muted max-md:hidden">{hasTeams(teamsOf(projects, teamOf)) ? "drag or Alt+arrows to reorder; drop inside a team to join it" : "drag or Alt+arrows to reorder"}</p>
         </div>
       )}
       <p className="sr-only" aria-live="polite">

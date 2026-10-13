@@ -208,7 +208,7 @@ describe("the setup page through the API", () => {
     // This machine answered the question, unless it is a fresh home with a committed config.
     if (config.agent.permissions && !o.fresh) db.setSetting("acme/widgets:permissions", config.agent.permissions);
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     let mode: Mode = "dry";
     const dispatched = { n: 0 };

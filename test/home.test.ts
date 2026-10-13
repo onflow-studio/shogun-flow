@@ -305,7 +305,7 @@ describe("GET /api/p/:project/home", () => {
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
-      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, phone: { on: true, server: "https://ntfy.sh" } }),
+      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, phone: { on: true, server: "https://ntfy.sh" } }),
       saveHome: () => {},
       reserve: async () => {},
       secrets: store,
