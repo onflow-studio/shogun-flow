@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 /** The package's root: this file sits one level below it, in `src/` and in `dist/` alike. */
 export const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const BUILT_IN_ROLES = join(PKG_ROOT, "roles");
+/** The example roles the owner copies into a repository and adapts (`shogun-flow roles add`). */
+export const EXAMPLE_ROLES = join(PKG_ROOT, "examples", "roles");
 export const WEB_DIR = join(PKG_ROOT, "dist", "web");
 export const HOOK_BIN = join(PKG_ROOT, "bin", "shogun-hook.mjs");
 export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");

@@ -32,7 +32,8 @@ import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Se
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
-import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
+import { BUILT_IN_ROLES, EXAMPLE_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
+import { addExample, listExamples } from "../examples.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
@@ -116,6 +117,8 @@ export interface ApiDeps {
   ntfyFetch?: typeof fetch;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
+  /** The example roles' folder; the package's `examples/roles/` when unset (tests point it elsewhere). */
+  examplesDir?: string;
   /** When the daemon started; the time the API was made when left out. */
   startedAt?: number;
   /** The machine's last wake from a sleep, and how long it slept; null when it has not slept. */
@@ -1366,6 +1369,22 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ secrets: d.secrets.view() });
   });
 
+  /** The example roles the package ships, for Team's "add a role" and the terminal. */
+  app.get("/api/roles/examples", (c) => c.json({ examples: listExamples(d.examplesDir ?? EXAMPLE_ROLES) }));
+  /** Copies an example into the repository's `.shogun/roles/`, left uncommitted; the owner fills in its setup section. */
+  app.post("/api/p/:project/roles/add", async (c) => {
+    const p = served(c);
+    const { name } = z.object({ name: z.string().min(1).max(64) }).parse(await c.req.json());
+    let file: string;
+    try {
+      file = addExample(d.examplesDir ?? EXAMPLE_ROLES, name, p.rolesDir);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    db.addEvent(p.project, null, "owner", "role.add", `added the ${name} example role · .shogun/roles/${name}.md, left uncommitted: fill in its setup section`);
+    d.changed();
+    return c.json({ file, roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger) })) });
+  });
   app.get("/api/p/:project/roles", (c) => {
     const p = served(c);
     const off = rolesOff(p.config, p.roles());

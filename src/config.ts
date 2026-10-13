@@ -109,7 +109,7 @@ export const ConfigSchema = z.object({
       plan: z.boolean().default(true),
       /** Roles turned off in this project, by name: their trigger never starts them. */
       off: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
-      /** Roles that are off unless turned on (`default: off` in their file: the gardener, the flaky-test hunter, the dependency updater), turned on here by name. */
+      /** Roles that are off unless turned on (`default: off` in their file: the maintenance roles, the security and UX reviewers), turned on here by name. */
       on: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
     })
     .prefault({}),

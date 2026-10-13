@@ -1145,6 +1145,20 @@ describe("a review", () => {
     expect(db.runEvents(builder.id).map((e) => e.type)).toContain("review.start");
   });
 
+  it("passes a pull request by without a session when an after-build role's paths match none of its files", async () => {
+    extraRoles.push(parseRole("ux-reviewer.md", "---\nname: ux-reviewer\non: after-build\npaths: \"**/*.tsx, **/*.css\"\n---\nRead #{{pr}}", "built-in"));
+    tracker.files = ["src/health.ts", "README.md"];
+    const { builder, next } = await built();
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["reviewer"]);
+    expect(next).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(db.runEvents(builder.id).find((e) => e.type === "review.pass")!.summary).toBe("ux-reviewer reads only **/*.tsx, **/*.css: no file of pull request #41 matches, REVIEW OK without a session");
+    // A diff that touches the interface gets it beside the reviewer.
+    tracker.files = ["src/health.ts", "src/web/App.tsx"];
+    const again = await runs.start(OTHER, "dispatcher");
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "READY PR 42" });
+    expect(db.liveRuns().filter((r) => r.pr === 42).map((r) => r.role).sort()).toEqual(["reviewer", "ux-reviewer"]);
+  });
+
   it("waits for green checks before it starts", async () => {
     tracker.checks = "pending";
     const { builder, next } = await built();

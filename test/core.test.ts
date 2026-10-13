@@ -9,9 +9,10 @@ import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } fr
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, rolesOff } from "../src/config.ts";
+import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
-import { fillPrompt, isOn, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
+import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -1017,6 +1018,21 @@ describe("adapters and config", () => {
     expect(parseRole("reviewer.md", "---\nname: reviewer\n---\nReview", "repository").trigger).toEqual({ kind: "place", place: "after-build" });
     // Any other role without one is listed and never runs.
     expect(parseRole("notes.md", "Notes", "repository")).toMatchObject({ trigger: null, error: null });
+  });
+
+  it("reads default: off and paths:, and rolesOff counts a role that ships off as off until the project turns it on", () => {
+    const role = parseRole("ux-reviewer.md", "---\nname: ux-reviewer\non: after-build\ndefault: off\npaths: \"**/*.tsx, *.css\"\n---\nRead", "built-in");
+    expect(role).toMatchObject({ defaultOff: true, paths: ["**/*.tsx", "*.css"] });
+    expect(parseRole("x.md", "---\nname: x\non: after-build\n---\nRead", "built-in")).toMatchObject({ defaultOff: false, paths: null });
+    expect(readsFiles(role, ["src/a.ts", "src/web/App.tsx"], matchPath)).toBe(true);
+    expect(readsFiles(role, ["src/a.ts", "README.md"], matchPath)).toBe(false);
+    expect(readsFiles(role, null, matchPath)).toBe(true);
+    expect(readsFiles({ paths: null }, ["README.md"], matchPath)).toBe(true);
+    const roles = [role, { name: "reviewer", defaultOff: false }];
+    expect(rolesOff(ConfigSchema.parse({}), roles)).toEqual(["ux-reviewer"]);
+    expect(rolesOff(ConfigSchema.parse({ roles: { on: ["ux-reviewer"] } }), roles)).toEqual([]);
+    expect(rolesOff(ConfigSchema.parse({ roles: { on: ["ux-reviewer"], off: ["ux-reviewer"] } }), roles)).toEqual(["ux-reviewer"]);
+    expect(rolesOff(ConfigSchema.parse({ roles: { review: false } }), roles)).toEqual(["reviewer", "ux-reviewer"]);
   });
 
   it("refuses a role whose trigger it does not know, saying what it knows", () => {

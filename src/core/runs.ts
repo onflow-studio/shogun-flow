@@ -12,14 +12,14 @@ import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWord
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
-import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched } from "./lanes.ts";
+import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
-import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
@@ -1448,6 +1448,11 @@ export class RunManager {
       const issue = await this.issueOf(run);
       let started = 0;
       for (const role of rolesAt(this.d.roles(), "after-build", this.d.settings().off)) {
+        // A role that reads only pull requests touching its paths passes one touching none without a session.
+        if (!readsFiles(role, pr.files, matchPath)) {
+          this.event(run, "shogun", "review.pass", `${role.name} reads only ${role.paths!.join(", ")}: no file of pull request #${pr.number} matches, REVIEW OK without a session`);
+          continue;
+        }
         try {
           const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr: pr.number });
           this.event(run, "shogun", "review.start", `pull request #${pr.number} goes to ${role.name} (${why}) · run ${reader.id}`);

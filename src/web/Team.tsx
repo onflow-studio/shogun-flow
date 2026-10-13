@@ -1,6 +1,6 @@
 import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { RULE_AFTER, type RulesView, type RuleView } from "../core/rules.ts";
-import { type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView } from "./api.ts";
+import { type FeedRun, get, issueRef, link, post, type RoleCard, scoped, type TeamView } from "./api.ts";
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
@@ -127,7 +127,7 @@ export function Card({ role, open }: { role: RoleCard; open: boolean }) {
 }
 
 /** The owner on top, then the roles grouped by where they run. */
-function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) {
+function Chart({ team, openRole, project, onAdded }: { team: TeamView; openRole: string | null; project: string; onAdded(): void }) {
   return (
     <div>
       <section aria-label="the owner" className="flow-border mx-auto max-w-sm rounded-[2px] border border-accent-dim bg-surface px-3 py-2">
@@ -162,6 +162,61 @@ function Chart({ team, openRole }: { team: TeamView; openRole: string | null }) 
       <p className="mt-6 max-w-[80ch] text-12 text-muted">
         a role is a markdown file. put one in <span className="verbatim text-muted">.shogun/roles/</span> to change a built-in role or add your own, and commit it to share it.
       </p>
+      <AddRole project={project} have={team.groups.flatMap((g) => g.roles.map((r) => r.name))} onAdded={onAdded} />
+    </div>
+  );
+}
+
+interface ExampleRole {
+  name: string;
+  title: string;
+  description: string;
+  when: string;
+}
+
+/** "Add a role": the example roles the package ships, each copied into `.shogun/roles/` with one click, to be filled in and committed. */
+function AddRole({ project, have, onAdded }: { project: string; have: string[]; onAdded(): void }) {
+  const [examples, setExamples] = useState<ExampleRole[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || examples) return;
+    get<{ examples: ExampleRole[] }>("/api/roles/examples").then((d) => setExamples(d.examples)).catch((e: Error) => setSaid(`could not read the examples: ${e.message}`));
+  }, [open, examples]);
+  const add = (name: string) => {
+    setSaid(null);
+    post<{ file: string }>(scoped("/roles/add", project), { name })
+      .then((r) => (setSaid(`copied to ${r.file}: fill in its setup section, then commit it`), onAdded()))
+      .catch((e: Error) => setSaid(e.message));
+  };
+  return (
+    <div className="mt-3" data-add-role>
+      <button type="button" className="text-12 text-muted hover:text-text" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "▾" : "▸"} add a role
+      </button>
+      {open && (
+        <ul className="mt-2 flex max-w-[80ch] flex-col gap-1" aria-label="example roles">
+          {examples === null && !said && <li className="text-12 text-muted">loading</li>}
+          {examples?.map((e) => {
+            const has = have.includes(e.name);
+            return (
+              <li key={e.name} className="flex items-start gap-3 rounded-[2px] border border-border bg-surface px-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2 text-13">
+                    <span className="font-medium text-text">{e.title}</span>
+                    <span className="verbatim text-11 text-muted">{e.when}</span>
+                  </span>
+                  <span className="verbatim mt-0.5 block text-12 text-muted">{e.description}</span>
+                </span>
+                <button type="button" className="btn flex-none" disabled={has} title={has ? "this repository has a role of that name already" : `copy ${e.name}.md into .shogun/roles/`} onClick={() => add(e.name)}>
+                  <span className="label px-3">{has ? "added" : "add"}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {said && <p className="verbatim mt-2 max-w-[80ch] text-12 text-muted" role="status">{said}</p>}
     </div>
   );
 }
@@ -374,7 +429,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
               {feedShown ? "hide the feed" : "show the feed"}
             </button>
           </div>
-          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} /> : <Empty title="no roles" docs="roles" />}</div>
+          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} project={project} onAdded={() => get<TeamData>(scoped("/team", project)).then(setTeam).catch(() => {})} /> : <Empty title="no roles" docs="roles" />}</div>
         </div>
         {feedShown && (
           <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">
