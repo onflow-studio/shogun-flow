@@ -13,6 +13,7 @@ import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, Tok
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
+export type { Sample } from "../core/metrics.ts";
 export type { FloorAgent, FloorView };
 import type { ChartRole } from "../chart.ts";
 import type { FeedRun } from "../team.ts";

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
+import { type Sample, thin } from "./metrics.ts";
 import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
@@ -46,6 +47,10 @@ CREATE TABLE IF NOT EXISTS shipped (
   project TEXT NOT NULL, pr INTEGER NOT NULL, merged_at INTEGER NOT NULL, state TEXT NOT NULL,
   live_at INTEGER, deploy_run INTEGER, deploy_url TEXT, updated_at INTEGER NOT NULL,
   PRIMARY KEY (project, pr)
+);
+CREATE TABLE IF NOT EXISTS metrics (
+  ts INTEGER PRIMARY KEY, agents INTEGER NOT NULL, merges INTEGER NOT NULL, opened INTEGER NOT NULL, answered INTEGER NOT NULL,
+  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}'
 );
 `;
 
@@ -407,6 +412,37 @@ export class Db {
   addEvent(project: string, runId: string | null, actor: string, type: string, summary: string, at = Date.now()): void {
     this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, at, actor, type, summary.slice(0, 500));
     this.onEvent?.(project, runId, actor, type, summary.slice(0, 500));
+  }
+
+  // ---- the machine's samples (`src/core/metrics.ts`) ----
+
+  /** Keeps one sample; a second at the same instant replaces it. */
+  sample(s: Sample): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, memory, headroom) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.memory, JSON.stringify(s.headroom));
+  }
+
+  /** The samples between `since` and `until`, thinned to `points` at most, oldest first. */
+  metrics(since: number, until: number, points?: number): Sample[] {
+    const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string }>;
+    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number> }));
+    return thin(samples, since, until, points);
+  }
+
+  /** Drops the samples older than `before`; answers how many went. The sweep calls it. */
+  pruneMetrics(before: number): number {
+    return Number(this.db.prepare("DELETE FROM metrics WHERE ts < ?").run(before).changes);
+  }
+
+  /** What the sampler counts off the events: merges, cards opened, cards answered or dismissed, in `[since, until]`, over every project. */
+  countsSince(since: number, until: number): { merges: number; opened: number; answered: number } {
+    const n = (sql: string) => Number((this.db.prepare(sql).get(since, until) as { n: number }).n);
+    return {
+      merges: n("SELECT COUNT(*) AS n FROM events WHERE type = 'pr.merged' AND ts >= ? AND ts <= ?"),
+      opened: n("SELECT COUNT(*) AS n FROM cards WHERE ts >= ? AND ts <= ?"),
+      answered: n("SELECT COUNT(*) AS n FROM cards WHERE answered_at IS NOT NULL AND answered_at >= ? AND answered_at <= ?"),
+    };
   }
 
   /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */

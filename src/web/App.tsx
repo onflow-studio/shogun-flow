@@ -342,7 +342,7 @@ export function App() {
               </p>
             )}
             {view === "overview" && overview && <Overview data={overview} tick={tick} />}
-            {view === "status" && overview && <Status data={overview} />}
+            {view === "status" && overview && <Status data={overview} tick={tick} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
             {!setup && view === "inbox" && <Inbox openId={id} cards={many ? (overview?.cards ?? []) : state.cards} snoozed={many ? (overview?.snoozed ?? []) : (state.snoozed ?? [])} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}

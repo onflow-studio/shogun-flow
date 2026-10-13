@@ -18,7 +18,8 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { accountsOf, anyHeadroom, readUsage, usageKey } from "../core/accounts.ts";
+import { accountsOf, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
+import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -452,6 +453,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     log.error(`monitor: ${project}`, e);
   };
 
+  /** A sample at `now`: the live runs over every served project, the hour's merges and cards, the gauge's last reading, each account's headroom. */
+  const sample = (now: number): void => {
+    const projects = [...served.values()].map((p) => p.project);
+    const agents = projects.reduce((n, p) => n + db.liveRuns(p).filter((r) => r.status !== "waiting" && r.status !== "idle").length, 0);
+    const counts = db.countsSince(now - 3_600_000, now);
+    const headroom = Object.fromEntries(home().accounts.map((a) => [a.name, headroomOf(readUsage(db.setting(usageKey(a.name))), now)]));
+    db.sample(sampleOf({ ts: now, agents, ...counts, machine: gauge.last(), headroom }));
+  };
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   const timers = [
     setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
@@ -469,6 +478,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       probeEagerly();
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch((e) => log.error("machine gauge", e)), MEASURE_SEC * 1000),
+    // One sample of the machine for Status's graphs: what the daemon already knows, nothing measured for it.
+    setInterval(() => {
+      try {
+        sample(Date.now());
+      } catch (e) {
+        log.error("metrics sample", e);
+      }
+    }, SAMPLE_MS),
   ];
   void dispatch().catch(() => {});
   for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
