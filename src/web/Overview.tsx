@@ -236,7 +236,7 @@ export function Overview({ data }: { data: Data }) {
         {!data.projects.length && <Empty title="no project is served" docs="several-repositories" />}
       </div>
 
-      <Fold name="home" count={pipeline.needs + pipeline.stopped}>
+      <Fold name="home">
         <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
         <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 

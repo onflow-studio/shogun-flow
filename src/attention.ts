@@ -336,7 +336,7 @@ export interface PulseInput {
   project: string;
   started: boolean;
   mode: Mode;
-  /** What needs the owner there: open cards and pull requests handed over. */
+  /** The open cards the inbox shows for it (status `open`, not `pending`): what the Inbox badge counts. */
   needs: number;
   stopped: StoppedItem[];
   stages: PipelineStage[];

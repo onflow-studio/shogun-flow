@@ -121,9 +121,9 @@ function readFold(name: string): boolean {
 
 /**
  * What a surface keeps behind `more`: folded by default, opened by a click and remembered in this browser
- * by `name`. `open` forces it open (the page shows something inside it); `count` says how much waits inside.
+ * by `name`. `open` forces it open (the page shows something inside it). Its label is a word, never a number.
  */
-export function Fold({ name, label = "more", count, open: forced = false, children }: { name: string; label?: string; count?: number; open?: boolean; children: ReactNode }) {
+export function Fold({ name, label = "more", open: forced = false, children }: { name: string; label?: string; open?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(() => readFold(name));
   const shown = open || forced;
   const toggle = () => {
@@ -138,7 +138,6 @@ export function Fold({ name, label = "more", count, open: forced = false, childr
       <button type="button" className="fold-row" aria-expanded={shown} aria-controls={`fold-${name}`} onClick={toggle}>
         <span className="w-4 text-center text-11 text-muted" aria-hidden="true">{shown ? "▾" : "▸"}</span>
         <span className="label-caps">{label}</span>
-        {count !== undefined && count > 0 && <span className="text-11 text-muted">{count}</span>}
       </button>
       {shown && <div id={`fold-${name}`}>{children}</div>}
     </section>

@@ -339,7 +339,7 @@ export function makeApi(d: ApiDeps): Hono {
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homes.get(p.project)!)]));
     const pulses: PulseInput[] = projects.map((p) => {
       const home = homes.get(p.project)!;
-      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: home.needs.length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
+      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
     });
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
