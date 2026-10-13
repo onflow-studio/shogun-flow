@@ -23,7 +23,7 @@ const KEY = "lin_api_sample_9f3c2e71";
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-hr-"));
 
 const SECURITY = `---
-name: security-reviewer
+name: privacy-reviewer
 on: after-build
 title: Security reviewer
 description: Reads a green pull request for security problems.
@@ -34,7 +34,7 @@ Read pull request #{{pr}} of {{repo}} for security problems. End with REVIEW OK 
 
 describe("HR's guard", () => {
   it("lets shogun-hr through, alone, with plain arguments or a quoted heredoc", () => {
-    for (const ok of ["shogun-hr settings", "shogun-hr set agent.model opus", `shogun-hr set tracker.skipLabels '["on hold","wip"]'`, "shogun-hr set agent.model null", `shogun-hr role security-reviewer <<'EOF'\n---\nname: x\n---\nnothing $(here) runs\nEOF`]) {
+    for (const ok of ["shogun-hr settings", "shogun-hr set agent.model opus", `shogun-hr set tracker.skipLabels '["on hold","wip"]'`, "shogun-hr set agent.model null", `shogun-hr role privacy-reviewer <<'EOF'\n---\nname: x\n---\nnothing $(here) runs\nEOF`]) {
       expect(hrRefusal(ok)).toBeNull();
     }
   });
@@ -62,7 +62,7 @@ describe("a role HR writes", () => {
   const roles = loadRoles(BUILT_IN_ROLES, "/nowhere");
 
   it("is taken when it is valid, and runs where it says", () => {
-    const r = checkRole("security-reviewer", SECURITY, roles, ["claude", "codex"]);
+    const r = checkRole("privacy-reviewer", SECURITY, roles, ["claude", "codex"]);
     expect("role" in r && r.role.trigger).toEqual({ kind: "place", place: "after-build" });
   });
 
@@ -72,14 +72,14 @@ describe("a role HR writes", () => {
       return "error" in r ? r.error : null;
     };
     expect(err("Security", SECURITY)).toMatch(/not a role name/);
-    expect(err("security-reviewer", "no frontmatter")).toMatch(/frontmatter/);
+    expect(err("privacy-reviewer", "no frontmatter")).toMatch(/frontmatter/);
     expect(err("other", SECURITY)).toMatch(/must agree/);
-    expect(err("security-reviewer", SECURITY.replace("after-build", "after-lunch"))).toMatch(/not a trigger/);
-    expect(err("security-reviewer", SECURITY.replace("on: after-build\n", ""))).toMatch(/says when the role runs/);
-    expect(err("security-reviewer", SECURITY.replace("on: after-build", "on: build"))).toMatch(/builder's place/);
-    expect(err("security-reviewer", SECURITY.replace("on: after-build", "on: after-build\nagent: gemini"))).toMatch(/not an agent/);
+    expect(err("privacy-reviewer", SECURITY.replace("after-build", "after-lunch"))).toMatch(/not a trigger/);
+    expect(err("privacy-reviewer", SECURITY.replace("on: after-build\n", ""))).toMatch(/says when the role runs/);
+    expect(err("privacy-reviewer", SECURITY.replace("on: after-build", "on: build"))).toMatch(/builder's place/);
+    expect(err("privacy-reviewer", SECURITY.replace("on: after-build", "on: after-build\nagent: gemini"))).toMatch(/not an agent/);
     // Replacing the builder keeps its place.
-    expect(err("builder", SECURITY.replace("security-reviewer", "builder").replace("after-build", "build"))).toBeNull();
+    expect(err("builder", SECURITY.replace("privacy-reviewer", "builder").replace("after-build", "build"))).toBeNull();
   });
 
   it("makes a setting's patch from its dotted key", () => {
@@ -180,7 +180,7 @@ function setup() {
 describe("the HR chat", () => {
   it("starts a session on the repository that only reads and runs nothing but shogun-hr", async () => {
     const { post, p, sessions, repo, hrId, paths } = setup();
-    const r = await post(`${p}/hr`, { text: "add a security reviewer after the builder" });
+    const r = await post(`${p}/hr`, { text: "add a privacy reviewer after the builder" });
     expect(r.status).toBe(200);
     expect(sessions.started).toHaveLength(1);
     expect(sessions.started[0]!.cwd).toBe(repo);
@@ -191,7 +191,7 @@ describe("the HR chat", () => {
     expect(script).not.toContain(KEY);
     const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as { permissions: { deny: string[] } };
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write", "Read(//secret/env-file)"]));
-    expect(readFileSync(join(dir, "prompt.txt"), "utf8")).toMatch(/You are HR for acme\/widgets[\s\S]*add a security reviewer after the builder\n$/);
+    expect(readFileSync(join(dir, "prompt.txt"), "utf8")).toMatch(/You are HR for acme\/widgets[\s\S]*add a privacy reviewer after the builder\n$/);
     expect(readFileSync(join(dir, "bin", "shogun-hr"), "utf8")).toContain("node shogun-hr.mjs");
     // A second message goes to the same session as text.
     await post(`${p}/hr`, { text: "and make it quick" });
@@ -220,28 +220,28 @@ describe("the HR chat", () => {
 
   it("proposes a valid after-build role, which the team shows once the owner applies it", async () => {
     const { post, get, p, hrId, db, project, paths } = setup();
-    await post(`${p}/hr`, { text: "add a security reviewer after the builder" });
-    const bad = await post(`/api/hr/${hrId()}/roles/security-reviewer`, { content: SECURITY.replace("after-build", "after-lunch") });
+    await post(`${p}/hr`, { text: "add a privacy reviewer after the builder" });
+    const bad = await post(`/api/hr/${hrId()}/roles/privacy-reviewer`, { content: SECURITY.replace("after-build", "after-lunch") });
     expect(bad.status).toBe(400);
     expect(db.openCards(undefined, P)).toEqual([]);
-    const r = await post(`/api/hr/${hrId()}/roles/security-reviewer`, { content: SECURITY });
+    const r = await post(`/api/hr/${hrId()}/roles/privacy-reviewer`, { content: SECURITY });
     expect(r.status).toBe(200);
-    expect(((await r.json()) as { message: string }).message).toMatch(/^that's the owner's: the security-reviewer role runs after-build/);
-    expect(existsSync(join(paths.roles, "security-reviewer.md"))).toBe(false);
-    expect(db.events(10, P).map((e) => [e.actor, e.summary])).toContainEqual(["hr", "HR proposes to add role security-reviewer (after-build) · .shogun/roles/security-reviewer.md: the owner decides, in the inbox"]);
+    expect(((await r.json()) as { message: string }).message).toMatch(/^that's the owner's: the privacy-reviewer role runs after-build/);
+    expect(existsSync(join(paths.roles, "privacy-reviewer.md"))).toBe(false);
+    expect(db.events(10, P).map((e) => [e.actor, e.summary])).toContainEqual(["hr", "HR proposes to add role privacy-reviewer (after-build) · .shogun/roles/privacy-reviewer.md: the owner decides, in the inbox"]);
     const [card] = db.openCards(undefined, P);
     await post(`${p}/cards/${card!.id}/answer`, { option: 0 });
-    expect(readFileSync(join(paths.roles, "security-reviewer.md"), "utf8")).toBe(SECURITY);
-    expect(rolesAt(project.roles(), "after-build").map((x) => x.name)).toEqual(["reviewer", "security-reviewer"]);
+    expect(readFileSync(join(paths.roles, "privacy-reviewer.md"), "utf8")).toBe(SECURITY);
+    expect(rolesAt(project.roles(), "after-build").map((x) => x.name)).toEqual(["reviewer", "security-reviewer", "ux-reviewer", "privacy-reviewer"]);
     const team = (await (await get(`${p}/team`)).json()) as { groups: Array<{ roles: Array<{ name: string }> }> };
-    expect(team.groups.flatMap((g) => g.roles.map((x) => x.name))).toContain("security-reviewer");
+    expect(team.groups.flatMap((g) => g.roles.map((x) => x.name))).toContain("privacy-reviewer");
     expect((await post(`/api/hr/${hrId()}/roles/builder/remove`)).status).toBe(400);
   });
 
   it("writes and removes a role at a place that is not the owner's at once", async () => {
     const { post, get, p, hrId, db, project, paths } = setup();
     await post(`${p}/hr`, { text: "write release notes after each merge" });
-    const NOTES = SECURITY.replaceAll("security-reviewer", "release-notes").replace("after-build", "after-merge");
+    const NOTES = SECURITY.replaceAll("privacy-reviewer", "release-notes").replace("after-build", "after-merge");
     const r = await post(`/api/hr/${hrId()}/roles/release-notes`, { content: NOTES });
     expect(r.status).toBe(200);
     expect(((await r.json()) as { message: string }).message).toMatch(/added \.shogun\/roles\/release-notes\.md.*uncommitted/);
@@ -453,5 +453,5 @@ it("shows the lines that differ between two files", () => {
 });
 
 it("parses the built-in roles' file of the same kind HR writes", () => {
-  expect(parseRole("security-reviewer.md", SECURITY, "repository").error).toBeNull();
+  expect(parseRole("privacy-reviewer.md", SECURITY, "repository").error).toBeNull();
 });

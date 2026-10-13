@@ -62,6 +62,10 @@ export interface Role {
   once: boolean;
   /** `only: { label: "Bug report" }` or `only: { state: "Backlog" }`: start only while such open issues exist, listed in `{{issues}}`. */
   only: { label?: string; state?: string } | null;
+  /** `default: off`: the role runs only once the project turns it on (`roles.on`); a built-in that ships off. */
+  defaultOff: boolean;
+  /** `paths: src/web/**, *.css`: a role at `after-build` that reads only pull requests touching a matching file; one touching none passes it without a session. Null reads every pull request. */
+  paths: string[] | null;
   prompt: string;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
@@ -110,6 +114,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     if (kv) meta[kv[1]!] = kv[2]!.trim().replace(/^["']|["']$/g, "");
   }
   const name = meta.name || file.replace(/\.md$/, "");
+  const paths = meta.paths ? meta.paths.split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [];
   let trigger: Trigger | null = null;
   let error: string | null = null;
   let cooldownMs: number | null = null;
@@ -141,6 +146,8 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     cooldownMs,
     once: meta.once === undefined ? true : !/^(false|no|off|0)$/i.test(meta.once),
     only,
+    defaultOff: /^(off|false|no|0)$/i.test(meta.default ?? ""),
+    paths: paths.length ? paths : null,
     prompt: (m ? m[2]! : text).trim(),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,
@@ -191,7 +198,7 @@ export function roleOnCards(roles: Role[], off: string[] = []): Role | null {
   return roles.find((r) => r.trigger?.kind === "card" && isOn(r, off)) ?? null;
 }
 
-/** Whether the role runs: it is not refused, says when, and the project did not turn it off. */
+/** Whether the role runs: it is not refused, says when, and the project did not turn it off (`rolesOff` in config.ts counts a `default: off` role the project did not turn on as off). */
 export function isOn(role: Role, off: string[]): boolean {
   return !role.error && role.trigger !== null && !off.includes(role.name);
 }
@@ -199,6 +206,12 @@ export function isOn(role: Role, off: string[]): boolean {
 /** The roles that run at a place, in the order they are listed. */
 export function rolesAt(roles: Role[], place: Place, off: string[] = []): Role[] {
   return roles.filter((r) => placeOf(r) === place && isOn(r, off));
+}
+
+/** Whether a role reads this pull request: one without `paths:` reads every one; with them, only when a file of the diff matches a pattern (`matchPath`); unknown files (null) are read. */
+export function readsFiles(role: Pick<Role, "paths">, files: string[] | null, match: (pattern: string, path: string) => boolean): boolean {
+  if (!role.paths || files === null) return true;
+  return files.some((f) => role.paths!.some((p) => match(p, f)));
 }
 
 /** Whether a role's sessions only read and report; a role no longer known reads, unless it was the builder or the ci-fixer. */
@@ -216,7 +229,6 @@ const ON_A_PR: readonly FilledAt[] = ["after-build", "red", "after-merge", "card
 const ON_A_CARD: readonly FilledAt[] = ["card"];
 const ON_BUILD: readonly FilledAt[] = ["build"];
 const ON_THE_PROJECT: readonly FilledAt[] = ["every", "event"];
-const ON_AN_EVENT: readonly FilledAt[] = ["event"];
 
 /**
  * The placeholders a role's prompt may use, what each holds and where it is filled: the one list
@@ -241,7 +253,7 @@ export const PLACEHOLDERS = [
   { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
   { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any", filled: ON_A_CARD },
   { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },
-  { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`)", filled: ON_AN_EVENT },
+  { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`); empty on a schedule", filled: ON_THE_PROJECT },
   { name: "issues", holds: "the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:`", filled: ON_THE_PROJECT },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 

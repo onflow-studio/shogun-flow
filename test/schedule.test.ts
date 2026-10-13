@@ -40,7 +40,8 @@ describe("a role's trigger", () => {
 
   it("knows which placeholders a schedule and an event fill", () => {
     expect(placeholderWarnings("{{event}} {{issues}} {{issue}}", parseTrigger("on deploy.failed"))).toEqual(["{{issue}} is empty on an event"]);
-    expect(placeholderWarnings("{{event}} {{issues}}", parseTrigger("at 07:00"))).toEqual(["{{event}} is empty on a schedule"]);
+    // On a schedule {{event}} is filled empty, so one role file can run on a clock or on an event.
+    expect(placeholderWarnings("{{event}} {{issues}}", parseTrigger("at 07:00"))).toEqual([]);
     expect(placeholderWarnings("{{issues}}", parseTrigger("build"))).toEqual(["{{issues}} is empty at build"]);
   });
 

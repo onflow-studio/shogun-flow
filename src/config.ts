@@ -103,6 +103,8 @@ export const ConfigSchema = z.object({
       plan: z.boolean().default(true),
       /** Roles turned off in this project, by name: their trigger never starts them. */
       off: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
+      /** Roles that ship off (`default: off` in their file: the security and UX reviewers) turned on in this project, by name. */
+      on: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
     })
     .prefault({}),
   notify: z
@@ -130,8 +132,8 @@ export type Config = z.infer<typeof ConfigSchema>;
 export const ROLE_SWITCHES = { reviewer: "review", planner: "plan", "ci-fixer": "ciFixer" } as const;
 
 /** Every role the project turned off, by name: those in `roles.off`, and the built-in ones whose own switch is off. */
-export function rolesOff(config: Config): string[] {
-  return [...config.roles.off, ...Object.entries(ROLE_SWITCHES).filter(([, key]) => !config.roles[key]).map(([name]) => name)];
+export function rolesOff(config: Config, roles: ReadonlyArray<{ name: string; defaultOff: boolean }> = []): string[] {
+  return [...config.roles.off, ...Object.entries(ROLE_SWITCHES).filter(([, key]) => !config.roles[key]).map(([name]) => name), ...roles.filter((r) => r.defaultOff && !config.roles.on.includes(r.name) && !config.roles.off.includes(r.name)).map((r) => r.name)];
 }
 
 export function loadConfig(repo: string): { config: Config; exists: boolean } {

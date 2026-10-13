@@ -20,7 +20,7 @@ const METHODS = ["squash", "merge", "rebase"] as const;
 const SECTIONS = {
   tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment", "tracker.skipLabels"],
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
-  roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "merge.auto", "merge.method"],
+  roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "roles.on", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
   dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "workspace.baseBranch"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
@@ -32,7 +32,7 @@ const isSection = (t: Tab): t is SectionName => t in SECTIONS;
 const TABS = SETTINGS_TABS;
 export type Tab = (typeof TABS)[number];
 
-/** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`. */
+/** The built-in roles keep the switch they had in `shogun.config.json`; every other role is turned off by name in `roles.off`, and one that ships off (`default: off`) is turned on by name in `roles.on`. */
 const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
 const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays"]);
@@ -942,8 +942,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       <Panel {...head("roles")}>
         {roles.map((r) => {
           const offList = (d("roles.off") as string[] | undefined) ?? [];
+          const onList = (d("roles.on") as string[] | undefined) ?? [];
           const sw = ROLE_SWITCHES[r.name];
-          const on = sw ? !!d(sw) : !offList.includes(r.name);
+          const on = sw ? !!d(sw) : r.defaultOff ? onList.includes(r.name) && !offList.includes(r.name) : !offList.includes(r.name);
           const builds = r.trigger?.kind === "place" && r.trigger.place === "build";
           return (
             <Line
@@ -964,7 +965,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
               ) : builds ? (
                 hint("always on: it builds every ready issue")
               ) : (
-                <OnOff label={r.title} on={on} onChange={(v) => (sw ? set(sw, v) : set("roles.off", v ? offList.filter((n) => n !== r.name) : [...offList, r.name]))} />
+                <OnOff label={r.title} on={on} onChange={(v) => (sw ? set(sw, v) : r.defaultOff ? set("roles.on", v ? [...onList.filter((n) => n !== r.name), r.name] : onList.filter((n) => n !== r.name)) : set("roles.off", v ? offList.filter((n) => n !== r.name) : [...offList, r.name]))} />
               )}
             </Line>
           );

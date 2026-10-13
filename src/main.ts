@@ -10,9 +10,10 @@ import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
-import { loadRoles } from "./core/roles.ts";
+import { loadRoles, triggerText } from "./core/roles.ts";
+import { addExample, listExamples } from "./examples.ts";
 import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject } from "./home.ts";
-import { BUILT_IN_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
+import { BUILT_IN_ROLES, EXAMPLE_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
@@ -31,6 +32,8 @@ usage
   shogun-flow remove <path>  take a repository off the list (its runs go on in tmux)
   shogun-flow note <path> "…"  a note to every agent of that repository: typed into its live sessions, told to its new ones
   shogun-flow note <path> --clear  clear it
+  shogun-flow roles          the built-in roles and the examples the package ships
+  shogun-flow roles add <example>  copy an example role into this repository's .shogun/roles/ to adapt
   shogun-flow list           the repositories on the list
   shogun-flow start          start the board for every repository on the list
   shogun-flow stop           stop the daemon; agent sessions go on in tmux
@@ -303,6 +306,25 @@ export async function main(args: string[]): Promise<void> {
     if (!running) throw new Error("the daemon is not running: start it with shogun-flow start");
     const r = await noteToDaemon(running, repo, args[2] === "--clear" ? null : text);
     console.log(r);
+    return;
+  }
+  if (command === "roles") {
+    if (args[1] === "add") {
+      const name = args[2];
+      if (!name || name.startsWith("-")) throw new Error("usage: shogun-flow roles add <example>");
+      const repo = await repoRoot(process.cwd());
+      if (!repo) throw new Error("run it inside a git repository: the role is copied into its .shogun/roles/");
+      const file = addExample(EXAMPLE_ROLES, name, repoPaths(repo).roles);
+      console.log(`copied the ${name} example to ${file}. open it, fill in its setup section, then commit it; the daemon picks it up on its next pass.`);
+      return;
+    }
+    if (args[1]) throw new Error("usage: shogun-flow roles [add <example>]");
+    const built = loadRoles(BUILT_IN_ROLES, join(process.cwd(), "no-such-roles"));
+    console.log("built in:");
+    for (const r of built) console.log(`  ${r.name.padEnd(18)} ${triggerText(r.trigger).padEnd(14)} ${r.defaultOff ? "off until turned on · " : ""}${r.description}`);
+    const examples = listExamples(EXAMPLE_ROLES);
+    console.log("\nexamples (shogun-flow roles add <name> copies one into .shogun/roles/):");
+    for (const e of examples) console.log(`  ${e.name.padEnd(18)} ${e.when.padEnd(14)} ${e.description}`);
     return;
   }
   if (command === "list") {

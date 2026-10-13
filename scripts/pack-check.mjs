@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks what `npm pack` would put in the package: the built code, the board, the scripts sessions
-// run, the built-in roles, HR's prompt and the docs, and nothing else. Run it after `pnpm build`.
+// run, the built-in and example roles, HR's prompt and the docs, and nothing else. Run it after `pnpm build`.
 import { execFileSync } from "node:child_process";
 
 const allowed = [
@@ -13,9 +13,10 @@ const allowed = [
   /^dist\/web\/assets\/[\w.-]+\.(js|css|woff2?)$/,
   /^bin\/shogun-[\w-]+\.(mjs|sh)$/,
   /^roles\/[\w-]+\.md$/,
+  /^examples\/roles\/[\w-]+\.md$/,
   /^prompts\/[\w-]+\.md$/,
 ];
-const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist/cli.js", "dist/main.js", "dist/web/index.html", "bin/shogun-hook.mjs", "bin/shogun-guard.mjs", "bin/shogun-probe.sh", "roles/builder.md", "roles/reviewer.md", "prompts/hr.md"];
+const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist/cli.js", "dist/main.js", "dist/web/index.html", "bin/shogun-hook.mjs", "bin/shogun-guard.mjs", "bin/shogun-probe.sh", "roles/builder.md", "roles/reviewer.md", "examples/roles/on-call.md", "prompts/hr.md"];
 
 const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--loglevel=error"], { encoding: "utf8" }));
 const files = pack.files.map((f) => f.path).sort();

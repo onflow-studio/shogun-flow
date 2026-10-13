@@ -17,6 +17,7 @@
     "bin/*.sh",
     "prompts",
     "roles",
+    "examples",
     "CHANGELOG.md"
   ],
   "scripts": {

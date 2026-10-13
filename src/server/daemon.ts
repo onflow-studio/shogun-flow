@@ -247,7 +247,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         notifiers: [phone],
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes }),
         deployWorkflow: () => config.codeHost.deployWorkflow,
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
@@ -360,7 +360,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         p.dispatchedAt = now;
         try {
           const ready = await p.tracker.ready();
-          const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
+          const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;

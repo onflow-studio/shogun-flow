@@ -31,7 +31,8 @@ import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
-import { BUILT_IN_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
+import { BUILT_IN_ROLES, EXAMPLE_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
+import { addExample, listExamples } from "../examples.ts";
 import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githubOwners, gitKind, insideHome, parseRepoQuery, realish, scanClones, scanRoots, searchRepos, SLUG, type GhRun, type GithubOwner, type GithubRepo } from "../repos.ts";
 import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
@@ -111,6 +112,8 @@ export interface ApiDeps {
   ntfyFetch?: typeof fetch;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
+  /** The example roles' folder; the package's `examples/roles/` when unset (tests point it elsewhere). */
+  examplesDir?: string;
   /** When the daemon started; the time the API was made when left out. */
   startedAt?: number;
   /** The machine's last wake from a sleep, and how long it slept; null when it has not slept. */
@@ -1222,15 +1225,31 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ secrets: d.secrets.view() });
   });
 
+  /** The example roles the package ships, for Team's "add a role" and the terminal. */
+  app.get("/api/roles/examples", (c) => c.json({ examples: listExamples(d.examplesDir ?? EXAMPLE_ROLES) }));
+  /** Copies an example into the repository's `.shogun/roles/`, left uncommitted; the owner fills in its setup section. */
+  app.post("/api/p/:project/roles/add", async (c) => {
+    const p = served(c);
+    const { name } = z.object({ name: z.string().min(1).max(64) }).parse(await c.req.json());
+    let file: string;
+    try {
+      file = addExample(d.examplesDir ?? EXAMPLE_ROLES, name, p.rolesDir);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    db.addEvent(p.project, null, "owner", "role.add", `added the ${name} example role · .shogun/roles/${name}.md, left uncommitted: fill in its setup section`);
+    d.changed();
+    return c.json({ file, roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger) })) });
+  });
   app.get("/api/p/:project/roles", (c) => {
     const p = served(c);
-    const off = rolesOff(p.config);
+    const off = rolesOff(p.config, p.roles());
     // A role refused for its trigger says why here: the board shows it on Roles and in settings.
     return c.json({ roles: p.roles().map((r) => ({ ...r, when: triggerText(r.trigger), off: off.includes(r.name) })), dir: p.rolesDir });
   });
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
-    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: here(p), stats: db.roleStats(p.project), rules: p.runs.learn?.view() ?? null });
+    const team = teamView({ roles: p.roles(), off: rolesOff(p.config, p.roles()), config: here(p), stats: db.roleStats(p.project), rules: p.runs.learn?.view() ?? null });
     // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
     const home = d.userHome ?? homedir();
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
@@ -1297,7 +1316,7 @@ export function makeApi(d: ApiDeps): Hono {
     const at = (m: Map<string, string>, k: string) => m.get(k) ?? JSON.stringify(Object.fromEntries([...m].filter(([t]) => under(k, t)).sort()));
     const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : at(now, k));
     const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => under(k, t) || under(t, k))).map((k): [string, [string, string]] => [k, [here(k), at(after, k)]]));
-    const reasons = ownersSettings(owned, rolesOff(p.config), rolesOff(next), p.roles());
+    const reasons = ownersSettings(owned, rolesOff(p.config, p.roles()), rolesOff(next, p.roles()), p.roles());
     const keys = [...new Set([...now.keys(), ...after.keys()])].filter((k) => now.get(k) !== after.get(k));
     for (const [k, [a, b]] of owned) if (a !== b && !keys.some((t) => under(k, t))) keys.push(k);
     const lines = keys.map((k) => `${k}: ${owned.get(k)?.[0] ?? now.get(k) ?? "default"} → ${after.get(k) ?? "default"}`);
@@ -1367,7 +1386,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/hr/:id/settings", (c) => {
     const p = hrSession(c);
     const env = envFileView(p.config.agent.envFile, p.repo);
-    const off = rolesOff(p.config);
+    const off = rolesOff(p.config, p.roles());
     return c.json({
       config: p.config,
       roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger), agent: r.agent, model: r.model, source: r.source, off: off.includes(r.name), refused: r.error })),
