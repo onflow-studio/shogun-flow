@@ -555,6 +555,11 @@ describe("a run", () => {
     const agent = new ClaudeAgent();
     expect(agent.background("● The 2 soak tests still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on\n")).toBeNull();
     expect(agent.background("● Done.\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor still running\n")).toBe("1 shell, 1 monitor");
+    // Since 2026-10 the footer counts it as a segment of its own, and the turn's closing line says it too.
+    expect(agent.background("⏺ The wait is running.\n\n✻ Brewed for 3m 13s · done 0:18 · 1 shell still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · PR #624 · 1 shell · ← 1 agent · ↓ to manage\n")).toBe("1 shell");
+    expect(agent.background("✻ Brewed for 3m 13s · done 0:18 · 2 shells still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · PR #624\n")).toBe("2 shells");
+    // A subagent, a pull request or the agent's words are not background work.
+    expect(agent.background("● 1 shell still running, said the agent\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · PR #624 · ← 1 agent · ↓ to manage\n")).toBeNull();
   });
 
   it("raises the idle card as before when a turn ends with no background work", async () => {
@@ -568,6 +573,25 @@ describe("a run", () => {
       await runs.monitor();
       expect(db.openCards()).toMatchObject([{ kind: "idle", question: "I am not sure what to do next." }]);
       expect(db.getRun(run.id)!.stage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes an idle card back once the screen shows the agent's own background job still running", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      sessions.screen = "────\n❯ \n────\n";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "The timer runs until 00:00:30 UTC; I push then." });
+      vi.setSystemTime(Date.now() + 70_000);
+      await runs.monitor();
+      expect(db.openCards()).toMatchObject([{ kind: "idle" }]);
+      // The job shows on the next read: the card closes, the run waits on its own work.
+      sessions.screen = "✻ Brewed for 3m · done 0:18 · 1 shell still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · PR #41 · 1 shell · ↓ to manage\n";
+      await runs.monitor();
+      expect(db.openCards()).toEqual([]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "working", stage: "waiting on its background job · 1 shell" });
     } finally {
       vi.useRealTimers();
     }

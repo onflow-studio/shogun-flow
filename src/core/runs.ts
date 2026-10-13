@@ -2985,6 +2985,14 @@ export class RunManager {
         }
         continue;
       }
+      // An idle card opened before the background work showed (a screen read too early, a reader that missed it): taken back once it does.
+      if (run.status === "idle" && open.length && open.every((c) => c.kind === "idle") && !this.background.has(run.id)) {
+        const what = this.agentOf(run.agent).background?.(await this.d.sessions.capture(run.session, 40));
+        if (what && this.closeCards(run, ["idle"], "dismissed", `${ON_BACKGROUND}: ${what}`)) {
+          this.waitOnBackground(run, what);
+          continue;
+        }
+      }
       if (run.status === "working" && !open.length && this.background.has(run.id)) {
         await this.checkBackground(run, now);
       } else if (run.status === "checking" && run.pr) {

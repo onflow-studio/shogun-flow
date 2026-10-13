@@ -927,14 +927,23 @@ export class ClaudeAgent implements Agent {
   }
 
   /**
-   * Claude Code's footer counts what runs in the background after a turn: `1 shell, 1 monitor still running`.
-   * Only the footer is read, below the input box's `❯`, so the agent's own words never count.
+   * Claude Code counts what runs in the background after a turn, in its footer below the input box's `❯`
+   * (`1 shell, 1 monitor still running`, or since 2026-10 a segment of its own: `· PR #624 · 1 shell · ← 1 agent`)
+   * and on the turn's closing line above it (`✻ Brewed for 3m · done 0:18 · 1 shell still running`). Only those
+   * lines are read, so the agent's own words never count.
    */
   background(screen: string): string | null {
     const lines = screen.split("\n");
     const input = lines.findLastIndex((l) => /^\s*[│|]?\s*❯/.test(l));
-    const footer = (input >= 0 ? lines.slice(input + 1) : lines.filter((l) => l.trim()).slice(-2)).join("\n");
-    const m = footer.match(/(?:^|·)\s*(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) still running\s*$/im);
+    const footer = input >= 0 ? lines.slice(input + 1) : lines.filter((l) => l.trim()).slice(-2);
+    const count = /^(\d+ (?:shell|monitor|task|job)s?(?:, \d+ (?:shell|monitor|task|job)s?)*)(?: still running)?$/i;
+    for (const line of footer)
+      for (const part of line.split("·")) {
+        const m = part.trim().match(count);
+        if (m) return m[1]!;
+      }
+    const closing = (input >= 0 ? lines.slice(0, input) : lines).findLast((l) => /^\s*✻/.test(l));
+    const m = closing?.match(/·\s*(\d+ (?:shell|monitor|task|job)s?(?:, \d+ (?:shell|monitor|task|job)s?)*) still running\s*$/i);
     return m ? m[1]! : null;
   }
 
