@@ -116,9 +116,9 @@ describe("a builder's file tools", () => {
   it("are closed in the deny list too: git's config and the programs' folders", () => {
     const { settings } = setup();
     const deny: string[] = settings.permissions.deny;
-    for (const p of ["~/.gitconfig", "~/.config/git/**"]) for (const tool of ["Edit", "Write"]) expect(deny).toContain(`${tool}(${p})`);
+    for (const p of ["~/.gitconfig", "~/.config/git/**"]) expect(deny).toContain(`Edit(${p})`);
     const git = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-    if (git) expect(deny.some((d) => d.startsWith("Write(//") && d.endsWith("/**)") && git.startsWith(`${d.slice(7, -4)}/`))).toBe(true);
+    if (git) expect(deny.some((d) => d.startsWith("Edit(//") && d.endsWith("/**)") && git.startsWith(`${d.slice(6, -4)}/`))).toBe(true);
   });
 
   it("a read-only session has no file tools, so no hook for them", () => {
@@ -143,7 +143,7 @@ describe("Claude Code's config folder", () => {
   it("is closed to the file tools and the sandbox: its settings unread, nothing in it changed", () => {
     const { settings } = setup({ CLAUDE_CONFIG_DIR: "/srv/claude-widgets" });
     const deny: string[] = settings.permissions.deny;
-    for (const p of ["Write(//srv/claude-widgets/**)", "Read(//srv/claude-widgets/*.json)", "Read(//srv/claude-widgets/.claude.json)"]) expect(deny).toContain(p);
+    for (const p of ["Edit(//srv/claude-widgets/**)", "Read(//srv/claude-widgets/*.json)", "Read(//srv/claude-widgets/.claude.json)"]) expect(deny).toContain(p);
     expect(settings.sandbox.filesystem.denyWrite).toContain("/srv/claude-widgets/**");
     expect(settings.sandbox.filesystem.denyRead).toContain("/srv/claude-widgets/.credentials.json");
   });

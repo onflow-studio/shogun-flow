@@ -2,6 +2,7 @@
 // The topic is a secret, since anyone who knows it can read the messages: it comes from the
 // environment or the secret store, and never appears in a message, an event or an error.
 import type { Check } from "../checks.ts";
+import { STUCK_PHONE_MS } from "../core/dispatcher.ts";
 import { issueRef } from "../core/outcome.ts";
 import type { Card, CardKind, Notifier, Run } from "../core/types.ts";
 import type { Secrets } from "../secrets.ts";
@@ -36,8 +37,8 @@ export function phoneSetUp(secrets: Secrets): boolean {
   }
 }
 
-/** The cards a run waits on. A report of a finished pull request waits on nobody. */
-const BLOCKING: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
+/** The cards a run waits on. A report of a finished pull request waits on nobody. A stuck issue's card blocks only once it is a day old (`STUCK_PHONE_MS`). */
+const BLOCKING: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "failed", "stuck"];
 /** The cards of a run that cannot go on at all. */
 const URGENT: CardKind[] = ["blocked", "failed"];
 const SEND_TIMEOUT_MS = 10_000;
@@ -60,14 +61,21 @@ function question(card: Card): string {
   return tool ? `a permission is waiting: ${tool}` : "a permission is waiting";
 }
 
-/** What is sent for a card, or null when the card is not one to send. Never the card's detail: that holds screens and diffs. */
-export function ntfyMessage(topic: string, card: Card, run: Run): NtfyMessage | null {
+/**
+ * What is sent for a card, or null when the card is not one to send: not a blocking kind, or a
+ * stuck issue's card younger than a day (the dispatch pass tells the notifier again once it is).
+ * Never the card's detail: that holds screens and diffs. A card on no run is titled by its
+ * question's first line, which names the issue.
+ */
+export function ntfyMessage(topic: string, card: Card, run: Run | null, now = Date.now()): NtfyMessage | null {
   if (!BLOCKING.includes(card.kind)) return null;
+  if (card.kind === "stuck" && now - card.ts < STUCK_PHONE_MS) return null;
   const choices = card.choices.map((c, i) => `${String.fromCharCode(97 + i)}) ${c.label}`);
+  const [first, ...rest] = question(card).split("\n");
   return {
     topic,
-    title: `${issueRef(run.issue)} ${run.title}`,
-    message: [question(card), ...(choices.length ? ["", ...choices] : [])].join("\n"),
+    title: run ? `${issueRef(run.issue)} ${run.title}` : first!,
+    message: [run ? question(card) : rest.join("\n") || first!, ...(choices.length ? ["", ...choices] : [])].join("\n"),
     priority: URGENT.includes(card.kind) ? 4 : 3,
   };
 }
@@ -84,7 +92,7 @@ export class NtfyNotifier implements Notifier {
     this.url = server.replace(/\/+$/, "");
   }
 
-  async cardOpened(card: Card, run: Run): Promise<void> {
+  async cardOpened(card: Card, run: Run | null): Promise<void> {
     const message = ntfyMessage(this.topic, card, run);
     if (message) await this.post(message);
   }
@@ -138,7 +146,7 @@ export class Phone implements Notifier {
     return this.setup().check;
   }
 
-  async cardOpened(card: Card, run: Run): Promise<void> {
+  async cardOpened(card: Card, run: Run | null): Promise<void> {
     await this.setup().notifier?.cardOpened(card, run);
   }
 

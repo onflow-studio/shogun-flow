@@ -10,6 +10,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - Without npm or pnpm: each release carries the packed package, and `npm install -g <its URL>` installs it in one line.
 - One daemon per machine (127.0.0.1 only) serves every repository on your list; `start`, `stop`, `status`, `add`, `remove`, `list` and `doctor` manage it.
 - `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
+- The daemon's log, `~/.shogun/daemon.log`, says what each pass decided: what started and why nothing did, each run's start and end, reviews, merges, ci-fixers and hand-overs, every error with its stack, the sweep and the machine sleeping. `shogun-flow status` shows its last lines.
 - Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.
 - macOS and Linux (WSL on Windows); `doctor` on Windows says it is not supported and to use WSL. The README says how to upgrade and how to remove it, with what stays behind.
 

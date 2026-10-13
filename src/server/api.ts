@@ -312,7 +312,7 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every served project's open cards, oldest first. */
   const inbox = () => {
     const names = new Set(d.projects().map((p) => p.project));
-    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: db.getRun(card.run_id) }));
+    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: card.run_id ? db.getRun(card.run_id) : null }));
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
 
@@ -423,7 +423,7 @@ export function makeApi(d: ApiDeps): Hono {
       recent,
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
-      cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
+      cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (byId.get(card.run_id) ?? db.getRun(card.run_id)) : null })),
       started: isStarted(db, p.project),
       heartbeat: heartbeat(p),
     });
@@ -432,7 +432,7 @@ export function makeApi(d: ApiDeps): Hono {
   /** Which stage each piece of the project's work is in, from the plan, the runs, the cards and the pull requests. */
   const pipelineOf = (p: Served, now: number) => {
     const live = db.liveRuns(p.project);
-    const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
+    const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id)) : null }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
     return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
@@ -448,13 +448,19 @@ export function makeApi(d: ApiDeps): Hono {
     const last = new Map<number, string>();
     for (const r of handed) last.set(r.pr!, r.id);
     const redSince = new Map<number, number>();
+    const baseRed = new Map<number, number>();
     for (const [pr, id] of last) {
       const e = db.latestEvent(id, ["pr.red", "pr.green"]);
       if (e?.type === "pr.red") redSince.set(pr, e.ts);
     }
+    // Held by the base branch: a handed-over pull request, or a fresh one whose run waits in checking.
+    for (const [pr, id] of [...last, ...live.filter((r) => r.status === "checking" && r.pr != null).map((r) => [r.pr!, r.id] as const)]) {
+      const e = db.latestEvent(id, ["base.red", "base.green"]);
+      if (e?.type === "base.red") baseRed.set(pr, e.ts);
+    }
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -528,6 +534,8 @@ export function makeApi(d: ApiDeps): Hono {
       return c.json({ ok: true });
     }
     await p.runs.answer(card.id, body);
+    // A stuck issue's answer changes the plan: the next pass is now, not in a minute.
+    if (card.kind === "stuck") void d.dispatch();
     return c.json({ ok: true });
   });
 
