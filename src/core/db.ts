@@ -325,8 +325,12 @@ export class Db {
 
   // ---- events ----
 
+  /** Told of every event written, after it is: the daemon's log hangs here (`log.ts`), so every decision is one line there too. */
+  onEvent: ((project: string, runId: string | null, actor: string, type: string, summary: string) => void) | null = null;
+
   addEvent(project: string, runId: string | null, actor: string, type: string, summary: string): void {
     this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, Date.now(), actor, type, summary.slice(0, 500));
+    this.onEvent?.(project, runId, actor, type, summary.slice(0, 500));
   }
 
   /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */

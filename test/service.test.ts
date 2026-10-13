@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { homePaths } from "../src/home.ts";
 import { installService, LABEL, launchdPlist, serviceLine, serviceStatus, systemdUnit, uninstallService, type ServiceEnv, type ServiceRun } from "../src/service.ts";
 
 function env(platform: NodeJS.Platform, extra: Partial<ServiceEnv> = {}): ServiceEnv {
@@ -38,6 +39,10 @@ describe("the launchd agent", () => {
     expect(plist).toContain("<string>/opt/node/bin:/usr/bin:/bin</string>");
     expect(plist).toContain("<string>/tmp/a&amp;b</string>");
     expect(plist).toContain(`<string>${join(e.shogunHome, "daemon.log")}</string>`);
+    // The one log: the file the daemon writes itself (`homePaths().log`), which the service's output goes to as well.
+    expect(join(e.shogunHome, "daemon.log")).toBe(homePaths(e.shogunHome).log);
+    expect(plist).toMatch(/<key>SHOGUN_SERVICE<\/key>\s*<string>1<\/string>/);
+    expect(systemdUnit(env("linux"))).toContain('Environment="SHOGUN_SERVICE=1"');
   });
 
   it("installs, says so, and uninstalls", async () => {
