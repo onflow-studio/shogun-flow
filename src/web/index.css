@@ -1402,6 +1402,35 @@ main {
 .floor-panel {
   transition: border-color 300ms var(--ease-snap);
 }
+/* A working panel: the signature light turning around its edge, 1px, once every 6 s; the panel's surface stays flat. */
+@property --spin {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.spin-border {
+  position: relative;
+}
+.spin-border::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--spin), var(--color-accent), var(--color-info) 30%, color-mix(in srgb, var(--color-border) 70%, transparent) 55%, color-mix(in srgb, var(--color-border) 70%, transparent) 75%, var(--color-accent));
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: floor-spin 6s linear infinite;
+}
+@keyframes floor-spin {
+  to {
+    --spin: 360deg;
+  }
+}
 /* The agents in a panel: two beside each other when the panel is wide enough, one under the other otherwise. */
 .floor-agents {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -1432,6 +1461,7 @@ main {
 @media (prefers-reduced-motion: reduce) {
   .floor-dot,
   .floor-panel,
+  .spin-border::before,
   .floor-agent {
     animation: none;
     transition: none;

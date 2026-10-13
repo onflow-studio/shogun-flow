@@ -135,14 +135,10 @@ function PulseLine({ hours, hue, now }: { hours: number[]; hue: string; now: num
   );
 }
 
-/** The panel's border: the moving light while agents work, `--signal` with questions, `--warning` when stalled or off, a hairline when quiet. */
+/** The panel's border: the light turning around it while agents work, a plain hairline otherwise. What needs you or stalled says so in the header's dot and words, never in the border. */
 function panelClass(row: ProjectRow): { className: string; style?: CSSProperties } {
-  const pulse = pulseOf(row);
   const working = row.floor.agents.some((a) => a.orb !== null);
-  if (row.pulse.sentence.kind === "questions") return { className: "border-signal/60" };
-  if (pulse.label === "stalled" || pulse.label === "off" || pulse.label === "setting up") return { className: "border-warning/50" };
-  if (working) return { className: "flow-border border-transparent" };
-  return { className: "border-border" };
+  return { className: working ? "spin-border border-transparent" : "border-border" };
 }
 
 /** One project on the floor: its header, its agents, its strip and its pulse. A quiet one folds to the header, its reason and its pulse. */
@@ -150,7 +146,8 @@ export function ProjectPanel({ row, name, now = Date.now() }: { row: ProjectRow;
   const pulse = pulseOf(row);
   const hue = roleHue(projectIndex(row.project));
   const { floor } = row;
-  const quiet = floor.quiet || !row.started;
+  const working = floor.agents.some((a) => a.orb !== null);
+  const quiet = floor.quiet || !row.started || !working;
   const panel = panelClass(row);
   const last = row.pulse.lastActivity;
   const reason = row.pulse.sentence.kind === "stalled" ? row.pulse.sentence.text.replace(/^Stalled: (?:[^·]+ · )?/, "") : row.pulse.doing;
@@ -165,9 +162,9 @@ export function ProjectPanel({ row, name, now = Date.now() }: { row: ProjectRow;
         <span className="flex-none text-11 text-muted" data-last-activity>{last != null ? <><Ago ts={last} now={now} /> ago</> : "nothing yet"}</span>
       </a>
       {quiet ? (
-        <div className="flex items-center gap-3 px-3 pb-2 text-13">
+        <div className="flex items-center gap-3 px-3 pb-3 text-13">
           <span className="dot flex-none" aria-hidden="true" style={{ boxShadow: "inset 0 0 0 1px var(--color-dim)" }} />
-          <span className={row.pulse.sentence.kind === "stalled" ? "text-warning" : "text-muted"} data-reason>{reason}</span>
+          <span className={row.pulse.sentence.kind === "stalled" ? "text-warning" : row.pulse.sentence.kind === "questions" ? "text-signal" : "text-muted"} data-reason>{row.pulse.sentence.kind === "questions" ? row.pulse.sentence.text : reason}</span>
         </div>
       ) : (
         <>
@@ -189,9 +186,11 @@ export function ProjectPanel({ row, name, now = Date.now() }: { row: ProjectRow;
           </div>
         </>
       )}
-      <div className="px-3 pt-2 pb-3">
-        <PulseLine hours={floor.hours} hue={hue} now={now} />
-      </div>
+      {!quiet && (
+        <div className="px-3 pt-2 pb-3">
+          <PulseLine hours={floor.hours} hue={hue} now={now} />
+        </div>
+      )}
     </section>
   );
 }
