@@ -38,6 +38,7 @@ import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
+import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
@@ -349,6 +350,12 @@ export function makeApi(d: ApiDeps): Hono {
   };
 
   /** Every served project's open cards, oldest first. */
+  /** The latest digest across these projects, as Home shows it: when, and its lines with their addresses; null before the first. */
+  const latestDigest = (projects: string[]): { at: number; lines: DigestLine[] } | null => {
+    const e = db.latestOfType(projects, "digest");
+    return e ? { at: e.ts, lines: digestLines(e.summary) } : null;
+  };
+
   const inbox = () => {
     const names = new Set(d.projects().map((p) => p.project));
     return db.openCards().filter((card) => names.has(card.project)).map((card) => {
@@ -420,6 +427,7 @@ export function makeApi(d: ApiDeps): Hono {
       problems: d.problems(),
       cards: inbox(),
       snoozed: snoozed(),
+      digest: latestDigest(projects.map((p) => p.project)),
     });
   });
 
@@ -1111,7 +1119,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server }, phone: machinePhone().view, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts") };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts") };
   };
 
   /** The machine's own settings: the cap, the port, the phone, the accounts. */
@@ -1172,15 +1180,19 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/machine", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial() })
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial() })
       .partial()
       .parse(await c.req.json());
     const home = d.home();
     const phone = { ...home.phone, ...body.phone };
     // An empty server is the default one.
     if (body.phone?.server === "") phone.server = HomeConfigSchema.parse({}).phone.server;
-    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone });
-    // The cap is checked above: only the server can be wrong here.
+    const digest = { ...home.digest, ...body.digest };
+    // The digest's times are a role's `at`: `08:30, 18:30`; empty, the default ones.
+    if (body.digest?.at === "") digest.at = DIGEST_AT;
+    if (!digestSlots(digest.at)) throw new FieldError("digest.at", "times of day, as 08:30, 18:30");
+    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone, digest });
+    // The cap and the digest are checked above: only the server can be wrong here.
     if (!parsed.success) throw new FieldError("phone.server", "a url, http or https");
     const next = parsed.data;
     d.saveHome(next);
@@ -1188,6 +1200,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (next.maxAgents !== home.maxAgents || body.maxAgents !== undefined) said.push(`maxAgents=${next.maxAgents}`);
     if (next.phone.on !== home.phone.on) said.push(`the phone ${next.phone.on ? "on" : "off"}`);
     if (next.phone.server !== home.phone.server) said.push(`the phone's server ${next.phone.server}`);
+    if (next.digest.on !== home.digest.on) said.push(`the digest ${next.digest.on ? "on" : "off"}`);
+    if (next.digest.at !== home.digest.at) said.push(`the digest at ${next.digest.at}`);
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);
     void d.dispatch();
     d.changed();

@@ -109,6 +109,11 @@ export class NtfyNotifier implements Notifier {
     if (message) await this.post(message);
   }
 
+  /** The digest: one message, ordinary priority, titled as such. */
+  async digest(text: string): Promise<void> {
+    await this.post({ topic: this.topic, title: "shogun-flow digest", message: text, priority: 3 });
+  }
+
   /** A message that only says the phone is reached, for the board's test button. */
   async test(): Promise<void> {
     await this.post({ topic: this.topic, title: "shogun-flow", message: "a test from the board: phone notifications work", priority: 3 });
@@ -160,6 +165,11 @@ export class Phone implements Notifier {
 
   async cardOpened(card: Card, run: Run | null): Promise<void> {
     await this.setup().notifier?.cardOpened(card, run);
+  }
+
+  /** The digest, when the phone is on; nothing otherwise. */
+  async digest(text: string): Promise<void> {
+    await this.setup().notifier?.digest(text);
   }
 
   /** Sends the test message; throws, saying why, when the phone is off. */

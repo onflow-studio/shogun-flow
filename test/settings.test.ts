@@ -117,7 +117,7 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
     const sent: Array<{ url: string; body: { topic: string; message: string } }> = [];
@@ -264,7 +264,7 @@ describe("settings through the API", () => {
   });
 
   it("writes a project's sections to its shogun.config.json, the machine's to the home", async () => {
-    const { home, repo, calls, get, post, p, project } = setup();
+    const { home, repo, calls, get, post, p, project, db } = setup();
     const file = join(repo, "shogun.config.json");
     const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } } });
     expect(r.status).toBe(200);
@@ -283,6 +283,21 @@ describe("settings through the API", () => {
     const view = (await (await get(`${p}/config`)).json()) as { home: { maxAgents: number }; defaults: { tracker: { readyLabel: string } } };
     expect(view.home.maxAgents).toBe(8);
     expect(view.defaults.tracker.readyLabel).toBe("ready");
+
+    // The digest: off by default with the default times; turned on and given times from the Machine page, written as an event; a wrong time is refused.
+    type MachineView = { digest: { on: boolean; at: string }; defaults: { digestAt: string } };
+    const before = (await (await get("/api/machine")).json()) as MachineView;
+    expect(before.digest).toEqual({ on: false, at: "08:30, 18:30" });
+    expect(before.defaults.digestAt).toBe("08:30, 18:30");
+    const on = (await (await post("/api/machine", { digest: { on: true, at: "07:00, 19:00" } })).json()) as MachineView;
+    expect(on.digest).toEqual({ on: true, at: "07:00, 19:00" });
+    expect(loadHome(home).digest).toEqual({ on: true, at: "07:00, 19:00" });
+    expect(db.events(5).map((e) => e.summary)).toContain("the digest on, the digest at 07:00, 19:00 for every project");
+    const bad = await post("/api/machine", { digest: { at: "noon" } });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()) as { fields: Record<string, string> }).toMatchObject({ fields: { "digest.at": "times of day, as 08:30, 18:30" } });
+    const reset = (await (await post("/api/machine", { digest: { at: "" } })).json()) as MachineView;
+    expect(reset.digest.at).toBe("08:30, 18:30");
   });
 
   it("keeps the agents' accounts on the machine: add one with a folder of its own, pin it, remove it, and never a token in the view", async () => {

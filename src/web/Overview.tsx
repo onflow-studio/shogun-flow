@@ -7,7 +7,8 @@ import { TOUCH } from "./define.ts";
 import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
-import { Ago, Empty, Orb, PanelEdge, ProjectName, Section, usePanelWidth } from "./ui.tsx";
+import { Ago, Empty, Fold, Orb, PanelEdge, ProjectName, Section, usePanelWidth } from "./ui.tsx";
+import { digestLabel } from "../digest.ts";
 import { pulseOf } from "./Floor.tsx";
 import { AgentsFeed } from "./AgentsFeed.tsx";
 import { HomeChart } from "./Chart.tsx";
@@ -217,6 +218,30 @@ export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; no
 const FEED_BOUNDS = { min: 300, max: 720 };
 const FEED_DEFAULT = 420;
 
+/**
+ * The latest digest (`src/digest.ts`) under the sentence, folded: "this morning's digest", its lines, a line
+ * about a card a link to it. Written at the machine's digest times; absent before the first.
+ */
+export function DigestFold({ digest, now = Date.now(), open = false }: { digest: NonNullable<Data["digest"]>; now?: number; open?: boolean }) {
+  return (
+    <div className="px-page" data-digest={digest.at}>
+      <Fold name="digest" label={digestLabel(digest.at, now)} open={open}>
+        <ol className="measure mt-1 flex flex-col gap-1 text-13" aria-label="the digest">
+          {digest.lines.map((l, i) => (
+            <li key={i} className={l.href ? "" : "text-text"}>
+              {l.href ? (
+                <a href={l.href} className={`text-signal no-underline hover:underline ${l.href.startsWith("#/inbox/") ? "verbatim" : ""}`}>{l.text}</a>
+              ) : (
+                l.text
+              )}
+            </li>
+          ))}
+        </ol>
+      </Fold>
+    </div>
+  );
+}
+
 export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
   const feed = usePanelWidth("feed", FEED_BOUNDS);
   const { cards, pipeline } = data;
@@ -227,6 +252,7 @@ export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
       {/* Two panes from `lg`: the sentence, the chart and `more` scroll on the left; the feed stands at the page's full height on the right with a scroll of its own. */}
       <div className="min-w-0 flex-1 lg:overflow-auto">
       <Sentence sentence={data.sentence} />
+      {data.digest && <DigestFold digest={data.digest} />}
       <div className="px-page pb-6" data-floor>
         {data.projects.length ? <HomeChart rows={data.projects} names={names} cards={cards} needs={cards.length} /> : <Empty title="no project is served" docs="several-repositories" />}
       </div>

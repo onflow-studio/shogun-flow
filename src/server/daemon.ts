@@ -18,7 +18,8 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { accountsOf, anyHeadroom, readUsage, usageKey } from "../core/accounts.ts";
+import { accountsOf, accountViews, anyHeadroom, readUsage, usageKey } from "../core/accounts.ts";
+import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -452,6 +453,51 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     log.error(`monitor: ${project}`, e);
   };
 
+  /**
+   * The digest (`src/digest.ts`): at each of the machine's digest times, the window since the last
+   * digest (12 hours at most) over every served project, as lines: one `digest` event under the first
+   * project (the board's Home reads the latest across projects), one message to the phone. Nothing
+   * is written or sent when nothing shipped, nothing is stuck and nothing waits.
+   */
+  const sendDigest = async (now: number): Promise<void> => {
+    const config = home().digest;
+    const slot = digestDue(config, new Date(now), db.setting(DIGEST_SLOT_SETTING));
+    if (!slot) return;
+    db.setSetting(DIGEST_SLOT_SETTING, slot);
+    const projects = [...served.values()];
+    const first = projects[0];
+    if (!first) return;
+    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
+    const names = projects.map((p) => p.project);
+    const stalls: DigestStall[] = [];
+    for (const p of projects) {
+      const limit = limitLineOf(p, now);
+      if (limit) stalls.push({ project: p.project, reason: limit });
+      if (p.plan?.held) stalls.push({ project: p.project, reason: p.plan.held });
+      for (const park of p.runs.parks(now)) stalls.push({ project: p.project, reason: park.line });
+    }
+    const usage = (name: string) => readUsage(db.setting(usageKey(name)));
+    const digest = digestView({
+      since,
+      now,
+      events: db.eventsBetween(names, since, now),
+      cards: db.openCards().filter((c) => names.includes(c.project)),
+      stalls,
+      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now),
+      name: (project) => project.slice(project.indexOf("/") + 1),
+    });
+    db.setSetting(DIGEST_AT_SETTING, String(now));
+    if (!digest) return;
+    db.addEvent(first.project, null, "digest", "digest", digestEventText(digest), now);
+    changed();
+    const phone = new Phone(() => phoneConfig(home().phone), secrets);
+    try {
+      await phone.digest(digestText(digest));
+    } catch (e) {
+      db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
+    }
+  };
+
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   const timers = [
     setInterval(() => void dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000), TICK_SEC * 1000),
@@ -467,6 +513,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       for (const p of served.values()) void p.hr?.endIfIdle().catch((e) => log.error(`hr: ${p.project}`, e));
       probe.collect();
       probeEagerly();
+      void sendDigest(now).catch((e) => log.error("digest", e));
     }, MONITOR_SEC * 1000),
     setInterval(() => void gauge.refresh().catch((e) => log.error("machine gauge", e)), MEASURE_SEC * 1000),
   ];

@@ -548,4 +548,6 @@ export interface Notifier {
   readonly kind: string;
   /** A card opened; `run` is null for one on no run (`stuck`). */
   cardOpened(card: Card, run: Run | null): Promise<void>;
+  /** The digest (`src/digest.ts`), one message twice a day; a notifier without it never gets one. */
+  digest?(text: string): Promise<void>;
 }
