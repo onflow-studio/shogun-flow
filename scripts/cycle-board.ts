@@ -99,9 +99,9 @@ const OBSERVER = `(() => {
   }).observe({ type, buffered: true });
 })();`;
 
-const PAGES = ["home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "settings/agent", "settings/roles"];
+const PAGES = ["timeline", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "settings/agent", "settings/roles"];
 const ROUTES = [
-  "#/overview",
+  "#/",
   "#/inbox",
   "#/activity",
   "#/machine",
@@ -113,8 +113,11 @@ function stepScript(i: number): { kind: string; js?: string; key?: string } {
   if (i % 7 === 3) return { kind: "selector", js: `document.querySelector('[aria-haspopup="dialog"]')?.click(); setTimeout(() => document.querySelector('[aria-haspopup="dialog"]')?.click(), 400)` };
   if (i % 11 === 5) return { kind: "key", key: i % 2 ? "]" : "[" };
   if (i % 5 === 1) return { kind: "chip", js: `(() => { const el = document.querySelector("[data-explain]"); el?.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" })); setTimeout(() => el?.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })), 600); })()` };
-  // Home of the first project often, as the tab that froze was on.
-  const route = i % 3 === 0 ? `#/p/${PROJECTS[0]}/home` : ROUTES[i % ROUTES.length]!;
+  // A timeline line opened and closed, and a `more` unfolded and folded, so the depths are driven too.
+  if (i % 13 === 7) return { kind: "line", js: `(() => { const el = document.querySelector("[data-issue][aria-expanded]"); el?.click(); setTimeout(() => el?.click(), 600); })()` };
+  if (i % 17 === 9) return { kind: "more", js: `(() => { const el = document.querySelector("[data-fold] > button"); el?.click(); setTimeout(() => el?.click(), 700); })()` };
+  // The first project's timeline often, as the tab that froze was on its home.
+  const route = i % 3 === 0 ? `#/p/${PROJECTS[0]}/timeline` : ROUTES[i % ROUTES.length]!;
   return { kind: route, js: `location.hash = ${JSON.stringify(route)}` };
 }
 
@@ -163,7 +166,7 @@ async function main(): Promise<number> {
     await page("Runtime.enable");
     await page("Page.enable");
     await page("Page.addScriptToEvaluateOnNewDocument", { source: OBSERVER });
-    await page("Page.navigate", { url: `${ORIGIN}/#/p/${PROJECTS[0]}/home` });
+    await page("Page.navigate", { url: `${ORIGIN}/#/` });
 
     /** The page's answer, or null when it gives none in `ms`: the main thread is held. */
     const ask = async <T>(expression: string, ms = 5000): Promise<T | null> => {

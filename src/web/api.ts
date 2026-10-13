@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AttentionView, CombinedPipeline, NeedItem, NextView, ProjectPipeline, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
+import type { AttentionView, CombinedPipeline, HomeSentence, NeedItem, NextView, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem } from "../attention.ts";
 import type { Config } from "../config.ts";
 import type { PipelineStage } from "../pipeline.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -22,7 +22,9 @@ export type BoardCard = Card & { run: Run | null };
 
 /** `GET /api/p/:project/home`: the headline, what needs you, what has stopped, and the stage strip. */
 export type HomeView = AttentionView & { stages: PipelineStage[] };
-export type { CombinedPipeline, NeedItem, NextView, PipelineStage, ProjectPipeline, RecentItem, StageSummary, StoppedItem };
+export type { CombinedPipeline, HomeSentence, NeedItem, NextView, PipelineStage, ProjectPipeline, ProjectPulse, RecentItem, StageSummary, StoppedItem };
+/** `GET /api/p/:project/timeline`: the project's issues in motion, one line each, by day. */
+export type { TimelineCard, TimelineDay, TimelineItem, TimelineRun, TimelineStage, TimelineStep, TimelineView } from "../timeline.ts";
 
 /** `GET /api/p/:project/done`: the merged counts, the numbers per merged pull request, and the merged pull requests. */
 export interface DoneView {
@@ -84,6 +86,8 @@ export interface ProjectRow {
   started: boolean;
   /** What needs the owner there, what has stopped, and its own strip. */
   pipeline: ProjectPipeline;
+  /** Its row on Home: what it is doing in five words or fewer, when it last worked, and its own sentence. */
+  pulse: ProjectPulse;
 }
 
 export interface Overview {
@@ -97,6 +101,8 @@ export interface Overview {
   runs: Run[];
   machine: (Machine & { limits: MachineLimits }) | null;
   tokensToday: Usage;
+  /** Home's one sentence over every project. */
+  sentence: HomeSentence;
   projects: ProjectRow[];
   /** Every project's needs, stopped and stages added up. */
   pipeline: CombinedPipeline;
@@ -356,6 +362,9 @@ export function link(path: string, project = current): string {
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }
 
+/** The board's Home: one sentence and a row per project, at `#/`. */
+export const HOME = "#/";
+
 /** Each project's hue as the daemon keeps it. */
 let hues = new Map<string, number>();
 
@@ -400,7 +409,7 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
 
 /**
  * The board's state, refetched whenever the daemon says something changed or the page asks for
- * another project. With more than one project it brings the overview too. `tick` moves with it;
+ * another project. It brings the overview too, Home's sentence and rows. `tick` moves with it;
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
@@ -438,7 +447,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         setOffline(false);
         setProjects(served);
         if (!current) return setState(null);
-        const [s, o] = await Promise.all([get<State>(scoped("/state")), served.length > 1 ? get<Overview>("/api/overview") : null]);
+        const [s, o] = await Promise.all([get<State>(scoped("/state")), get<Overview>("/api/overview")]);
         if (!alive || s.project !== current) return;
         setState(s);
         setOverview(o && moving.current ? { ...o, projects: inOrder(o.projects, moving.current, (r) => r.project) } : o);
@@ -464,9 +473,9 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       return running;
     };
     reload.current = load;
-    // The machine's figures move without an event: the overview is asked again every 30 s.
+    // The machine's figures and Home's sentence move without an event: the overview is asked again every 30 s.
     const timer = setInterval(() => {
-      if (names.length > 1)
+      if (names.length)
         get<Overview>("/api/overview")
           .then((o) => alive && setOverview(o))
           .catch(() => {});

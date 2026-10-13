@@ -2,14 +2,14 @@
 // `?role=<name>` after History's to filter it by a role, and `?project=<owner>/<name>` after the Inbox's
 // to show one project's.
 
-export const VIEW_KEYS = ["overview", "home", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
+export const VIEW_KEYS = ["overview", "timeline", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
 /** Settings' tabs, in their order: `#/settings/<tab>`. */
 export const SETTINGS_TABS = ["tracker", "agent", "roles", "phone", "dispatch", "labels", "checks"] as const;
 
-/** Pages that moved: an old address lands on its new page. */
-const MOVED: Record<string, View> = { issues: "planning", runs: "development", roles: "team" };
+/** Pages that moved: an old address lands on its new page. A project's old `home` is its timeline; the board's is Home, `#/`. */
+const MOVED: Record<string, View> = { issues: "planning", runs: "development", roles: "team", home: "timeline" };
 
 export interface Route {
   project: string | null;
@@ -48,6 +48,8 @@ function parsePath(hash: string): Route {
     const rest = [view, ...(id ? [id] : [])].map(encodeURIComponent).join("/");
     return project ? `#/p/${project}/${rest}` : `#/${rest}`;
   };
+  // The board's Home is `#/`: `#/home` goes there, `#/p/<owner>/<name>/home` to that project's timeline.
+  if (name === "home" && !project) return { project: null, view: "overview", id: null, moved: "#/", unknown: null };
   const to = MOVED[name ?? ""];
   if (to) return { project, view: to, id, moved: at(to, id), unknown: null };
   // Done, Merge and Planning (but its not-queued section) open no run of their own: a run's id there is History's to show, or to say is not a run.
@@ -55,11 +57,11 @@ function parsePath(hash: string): Route {
   // A settings tab there is none of lands on the first, once: the address is replaced without a hashchange, so nothing reads it again.
   if (name === "settings" && id && !(SETTINGS_TABS as readonly string[]).includes(id)) return { project, view: "settings", id: "tracker", moved: at("settings", "tracker"), unknown: null };
   if (name && !(VIEW_KEYS as readonly string[]).includes(name)) {
-    // Never another page in its place without a word: a project's own goes to its Home, the board's to its first page.
-    return { project, view: project ? "home" : null, id: null, moved: project ? `#/p/${project}/home` : "#/", unknown: name };
+    // Never another page in its place without a word: a project's own goes to its timeline, the board's to Home.
+    return { project, view: project ? "timeline" : null, id: null, moved: project ? `#/p/${project}/timeline` : "#/", unknown: name };
   }
-  // A bare project address opens the project's Home, never the overview under its name.
-  return { project, view: (name as View | undefined) || (project ? "home" : null), id, moved: null, unknown: null };
+  // A bare project address opens the project's timeline, never Home under its name.
+  return { project, view: (name as View | undefined) || (project ? "timeline" : null), id, moved: null, unknown: null };
 }
 
 /** The project an address names when the board serves no such project; null when it names none or a served one. */
@@ -69,7 +71,7 @@ export function missingProject(route: Route, projects: readonly string[]): strin
 
 /** The one line an unknown page leaves on the page it went to. */
 export function unknownNotice(route: Route): string | null {
-  return route.unknown ? `no page \`${route.unknown}\`; here is ${route.project ? "Home" : "the board's first page"}` : null;
+  return route.unknown ? `no page \`${route.unknown}\`; here is ${route.project ? "the timeline" : "Home"}` : null;
 }
 
 /** Each stage's name on Home's strip, and the page that shows it. */

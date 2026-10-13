@@ -1,4 +1,4 @@
-import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
+import { Children, isValidElement, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useState } from "react";
 import { type OrbState, ThinkingOrb } from "thinking-orbs";
 import type { ChipKind } from "./chips.ts";
 import { Explain } from "./Explain.tsx";
@@ -106,6 +106,40 @@ export function Section({ id, title, right, children }: { id?: string; title: st
         {right}
       </div>
       {children}
+    </section>
+  );
+}
+
+/** Whether a fold is open, kept in this browser by its name; closed until opened. */
+function readFold(name: string): boolean {
+  try {
+    return localStorage.getItem(`shogun.fold.${name}`) === "open";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What a surface keeps behind `more`: folded by default, opened by a click and remembered in this browser
+ * by `name`. `open` forces it open (the page shows something inside it). Its label is a word, never a number.
+ */
+export function Fold({ name, label = "more", open: forced = false, children }: { name: string; label?: string; open?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(() => readFold(name));
+  const shown = open || forced;
+  const toggle = () => {
+    const next = !shown;
+    setOpen(next);
+    try {
+      localStorage.setItem(`shogun.fold.${name}`, next ? "open" : "closed");
+    } catch {}
+  };
+  return (
+    <section className="mt-6" data-fold={name} data-open={shown || undefined}>
+      <button type="button" className="fold-row" aria-expanded={shown} aria-controls={`fold-${name}`} onClick={toggle}>
+        <span className="w-4 text-center text-11 text-muted" aria-hidden="true">{shown ? "▾" : "▸"}</span>
+        <span className="label-caps">{label}</span>
+      </button>
+      {shown && <div id={`fold-${name}`}>{children}</div>}
     </section>
   );
 }

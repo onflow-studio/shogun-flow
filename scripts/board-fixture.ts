@@ -17,7 +17,8 @@ import { makeApi, type Served } from "../src/server/api.ts";
 
 export const TOKEN = "fixture-token";
 export const HOST = "127.0.0.1:4700";
-export const PROJECTS = ["acme/widgets", "acme/gadgets"];
+/** Three projects, one per sentence Home can say: widgets asks questions, gadgets moves, tools stalled with nothing to do. */
+export const PROJECTS = ["acme/widgets", "acme/gadgets", "acme/tools"];
 
 /** Anything asked of it answers empty: a tracker, code host, workspace or sessions with nothing in them. */
 function empty<T>(kind: string): T {
@@ -36,34 +37,37 @@ function run(project: string, n: number, over: Partial<Run>): Run {
   };
 }
 
-/** Fills a project with `done` finished runs, `live` working ones, open cards and ten thousand events. */
-function seed(db: Db, project: string, live: number, done: number): void {
+/** Fills a project with `done` finished runs (every third handed over and waiting for the owner, unless `all` merged), `live` working ones, `cards` open cards and ten thousand events. */
+function seed(db: Db, project: string, live: number, done: number, cards = 0, all = false): void {
   db.setSetting(`${project}:started`, "yes");
   db.setSetting(`${project}:mode`, "live");
   db.setSetting(`${project}:permissions`, "auto");
   const now = Date.now();
   for (let i = 0; i < done; i++) {
     const n = 100 + i;
-    const merged = i % 3 !== 0;
-    db.insertRun(run(project, n, { pr: 500 + i, started_at: now - (i + 2) * 40 * MIN, ended_at: now - (i + 1) * 40 * MIN, merged_at: merged ? now - i * 40 * MIN : null }));
-    if (i % 2 === 0) db.insertRun(run(project, n, { role: "reviewer", pr: 500 + i, outcome: "review-ok", last_message: "REVIEW OK" }));
+    const merged = all || i % 3 !== 0;
+    const built = now - (i + 1) * 40 * MIN;
+    db.insertRun(run(project, n, { pr: 500 + i, started_at: now - (i + 2) * 40 * MIN, ended_at: built, merged_at: merged ? now - i * 40 * MIN : null }));
+    if (i % 2 === 0) db.insertRun(run(project, n, { role: "reviewer", pr: 500 + i, outcome: "ok", last_message: "REVIEW OK", started_at: built + 2 * MIN, ended_at: built + 12 * MIN }));
   }
   for (let i = 0; i < live; i++) {
     const n = 50 + i;
     db.insertRun(run(project, n, { role: ROLES[i % ROLES.length], status: "working", outcome: null, ended_at: null, started_at: now - (i + 1) * 7 * MIN, last_message: null }));
   }
-  for (let i = 0; i < 3; i++) db.openCard({ project, run_id: run(project, 50 + i, { role: ROLES[i % ROLES.length] }).id, kind: "ask", question: `Which table should sample issue ${50 + i} use?`, choices: [{ label: "widgets" }, { label: "gadgets" }] as never, recommended: 0 });
+  for (let i = 0; i < cards; i++) db.openCard({ project, run_id: run(project, 50 + i, { role: ROLES[i % ROLES.length] }).id, kind: "ask", question: `Which table should sample issue ${50 + i} use?`, choices: [{ label: "widgets" }, { label: "gadgets" }] as never, recommended: 0 });
   const types = ["run.started", "tool.used", "tool.used", "tool.used", "pr.opened", "pr.green", "merge.done", "card.opened", "card.answered", "tracker"];
-  for (let i = 0; i < 10_000; i++) {
-    const r = run(project, 100 + (i % Math.max(1, done)), {});
+  for (let i = 0; i < 10_000 && done; i++) {
+    const r = run(project, 100 + (i % done), {});
     db.addEvent(project, r.id, i % 5 ? "builder" : "daemon", types[i % types.length]!, `sample event ${i} on src/widgets/list-${i % 40}.ts`);
   }
 }
 
 export function fixtureApi(webDir?: string) {
   const db = new Db(":memory:");
-  seed(db, PROJECTS[0]!, 5, 200);
-  seed(db, PROJECTS[1]!, 0, 25);
+  // widgets: five agents at work, three questions open and pull requests waiting; gadgets: everything merged, the last a moment ago; tools: never ran anything.
+  seed(db, PROJECTS[0]!, 5, 200, 3);
+  seed(db, PROJECTS[1]!, 0, 25, 0, true);
+  seed(db, PROJECTS[2]!, 0, 0);
   const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-fixture-")));
   const sessions = empty<Sessions>("tmux");
   const served: Served[] = PROJECTS.map((project) => {
