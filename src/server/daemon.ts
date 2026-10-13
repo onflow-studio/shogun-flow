@@ -17,7 +17,7 @@ import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, planDispatch, shareCap, stuckOn, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
@@ -295,13 +295,18 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
+      const stuck = new Map<string, { unblock: Record<string, string[]>; onTheWay: Set<string> }>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
+          const unblock = p.runs.unblock();
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock });
+          // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
+          const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
+          stuck.set(p.project, { unblock, onTheWay });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.
@@ -327,6 +332,9 @@ export async function startDaemon(opts: { home?: string; port?: number } = {}): 
         for (const issue of next.start) {
           await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`));
         }
+        // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
+        const seen = stuck.get(p.project);
+        if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
       }
     } finally {
       dispatching = false;

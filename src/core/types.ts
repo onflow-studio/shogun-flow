@@ -350,8 +350,11 @@ export interface TokenStats extends Usage {
   merged: number;
 }
 
-/** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
+/**
+ * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
+ * ready issue waits for an issue nobody queued; the dispatcher's, on no run.
+ */
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "stuck";
 
 export interface Choice {
   label: string;
@@ -361,9 +364,13 @@ export interface Choice {
 export interface Card {
   id: number;
   project: string;
-  run_id: string;
+  /** The run it is about; null for the dispatcher's own (`stuck`), which is about an issue. */
+  run_id: string | null;
+  /** The issue a card without a run is about. */
+  issue: string | null;
   ts: number;
   kind: CardKind;
+  /** On a card without a run, the first line names the issue (`#204 Fix the widget`) and the rest is the question. */
   question: string;
   detail: string | null;
   choices: Choice[];
@@ -415,5 +422,6 @@ export interface EventRow {
 /** How the owner is reached beyond the board. */
 export interface Notifier {
   readonly kind: string;
-  cardOpened(card: Card, run: Run): Promise<void>;
+  /** A card opened; `run` is null for one on no run (`stuck`). */
+  cardOpened(card: Card, run: Run | null): Promise<void>;
 }

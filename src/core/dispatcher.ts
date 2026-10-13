@@ -37,6 +37,8 @@ export interface DispatchInput {
   /** Left out, nothing is held. */
   machine?: Machine;
   limits?: MachineLimits;
+  /** By issue, the blockers the owner chose to skip the wait on (`RunManager.unblock`): they do not hold it. */
+  unblock?: Record<string, string[]>;
 }
 
 export interface DispatchPlan {
@@ -61,11 +63,42 @@ export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIM
   return null;
 }
 
-/** Why a ready issue may not be built yet: an open issue blocks it, or it has open sub-issues. Null when nothing holds it. */
-export function waitsFor(issue: Issue): string | null {
-  if (issue.blockedBy?.length) return `waits for ${issue.blockedBy.map(issueRef).join(", ")}`;
+/** The issues that block `issue`, less those the owner skips the wait on. */
+export function blockersOf(issue: Issue, skipped: string[] = []): string[] {
+  return (issue.blockedBy ?? []).filter((id) => !skipped.includes(id));
+}
+
+/** Why a ready issue may not be built yet: an open issue blocks it (but one the owner skips the wait on), or it has open sub-issues. Null when nothing holds it. */
+export function waitsFor(issue: Issue, skipped: string[] = []): string | null {
+  const blockers = blockersOf(issue, skipped);
+  if (blockers.length) return `waits for ${blockers.map(issueRef).join(", ")}`;
   if (issue.openChildren?.length) return `waits for its sub-issues (${issue.openChildren.map(issueRef).join(", ")})`;
   return null;
+}
+
+/** A stuck issue's card reaches the phone only once it is this old: a day of waiting is the owner's to know, an hour is not. */
+export const STUCK_PHONE_MS = 86_400_000;
+
+/** A ready issue held by blockers nobody queued: nothing moves it until the owner does. */
+export interface Stuck {
+  issue: Issue;
+  /** The blockers that are on no queue and have no run. */
+  blockers: string[];
+}
+
+/**
+ * The plan's ready issues that wait for blockers nobody queued, oldest first. Pure. `onTheWay`
+ * are the issues that will move on their own: queued to build or to plan, with a run, or with a
+ * pull request waiting for the owner. A blocker among them is a wait worth keeping.
+ */
+export function stuckOn(plan: DispatchPlan, onTheWay: Set<string>, skipped: Record<string, string[]> = {}): Stuck[] {
+  const out: Stuck[] = [];
+  for (const { issue, reason } of plan.waiting) {
+    if (plan.planning.includes(issue.id) || !reason.startsWith("waits for ") || reason.startsWith("waits for its sub-issues")) continue;
+    const blockers = blockersOf(issue, skipped[issue.id]).filter((id) => !onTheWay.has(id));
+    if (blockers.length) out.push({ issue, blockers });
+  }
+  return out;
 }
 
 /** The first of `skip` the issue carries, whatever its case, as the issue spells it; null when it carries none. */
@@ -85,7 +118,7 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const planning = new Set(plan.planning);
   for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
     // Only building waits on other issues: a plan can be written in any order.
-    const waits = planning.has(issue.id) ? null : waitsFor(issue);
+    const waits = planning.has(issue.id) ? null : waitsFor(issue, input.unblock?.[issue.id]);
     const skipped = skipLabel(issue, input.skipLabels);
     if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
     else if (skipped) plan.waiting.push({ issue, reason: `labelled ${skipped}` });
