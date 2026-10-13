@@ -20,7 +20,7 @@ import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
-import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir } from "./claude.ts";
+import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
 import { envFileLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -170,6 +170,9 @@ export function rolloutUsage(path: unknown): SessionUsage | null {
   return { source: path, model, input: Math.max(0, n(total?.input_tokens) - cached), output: n(total?.output_tokens), cacheRead: cached, cacheWrite: n(total?.cache_write_input_tokens) };
 }
 
+/** The owner's notes, written beside the prompt for the exec line to read. */
+export const NOTES_FILE = "notes.md";
+
 export class CodexAgent implements Agent {
   readonly kind = "codex";
   readonly bin = "codex";
@@ -188,7 +191,7 @@ export class CodexAgent implements Agent {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.toml", "launch.sh", "bin/**"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.toml", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -212,6 +215,7 @@ export class CodexAgent implements Agent {
     // Every shell command runs in Codex's sandbox under the profile, with the guard in front of it.
     // Prompts off: nothing asks, what the sandbox refuses fails. Prompts on: a command that needs
     // more asks, each ask a permission card. `--sandbox` is never passed: it would win over the profile.
+    const notes = ownerNotes(req.notes);
     const flags = [
       `--ask-for-approval ${req.permissions === "auto" ? "never" : "on-request"}`,
       `-c ${shq(`default_permissions=${toml(PROFILE)}`)}`,
@@ -236,10 +240,11 @@ export class CodexAgent implements Agent {
       // An exported OPENAI_API_KEY wins; otherwise one set on the board, read at launch and never written here.
       ...(req.secretCommand ? [`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(${req.secretCommand("OPENAI_API_KEY")})"; [ -z "$k" ] || export OPENAI_API_KEY="$k"; unset k; }`] : []),
       ...workdirLines(req.workdir),
-      req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
+      // The owner's notes come after the prompt, read at the exec like it, from the run's own file.
+      req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)}${notes ? `; printf '\\n\\n'; cat ${shq(`${req.runDir}/${NOTES_FILE}`)}` : ""})"`,
       "",
     ].join("\n");
-    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.toml": `${mcpServersConfig(req.mcpServers)}\n` }, script };
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.toml": `${mcpServersConfig(req.mcpServers)}\n`, ...(notes ? { [NOTES_FILE]: `${notes}\n` } : {}) }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {

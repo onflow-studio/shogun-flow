@@ -139,7 +139,11 @@ function setup() {
     config,
     tracker: { kind: "github", setup: async () => [] } as unknown as Tracker,
     codeHost: { setup: async () => [] } as unknown as CodeHost,
-    runs: {} as RunManager,
+    runs: (() => {
+        // A stub of the run manager: the owner's notes as a setting, nothing typed anywhere.
+        let note = "";
+        return { notes: () => note, setNotes: async (text: string, by = "owner") => ((note = text.trim()), db.addEvent(P, null, by, note ? "owner.note" : "owner.note.cleared", note ? `note to every agent: ${note}` : "the note to every agent was cleared"), { sent: 0, skipped: 0 }) } as unknown as RunManager;
+      })(),
     roles,
     rolesDir: paths.roles,
     phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
@@ -249,6 +253,21 @@ describe("the HR chat", () => {
     expect((await post(`/api/hr/${hrId()}/roles/release-notes/remove`)).status).toBe(200);
     expect(project.roles().some((x) => x.name === "release-notes")).toBe(false);
     expect(db.openCards(undefined, P)).toEqual([]);
+  });
+
+  it("sets the owner's note to every agent from the chat, a line in the chat and an event by hr", async () => {
+    const { post, get, p, hrId, db } = setup();
+    await post(`${p}/hr`, { text: "tell everyone the staging database is down until noon" });
+    const r = await post(`/api/hr/${hrId()}/note`, { text: "the staging database is down until noon" });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { message: string }).message).toBe("the note reaches every new session; typed into 0 live sessions");
+    expect(await (await get(`${p}/notes`)).json()).toEqual({ notes: "the staging database is down until noon" });
+    expect(db.events(10, P).map((e) => [e.actor, e.type])).toContainEqual(["hr", "owner.note"]);
+    const view = (await (await get(`${p}/hr`)).json()) as HrView;
+    expect(view.messages.at(-1)).toMatchObject({ who: "change", text: "HR set the note to every agent: the note reaches every new session; typed into 0 live sessions" });
+    expect((await post(`/api/hr/${hrId()}/note`, { text: " " })).status).toBe(400);
+    expect((await post(`/api/hr/${hrId()}/note`, { clear: true })).status).toBe(200);
+    expect(await (await get(`${p}/notes`)).json()).toEqual({ notes: "" });
   });
 
   it("changes a setting through the board's checks: the config file and the settings agree", async () => {

@@ -134,7 +134,11 @@ describe("settings through the API", () => {
       config,
       tracker,
       codeHost,
-      runs: {} as RunManager,
+      runs: (() => {
+        // A stub of the run manager: the owner's notes as a setting, nothing typed anywhere.
+        let note = "";
+        return { notes: () => note, setNotes: async (text: string, by = "owner") => ((note = text.trim()), db.addEvent("acme/widgets", null, by, note ? "owner.note" : "owner.note.cleared", note ? `note to every agent: ${note}` : "the note to every agent was cleared"), { sent: 0, skipped: 0 }) } as unknown as RunManager;
+      })(),
       roles: () => [],
       rolesDir: "",
       phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
@@ -169,6 +173,21 @@ describe("settings through the API", () => {
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
     return { home, repo, db, store, calls, sent, project, get, post, p };
   }
+
+  it("sets, reads and clears the owner's note to every agent, refusing an empty one", async () => {
+    const { get, post, p, db } = setup();
+    expect(await (await get(`${p}/notes`)).json()).toEqual({ notes: "" });
+    const empty = await post(`${p}/notes`, { text: "   " });
+    expect(empty.status).toBe(400);
+    const set = await post(`${p}/notes`, { text: "do not touch the billing module today" });
+    expect(set.status).toBe(200);
+    expect(await set.json()).toEqual({ notes: "do not touch the billing module today", sent: 0, skipped: 0 });
+    expect(await (await get(`${p}/notes`)).json()).toEqual({ notes: "do not touch the billing module today" });
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("owner.note");
+    expect((await post(`${p}/notes`, { clear: true })).status).toBe(200);
+    expect(await (await get(`${p}/notes`)).json()).toEqual({ notes: "" });
+    expect(db.events(10, "acme/widgets").map((e) => e.type)).toContain("owner.note.cleared");
+  });
 
   it("lets how agents may act change, never be unset", async () => {
     const { post, p, project } = setup();

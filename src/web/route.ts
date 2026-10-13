@@ -6,7 +6,7 @@ export const VIEW_KEYS = ["overview", "status", "timeline", "inbox", "planning",
 export type View = (typeof VIEW_KEYS)[number];
 
 /** Settings' tabs, in their order: `#/settings/<tab>`. */
-export const SETTINGS_TABS = ["tracker", "agent", "roles", "phone", "dispatch", "labels", "checks"] as const;
+export const SETTINGS_TABS = ["tracker", "agent", "roles", "phone", "dispatch", "labels", "notes", "checks"] as const;
 
 /** Pages that moved: an old address lands on its new page. A project's old `home` is its timeline; the board's is Home, `#/`. */
 const MOVED: Record<string, View> = { issues: "planning", runs: "development", roles: "team", home: "timeline" };

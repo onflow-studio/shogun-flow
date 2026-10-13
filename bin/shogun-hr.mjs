@@ -10,7 +10,9 @@ const USAGE = `usage:
   shogun-hr role-show <name>        a role's file as it is now
   shogun-hr set <key> <value>       changes one setting: JSON, or plain text for a string; null for the default
   shogun-hr role <name> <<'EOF'     writes .shogun/roles/<name>.md from standard input
-  shogun-hr role-remove <name>      removes .shogun/roles/<name>.md`;
+  shogun-hr role-remove <name>      removes .shogun/roles/<name>.md
+  shogun-hr note "<text>"           sets the owner's note to every agent: typed into every live session, told to every new one
+  shogun-hr note --clear            clears it`;
 
 const fail = (message) => {
   console.error(`shogun-hr: ${message}`);
@@ -69,6 +71,12 @@ async function main(args) {
     case "role-remove":
       if (!name) fail("which role?");
       return console.log((await call("POST", `/roles/${encodeURIComponent(name)}/remove`, {})).message);
+    case "note": {
+      if (name === "--clear") return console.log((await call("POST", "/note", { clear: true })).message);
+      const text = rest.join(" ").trim();
+      if (!text) fail('note takes the text, quoted: shogun-hr note "the staging database is down until noon"');
+      return console.log((await call("POST", "/note", { text })).message);
+    }
     default:
       console.error(USAGE);
       process.exit(command ? 1 : 0);

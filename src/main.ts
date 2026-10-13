@@ -17,7 +17,7 @@ import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
-import { moveHint, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
+import { moveHint, noteToDaemon, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -28,6 +28,8 @@ usage
   shogun-flow init           set up only (and add it to the list)
   shogun-flow add <path>     add a repository that is set up to the list
   shogun-flow remove <path>  take a repository off the list (its runs go on in tmux)
+  shogun-flow note <path> "…"  a note to every agent of that repository: typed into its live sessions, told to its new ones
+  shogun-flow note <path> --clear  clear it
   shogun-flow list           the repositories on the list
   shogun-flow start          start the board for every repository on the list
   shogun-flow stop           stop the daemon; agent sessions go on in tmux
@@ -289,6 +291,17 @@ export async function main(args: string[]): Promise<void> {
     console.log(`took ${repo} off the list. runs already going on it keep going in tmux, unwatched; add it again to watch them.`);
     const running = runningDaemon();
     if (running) await reloadDaemon(running);
+    return;
+  }
+  if (command === "note") {
+    const path = args[1];
+    const text = args.slice(2).join(" ").trim();
+    if (!path || path.startsWith("-") || (!text && args[2] !== "--clear")) throw new Error('usage: shogun-flow note <path> "…" | --clear');
+    const repo = (await repoRoot(resolve(path)).catch(() => null)) ?? resolve(path);
+    const running = runningDaemon();
+    if (!running) throw new Error("the daemon is not running: start it with shogun-flow start");
+    const r = await noteToDaemon(running, repo, args[2] === "--clear" ? null : text);
+    console.log(r);
     return;
   }
   if (command === "list") {

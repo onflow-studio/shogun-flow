@@ -4,6 +4,7 @@ import { type FeedRun, get, issueRef, link, type RoleCard, scoped, type TeamView
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Hr.tsx";
+import { NotesEditor } from "./Notes.tsx";
 import { usePoll } from "./poll.ts";
 import { filterFeed, foldItems, kindClass, readFeedShown, threadFeed, togglePick, writeFeedShown } from "./team.ts";
 import { docs } from "./help.ts";
@@ -379,6 +380,12 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
           <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">
             <div className="flex h-8 items-center border-b border-border px-3">
               <span className="label-caps">what the agents are doing</span>
+            </div>
+            <div className="border-b border-border" data-team-notes>
+              <div className="flex h-8 items-center px-3">
+                <span className="label-caps">a note to every agent</span>
+              </div>
+              <NotesEditor project={project} tick={tick} compact />
             </div>
             <Feed feed={team.feed} roles={roles} />
           </aside>

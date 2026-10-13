@@ -515,6 +515,12 @@ export const SESSION_NOTES = `# How this session reaches the network
 
 \`gh …\`, \`git push …\`, \`git fetch …\`, \`git pull …\`, \`git ls-remote …\` and \`git commit …\` run outside the sandbox, where gh's login and the commit signing key are, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, redirection or \`$(…)\`). Run each of them as a command of its own, from the worktree, and read its output in the next step. A line that combines one of them with anything else runs inside the sandbox, where a push is refused and gh cannot read its login: that is not the owner's to fix and not a reason to stop. Run the command again on its own.`;
 
+/** The owner's standing notes as the session reads them: under their own heading, after shogun-flow's notes; nothing without any. */
+export function ownerNotes(notes: string | undefined): string | null {
+  const text = notes?.trim();
+  return text ? `# Notes from the owner\n\n${text}` : null;
+}
+
 /** The repository's instructions for a session in `workdir`, or null when it has none. */
 export function repoInstructions(workdir: string): string | null {
   const parts = INSTRUCTION_SOURCES.flatMap((f) => {
@@ -728,8 +734,7 @@ export class ClaudeAgent implements Agent {
     const writable = [req.workdir, ...(tmp ? [tmp] : [])];
     const fileClosed = [...closed.write, ...GIT_CONFIG, ...binFolders(process.env.PATH ?? "", writable).map((d) => `${d}/**`)];
     const read = readRules(closed).map(rule);
-    const repo = repoInstructions(req.workdir);
-    const instructions = repo ? `${SESSION_NOTES}\n\n${repo}` : SESSION_NOTES;
+    const instructions = [SESSION_NOTES, ownerNotes(req.notes), repoInstructions(req.workdir)].filter((x): x is string => !!x).join("\n\n");
     const write = fileClosed.map(rule);
     const mcp = Object.keys(req.mcpServers ?? {}).length > 0;
     const deny = [...(req.readOnly ? FILE_TOOLS : []), ...WEB_TOOLS, ...IN_PROCESS_TOOLS, ...(mcp ? [] : [MCP_DENY]), ...new Set([...read.map((f) => `Read(${f})`), ...write.map((f) => `Edit(${f})`)])];
