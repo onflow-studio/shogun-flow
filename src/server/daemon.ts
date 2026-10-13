@@ -17,7 +17,8 @@ import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
@@ -137,6 +138,15 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
+  /**
+   * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
+   * account's, so one project's sessions hitting it holds every project on that agent. Null when none.
+   */
+  const limitOf = (p: Served): LimitState | null => limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(p.config.agent.kind) ?? null;
+  const limitLineOf = (p: Served, now: number): string | null => {
+    const l = limitOf(p);
+    return l ? limitLine(l, now) : null;
+  };
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
@@ -305,13 +315,18 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
+      const stuck = new Map<string, { unblock: Record<string, string[]>; onTheWay: Set<string> }>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length ? await p.tracker.toPlan() : [];
           const starting = p.runs.startsInProgress();
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p) });
+          const unblock = p.runs.unblock();
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now) });
+          // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
+          const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
+          stuck.set(p.project, { unblock, onTheWay });
           own.push({ project: p.project, live: holds(p), plan });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.
@@ -346,6 +361,9 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
             log.error(`start: ${p.project} ${issueRef(issue.id)}`, e);
           });
         }
+        // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
+        const seen = stuck.get(p.project);
+        if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
       }
     } catch (e) {
       log.error("dispatch", e);
@@ -419,6 +437,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     db,
     token,
     woke: () => woke,
+    limit: limitOf,
     sessions,
     projects: ordered,
     problems: () => problems,

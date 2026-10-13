@@ -16,6 +16,7 @@
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
@@ -294,6 +295,11 @@ export class CodexAgent implements Agent {
   apiError(text: string): string | null {
     const m = [...text.matchAll(/^\s*(?:■\s+|ERROR:\s+)(.+)$/gm)].at(-1);
     return m ? m[1]!.trim().slice(0, 200) : null;
+  }
+
+  /** Codex says a usage limit in its own words (`You've hit your usage limit`); best effort, the same lines as Claude Code's. */
+  limit(text: string, now: number): AgentLimit | null {
+    return readLimit(text, now, "Codex's usage limit");
   }
 
   /** Any answer from the API's host counts. */

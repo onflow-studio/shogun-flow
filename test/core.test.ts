@@ -9,7 +9,7 @@ import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } fr
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema } from "../src/config.ts";
-import { heldReason, MACHINE_LIMITS, planDispatch } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
@@ -45,6 +45,18 @@ describe("planDispatch", () => {
       [3, "the cap of 3 is reached"],
       [4, "the cap of 3 is reached"],
     ]);
+  });
+
+  it("starts nothing while the agent's usage limit holds, and says so on each issue", () => {
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [issue(1)], toPlan: [issue(2)], live: ["9"], limit: "Claude's usage limit, resumes ~11:00" });
+    expect(plan.start).toEqual([]);
+    expect(plan.free).toBe(2);
+    expect(plan.held).toBeNull();
+    expect(plan.waiting.map((w) => [Number(w.issue.id), w.reason])).toEqual([
+      [1, "Claude's usage limit, resumes ~11:00"],
+      [2, "Claude's usage limit, resumes ~11:00"],
+    ]);
+    expect(planDispatch({ mode: "live", cap: 3, ready: [issue(1)], live: [], limit: null }).start.map((i) => i.id)).toEqual(["1"]);
   });
 
   it("gives issues to plan a place under the same cap and machine guard, oldest first", () => {
@@ -1162,5 +1174,23 @@ describe("the Codex agent", () => {
     expect(ConfigSchema.safeParse({ agent: { kind: "gemini" } }).success).toBe(false);
     expect(parseRole("reviewer.md", "---\nname: reviewer\nagent: codex\n---\nReview", "repository").agent).toBe("codex");
     expect(parseRole("builder.md", "Build", "built-in").agent).toBeNull();
+  });
+});
+
+describe("stuckOn", () => {
+  const iss = (n: number, blockedBy?: string[]) => ({ id: String(n), title: `Issue ${n}`, body: "", url: `https://example.com/acme/widgets/issues/${n}`, labels: ["ready"], ...(blockedBy ? { blockedBy } : {}) });
+
+  it("names the ready issues held by blockers on no queue and with no run, and nothing else", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"]), iss(5, ["2"]), { ...iss(6), openChildren: ["7"] }], toPlan: [iss(8, ["9"])], live: [] });
+    // #5 waits for #2, which is on the way; #6 waits for its sub-issues; #8 is planned, which waits for nothing.
+    expect(stuckOn(plan, new Set(["2"]))).toEqual([{ issue: iss(4, ["2", "9"]), blockers: ["9"] }]);
+    expect(stuckOn(plan, new Set(["2", "9"]))).toEqual([]);
+  });
+
+  it("leaves out the blockers the owner skipped the wait on, in the plan and in what is stuck", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"])], live: [], unblock: { "4": ["9"] } });
+    expect(plan.waiting.map((w) => w.reason)).toEqual(["waits for #2"]);
+    expect(stuckOn(plan, new Set(), { "4": ["9"] })).toEqual([{ issue: iss(4, ["2", "9"]), blockers: ["2"] }]);
+    expect(planDispatch({ mode: "live", cap: 5, ready: [iss(4, ["2", "9"])], live: [], unblock: { "4": ["2", "9"] } }).start.map((i) => i.id)).toEqual(["4"]);
   });
 });
