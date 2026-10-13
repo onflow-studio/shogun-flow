@@ -30,7 +30,7 @@ describe("role placeholders", () => {
   });
 
   it("the built-in roles use only placeholders their trigger fills", () => {
-    for (const name of ["builder", "reviewer", "ci-fixer", "planner", "triage"]) {
+    for (const name of ["builder", "reviewer", "ci-fixer", "planner", "triage", "gardener", "flaky-hunter", "dependency-updater"]) {
       const role = parseRole(`${name}.md`, read(`../roles/${name}.md`), "built-in");
       expect(placeholderWarnings(role.prompt, role.trigger), name).toEqual([]);
     }

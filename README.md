@@ -374,7 +374,7 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and `triage`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent` and `default`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and `triage`, and the three maintenance roles below, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
 `on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 
@@ -391,6 +391,16 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `every 2h when idle` | once per period, and only while no builder is at work and nothing ready could start | |
 | `at 07:00`, `at 08:30, 18:30`, `at 07:30 mon` | on the project, once per time of day (the machine's local time); with a day of the week, on that day; a day missed is not made up | |
 | `on deploy.failed`, `on pr.red`, any event type | on the project, when the daemon writes the event for it, the event in `{{event}}`; never on an event a run of the role itself wrote | |
+
+Three built-in roles keep a project healthy while nothing else runs. They are off until you turn them on (`default: off` in their file; the switch is on Settings → Roles, or `roles.on` by name), and they read only: they file issues through `gh`, and queue nothing themselves.
+
+| Role | Runs | What it does |
+| --- | --- | --- |
+| `gardener` | every 2 hours, when idle | reads the open issues and the last week's reviews for small, safe cleanups, and queues one or two existing issues to plan, or files one; two a day at most |
+| `flaky-hunter` | at 07:00 | reads the last seven days of workflow runs for checks that failed and then passed on the same commit, and files one issue per cause with the runs, dates and the failing test |
+| `dependency-updater` | Mondays at 07:30 | runs the package manager's audit and outdated commands and files one issue per group, security advisories first, then majors, then the rest |
+
+A role on the project as a whole (a schedule, an event) asks shogun-flow to queue issues by ending its report with `QUEUE TO PLAN: #12, #34`: the daemon marks them through the tracker (a session may not touch shogun-flow's labels), two a day per role at most, each an event on Activity.
 
 Three more lines of frontmatter shape a role on a clock or an event: `cooldown: 20m` (not again within the window after a start), `once: false` (several live runs at a time; `true`, the default, is one), and `only: { label: "Bug report" }` or `only: { state: "Backlog" }` (start only while such open issues exist; they are listed in `{{issues}}`; a state is Linear's, GitHub issues have none).
 
@@ -419,7 +429,7 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{event}}` | the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`) | `event` |
 | `{{issues}}` | the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:` | `every`, `event` |
 
-`plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge`, on a schedule or on an event is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room, and for its own cooldown, for a live run of it to end and for an issue its `only:` matches. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
+`plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge`, on a schedule or on an event is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room, and for its own cooldown, for a live run of it to end and for an issue its `only:` matches. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`; a role off by default is turned on by name, `roles.on`).
 
 The reviewer changes no code: it works in a worktree of its own, its session has no tool that edits files, and the guard refuses its pushes. Set `roles.review` to `false` to hand pull requests over without a review.
 

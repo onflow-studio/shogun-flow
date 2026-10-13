@@ -8,10 +8,11 @@ import { writeLaunch } from "../src/core/rundir.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
-import { ConfigSchema } from "../src/config.ts";
+import { ConfigSchema, rolesOff } from "../src/config.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
-import { fillPrompt, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
+import { fillPrompt, isOn, loadRoles, parseRole, triggerText } from "../src/core/roles.ts";
+import { queuedByReport } from "../src/core/runs.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -977,7 +978,7 @@ describe("adapters and config", () => {
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);
-    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false, plan: true, off: [] });
+    expect(ConfigSchema.parse({ roles: { ciFixer: false } }).roles).toEqual({ review: true, ciFixer: false, plan: true, off: [], on: [] });
     expect(c.tracker.planLabel).toBe("shogun:plan");
     expect(ConfigSchema.parse({ roles: { review: false } }).roles.review).toBe(false);
     expect(ConfigSchema.parse({ dispatch: { maxAgents: 5 } }).dispatch.intervalSec).toBe(60);
@@ -1023,6 +1024,36 @@ describe("adapters and config", () => {
     expect(role.trigger).toBeNull();
     expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
+  });
+
+  it("a role off by default runs only once the project turns it on by name, and the built-in maintenance roles are such", () => {
+    const gardener = parseRole("gardener.md", "---\nname: gardener\non: every 2h when idle\ndefault: off\n---\nTend {{repo}}", "built-in");
+    const watch = parseRole("watch.md", "---\nname: watch\non: every 1h\n---\nWatch {{repo}}", "repository");
+    expect(gardener.defaultOff).toBe(true);
+    expect(watch.defaultOff).toBe(false);
+    const config = ConfigSchema.parse({});
+    expect(rolesOff(config, [gardener, watch])).toEqual(["gardener"]);
+    expect(isOn(gardener, rolesOff(config, [gardener, watch]))).toBe(false);
+    const on = ConfigSchema.parse({ roles: { on: ["gardener"] } });
+    expect(rolesOff(on, [gardener, watch])).toEqual([]);
+    expect(isOn(gardener, rolesOff(on, [gardener, watch]))).toBe(true);
+    // Turned off by name wins over turned on.
+    expect(rolesOff(ConfigSchema.parse({ roles: { on: ["gardener"], off: ["gardener"] } }), [gardener])).toEqual(["gardener"]);
+    // Without the roles, the list says nothing about them: the built-in files carry the default.
+    expect(rolesOff(config)).toEqual([]);
+    for (const name of ["gardener", "flaky-hunter", "dependency-updater"]) {
+      const role = parseRole(`${name}.md`, readFileSync(join(import.meta.dirname, "..", "roles", `${name}.md`), "utf8"), "built-in");
+      expect(role.defaultOff, name).toBe(true);
+      expect(role.error, name).toBeNull();
+      expect(role.trigger, name).not.toBeNull();
+    }
+  });
+
+  it("reads the issues a report asks to queue to plan from its QUEUE TO PLAN line", () => {
+    expect(queuedByReport("Looked at 40 issues.\n\nQUEUE TO PLAN: #12, #34")).toEqual(["12", "34"]);
+    expect(queuedByReport("queue to plan: ENG-12 and ENG-12, then 7")).toEqual(["ENG-12", "7"]);
+    expect(queuedByReport("Nothing small and safe today.")).toEqual([]);
+    expect(queuedByReport("QUEUE TO PLAN: none")).toEqual([]);
   });
 
   it("refuses a second role on a step of the pipeline one role holds", () => {

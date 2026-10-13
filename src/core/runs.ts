@@ -125,6 +125,16 @@ const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUC
 
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
 export const SCHEDULED = "schedule-";
+/** How many issues a role on the project may queue to plan a day through its report (`QUEUE TO PLAN: #12, #34`). */
+export const QUEUE_A_DAY = 2;
+
+/** The issues a report's `QUEUE TO PLAN:` line names (`#12`, `ENG-12`, `12`), in order, each once; none without the line. */
+export function queuedByReport(message: string): string[] {
+  const line = message.split("\n").map((l) => l.trim()).reverse().find((l) => /^QUEUE TO PLAN:/i.test(l));
+  if (!line) return [];
+  const ids = [...line.slice(line.indexOf(":") + 1).matchAll(/#?([A-Za-z]+-\d+|\d+)\b/g)].map((m) => m[1]!);
+  return [...new Set(ids)];
+}
 /** A merged pull request older than this gets no after-merge run: a role added later does not go back through the history. */
 const AFTER_MERGE_MS = 86_400_000;
 /** The choices on a plan's card: the first one labels the issue ready. */
@@ -1843,6 +1853,7 @@ export class RunManager {
    */
   private async reported(run: Run, place: Place | null): Promise<void> {
     this.event(run, "shogun", "role.report", `${run.role}: ${firstLine(run.last_message ?? "") || "(nothing said)"}`);
+    if (this.onProject(run)) await this.queueFromReport(run);
     if (place === "before-build") {
       const role = (this.nextBeforeBuild(run.issue, run.role) ?? this.roleAt("build"))?.name;
       try {
@@ -1857,6 +1868,29 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "report" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.cleanup(run);
+  }
+
+  /**
+   * A role on the project as a whole (a schedule, an event) ends its report with `QUEUE TO PLAN: #12, #34`:
+   * the daemon queues those issues to plan through the tracker (never the session: the guard keeps
+   * shogun-flow's labels out of its hands), at most `QUEUE_A_DAY` a day per role, the rest noted. A
+   * line naming nothing, or on a run with an issue of its own, queues nothing.
+   */
+  private async queueFromReport(run: Run): Promise<void> {
+    const ids = queuedByReport(run.last_message ?? "");
+    if (!ids.length) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const key = `${this.d.project}:queued:${run.role}:${day}`;
+    let used = Number(this.d.db.setting(key) ?? 0);
+    for (const id of ids) {
+      if (used >= QUEUE_A_DAY) {
+        this.event(run, "shogun", "issues.skipped", `${run.role} asked to queue ${issueRef(id)} to plan, but queued ${QUEUE_A_DAY} today already`);
+        continue;
+      }
+      await this.track(run, this.d.tracker.mark(id, "plan", `shogun-flow's ${run.role} queued this issue to plan (run ${run.id}).`), `queued ${issueRef(id)} to plan: the ${run.role} asked for it`, `queuing ${issueRef(id)} failed`, run.role);
+      used++;
+      this.d.db.setSetting(key, String(used));
+    }
   }
 
   /** The daemon merged the pull request: nothing is asked of the owner, so no card; the event and the Done page say so. */

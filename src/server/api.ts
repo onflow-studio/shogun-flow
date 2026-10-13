@@ -1296,13 +1296,13 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/roles", (c) => {
     const p = served(c);
-    const off = rolesOff(p.config);
+    const off = rolesOff(p.config, p.roles());
     // A role refused for its trigger says why here: the board shows it on Roles and in settings.
     return c.json({ roles: p.roles().map((r) => ({ ...r, when: triggerText(r.trigger), off: off.includes(r.name) })), dir: p.rolesDir });
   });
   app.get("/api/p/:project/team", (c) => {
     const p = served(c);
-    const team = teamView({ roles: p.roles(), off: rolesOff(p.config), config: here(p), stats: db.roleStats(p.project), rules: p.runs.learn?.view() ?? null });
+    const team = teamView({ roles: p.roles(), off: rolesOff(p.config, p.roles()), config: here(p), stats: db.roleStats(p.project), rules: p.runs.learn?.view() ?? null });
     // The runs live now or ended in the last day, with their latest updates, paths as Activity shows them.
     const home = d.userHome ?? homedir();
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
@@ -1369,7 +1369,7 @@ export function makeApi(d: ApiDeps): Hono {
     const at = (m: Map<string, string>, k: string) => m.get(k) ?? JSON.stringify(Object.fromEntries([...m].filter(([t]) => under(k, t)).sort()));
     const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : at(now, k));
     const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => under(k, t) || under(t, k))).map((k): [string, [string, string]] => [k, [here(k), at(after, k)]]));
-    const reasons = ownersSettings(owned, rolesOff(p.config), rolesOff(next), p.roles());
+    const reasons = ownersSettings(owned, rolesOff(p.config, p.roles()), rolesOff(next, p.roles()), p.roles());
     const keys = [...new Set([...now.keys(), ...after.keys()])].filter((k) => now.get(k) !== after.get(k));
     for (const [k, [a, b]] of owned) if (a !== b && !keys.some((t) => under(k, t))) keys.push(k);
     const lines = keys.map((k) => `${k}: ${owned.get(k)?.[0] ?? now.get(k) ?? "default"} → ${after.get(k) ?? "default"}`);
@@ -1439,7 +1439,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/hr/:id/settings", (c) => {
     const p = hrSession(c);
     const env = envFileView(p.config.agent.envFile, p.repo);
-    const off = rolesOff(p.config);
+    const off = rolesOff(p.config, p.roles());
     return c.json({
       config: p.config,
       roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger), agent: r.agent, model: r.model, source: r.source, off: off.includes(r.name), refused: r.error })),
