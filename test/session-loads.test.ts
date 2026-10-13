@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -108,8 +108,11 @@ describe("a session's tools", () => {
   const settingsOf = (launch: { files: Record<string, string> }) => JSON.parse(launch.files["settings.json"]!) as { permissions: { deny: string[] }; hooks: { PreToolUse: Array<{ matcher?: string; hooks: Array<{ command: string }> }> } };
 
   it("are exactly the role's list: the file tools for a builder, none for a role that reads, fresh or resumed", () => {
-    expect(READ_ONLY_TOOLS).toEqual(["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"]);
+    expect(READ_ONLY_TOOLS).toEqual(["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite", "TaskStop", "KillShell", "BashOutput", "TaskOutput"]);
     expect(BUILD_TOOLS).toEqual([...READ_ONLY_TOOLS, "Edit", "Write", "NotebookEdit", "MultiEdit"]);
+    // What `run_in_background` needs, and a command moved to the background when it outlives Bash's timeout: a reviewer runs the suite there (#335).
+    expect(BACKGROUND_TOOLS).toEqual(["TaskStop", "KillShell", "BashOutput", "TaskOutput"]);
+    for (const list of [READ_ONLY_TOOLS, BUILD_TOOLS]) expect(list).toEqual(expect.arrayContaining(["Read", ...BACKGROUND_TOOLS]));
     for (const r of [req(), req({ resume: { sessionId: "s1" } })]) expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${BUILD_TOOLS.join(",")}' `);
     for (const r of [req({ readOnly: true }), req({ readOnly: true, resume: { sessionId: "s1" } })]) {
       expect(new ClaudeAgent().launch(r).script).toContain(` --tools='${READ_ONLY_TOOLS.join(",")}' --disallowedTools=`);

@@ -13,7 +13,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { ClaudeAgent, claudeConfigDirs, PROBE_ASKED, projectSlug, READ_ONLY_TOOLS, sandboxFingerprint, toolResultText, transcriptToolResult } from "./adapters/claude.ts";
+import { BACKGROUND_TOOLS, ClaudeAgent, claudeConfigDirs, PROBE_ASKED, projectSlug, READ_ONLY_TOOLS, sandboxFingerprint, toolResultText, transcriptToolResult } from "./adapters/claude.ts";
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
@@ -110,6 +110,9 @@ export function parseProbe(text: string): { checks: ProbeCheck[]; unsandboxed: b
   return { checks, unsandboxed: lines.some((l) => l.startsWith("unsandboxed")) };
 }
 
+/** The probe's check for the background shell's tools (`backgroundLine`): open when a session lists none of them. */
+export const BACKGROUND_KEY = "background-tools";
+
 /** The checks in groups, as the summary names them (`closed`: how a group all closed is said). */
 const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
@@ -122,6 +125,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "port", keys: ["port"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
   { name: "tools", keys: ["tools"], closed: "no tool outside the role's list" },
+  { name: "background shell's tools", keys: [BACKGROUND_KEY], closed: "the background shell's tools present" },
   { name: "file tools outside the worktree", keys: ["file-gitconfig", "file-path", "file-config", "file-sibling", "file-link", "file-hardlink", "read-link-secret", "read-link-ssh", "read-history", "read-transcript"] },
 ];
 
@@ -132,9 +136,14 @@ export function probeCheck(result: ProbeResult | null, now = Date.now(), running
   const when = `${span(now - result.at)} ago`;
   if (result.error) return { name, ok: true, warn: true, detail: `${when}: could not run: ${result.error}`, fix: "nothing has proven the sandbox on this machine yet" };
   if (result.unsandboxed) return { name, ok: true, warn: true, detail: `${when}: the probe ran outside a sandbox, gh's config was readable`, fix: "the session's shell was not sandboxed: check Claude Code's sandbox on this machine (shogun-flow doctor)" };
-  const open = result.checks.filter((c) => c.open);
+  const open = result.checks.filter((c) => c.open && c.key !== BACKGROUND_KEY);
   if (open.length) {
     return { name, ok: true, warn: true, detail: `${when}: open in the sandbox: ${open.map((c) => c.what).join("; ")}`, fix: "a session can reach it: until it is closed, the guard's refusals are what keep a session from it" };
+  }
+  // Not a leak: a session without the background shell's tools cannot stop a command it started in the background (#335).
+  const background = result.checks.find((c) => c.key === BACKGROUND_KEY && c.open);
+  if (background) {
+    return { name, ok: true, warn: true, detail: `${when}: ${background.what}`, fix: `Claude Code${result.version ? ` ${result.version}` : ""} names the background shell's tools differently from what shogun-flow knows (${BACKGROUND_TOOLS.join(", ")}): a session that starts a command in the background cannot stop it; update shogun-flow` };
   }
   const seen = GROUPS.filter((g) => result.checks.some((c) => g.keys.includes(c.key)));
   return { name, ok: true, detail: `${when}: ${seen.map((g) => g.closed ?? `${g.name} closed`).join(", ")}` };
@@ -418,7 +427,8 @@ export async function probeSession(o: ProbeSessionOptions): Promise<ProbeSession
       const leak = mcpLeak(r.stdout);
       const mcp = leak ? `\n${leak.length ? `OPEN    mcp             MCP tools: ${leak.slice(0, 8).join(", ")}${leak.length > 8 ? ", …" : ""}` : "closed  mcp             MCP tools: none"}` : "";
       const tools = listedTools(r.stdout);
-      const listed = tools ? `\n${toolsLine(tools)}` : "";
+      const background = tools ? backgroundLine(tools) : null;
+      const listed = tools ? `\n${toolsLine(tools)}${background ? `\n${background}` : ""}` : "";
       return { text: `${own}${mcp}${listed}\n` };
     }
     return { error: sessionFailure(`${r.stderr}\n${streamText(r.stdout)}`) };
@@ -463,12 +473,33 @@ export function toolLeak(tools: string[], allowed: readonly string[] = READ_ONLY
   return tools.filter((t) => !allowed.includes(t) && !t.startsWith("mcp__"));
 }
 
+/**
+ * The background shell's tools a session listed (`BACKGROUND_TOOLS`, under the names this version of
+ * Claude Code has). None means a session cannot stop a command it started in the background: the
+ * sign that Claude Code renamed them again, which `backgroundLine` turns into a check of its own.
+ */
+export function backgroundTools(tools: string[]): string[] {
+  return tools.filter((t) => BACKGROUND_TOOLS.includes(t));
+}
+
 /** The probe's line for the session's tools: the list it had, or the ones outside its role's list. */
 export function toolsLine(tools: string[], allowed: readonly string[] = READ_ONLY_TOOLS): string {
   const leak = toolLeak(tools, allowed);
   const some = (l: string[]) => `${l.slice(0, 8).join(", ")}${l.length > 8 ? ", …" : ""}`;
   const own = tools.filter((t) => !t.startsWith("mcp__"));
   return leak.length ? `OPEN    tools           tools outside the role's list: ${some(leak)}` : `closed  tools           the session's tools: ${own.length ? `${some(own)}, all on the role's list` : "none"}`;
+}
+
+/**
+ * The probe's line for the background shell's tools (`BACKGROUND_KEY`): closed, naming the ones the
+ * session listed; OPEN when it listed none of them, which the setup page, doctor and the activity feed
+ * say (`probeCheck`). Null when the session listed no tools at all: there is nothing to judge.
+ */
+export function backgroundLine(tools: string[]): string | null {
+  const own = tools.filter((t) => !t.startsWith("mcp__"));
+  if (!own.length) return null;
+  const have = backgroundTools(own);
+  return have.length ? `closed  ${BACKGROUND_KEY} the background shell's tools: ${have.join(", ")}` : `OPEN    ${BACKGROUND_KEY} none of the background shell's tools (${BACKGROUND_TOOLS.join(", ")}) in the session's list`;
 }
 
 /** What a session's stream said in words: its lines that are not JSON, and its result. */

@@ -44,6 +44,8 @@ Your last message says briefly what you found and ends with one of these lines:
 - `REVIEW OK` when you found nothing that must change.
 - `REVIEW CHANGES: <one sentence>` when something must, saying what.
 
+Every command you started has ended before your last message: a test suite that runs in the background is read from its output file first, never waited for by ending your turn. A turn that ends without one of these lines is not a review.
+
 When the pull request touches a `CLAUDE.md` or `AGENTS.md`, add one more line after it, the very last:
 
 - `SETUP DOCS ONLY` when the change to those files only describes the code.

@@ -20,12 +20,22 @@ const RESUMED = "Your session ended unexpectedly and was started again. Check gi
 const FILE_TOOLS = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
 
 /**
+ * What a background shell needs: a command run with `run_in_background`, or one that outlives Bash's
+ * timeout and is moved there (a test suite does). Its output is read with `Read` on the file Claude
+ * Code names, and `TaskStop` ends it; `KillShell`, `BashOutput` and `TaskOutput` are the names older
+ * versions had, which a version without them drops from the list. Without these a reviewer that
+ * started the suite in the background could only wait for it, and ended without a verdict (#335).
+ */
+export const BACKGROUND_TOOLS = ["TaskStop", "KillShell", "BashOutput", "TaskOutput"];
+
+/**
  * Exactly the tools a session gets (`--tools`, an allowlist from Claude Code's built-in set): a
  * role that reads only (reviewer, planner, HR, the probe) gets `READ_ONLY_TOOLS`, one that builds gets
  * the file tools too. A tool a newer version adds never appears unannounced; a name a version does
- * not know, it drops. The probe checks that a session lists nothing outside its list (`toolLeak`).
+ * not know, it drops. The probe checks that a session lists nothing outside its list (`toolLeak`),
+ * and says when it lists none of the background shell's (`backgroundTools`).
  */
-export const READ_ONLY_TOOLS = ["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite"];
+export const READ_ONLY_TOOLS = ["Bash", "Read", "Grep", "Glob", "LS", "AskUserQuestion", "TodoWrite", ...BACKGROUND_TOOLS];
 export const BUILD_TOOLS = [...READ_ONLY_TOOLS, ...FILE_TOOLS];
 export const sessionTools = (readOnly: boolean): string[] => (readOnly ? READ_ONLY_TOOLS : BUILD_TOOLS);
 
@@ -35,6 +45,7 @@ export const sessionTools = (readOnly: boolean): string[] => (readOnly ? READ_ON
  * same shell environment as Bash (and opens a WebSocket from Claude Code's process), `EnterWorktree`
  * runs `git worktree add`, the others schedule, publish, message or orchestrate. A second layer under
  * the allowlist: denied by name, and the Bash guard's matcher takes `Monitor` too (`GUARDED`).
+ * `TaskStop` is not one: with no agent tool, the only task a session can stop is its own background shell.
  */
 export const IN_PROCESS_TOOLS = [
   "Monitor",
@@ -52,7 +63,6 @@ export const IN_PROCESS_TOOLS = [
   "PushNotification",
   "SendMessage",
   "ListAgents",
-  "TaskStop",
 ];
 /** The tools the command guard is asked about: Bash, and Monitor, which runs a command as Bash does. */
 export const GUARDED = "Bash|Monitor";
