@@ -375,7 +375,7 @@ export function App() {
         {offline ? <span className="flex-none whitespace-nowrap text-warning" role="status">daemon not answering · retrying · start it again: shogun-flow</span> : across || missing ? <span className="flex-none whitespace-nowrap text-muted">all projects</span> : settingUp ? <span className="flex-none whitespace-nowrap text-warning">setting up</span> : <span className={`flex-none ${live ? "text-accent" : "text-warning"}`}>{live ? "live" : "off"}</span>}
         {!offline && ((across || missing) && overview ? overview.live : state.runs.length) > 0 && <Orb state="working" label="agents at work" />}
         {!offline && <span className="flex-none whitespace-nowrap text-muted">{(across || missing) && overview ? `${overview.live} of ${overview.maxAgents} working` : `${state.runs.length} of ${state.settings.maxAgents} working`}</span>}
-        {!offline && <Beat beat={(across || missing) && overview ? { startedAt: overview.startedAt } : state.heartbeat} />}
+        {!offline && <Beat beat={(across || missing) && overview ? { startedAt: overview.startedAt, limit: overview.limit ?? null } : state.heartbeat} />}
         {needs > 0 && (
           <a href="#/inbox" className="text-signal no-underline">
             {needs} {needs === 1 ? "needs" : "need"} you
