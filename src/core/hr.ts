@@ -263,6 +263,12 @@ export class HrChat {
     return true;
   }
 
+  /** A line in the chat on a change whose event is written elsewhere (the owner's note, through the run manager). */
+  said(summary: string): void {
+    this.d.db.addHrMessage({ project: this.d.project, who: "change", text: summary });
+    this.d.changed();
+  }
+
   /** A change HR made: a line in the chat and an event, so the activity feed is complete. */
   changedByHr(type: string, summary: string): void {
     this.d.db.addEvent(this.d.project, null, "hr", type, summary);

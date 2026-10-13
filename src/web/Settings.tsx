@@ -3,6 +3,7 @@ import { BOUNDARY, CLOSED_FILES, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CH
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
+import { NotesEditor } from "./Notes.tsx";
 import { teamName, teamNames, teamsOf } from "../teams.ts";
 
 const MODES = [
@@ -25,6 +26,8 @@ const SECTIONS = {
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
+/** The tabs that save to the config file; Notes and What it needs are not of them. */
+const isSection = (t: Tab): t is SectionName => t in SECTIONS;
 /** One tab per section, then what shogun-flow needs. The open one is in the address: `#/settings/<tab>`. */
 const TABS = SETTINGS_TABS;
 export type Tab = (typeof TABS)[number];
@@ -55,7 +58,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 type Note = { text: string; tone: "ok" | "warning" | "danger" };
 
 /** Each section's name: a place, so in sentence case, as the rail's are. */
-export const SECTION_NAMES: Record<Tab, string> = { tracker: "Tracker", agent: "Agent", roles: "Roles", phone: "Phone", dispatch: "Dispatch", labels: "Labels", checks: "What it needs" };
+export const SECTION_NAMES: Record<Tab, string> = { tracker: "Tracker", agent: "Agent", roles: "Roles", phone: "Phone", dispatch: "Dispatch", labels: "Labels", notes: "Notes", checks: "What it needs" };
 
 /** The hue of a section that is also a setup step, the same as its step's; the others are underlined in the light. */
 export const TAB_HUES: Partial<Record<Tab, string>> = { checks: HUES[0], tracker: HUES[1], agent: HUES[2], phone: HUES[4] };
@@ -73,6 +76,7 @@ const ABOUT: Record<Tab, string> = {
   phone: "whether this project's urgent cards reach your phone",
   dispatch: "how many agents work at once, and when the machine is too busy for one more",
   labels: "the labels shogun-flow reads and writes where issues live",
+  notes: "a note to every agent: typed into the live sessions now, told to every new one until cleared",
   checks: "what this machine needs before agents can start",
 };
 
@@ -1048,6 +1052,12 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
       </Panel>
     ),
 
+    notes: () => (
+      <Panel {...head("notes")}>
+        <NotesEditor project={state.project} tick={0} onError={onError} />
+        <div className="border-t border-border bg-bg px-6 py-3 text-12 text-muted max-md:px-4">kept on this machine, never in the repository; HR can set it too, from the chat on Team</div>
+      </Panel>
+    ),
     checks: () => (
       <Panel
         {...head("checks")}
@@ -1103,7 +1113,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         {sections.map((t) => (
           <Fragment key={t}>{panels[t]()}</Fragment>
         ))}
-        {footer?.({ dirty: (t) => t !== "checks" && dirty(t), save: (t) => (t === "checks" ? Promise.resolve(true) : save(t)), saving: saving !== null })}
+        {footer?.({ dirty: (t) => isSection(t) && dirty(t), save: (t) => (isSection(t) ? save(t) : Promise.resolve(true)), saving: saving !== null })}
       </div>
     );
 
@@ -1113,11 +1123,11 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <nav className="flex gap-1 max-md:overflow-x-auto max-md:border-b max-md:border-border max-md:px-3 max-md:py-2 md:sticky md:top-0 md:flex-col md:self-start" aria-label="settings sections">
           {TABS.map((t) => {
             const failing = t === "checks" ? (checks ?? []).filter((c) => !c.ok).length : 0;
-            const invalid = t !== "checks" && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
+            const invalid = isSection(t) && Object.keys(errors).some((k) => (SECTIONS[t] as readonly string[]).includes(k) || (t === "dispatch" && k === "home.maxAgents"));
             return (
-              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-label={[SECTION_NAMES[t], invalid ? "check the fields marked" : t !== "checks" && dirty(t) ? "not saved" : "", failing ? `${failing} failing` : ""].filter(Boolean).join(", ")} aria-current={tab === t ? "page" : undefined} style={TAB_HUES[t] ? ({ "--hue": TAB_HUES[t] } as CSSProperties) : undefined}>
+              <a key={t} href={link(`/settings/${t}`)} className="subnav-row" aria-label={[SECTION_NAMES[t], invalid ? "check the fields marked" : isSection(t) && dirty(t) ? "not saved" : "", failing ? `${failing} failing` : ""].filter(Boolean).join(", ")} aria-current={tab === t ? "page" : undefined} style={TAB_HUES[t] ? ({ "--hue": TAB_HUES[t] } as CSSProperties) : undefined}>
                 <span className="flex-1">{SECTION_NAMES[t]}</span>
-                {t !== "checks" && (invalid || dirty(t)) && <span className="dot" aria-hidden="true" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
+                {isSection(t) && (invalid || dirty(t)) && <span className="dot" aria-hidden="true" title={invalid ? "check the fields marked" : "not saved"} style={{ background: invalid ? "var(--color-danger)" : "var(--color-warning)" }} />}
                 {failing > 0 && <span className="text-12 text-danger">{failing}</span>}
               </a>
             );
@@ -1125,10 +1135,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         </nav>
 
         <div className="min-w-0">
-          {tab !== "checks" && <UncommittedLine value={drift} />}
+          {isSection(tab) && <UncommittedLine value={drift} />}
           {panels[tab]()}
 
-          {tab !== "checks" && (
+          {isSection(tab) && (
             <p className="mt-3 px-1 text-11 leading-relaxed text-muted max-md:px-4 max-md:pb-6">
               settings save to <span className="verbatim text-muted">shogun.config.json</span> (commit it to share this setup); the machine-wide cap to <span className="verbatim text-muted">~/.shogun/config.json</span>; secrets to <span className="verbatim text-muted">~/.shogun/secrets.json</span>, readable by you only.
             </p>

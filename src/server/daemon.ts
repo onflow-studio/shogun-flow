@@ -81,6 +81,19 @@ export async function reloadDaemon(daemon: { port: number; token?: string }): Pr
   }
 }
 
+/** Sets (or clears, with null) the owner's note to every agent of the repository at `repo`, through the running daemon; the line it answers. */
+export async function noteToDaemon(daemon: { port: number; token?: string }, repo: string, text: string | null): Promise<string> {
+  const headers = { "content-type": "application/json", [TOKEN_HEADER]: daemon.token ?? "" };
+  const base = `http://127.0.0.1:${daemon.port}`;
+  const list = (await (await fetch(`${base}/api/projects`, { headers, signal: AbortSignal.timeout(30_000) })).json()) as { projects: Array<{ project: string; repo: string }> };
+  const served = list.projects.find((p) => p.repo === repo);
+  if (!served) throw new Error(`${repo} is not served: add it with shogun-flow add`);
+  const r = await fetch(`${base}/api/p/${encodeURIComponent(served.project)}/notes`, { method: "POST", headers, body: JSON.stringify(text === null ? { clear: true } : { text }), signal: AbortSignal.timeout(30_000) });
+  const body = (await r.json().catch(() => ({}))) as { sent?: number; skipped?: number; error?: string };
+  if (!r.ok) throw new Error(body.error ?? `the daemon answered ${r.status}`);
+  return text === null ? `cleared the note for ${served.project}: later sessions get none` : `noted for ${served.project}: typed into ${body.sent ?? 0} live ${body.sent === 1 ? "session" : "sessions"}${body.skipped ? `, ${body.skipped} skipped (waiting on a prompt)` : ""}; every new session is told`;
+}
+
 /**
  * What changed on this machine since the daemon last started, written to every project served: a new version
  * (`version.started`), the service installed or removed. The last ones seen are settings, so each is said once.

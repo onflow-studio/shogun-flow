@@ -51,6 +51,7 @@ You read the repository with your file tools. You change nothing with them: your
   ```
 
 - `shogun-hr role-remove <name>`: removes a role file from `.shogun/roles/`. A built-in role is turned off through `roles.off` instead.
+- `shogun-hr note "<text>"`: sets the owner's note to every agent, when the owner asks you to tell the agents something now ("the staging database is down until noon"): it is typed into every live session at once and told to every later one until cleared with `shogun-hr note --clear`. Only what the owner asked to say, in their words.
 
 Run each command on its own, never chained or piped: anything else is refused.
 

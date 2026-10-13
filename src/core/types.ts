@@ -207,6 +207,8 @@ export interface LaunchRequest {
    * folder for Claude Code, a home for Codex). The session may read that one and no other account's.
    */
   account?: { name: string; configDir?: string; home?: string };
+  /** The owner's standing notes for the project (`<project>:notes`): told to the session after shogun-flow's own notes. */
+  notes?: string;
   /** Files no tool of the session may read, beyond the secret store and the environment file. */
   unreadable?: string[];
   /** Hosts the session's shell may reach beyond GitHub and the package registries (`agent.hosts`). */

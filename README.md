@@ -145,6 +145,7 @@ shogun-flow                 # inside a repository: set it up, add it, open the b
 shogun-flow init            # set the repository up and add it to the list, without opening the board
 shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
+shogun-flow note <path> "…"  # a note to every agent of that repository (see Notes)
 shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
 shogun-flow status          # whether the daemon runs, on which port, what it serves, whether it is kept running, and the log's last lines
@@ -343,6 +344,10 @@ What Codex does not report, so it works differently from Claude Code:
 - Progress: there is no hook for its plan, so a Codex run shows no stage.
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
+
+### A note to every agent
+
+Sometimes every agent needs to know something now: the staging database is down until noon, nobody touches the billing module today. A note is set on Settings → Notes, on the Team page above the feed, from the terminal (`shogun-flow note <path> "…"`), or by asking HR in its chat. It is typed into every live session of the project at once, as `NOTE FROM THE OWNER: …` (a session waiting on a prompt is skipped and said so: typed there, it would answer the prompt), and every session that starts later is told it with its instructions, until it is cleared (`clear` on the board, `shogun-flow note <path> --clear`). The note is kept on this machine, never in the repository, and every session reached is an event on Activity.
 
 ### An environment for sessions
 

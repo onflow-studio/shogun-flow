@@ -89,6 +89,8 @@ export interface RunDeps {
 
 /** The sweep of old run folders and events runs once in this long. */
 const SWEEP_EVERY_MS = 86_400_000;
+/** The setting the owner's notes to every agent are kept in, after the project's slug. */
+export const NOTES_SETTING = "notes";
 /** How long a pull request's files, read for the lanes, are kept before being read again. */
 const LANE_FILES_MS = 60_000;
 /** An answer that names another issue to fix first (`fix #616 first`, `fix ENG-12 first`): that issue's id, or null. */
@@ -714,6 +716,7 @@ export class RunManager {
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
       readOnly,
+      ...(this.notes() ? { notes: this.notes() } : {}),
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
@@ -3097,6 +3100,57 @@ export class RunManager {
     for (const c of cards) this.d.db.closeCard(c.id, status, note);
     if (cards.length) this.d.changed();
     return cards.length > 0;
+  }
+
+  // ---- the owner's notes: told to every new session, typed into every live one ----
+
+  /** The owner's standing notes for the project (`<project>:notes`); empty without any. */
+  notes(): string {
+    return String(this.d.db.setting(`${this.d.project}:${NOTES_SETTING}`) ?? "").trim();
+  }
+
+  /**
+   * Sets the owner's notes, told to every new session after shogun-flow's own notes, and types them
+   * into every live session now (`broadcast`). An empty text clears them: later sessions get none,
+   * and nothing is typed. Events for the change and for every session reached.
+   */
+  async setNotes(text: string, by = "owner"): Promise<{ sent: number; skipped: number }> {
+    const notes = text.trim();
+    const key = `${this.d.project}:${NOTES_SETTING}`;
+    const was = this.notes();
+    if (notes) this.d.db.setSetting(key, notes);
+    else this.d.db.setSetting(key, "");
+    if (notes !== was) this.d.db.addEvent(this.d.project, null, by, notes ? "owner.note" : "owner.note.cleared", notes ? `note to every agent: ${firstLine(notes)}`.slice(0, 300) : "the note to every agent was cleared");
+    this.d.changed();
+    return notes ? this.broadcast(notes, by) : { sent: 0, skipped: 0 };
+  }
+
+  /**
+   * Types a note into every live session of the project, as `NOTE FROM THE OWNER: …`. A session held
+   * on a screen prompt (a permission, a question on screen) is skipped and said so: typed there, the
+   * note would answer the prompt. One event per session reached or skipped.
+   */
+  async broadcast(text: string, by = "owner"): Promise<{ sent: number; skipped: number }> {
+    const note = text.trim();
+    if (!note) return { sent: 0, skipped: 0 };
+    let sent = 0;
+    let skipped = 0;
+    for (const run of this.d.db.liveRuns(this.d.project)) {
+      if (run.status === "waiting") {
+        skipped++;
+        this.event(run, by, "owner.note.skipped", `not typed into the session: it waits on a prompt`);
+        continue;
+      }
+      try {
+        await this.d.sessions.sendText(run.session, `NOTE FROM THE OWNER: ${note}`);
+        sent++;
+        this.event(run, by, "owner.note.sent", `typed into the session: ${firstLine(note)}`.slice(0, 300));
+      } catch (e) {
+        skipped++;
+        this.event(run, by, "owner.note.skipped", `not typed into the session: ${(e as Error).message}`.slice(0, 300));
+      }
+    }
+    return { sent, skipped };
   }
 
   // ---- a ready issue stuck on blockers nobody queued ----

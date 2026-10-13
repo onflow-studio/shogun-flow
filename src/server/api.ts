@@ -909,6 +909,17 @@ export function makeApi(d: ApiDeps): Hono {
    * event or error holds one. With no `agent.envFile`, the file is made in the daemon's home and
    * the config points at it.
    */
+  /** The owner's notes to every agent: read, set (typed into every live session now), or cleared. */
+  app.get("/api/p/:project/notes", (c) => c.json({ notes: served(c).runs.notes() }));
+  app.post("/api/p/:project/notes", async (c) => {
+    const p = served(c);
+    const body = z.object({ text: z.string().max(4000).optional(), clear: z.boolean().optional() }).parse(await c.req.json());
+    const text = body.clear ? "" : (body.text ?? "").trim();
+    if (!body.clear && !text) throw new FieldError("text", "the note is empty: write one, or clear it");
+    const r = await p.runs.setNotes(text, "owner");
+    return c.json({ notes: p.runs.notes(), ...r });
+  });
+
   app.post("/api/p/:project/env", async (c) => {
     const p = served(c);
     const body = z.object({ set: z.record(z.string(), z.string()).optional(), remove: z.array(z.string()).optional() }).parse(await c.req.json());
@@ -1381,6 +1392,16 @@ export function makeApi(d: ApiDeps): Hono {
     const where = `.shogun/roles/${name}.md`;
     p.hr.changedByHr(added ? "role.add" : "role.change", `HR ${added ? "added" : "changed"} role ${name} (${triggerText(checked.role.trigger)}) · ${where}, left uncommitted`);
     return c.json({ message: `${added ? "added" : "changed"} ${where}: ${name} runs ${triggerText(checked.role.trigger)}. the file is left uncommitted` });
+  });
+  app.post("/api/hr/:id/note", async (c) => {
+    const p = hrSession(c);
+    const body = z.object({ text: z.string().max(4000).optional(), clear: z.boolean().optional() }).parse(await c.req.json());
+    const text = body.clear ? "" : (body.text ?? "").trim();
+    if (!body.clear && !text) return c.json({ error: "the note is empty: write one, or clear it" }, 400);
+    const r = await p.runs.setNotes(text, "hr");
+    const message = text ? `the note reaches every new session; typed into ${r.sent} live ${r.sent === 1 ? "session" : "sessions"}${r.skipped ? `, ${r.skipped} skipped (waiting on a prompt)` : ""}` : "the note was cleared: later sessions get none";
+    p.hr.said(`HR ${text ? "set" : "cleared"} the note to every agent: ${message}`);
+    return c.json({ message });
   });
   app.post("/api/hr/:id/roles/:name/remove", (c) => {
     const p = hrSession(c);

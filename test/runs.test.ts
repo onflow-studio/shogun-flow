@@ -1890,6 +1890,35 @@ describe("the merge line", () => {
   });
 });
 
+describe("the owner's note to every agent", () => {
+  it("is typed into every live session but one waiting on a prompt, kept for every new session, and cleared", async () => {
+    const working = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(working.id, "SessionStart", { session_id: "abc" });
+    const held = await runs.start(OTHER, "dispatcher");
+    await runs.onHook(held.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which path?", options: [{ label: "a" }, { label: "b" }] }] } });
+    expect(status(held.id)).toBe("waiting");
+    expect(await runs.setNotes("  the staging database is down until noon  ")).toEqual({ sent: 1, skipped: 1 });
+    expect(runs.notes()).toBe("the staging database is down until noon");
+    expect(sessions.sent).toEqual(["text:NOTE FROM THE OWNER: the staging database is down until noon"]);
+    expect(db.runEvents(working.id).find((e) => e.type === "owner.note.sent")!.summary).toBe("typed into the session: the staging database is down until noon");
+    expect(db.runEvents(held.id).find((e) => e.type === "owner.note.skipped")!.summary).toBe("not typed into the session: it waits on a prompt");
+    expect(db.events(10, "acme/widgets").find((e) => e.type === "owner.note")).toMatchObject({ actor: "owner", summary: "note to every agent: the staging database is down until noon" });
+    // A session started now is told the note.
+    await runs.stop(working.id);
+    const later = await runs.start(ISSUE, "dispatcher");
+    expect(readFileSync(join(deps.dataDir, "runs", later.id, "instructions.md"), "utf8")).toContain("# Notes from the owner\n\nthe staging database is down until noon");
+    // Cleared: an event, nothing typed, later sessions get none.
+    sessions.sent = [];
+    expect(await runs.setNotes("")).toEqual({ sent: 0, skipped: 0 });
+    expect(runs.notes()).toBe("");
+    expect(sessions.sent).toEqual([]);
+    expect(db.events(10, "acme/widgets").find((e) => e.type === "owner.note.cleared")).toBeTruthy();
+    await runs.stop(later.id);
+    const after = await runs.start(ISSUE, "dispatcher");
+    expect(readFileSync(join(deps.dataDir, "runs", after.id, "instructions.md"), "utf8")).not.toContain("Notes from the owner");
+  });
+});
+
 describe("a finished run", () => {
   it("is let go by the monitor once its delay is over, also after a restart", async () => {
     const make = (cleanupDelayMs: number) => new RunManager({ ...deps, cleanupDelayMs });

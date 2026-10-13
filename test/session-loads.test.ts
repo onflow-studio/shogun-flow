@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, SESSION_NOTES, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
-import { CodexAgent } from "../src/adapters/codex.ts";
+import { CodexAgent, NOTES_FILE } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
 import { RESERVED } from "../src/envfile.ts";
@@ -23,6 +23,16 @@ describe("what a Claude Code session loads", () => {
     const dir = tmp();
     const probe = JSON.parse(new ClaudeAgent().probeLaunch(req({ runDir: join(dir, "run"), workdir: dir, readOnly: true })).files["settings.json"]!);
     for (const tool of WEB_TOOLS) expect(probe.permissions.deny).toContain(tool);
+  });
+
+  it("tells the session the owner's note after shogun-flow's own, Claude Code in its instructions and Codex beside its prompt", () => {
+    const claude = new ClaudeAgent().launch(req({ notes: "the staging database is down until noon" }));
+    expect(claude.files[INSTRUCTIONS_FILE]).toBe(`${SESSION_NOTES}\n\n# Notes from the owner\n\nthe staging database is down until noon`);
+    expect(new ClaudeAgent().launch(req({ notes: "  " })).files[INSTRUCTIONS_FILE]).toBe(SESSION_NOTES);
+    const codex = new CodexAgent().launch(req({ notes: "the staging database is down until noon" }));
+    expect(codex.files[NOTES_FILE]).toBe("# Notes from the owner\n\nthe staging database is down until noon\n");
+    expect(codex.script).toContain(`"$(cat '/tmp/r1/prompt.txt'; printf '\\n\\n'; cat '/tmp/r1/${NOTES_FILE}')"`);
+    expect(new CodexAgent().launch(req()).files[NOTES_FILE]).toBeUndefined();
   });
 
   it("loads no settings file but shogun-flow's, and no slash commands, fresh or resumed", () => {
