@@ -13,6 +13,8 @@ export interface Issue {
   blockedBy?: string[];
   /** Its open sub-issues, by id; left out when the tracker does not say. */
   openChildren?: string[];
+  /** True when the issue is closed; left out when the tracker does not say. */
+  closed?: boolean;
 }
 
 export type Checks = "green" | "red" | "pending" | "none";

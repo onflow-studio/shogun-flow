@@ -69,11 +69,6 @@ export function words(text: string, max = 80): string {
   return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
 }
 
-/** A card that needs nothing: a report on a pull request already merged or closed. */
-export function needsYou(card: InboxCard): boolean {
-  return !(card.kind === "report" && (card.run?.merged_at != null || card.run?.pr_closed_at != null));
-}
-
 /** What the hand-over said about the pull request: the part after "is ready, ". */
 function handOver(question: string): string {
   return question.match(/ is ready, (.+)$/s)?.[1] ?? question;
@@ -169,8 +164,8 @@ export function inboxItem(card: InboxCard): InboxItem {
   }
 }
 
-/** Newest first within each group, the groups in the order they block. */
+/** Newest first within each group, the groups in the order they block. Every open card is shown: the daemon closes those whose issue moved on. */
 export function inboxView(cards: InboxCard[]): Array<{ group: Group; label: string; items: InboxItem[] }> {
-  const items = cards.filter(needsYou).map(inboxItem);
+  const items = cards.map(inboxItem);
   return GROUPS.map(({ key, label }) => ({ group: key, label, items: items.filter((i) => i.group === key).sort((a, b) => b.card.ts - a.card.ts) })).filter((g) => g.items.length);
 }

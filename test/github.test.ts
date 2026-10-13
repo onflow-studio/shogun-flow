@@ -230,7 +230,7 @@ describe("GitHub Issues as the tracker", () => {
     await t.toPlan();
     await t.markReady("9", "build it");
     expect(calls).toEqual([
-      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels"],
+      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels,state"],
       ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
     ]);
   });
@@ -248,7 +248,7 @@ describe("GitHub Issues as the tracker", () => {
       return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: number === 5 ? null : "Done when it works.", url: `https://github.com/acme/widgets/issues/${number}`, labels: number === 9 ? [{ name: "blocked" }] : [] }))), stderr: "" };
     });
     const open = await t.open();
-    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels"]);
+    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels,state"]);
     expect(open.map((i) => Number(i.id))).toEqual([...numbers].reverse());
     const graphql = calls.filter((c) => c[1] === "graphql");
     expect(graphql.map((c) => [...c.at(-1)!.matchAll(/i\d+: issue/g)].length)).toEqual([50, 50, 20]);
