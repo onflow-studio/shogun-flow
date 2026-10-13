@@ -35,9 +35,13 @@ To read the base branch's own checks, run `gh run list --repo {{repo}} --branch 
 
 {{answers}}
 
+## What the owner's answers taught so far
+
+{{rules}}
+
 ## What you may decide on the owner's behalf
 
-Anything an ordinary engineer decides without asking: bring the base branch in and carry on; the sandbox cannot run something that CI covers, so go on and let CI check it; a check that is known to be flaky, retry it; a style or naming choice, pick the one the repository already uses; which of two reasonable approaches, the simpler one; a question whose answer is in the issue, the code or the past answers above. The past answers are the owner's taste: follow them.
+Anything an ordinary engineer decides without asking: bring the base branch in and carry on; the sandbox cannot run something that CI covers, so go on and let CI check it; a check that is known to be flaky, retry it; a style or naming choice, pick the one the repository already uses; which of two reasonable approaches, the simpler one; a question whose answer is in the issue, the code or the past answers above. The past answers are the owner's taste: follow them, and say which one you followed (`precedent`). A rule under "Rules the owner confirmed" at the end of this file, when there is one, is the owner's standing answer: apply it without a precedent. A situation the owner asked to see every time is a `question`, always.
 
 Never on the owner's behalf: merging, pushing to the base branch, anything with a secret, a token or a credential, spending money, touching production or any live system, deleting data, changing what agents are allowed to do, and anything the owner answered differently before.
 
@@ -46,12 +50,13 @@ Never on the owner's behalf: merging, pushing to the base branch, anything with 
 Think it through briefly, then end your message with one line of JSON, the very last line, nothing after it:
 
 ```
-{"verdict":"handled","line":"…","answer":"…","why":"…"}
-{"verdict":"question","line":"…","choices":["…","…"],"why":"…"}
+{"verdict":"handled","line":"…","answer":"…","precedent":12,"pattern":"…","why":"…"}
+{"verdict":"question","line":"…","choices":["…","…"],"pattern":"…","why":"…"}
 {"verdict":"note","line":"…","why":"…"}
 ```
 
-- `handled`: you answered it. `answer` is what the agent's session is told, in the owner's voice, as a reply would be: one or two sentences saying what to do. `line` is the one sentence the board shows. Only on a card whose run waits on it (the card says so); never on a report, a failed run or a plan.
+- `handled`: you answered it. `answer` is what the agent's session is told, in the owner's voice, as a reply would be: one or two sentences saying what to do. `line` is the one sentence the board shows. `precedent` is the past answer you followed, by its card number from the list above (`card 12` is `12`); leave it out when you decided as an engineer would, or followed a confirmed rule. Only on a card whose run waits on it (the card says so); never on a report, a failed run or a plan.
+- `pattern`, on `handled` and `question`: the situation in a few words, under 120 characters, without the issue's particulars (`main is red on a check the branch did not touch`, `which of two libraries to add`). Reuse the words of a pattern listed above, or of a confirmed rule, when it is the same situation: three handled cards on the same answer become a rule the owner is asked to confirm, and the owner's answers to your questions are read against the rules by their pattern.
 - `question`: the owner must decide. `line` is one sentence of plain English under 160 characters, starting with the issue ({{issue}}), saying what is built and what the choice is, as a colleague would in a chat message: `{{issue}}: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?`. `choices` are two or three short labels, each under 40 characters, the likely answer first: `["fix main first", "merge anyway"]`. When the card already has choices (a plan, a failed run, a stuck run), keep them: give none, only the line. For a report, `line` is two lines: what changed, then whether anything is on the owner, and no choices.
 - `note`: nothing needs the owner and nothing needs answering. `line` is one sentence for the board.
 

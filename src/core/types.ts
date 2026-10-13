@@ -420,6 +420,31 @@ export interface Card {
   triage: TriageVerdict | null;
   /** The card as the agent wrote it, kept when triage rewrote it, so the owner can still read the agent's note. */
   before: { question: string; detail: string | null; choices: Choice[] } | null;
+  /** The situation in triage's few words, on a card it handled or asked about: what a rule is made of. */
+  pattern?: string | null;
+}
+
+/**
+ * What triage learns from the owner's answers: the same answer, applied by triage on three cards
+ * of a kind, is proposed as a rule. `counting`: not three yet; `proposed`: a card asks the owner;
+ * `confirmed`: in the role file, applied without a precedent; `declined`: never proposed again;
+ * `ask`: a question every time. `overrides`: how often the owner answered a confirmed rule's
+ * question otherwise; twice withdraws it, back to `counting` from nothing.
+ */
+export interface TriageRule {
+  id: number;
+  project: string;
+  kind: CardKind;
+  pattern: string;
+  answer: string;
+  status: "counting" | "proposed" | "confirmed" | "declined" | "ask";
+  applied: number;
+  /** The cards it was applied to. */
+  cards: number[];
+  overrides: number;
+  /** The proposal card, while one is open. */
+  proposal: number | null;
+  updated_at: number;
 }
 
 /**

@@ -2,6 +2,7 @@
 // grouped by where it runs, and the feed of what the agents are doing. Pure: the daemon reads the
 // roles, the config and the database and hands them in.
 import type { Config } from "./config.ts";
+import type { RulesView } from "./core/rules.ts";
 import { type Ending, endingOf } from "./core/outcome.ts";
 import { isOn, type Place, placeholdersIn, placeholderWarnings, placeOf, type Role, type Trigger, triggerText } from "./core/roles.ts";
 import type { EventRow, RoleStats, Run } from "./core/types.ts";
@@ -40,6 +41,8 @@ export interface RoleCard {
   success: number | null;
   /** The owner's touches per run; null before the first run. */
   touchesPerRun: number | null;
+  /** What the role on cards learnt: the rules the owner confirmed, the pending ones and the patterns asked every time; null on any other role. */
+  rules?: RulesView | null;
 }
 
 export interface TeamView {
@@ -93,7 +96,7 @@ export function whenText(t: Trigger | null): string {
   return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`;
 }
 
-export function teamView({ roles, off, config, stats }: { roles: Role[]; off: string[]; config: Config; stats: RoleStats[] }): TeamView {
+export function teamView({ roles, off, config, stats, rules = null }: { roles: Role[]; off: string[]; config: Config; stats: RoleStats[]; rules?: RulesView | null }): TeamView {
   const cards = roles.map((r, index): RoleCard & { group: TeamGroup } => {
     const s = stats.find((x) => x.role === r.name);
     const finished = s ? s.done + s.failed + s.stopped : 0;
@@ -119,6 +122,7 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
       finished,
       success: finished ? s!.done / finished : null,
       touchesPerRun: s?.runs ? s.touches / s.runs : null,
+      rules: r.trigger?.kind === "card" && isOn(r, off) ? rules : null,
     };
   });
   return {
@@ -128,7 +132,7 @@ export function teamView({ roles, off, config, stats }: { roles: Role[]; off: st
 }
 
 /** The events the feed reads: what the agent does and says, the questions it asks and its pull requests. */
-export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "triage.handled", "triage.question", "triage.note"];
+export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "triage.handled", "triage.question", "triage.note", "triage.rule.withdrawn"];
 
 /** How far back a run's events are read: enough for its tool calls to be summed up. */
 export const FEED_PER_RUN = 80;
@@ -275,6 +279,8 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
       return { ...at, kind: "triaged", text: `asked you: ${s.replace(/^\w+: /, "")}` };
     case "triage.note":
       return { ...at, kind: "triaged", text: `note: ${s.replace(/^\w+: /, "")}` };
+    case "triage.rule.withdrawn":
+      return { ...at, kind: "triaged", text: s };
     default:
       return null;
   }
