@@ -2024,7 +2024,7 @@ export class RunManager {
       this.d.db.closeCard(card.id, "answered", "handed over again");
       this.event(run, "shogun", "card.closed", `report: pull request #${pr} handed over again`);
     }
-    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.slice(-1200) ?? ""}`.trim() });
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.trim() ?? ""}`.trim() });
     this.cleanup(run);
   }
 

@@ -65,6 +65,15 @@ describe("the inbox's items", () => {
     expect(item.needs).toBe(`The reviewer asks for changes; ${SECOND_CHANGES}. Merge it anyway, or leave it.`);
   });
 
+  it("shows a report whole: an older card that kept only its tail shows the run's whole report", () => {
+    const report = "The reviewer read every file.\n\nThe new helper swallows nothing.\n\nREVIEW OK";
+    const cut = inboxItem(card("report", "#52 Add a health endpoint: pull request #218 is ready, reviewed, nothing must change", { detail: `https://example.com/acme/widgets/pull/218\n\n${report.slice(-30)}`, run: run({ ...done, last_message: report }) }));
+    expect(cut.message).toBe(report);
+    // A card written whole, or a run that says something else since, keeps the card's own text.
+    const other = inboxItem(card("report", "#52 Add a health endpoint: pull request #218 is ready, reviewed, nothing must change", { detail: "https://example.com/acme/widgets/pull/218\n\nAll done.", run: run({ ...done, last_message: "Something later." }) }));
+    expect(other.message).toBe("All done.");
+  });
+
   it("gives every kind its verb, the issue's own title and a sentence saying what it needs", () => {
     const items = every.map(inboxItem);
     expect(items.map((i) => i.verb)).toEqual(["RETRY", "MERGE", "DECIDE", "APPLY", "ALLOW", "ANSWER", "UNBLOCK"]);

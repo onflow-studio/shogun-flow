@@ -100,6 +100,9 @@ function messageOf(card: InboxCard): string | null {
   const text = card.detail?.trim();
   if (!text) return null;
   const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck") ? text.split("\n").slice(1).join("\n").trim() : text;
+  // A report kept only its tail once; the run still has the whole of it.
+  const whole = card.kind === "report" ? card.run?.last_message?.trim() : null;
+  if (whole && rest && whole.length > rest.length && whole.endsWith(rest)) return whole;
   return rest || null;
 }
 
