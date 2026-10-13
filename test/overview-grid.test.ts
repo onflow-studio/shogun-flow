@@ -29,6 +29,7 @@ const row = (project: string, s: StageSummary[], over: Partial<ProjectRow> = {})
   pipeline: pipeline(s),
   pulse: { doing: "nothing queued", lastActivity: null, sentence: { kind: "stalled", text: "Stalled: no issues ready" } },
   floor: { agents: [], stages: [], hours: new Array(24).fill(0), quiet: true },
+  roles: [],
   ...over,
 });
 

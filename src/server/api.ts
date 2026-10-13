@@ -40,6 +40,7 @@ import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
 import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
+import { chartRoles } from "../chart.ts";
 import { floorView, HOUR_MS, pulseBins, pulseSince } from "../floor.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
@@ -370,12 +371,24 @@ export function makeApi(d: ApiDeps): Hono {
         started: isStarted(db, p.project),
         pipeline: pipelines.get(p.project),
         pulse: projectPulse(pulses[k]!, now),
+        roles: chartRoles({ roles: p.roles(), stats: db.roleStats(p.project), live: pulses[k]!.live }),
         floor: floorView({ live: pulses[k]!.live.map((run) => ({ run, events: db.runEventsOf(run.id, FEED_TYPES, FEED_PER_RUN) })), stages: homes.get(p.project)!.stages, hours: pulseBins(db.eventsByHour(p.project, pulseSince(now), HOUR_MS)), needs: pulses[k]!.needs }),
       })),
       pipeline: combinePipelines([...pipelines].map(([project, row]) => ({ ...row, project }))),
       problems: d.problems(),
       cards: inbox(),
     });
+  });
+
+  /** What the agents are doing, across every served project: the runs live now or ended in the last day, newest first, each with its latest updates. */
+  app.get("/api/feed", (c) => {
+    const home = d.userHome ?? homedir();
+    const since = Date.now() - 86_400_000;
+    const feed = d.projects().flatMap((p) =>
+      feedView(db.runFeed(p.project, since, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }))).map((f) => ({ ...f, project: p.project, last: f.items[0]?.ts ?? f.run.started_at })),
+    );
+    feed.sort((a, b) => b.last - a.last);
+    return c.json({ feed: feed.slice(0, 20).map(({ last: _, ...f }) => f) });
   });
 
   app.get("/api/events", (c) =>

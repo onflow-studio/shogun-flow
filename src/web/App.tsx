@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
 import { Activity, activityLink } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
@@ -221,8 +221,8 @@ export function App() {
   if (empty && !offline && !state)
     return (
       <div className="flex h-full flex-col">
-        <header className="flex h-11 flex-none items-center gap-3 border-b border-header-border bg-header px-3">
-          <span className="flex flex-none items-center gap-2 font-medium">
+        <header className="header-band flex h-12 flex-none items-center gap-3 px-3">
+          <span className="flex flex-none items-center gap-2 text-15 font-semibold">
             <Ninja />
             <span className="max-md:hidden">shogun-flow</span>
           </span>
@@ -258,6 +258,7 @@ export function App() {
     );
 
   const live = state.mode === "live";
+  const agents = [...new Set(roles.map((r) => r.agent ?? "claude"))];
   // A project never started shows its setup (`#/setup/step-N`) in place of every page of its own but
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
@@ -277,11 +278,17 @@ export function App() {
   // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
   const stage = setup || adding || across ? null : pageStage(view);
   const hue = stage ? stageHue(stage) : undefined;
+  const panels = across || settingUp || adding || missing ? null : (
+    <>
+      <DispatchPanel live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} />
+      <AccountsPanel agents={agents} limit={overview?.limit ?? null} />
+    </>
+  );
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-11 flex-none items-center gap-3 border-b border-header-border bg-header px-3">
-        <a href="#/" className="flex flex-none items-center gap-2 font-medium no-underline">
+      <header className="header-band flex h-12 flex-none items-center gap-3 px-3">
+        <a href="#/" className="flex flex-none items-center gap-2 text-15 font-semibold no-underline">
           <Ninja />
           <span className="max-md:hidden">shogun-flow</span>
         </a>
@@ -289,44 +296,12 @@ export function App() {
         <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
         {many && overview && <ProjectsStrip rows={overview.projects} cards={overview.cards} current={across || adding || missing ? null : state.project} view={view} id={id} onMore={() => setPicking((n) => n + 1)} />}
-        {across || settingUp || adding || missing ? null : (
-          <>
-            {confirmLive && (
-              <>
-                <span className="text-12 text-muted max-md:hidden">
-                  {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {state.settings.permissions === "auto" ? "prompts off" : "prompts on"}
-                </span>
-                <Button variant="primary" onClick={() => setMode("live")}>
-                  go live
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmLive(false)}>
-                  not yet
-                </Button>
-              </>
-            )}
-            {state.settings.autoMerge && <AutoMergeChip />}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={live}
-              aria-label="live"
-              className="mode-switch flex-none"
-              title={live ? "turn off: nothing new starts; live runs finish" : "go live: ready issues start"}
-              onClick={() => (live ? setMode("dry") : state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = "#/settings"))}
-            >
-              <span data-on={!live}>off</span>
-              <span data-on={live} className={live ? "flow-bar" : undefined}>
-                live
-              </span>
-            </button>
-          </>
-        )}
       </header>
       {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
 
       <div className="flex min-h-0 flex-1">
         {many ? (
-          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
+          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} panels={panels} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} />
         ) : (
           <nav className="rail flex flex-none flex-col" aria-label="menu">
             <div className="rail-top">
@@ -339,6 +314,7 @@ export function App() {
               </a>
             )}
             {!settingUp && !(adding && !state.started) && <ProjectPages project={state.project} view={view} working={state.runs.length} />}
+            {panels}
             {(settingUp || (adding && !state.started)) && (
               <a href={link("/settings")} className="rail-row no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
                 <Icon view="settings" />
@@ -362,7 +338,7 @@ export function App() {
                 {lost}
               </p>
             )}
-            {view === "overview" && overview && <Overview data={overview} />}
+            {view === "overview" && overview && <Overview data={overview} tick={tick} />}
             {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
             {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
             {!setup && view === "inbox" && <Inbox openId={id} cards={many ? (overview?.cards ?? []) : state.cards} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}
@@ -382,6 +358,7 @@ export function App() {
         </main>
       </div>
 
+      {!offline && overview && <HeadsUp sentence={overview.sentence} projects={overview.projects} />}
       <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
         {offline ? <span className="flex-none whitespace-nowrap text-warning" role="status">daemon not answering · retrying · start it again: shogun-flow</span> : across || missing ? <span className="flex-none whitespace-nowrap text-muted">all projects</span> : settingUp ? <span className="flex-none whitespace-nowrap text-warning">setting up</span> : <span className={`flex-none ${live ? "text-accent" : "text-warning"}`}>{live ? "live" : "off"}</span>}
         {!offline && overview && <StatusSentence sentence={overview.sentence} />}
@@ -420,6 +397,91 @@ function StatusSentence({ sentence }: { sentence: HomeSentence }) {
     <a href={HOME} className={`truncate no-underline ${sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-status-sentence={sentence.kind}>
       {sentence.text}
     </a>
+  );
+}
+
+/** The rail's dispatch panel: the project's off / live switch as a segmented control, the agents at work out of its cap under it, and going live confirmed in place. */
+function DispatchPanel({ live, working, cap, autoMerge, confirm, wouldStart, prompts, onLive, onOff, onAsk, onNotYet }: { live: boolean; working: number; cap: number; autoMerge: boolean; confirm: boolean; wouldStart: number; prompts: "auto" | "ask" | null; onLive(): void; onOff(): void; onAsk(): void; onNotYet(): void }) {
+  return (
+    <section className="rail-panel folded:hidden" aria-label="dispatch" data-dispatch>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="label-caps">dispatch</span>
+        <span className="text-11 text-muted">
+          <span className={`mono text-12 font-semibold ${working >= cap ? "text-warning" : "text-text"}`}>{working}</span> / <span className="mono">{cap}</span> building
+        </span>
+      </div>
+      <div className="seg mt-2" role="group" aria-label="mode">
+        <button type="button" aria-pressed={!live} onClick={onOff} title="off: nothing new starts; live runs finish">
+          off
+        </button>
+        <button type="button" aria-pressed={live} className={live ? "flow-bar" : undefined} onClick={() => (live ? undefined : onAsk())} title="live: ready issues start">
+          live
+        </button>
+      </div>
+      <div className="rail-bar" role="meter" aria-label="agents at work" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={working}>
+        <div style={{ width: `${cap ? Math.min(100, Math.round((working / cap) * 100)) : 0}%` }} />
+      </div>
+      {confirm && (
+        <div className="mt-3 flex flex-col gap-2 text-12 text-muted" data-confirm-live>
+          <span>
+            {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {prompts === "auto" ? "prompts off" : "prompts on"}
+          </span>
+          <div className="flex gap-2">
+            <Button variant="primary" onClick={onLive}>
+              go live
+            </Button>
+            <Button variant="ghost" onClick={onNotYet}>
+              not yet
+            </Button>
+          </div>
+        </div>
+      )}
+      {autoMerge && (
+        <div className="mt-3">
+          <AutoMergeChip />
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The rail's accounts panel: each agent the roles run on, `ok` or the usage limit's line. */
+function AccountsPanel({ agents, limit }: { agents: string[]; limit: string | null }) {
+  if (!agents.length) return null;
+  return (
+    <section className="rail-panel folded:hidden" aria-label="accounts" data-accounts>
+      <span className="label-caps">accounts</span>
+      <ul className="mt-1.5 flex flex-col gap-1">
+        {agents.map((a, i) => {
+          const hit = i === 0 && limit;
+          return (
+            <li key={a} className="flex items-center gap-2 text-12">
+              <span className="dot" style={{ width: 6, height: 6, background: hit ? "var(--color-warning)" : "var(--color-stage-merged)" }} aria-hidden="true" />
+              <span className="verbatim min-w-0 flex-1 truncate text-text">{a}</span>
+              <span className={`truncate text-11 ${hit ? "text-warning" : "text-muted"}`}>{hit ? limit : "ok"}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** The heads-up bar above the status line, only while something stalled: the reason and where to look. */
+function HeadsUp({ sentence, projects }: { sentence: HomeSentence; projects: OverviewData["projects"] }) {
+  if (sentence.kind !== "stalled") return null;
+  const stalled = projects.find((r) => r.pulse.sentence.kind === "stalled");
+  return (
+    <div className="heads-up flex h-8 flex-none items-center gap-3 px-3 text-12" role="status" data-heads-up>
+      <span className="label-caps text-warning">heads-up</span>
+      <span className="min-w-0 truncate text-text">{sentence.text.replace(/^Stalled: /, "")}</span>
+      <span className="flex-1" />
+      {stalled && (
+        <a href={link("/timeline", stalled.project)} className="flex-none text-12 text-warning no-underline hover:underline">
+          timeline →
+        </a>
+      )}
+    </div>
   );
 }
 
@@ -586,7 +648,7 @@ function AddLink({ adding }: { adding: boolean }) {
  * that project's pages (no inbox of its own: the main one, filtered, is its): Timeline, Team, Settings and `more`.
  * A project being set up has Setup and Settings.
  */
-function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, onReorder }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; onReorder(order: string[]): void }) {
+function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, panels, onReorder }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; panels?: ReactNode; onReorder(order: string[]): void }) {
   const all = overview?.cards.length ?? 0;
   const row = overview?.projects.find((r) => r.project === project) ?? null;
   const started = row?.started ?? true;
@@ -599,7 +661,10 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
       </div>
       <ProjectSelector projects={projects} rows={overview?.projects ?? []} current={project} view={view} id={id} picking={picking} onReorder={onReorder} />
       {started ? (
-        <ProjectPages project={project} view={view} working={working} page={page} />
+        <>
+          <ProjectPages project={project} view={view} working={working} page={page} />
+          {panels}
+        </>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto" aria-label={`${project}: pages`} role="group">
           {(["setup", "settings"] as View[]).map((v) => (

@@ -8,7 +8,9 @@ import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
 import { Ago, Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
-import { ProjectPanel, pulseOf } from "./Floor.tsx";
+import { pulseOf } from "./Floor.tsx";
+import { AgentsFeed } from "./AgentsFeed.tsx";
+import { HomeChart } from "./Chart.tsx";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -208,10 +210,10 @@ export function PulseRow({ row, name, now }: { row: ProjectRow; name: string; no
 }
 
 /**
- * Home: one sentence, a row per project, nothing else above the fold. The tables, what has stopped, recent and next,
- * and the machine wait behind `more`, folded until opened.
+ * Home: one sentence, then the org chart (the owner, a node per project, the roles under each) with the feed of what
+ * the agents are doing beside it. The tables, what has stopped, recent and next, and the machine wait behind `more`.
  */
-export function Overview({ data }: { data: Data }) {
+export function Overview({ data, tick = 0 }: { data: Data; tick?: number }) {
   const { cards, pipeline } = data;
   const names = railNames(data.projects.map((r) => r.project));
   // The held line opens the one project holding issues; held in several, each row says how many.
@@ -222,11 +224,14 @@ export function Overview({ data }: { data: Data }) {
   return (
     <div className="flex min-h-full flex-col">
       <Sentence sentence={data.sentence} />
-      <div className="floor grid items-start gap-3 px-page pb-4 lg:grid-cols-2" aria-label="projects" data-floor>
-        {data.projects.map((row) => (
-          <ProjectPanel key={row.project} row={row} name={names.get(row.project) ?? row.project} cards={cards.filter((c) => c.project === row.project)} />
-        ))}
-        {!data.projects.length && <Empty title="no project is served" docs="several-repositories" />}
+      {/* The chart takes the width; from `lg` the feed is a column of its own at the right, under the chart below it. */}
+      <div className="flex gap-6 px-page pb-6 max-lg:flex-col" data-floor>
+        <div className="min-w-0 flex-1">
+          {data.projects.length ? <HomeChart rows={data.projects} names={names} cards={cards} needs={cards.length} /> : <Empty title="no project is served" docs="several-repositories" />}
+        </div>
+        <aside className="min-w-0 flex-none lg:w-[380px]" aria-label="what the agents are doing">
+          <AgentsFeed tick={tick} projects={data.projects.map((r) => r.project)} />
+        </aside>
       </div>
 
       <Fold name="home">

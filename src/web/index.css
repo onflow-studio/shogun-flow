@@ -39,14 +39,18 @@
   --color-stage-ready: #ede95c;
   --color-stage-merged: #39ff9e;
 
+  --font-ui: -apple-system, "SF Pro Text", Inter, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --text-11: 11px;
-  --text-12: 12px;
-  --text-13: 13px;
-  --text-15: 15px;
+  /* With a proportional face the scale sits one step up: 12 / 13 / 14 / 16 / 20 (DESIGN.md, Typography). */
+  --text-11: 12px;
+  --text-12: 13px;
+  --text-13: 14px;
+  --text-15: 16px;
   --text-20: 20px;
-  --radius-row: 2px;
-  --radius-pop: 4px;
+  --radius-row: 6px;
+  --radius-pop: 10px;
+  --radius-card: 10px;
+  --shadow-card: 0 8px 24px -12px rgb(0 0 0 / 0.6);
   --ease-snap: cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -65,8 +69,8 @@ body {
   margin: 0;
   background: var(--color-bg);
   color: var(--color-text);
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-family: var(--font-ui);
+  font-size: 14px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
   text-transform: lowercase;
@@ -79,6 +83,21 @@ pre,
 input,
 textarea {
   text-transform: none;
+}
+/* What is code or a key stays in the mono face: paths, refs, branches, code, the agents' own lines, timestamps. */
+.mono,
+pre,
+code,
+kbd,
+.tick,
+.screen,
+.steps,
+.key,
+.help-key,
+[data-ago],
+[data-last],
+[data-last-activity] {
+  font-family: var(--font-mono);
 }
 
 * {
@@ -264,10 +283,12 @@ textarea {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 40px;
-  width: 100%;
+  gap: 10px;
+  height: 38px;
+  width: calc(100% - 16px);
+  margin: 2px 8px;
   padding: 0 12px;
+  border-radius: var(--radius-row);
   font-size: 15px;
   text-transform: none;
   text-align: left;
@@ -275,8 +296,8 @@ textarea {
   transition: background-color 80ms;
 }
 .rail-row svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   flex: none;
   color: var(--color-muted);
   fill: none;
@@ -293,8 +314,238 @@ textarea {
   color: var(--color-accent);
 }
 .rail-row[aria-current="page"] {
-  background: var(--color-accent-dim);
-  font-weight: 500;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 55%, var(--color-accent-dim)), color-mix(in srgb, var(--color-info) 45%, var(--color-accent-dim)));
+  color: #fff;
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+.rail-row[aria-current="page"] svg {
+  color: #fff;
+}
+.rail-row[aria-current="page"]::before {
+  display: none;
+}
+/* The rail's panels: dispatch and the accounts, under the pages. */
+.rail-panel {
+  margin: 8px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--color-raised) 70%, transparent);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+.rail-panel .seg {
+  display: flex;
+  width: 100%;
+  border-radius: var(--radius-row);
+}
+.rail-panel .seg > button {
+  flex: 1;
+  height: 28px;
+  padding: 0;
+  font-size: 13px;
+  border-radius: 0;
+}
+/* Live is filled with the moving light; off stays quiet. */
+.rail-panel .seg > button[aria-pressed="true"]:last-child {
+  color: var(--color-bg);
+  font-weight: 600;
+}
+.rail-panel .seg > button[aria-pressed="true"]:first-child {
+  color: var(--color-warning);
+}
+.rail-bar {
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 2px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+.rail-bar > div {
+  height: 100%;
+  background: var(--light-x);
+}
+@media (max-width: 1100px) {
+  .rail-panel {
+    display: none;
+  }
+}
+[data-rail-icons] .rail-panel {
+  display: none;
+}
+
+/* ---- the header: a band in the signature light, the wordmark and the breadcrumb on it ---- */
+.header-band {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 22%, transparent), color-mix(in srgb, var(--color-info) 30%, transparent) 55%, color-mix(in srgb, var(--color-signal) 26%, transparent)),
+    var(--color-header);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-info) 35%, var(--color-header-border));
+  box-shadow: 0 6px 24px -12px color-mix(in srgb, var(--color-info) 60%, transparent);
+}
+.header-band,
+.header-band a {
+  color: #fff;
+}
+.header-band .text-muted {
+  color: color-mix(in srgb, #fff 70%, transparent);
+}
+.header-band .text-dim {
+  color: color-mix(in srgb, #fff 40%, transparent);
+}
+/* A chip on the band: a pill on a faint white, the current one filled. */
+.header-band .strip-chip {
+  height: 28px;
+  border-radius: 14px;
+  background: color-mix(in srgb, #fff 8%, transparent);
+  border: 1px solid color-mix(in srgb, #fff 12%, transparent);
+  color: color-mix(in srgb, #fff 80%, transparent);
+}
+.header-band .strip-chip:hover {
+  background: color-mix(in srgb, #fff 16%, transparent);
+  color: #fff;
+}
+.header-band .strip-chip[aria-current] {
+  background: color-mix(in srgb, #fff 22%, transparent);
+  border-color: color-mix(in srgb, #fff 35%, transparent);
+  color: #fff;
+}
+.header-band .strip-chip[aria-current]::after {
+  display: none;
+}
+
+/* ---- cards: a raised surface on a hairline with a soft shadow, 10px radius ---- */
+.card {
+  background: var(--color-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+/* A role's avatar: a circle in its hue with two letters in white. */
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--hue, var(--color-accent));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+.avatar-sm {
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+}
+
+/* ---- Home's org chart: the owner, a node per project, the roles under each ---- */
+.chart-stem {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-accent) 70%, transparent), color-mix(in srgb, var(--color-info) 45%, transparent));
+}
+.chart-bar {
+  border-top: 1px solid;
+  border-image: linear-gradient(90deg, color-mix(in srgb, var(--color-info) 25%, transparent), color-mix(in srgb, var(--color-info) 45%, transparent), color-mix(in srgb, var(--color-info) 25%, transparent)) 1;
+}
+.chart-stub {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 45%, transparent), color-mix(in srgb, var(--color-info) 25%, transparent));
+}
+.chart-spine {
+  border-left: 1px solid;
+  border-image: linear-gradient(180deg, color-mix(in srgb, var(--color-info) 30%, transparent), var(--color-border)) 1;
+}
+.chart-twig::before {
+  content: "";
+  position: absolute;
+  top: 22px;
+  left: -13px;
+  width: 13px;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-info) 25%, var(--color-border));
+}
+.chart-owner {
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--color-accent) 18%, transparent), color-mix(in srgb, var(--color-info) 22%, transparent) 60%, color-mix(in srgb, var(--color-signal) 16%, transparent)),
+    var(--color-raised);
+}
+.chart-role {
+  transition:
+    background-color 150ms var(--ease-snap),
+    transform 150ms var(--ease-snap);
+}
+.chart-role:hover {
+  transform: translateY(-1px);
+}
+.chart-role[data-quiet] {
+  opacity: 0.72;
+}
+.chart-role[data-quiet]:hover {
+  opacity: 1;
+}
+/* A badge: a small pill in its hue. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--hue, var(--color-accent)) 18%, transparent);
+  color: var(--hue, var(--color-accent));
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---- the feed: what the agents are doing, one block per run, its lines on a vertical thread ---- */
+.feed-block {
+  background: var(--color-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+.feed-thread {
+  position: relative;
+  padding-left: 18px;
+}
+.feed-thread::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--hue, var(--color-accent)) 35%, var(--color-border));
+}
+.feed-item {
+  position: relative;
+}
+.feed-item::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: -16px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hue, var(--color-accent));
+  box-shadow: 0 0 0 3px var(--color-raised);
+}
+.feed-bubble {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hue, var(--color-accent)) 9%, var(--color-surface));
+  border: 1px solid color-mix(in srgb, var(--hue, var(--color-accent)) 18%, transparent);
+  color: var(--color-text);
+}
+/* The heads-up bar above the status line: one warning line. */
+.heads-up {
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-status));
+  border-top: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
 }
 
 /* ---- the rail with more than one project: what spans them on top, the selector, then its pages ---- */

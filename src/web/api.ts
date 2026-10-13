@@ -13,6 +13,12 @@ import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats,
 export type { Card, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
 export type { FloorAgent, FloorView };
+import type { ChartRole } from "../chart.ts";
+import type { FeedRun } from "../team.ts";
+export type { ChartRole };
+
+/** `GET /api/feed`: a run in the feed across every project, with its project. */
+export type FeedEntry = FeedRun & { project: string };
 
 /** A role as `GET /api/p/:project/roles` gives it: with when it runs, in words, and whether the project turned it off. */
 export type Role = CoreRole & { when: string; off: boolean };
@@ -92,6 +98,8 @@ export interface ProjectRow {
   pulse: ProjectPulse;
   /** Its panel on Home's floor: the agents at work, the issues on the stages, the pulse line. */
   floor: FloorView;
+  /** Its roles on Home's chart, each with its live runs and numbers. */
+  roles: ChartRole[];
 }
 
 export interface Overview {
