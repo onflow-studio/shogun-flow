@@ -52,7 +52,7 @@ const run = (issueId: string, over: Partial<Run> = {}): Run => ({
   model: null,
   ...over,
 });
-const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, run: r });
+const card = (r: Run, kind: Card["kind"], question: string): Card & { run: Run } => ({ id: ++n, project: "acme/widgets", run_id: r.id, issue: null, ts: NOW, kind, question, detail: null, choices: [], recommended: null, status: "open", answer: null, answered_at: null, triage: null, before: null, run: r });
 
 function input(over: Partial<PipelineInput> & { configIn?: unknown } = {}): PipelineInput {
   const { configIn, ...rest } = over;

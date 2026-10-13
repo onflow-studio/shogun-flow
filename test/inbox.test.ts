@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import type { MergeItem } from "../src/web/api.ts";
-import { holdOf, inboxItem, inboxView, needsYou, words } from "../src/inbox.ts";
+import { holdOf, inboxItem, inboxView, words } from "../src/inbox.ts";
 import { SECOND_CHANGES } from "../src/trust.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 import { parseRoute } from "../src/web/route.ts";
@@ -45,7 +45,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   ...over,
 });
 let id = 0;
-const card = (kind: Card["kind"], question: string, over: Partial<Card & { run: Run | null }> = {}) => ({ id: ++id, project: "acme/widgets", run_id: "r1", issue: null, ts: NOW - id * 1000, kind, question, detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, run: run(), ...over });
+const card = (kind: Card["kind"], question: string, over: Partial<Card & { run: Run | null }> = {}) => ({ id: ++id, project: "acme/widgets", run_id: "r1", issue: null, ts: NOW - id * 1000, kind, question, detail: null, choices: [], recommended: null, status: "open" as const, answer: null, answered_at: null, triage: null, before: null, run: run(), ...over });
 
 const done = run({ status: "done", ended_at: NOW - 1000, pr: 218 });
 const every = [
@@ -89,10 +89,9 @@ describe("the inbox's items", () => {
     expect(groups[2]!.items.map((i) => i.verb)).toEqual(["DECIDE", "APPLY"]);
   });
 
-  it("leaves out what needs nothing: a report on a pull request already merged or closed", () => {
+  it("shows every open card: the daemon closes a report once its pull request merged, so the counts and the phone agree", () => {
     const merged = card("report", "#52 x: pull request #218 is ready, reviewed, nothing must change", { run: run({ status: "done", pr: 218, ended_at: NOW, merged_at: NOW }) });
-    expect(needsYou(merged)).toBe(false);
-    expect(inboxView([merged])).toEqual([]);
+    expect(inboxView([merged]).flatMap((g) => g.items.map((i) => i.verb))).toEqual(["MERGE"]);
   });
 
   it("cuts a long line at a word, never in the middle of one", () => {
@@ -212,7 +211,6 @@ describe("a stuck issue's card, on no run", () => {
       takesText: false,
       prUrl: null,
     });
-    expect(needsYou(stuck())).toBe(true);
     expect(inboxView([stuck()]).map((g) => g.group)).toEqual(["decisions"]);
   });
 

@@ -12,8 +12,8 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 
 /** How the README writes where a placeholder is filled. */
 function filledText(filled: readonly FilledAt[]): string {
-  if (filled.length === PLACES.length + 1) return "everywhere";
-  if (filled.length === PLACES.length && !filled.includes("every")) return "every place, not a schedule";
+  if (filled.length === PLACES.length + 2) return "everywhere";
+  if (filled.length === PLACES.length + 1 && !filled.includes("every")) return "every place and `card`, not a schedule";
   return filled.map((f) => `\`${f}\``).join(", ");
 }
 
@@ -30,7 +30,7 @@ describe("role placeholders", () => {
   });
 
   it("the built-in roles use only placeholders their trigger fills", () => {
-    for (const name of ["builder", "reviewer", "ci-fixer", "planner"]) {
+    for (const name of ["builder", "reviewer", "ci-fixer", "planner", "triage"]) {
       const role = parseRole(`${name}.md`, read(`../roles/${name}.md`), "built-in");
       expect(placeholderWarnings(role.prompt, role.trigger), name).toEqual([]);
     }
