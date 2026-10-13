@@ -60,6 +60,12 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
   /** "blocks" relations between issues, by identifier: `from` blocks `to`. */
   const relations: Array<{ type: string; from: string; to: string }> = [];
   const stateType = (name: string) => (name === "Done" ? "completed" : name === "Canceled" ? "canceled" : name === "Todo" ? "unstarted" : "started");
+  const withLinks = (i: (typeof issues)[number]) => ({
+    ...view(i),
+    state: { type: stateType(i.state) },
+    children: { nodes: issues.filter((c) => c.parent === i.identifier).map((c) => linked(c.identifier)) },
+    inverseRelations: { nodes: relations.filter((r) => r.to === i.identifier).map((r) => ({ type: r.type, issue: linked(r.from) })) },
+  });
   const linked = (identifier: string) => ({ identifier, state: { type: stateType(issues.find((i) => i.identifier === identifier)!.state) } });
   const view = (i: FakeIssue) => ({
     id: i.id,
@@ -99,7 +105,7 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
         case "Ready": {
           const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq?: string; eqIgnoreCase?: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
           const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => (f.labels!.name.eq !== undefined ? l === f.labels!.name.eq : l.toLowerCase() === f.labels!.name.eqIgnoreCase!.toLowerCase())) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
-          return { issues: { nodes: found.map(view) } };
+          return { issues: { nodes: found.map(withLinks) } };
         }
         case "Open": {
           // Two a page, whatever the query asks, so the tracker has to follow the cursor.
@@ -107,12 +113,7 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           const found = issues.filter((i) => i.team === f.team.key.eq && !f.state.type.nin.includes(stateType(i.state)));
           const from = variables.after ? Number(variables.after) : 0;
           const page = found.slice(from, from + 2);
-          const nodes = page.map((i) => ({
-            ...view(i),
-            state: { type: stateType(i.state) },
-            children: { nodes: issues.filter((c) => c.parent === i.identifier).map((c) => linked(c.identifier)) },
-            inverseRelations: { nodes: relations.filter((r) => r.to === i.identifier).map((r) => ({ type: r.type, issue: linked(r.from) })) },
-          }));
+          const nodes = page.map(withLinks);
           return { issues: { nodes, pageInfo: { hasNextPage: from + 2 < found.length, endCursor: String(from + 2) } } };
         }
         case "Issue": {
@@ -150,7 +151,20 @@ describe("the Linear tracker", () => {
     const { t } = linear();
     const ready = await t.ready();
     expect(ready.map((i) => i.id)).toEqual(["WID-3", "WID-12"]);
-    expect(ready[0]).toEqual({ id: "WID-3", title: "Add a health endpoint", body: "", url: "https://linear.example.com/acme/issue/WID-3", labels: ["ready"] });
+    expect(ready[0]).toEqual({ id: "WID-3", title: "Add a health endpoint", body: "", url: "https://linear.example.com/acme/issue/WID-3", labels: ["ready"], blockedBy: [], openChildren: [] });
+  });
+
+  it("reads what a ready issue waits for: its open blockers and sub-issues, so a parent is held until they are done", async () => {
+    const { t, issues, relations, issue } = linear();
+    issues.push(issue(9, "Part one", "Todo", [], "WID"), issue(10, "Part two", "Done", []));
+    issues.find((i) => i.identifier === "WID-9")!.parent = "WID-12";
+    issues.find((i) => i.identifier === "WID-10")!.parent = "WID-12";
+    relations.push({ type: "blocks", from: "WID-3", to: "WID-12" });
+    const ready = await t.ready();
+    expect(ready.map((i) => [i.id, i.blockedBy, i.openChildren])).toEqual([
+      ["WID-3", [], []],
+      ["WID-12", ["WID-3"], ["WID-9"]],
+    ]);
   });
 
   it("takes a workflow state for ready instead of a label", async () => {

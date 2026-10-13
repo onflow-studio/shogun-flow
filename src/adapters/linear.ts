@@ -60,6 +60,18 @@ const DONE = new Set(["completed", "canceled"]);
 /** Per page of `open()`, and per issue's sub-issues and relations: small enough for Linear's query complexity limit. */
 const OPEN_PAGE = 50;
 const LINKED = 25;
+const LINKED_FIELDS = "identifier state { type }";
+/** An issue's sub-issues and the relations on it, read with `ready()` and `open()`: what it waits for. */
+const LINKS = `children(first: ${LINKED}) { nodes { ${LINKED_FIELDS} } } inverseRelations(first: ${LINKED}) { nodes { type issue { ${LINKED_FIELDS} } } }`;
+const isOpen = (s: { type: string }) => !DONE.has(s.type);
+/** An issue with what it waits for: the open issues that block it, and its open sub-issues. */
+function withLinks(i: LinearOpenIssue): Issue {
+  return {
+    ...toIssue(i),
+    blockedBy: i.inverseRelations.nodes.filter((r) => r.type === "blocks" && isOpen(r.issue.state)).map((r) => r.issue.identifier),
+    openChildren: i.children.nodes.filter((c) => isOpen(c.state)).map((c) => c.identifier),
+  };
+}
 
 function toIssue(i: LinearIssue): Issue {
   return { id: i.identifier, title: i.title, body: i.description ?? "", url: i.url, labels: i.labels.nodes.map((l) => l.name) };
@@ -162,14 +174,18 @@ export class LinearTracker implements Tracker {
     return true;
   }
 
+  /**
+   * The ready issues, oldest first, each with what it waits for (its open blockers and sub-issues,
+   * read as `open()` reads them): the dispatcher holds a parent until its sub-issues are done.
+   */
   async ready(): Promise<Issue[]> {
     const o = this.opts();
     const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
     if ("label" in o.ready) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.ready.label } }, state: OPEN });
     else filter.state = { name: { eqIgnoreCase: o.ready.state } };
     // The first 50 on purpose: the dispatcher starts a few at a time, and the rest wait for the next pass.
-    const d = await this.gql<{ issues: { nodes: LinearIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} } } }`, { filter });
-    return d.issues.nodes.sort((a, b) => a.number - b.number).map(toIssue);
+    const d = await this.gql<{ issues: { nodes: LinearOpenIssue[] } }>(`query Ready($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} state { type } ${LINKS} } } }`, { filter });
+    return d.issues.nodes.sort((a, b) => a.number - b.number).map(withLinks);
   }
 
   /**
@@ -178,8 +194,7 @@ export class LinearTracker implements Tracker {
    * from the blocked side) and for its open sub-issues; only the first 25 of each are read.
    */
   async open(): Promise<Issue[]> {
-    const linked = "identifier state { type }";
-    const query = `query Open($filter: IssueFilter, $after: String) { issues(filter: $filter, first: ${OPEN_PAGE}, after: $after) { nodes { ${ISSUE} state { type } children(first: ${LINKED}) { nodes { ${linked} } } inverseRelations(first: ${LINKED}) { nodes { type issue { ${linked} } } } } pageInfo { hasNextPage endCursor } } }`;
+    const query = `query Open($filter: IssueFilter, $after: String) { issues(filter: $filter, first: ${OPEN_PAGE}, after: $after) { nodes { ${ISSUE} state { type } ${LINKS} } pageInfo { hasNextPage endCursor } } }`;
     const filter = { team: { key: { eq: this.opts().team } }, state: OPEN };
     const found: LinearOpenIssue[] = [];
     let after: string | null = null;
@@ -189,15 +204,10 @@ export class LinearTracker implements Tracker {
       if (!d.issues.pageInfo.hasNextPage || !d.issues.pageInfo.endCursor) break;
       after = d.issues.pageInfo.endCursor;
     }
-    const open = (s: { type: string }) => !DONE.has(s.type);
     return found
-      .filter((i) => open(i.state))
+      .filter((i) => isOpen(i.state))
       .sort((a, b) => a.number - b.number)
-      .map((i) => ({
-        ...toIssue(i),
-        blockedBy: i.inverseRelations.nodes.filter((r) => r.type === "blocks" && open(r.issue.state)).map((r) => r.issue.identifier),
-        openChildren: i.children.nodes.filter((c) => open(c.state)).map((c) => c.identifier),
-      }));
+      .map(withLinks);
   }
 
   /**
