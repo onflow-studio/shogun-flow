@@ -16,7 +16,7 @@ import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
-import { answersText, cardText, checkVerdict, checksText, feedText, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
+import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
@@ -2787,7 +2787,8 @@ export class RunManager {
     }
     if (db.getCard(card.id)?.status !== "pending") return;
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
-    const verdict = "text" in result ? parseVerdict(result.text) : null;
+    const parsed = "text" in result ? parseVerdict(result.text) : null;
+    const verdict = parsed ? fitted(parsed, card) : null;
     const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live) ?? this.learn.refusal(verdict, card.kind));
     if (refused !== null || !verdict) {
       const opened = db.triageCard(card.id, { triage: "failed" });

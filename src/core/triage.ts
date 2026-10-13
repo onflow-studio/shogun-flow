@@ -90,6 +90,15 @@ export function keepsChoices(card: Pick<Card, "kind" | "choices">): boolean {
  * `handled` needs an answer and a session to give it to; a report, a failed run or a plan can only
  * be rewritten.
  */
+/**
+ * A verdict as the card takes it: on a card that can only be rewritten (a report, a failed run, a
+ * plan, a stuck issue), `note` is the rewrite itself, its line in place of the agent's text, so
+ * the owner reads triage's plain words and not the agent's report. Any other verdict is as given.
+ */
+export function fitted(v: Verdict, card: Pick<Card, "kind">): Verdict {
+  return v.verdict === "note" && REWRITE_ONLY.includes(card.kind) ? { ...v, verdict: "question", choices: [], answer: null } : v;
+}
+
 export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, live: boolean): string | null {
   if (!v.line) return "no line";
   if (v.verdict === "question") {

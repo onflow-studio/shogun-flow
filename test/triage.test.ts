@@ -8,7 +8,7 @@ import { ntfyMessage } from "../src/adapters/ntfy.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles, parseRole, parseTrigger, placeholderWarnings, roleOnCards, triggerText } from "../src/core/roles.ts";
 import { RunManager, type RunDeps } from "../src/core/runs.ts";
-import { answersText, cardText, checksText, checkVerdict, feedText, parseVerdict, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
+import { answersText, cardText, checksText, checkVerdict, feedText, fitted, parseVerdict, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
 import type { Card, CodeHost, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { inboxItem, inboxView, words } from "../src/inbox.ts";
 import { groupOf, whenText } from "../src/team.ts";
@@ -157,6 +157,13 @@ describe("the verdict", () => {
     expect(checkVerdict({ ...ok, choices: ["only one"] }, blockedCard, true)).toMatch(/1 choices/);
     expect(checkVerdict({ ...ok, choices: ["a", "b", "c", "d"] }, blockedCard, true)).toMatch(/4 choices/);
     expect(checkVerdict({ ...ok, choices: ["a", "b".repeat(41)] }, blockedCard, true)).toMatch(/over 40 characters/);
+    // A note on a report is the rewrite itself: the owner reads triage's line, not the agent's text.
+    const report = { kind: "report" as const, choices: [] };
+    const note = { verdict: "note" as const, line: "#7: PR #41 adds the health endpoint, reviewed OK.\nNothing is on you but the merge.", answer: null, choices: [], why: "" };
+    expect(checkVerdict(note, report, false)).toMatch(/can only be rewritten/);
+    expect(fitted(note, report)).toMatchObject({ verdict: "question", choices: [] });
+    expect(checkVerdict(fitted(note, report), report, false)).toBeNull();
+    expect(fitted(note, blockedCard)).toBe(note);
     // A card with choices of its own keeps them: the agent's are not checked.
     expect(checkVerdict({ ...ok, choices: [] }, { kind: "blocked", choices: [{ label: "try again" }, { label: "stop the run" }] }, true)).toBeNull();
     expect(checkVerdict({ ...ok, choices: [] }, { kind: "failed", choices: [{ label: "retry" }, { label: "leave it" }] }, false)).toBeNull();
