@@ -1,0 +1,114 @@
+// Deploys (pure): what a merged pull request's deploy did, from the runs of the deploy workflow
+// on the base branch. A deploy run carries every merge made before it started: the merge is
+// live once such a run finished green, deploying while one runs, and its deploy failed when the
+// latest run after it ended red and none since went green. What the daemon already told is kept
+// per run id, so each change is one event.
+import type { DeployRun } from "./types.ts";
+
+/** How far back the deploys are read: a merge older than this with no deploy is not waited for. */
+export const DEPLOY_WINDOW_MS = 7 * 86_400_000;
+
+/** A merge the deploys are read for: the pull request and when it merged. */
+export interface Merge {
+  pr: number;
+  mergedAt: number;
+}
+
+export type ShipState = "live" | "deploying" | "failed" | "waiting";
+
+/** Where one merge stands: live at `liveAt` on `run`, deploying on `run`, failed on `run`, or waiting for a deploy to start. */
+export interface Shipped {
+  pr: number;
+  mergedAt: number;
+  state: ShipState;
+  liveAt: number | null;
+  run: DeployRun | null;
+}
+
+const green = (r: DeployRun) => r.status === "completed" && r.conclusion === "success";
+const red = (r: DeployRun) => r.status === "completed" && r.conclusion !== null && r.conclusion !== "success" && r.conclusion !== "cancelled" && r.conclusion !== "skipped";
+const running = (r: DeployRun) => r.status !== "completed";
+
+/** Each merge's state from the deploy runs, oldest run first. */
+export function shippedView(merges: Merge[], runs: DeployRun[]): Shipped[] {
+  const sorted = [...runs].sort((a, b) => a.startedAt - b.startedAt);
+  return merges.map((m) => {
+    const after = sorted.filter((r) => r.startedAt >= m.mergedAt);
+    const live = after.find(green);
+    if (live) return { pr: m.pr, mergedAt: m.mergedAt, state: "live", liveAt: live.finishedAt ?? live.startedAt, run: live };
+    const last = after.at(-1);
+    if (!last) return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null };
+    if (running(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "deploying", liveAt: null, run: last };
+    if (red(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "failed", liveAt: null, run: last };
+    // Cancelled or skipped after the merge: nothing carried it yet.
+    return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null };
+  });
+}
+
+/** What a deploy run is now, as the daemon tells it once: started, live or failed. */
+export type DeployWord = "started" | "live" | "failed";
+
+export interface DeployChange {
+  run: DeployRun;
+  word: DeployWord;
+  /** The merges the run carries: those made before it started and not live before it. */
+  carries: number[];
+}
+
+/** The word a run stands at; null while queued. */
+export function deployWord(r: DeployRun): DeployWord | null {
+  if (green(r)) return "live";
+  if (red(r)) return "failed";
+  if (r.status === "in_progress") return "started";
+  return null;
+}
+
+/**
+ * The changes to tell, against what was told (`known`: run id to the last word told), and the
+ * words to keep. A run told `live` or `failed` is done with; one told `started` is told again when
+ * it ends. Each change names the merges the run carries, so the events say which pull requests.
+ */
+export function deployChanges(runs: DeployRun[], merges: Merge[], known: Record<string, DeployWord>): { changes: DeployChange[]; known: Record<string, DeployWord> } {
+  const next: Record<string, DeployWord> = {};
+  const changes: DeployChange[] = [];
+  const sorted = [...runs].sort((a, b) => a.startedAt - b.startedAt);
+  for (const r of sorted) {
+    const word = deployWord(r);
+    if (!word) continue;
+    next[String(r.id)] = word;
+    if (known[String(r.id)] === word) continue;
+    // A run told live is not told again; a started one is told once more when it ends.
+    if (known[String(r.id)] && word === "started") continue;
+    const earlierGreen = sorted.filter((o) => green(o) && o.id !== r.id && o.startedAt < r.startedAt);
+    const carries = merges.filter((m) => m.mergedAt <= r.startedAt && !earlierGreen.some((o) => o.startedAt >= m.mergedAt)).map((m) => m.pr);
+    changes.push({ run: r, word, carries });
+  }
+  return { changes, known: next };
+}
+
+/** The median of merge to live over the shipped merges that went live; null without any. */
+export function liveMedian(shipped: Shipped[]): number | null {
+  const spans = shipped.filter((s) => s.state === "live" && s.liveAt != null).map((s) => s.liveAt! - s.mergedAt).sort((a, b) => a - b);
+  if (!spans.length) return null;
+  const mid = Math.floor(spans.length / 2);
+  return spans.length % 2 ? spans[mid]! : Math.round((spans[mid - 1]! + spans[mid]!) / 2);
+}
+
+/** The deploy's state in a few words for a row: `live 12 min after merge`, `deploying`, `deploy failed`, `waiting for a deploy`. */
+export function shipWords(s: Pick<Shipped, "state" | "liveAt" | "mergedAt">): string {
+  if (s.state === "live" && s.liveAt != null) return `live ${spanWords(s.liveAt - s.mergedAt)} after merge`;
+  if (s.state === "live") return "live";
+  if (s.state === "deploying") return "deploying";
+  if (s.state === "failed") return "deploy failed";
+  return "waiting for a deploy";
+}
+
+/** A span in the words a row has room for: `40 s`, `12 min`, `2 h 5 min`. */
+export function spanWords(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}

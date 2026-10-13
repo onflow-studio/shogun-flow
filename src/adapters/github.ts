@@ -1,7 +1,7 @@
 // GitHub through the `gh` CLI, so there is no token to create: whoever is logged in to `gh` is who
 // shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
-import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
@@ -320,6 +320,17 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
   }
 
+  /** The deploy workflow's runs on the base branch since `since`, newest first: `gh run list` on the workflow, the 30 latest. */
+  async deploys(workflow: string, base: string, since: number): Promise<DeployRun[]> {
+    const out = await this.gh(["run", "list", "--workflow", workflow, "--branch", base, "--limit", "30", "--json", "databaseId,name,status,conclusion,headSha,createdAt,startedAt,updatedAt,url"]);
+    return parseDeploys(out).filter((r) => r.startedAt >= since);
+  }
+
+  /** Starts a workflow run again, all of its jobs. */
+  async rerunWorkflow(runId: number): Promise<void> {
+    await this.gh(["run", "rerun", String(runId)]);
+  }
+
   /** Asks for each failing check run at the pull request's head again; a commit status cannot be asked for. */
   async rerunChecks(pr: number): Promise<void> {
     const { headRefOid } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "headRefOid"])) as { headRefOid: string };
@@ -374,4 +385,16 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const changed = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"])) as string[];
     return changed.filter((f) => own.has(f));
   }
+}
+
+/** `gh run list --json …` as deploy runs: status and conclusion in lower case, the times as numbers; a row that is not a run is left out. */
+export function parseDeploys(json: string): DeployRun[] {
+  const rows = JSON.parse(json || "[]") as Array<{ databaseId: number; name: string; status: string; conclusion: string | null; headSha: string; createdAt: string; startedAt?: string; updatedAt: string; url: string }>;
+  return rows
+    .filter((r) => typeof r.databaseId === "number")
+    .map((r) => {
+      const status: DeployRun["status"] = r.status === "completed" ? "completed" : r.status === "in_progress" ? "in_progress" : "queued";
+      const conclusion = status === "completed" ? ((r.conclusion?.toLowerCase() || "neutral") as DeployRun["conclusion"]) : null;
+      return { id: r.databaseId, name: r.name, status, conclusion, head: r.headSha, startedAt: Date.parse(r.startedAt || r.createdAt), finishedAt: status === "completed" ? Date.parse(r.updatedAt) : null, url: r.url };
+    });
 }

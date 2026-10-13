@@ -9,9 +9,9 @@ import type { Role as CoreRole } from "../core/roles.ts";
 import type { LineItem, MergeItem } from "../core/runs.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { slugHash } from "../hues.ts";
-import type { Card, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
+import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
-export type { Card, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
+export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
 export type { FloorAgent, FloorView };
 import type { ChartRole } from "../chart.ts";
@@ -50,6 +50,8 @@ export interface DoneView {
   since: number | null;
   now: number;
   pullRequests: MergedPr[];
+  /** The median from merge to live, in ms, over the shipped merges; null without a deploy workflow or a merge that went live. */
+  liveMedian: number | null;
 }
 
 export interface Settings {

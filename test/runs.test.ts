@@ -14,7 +14,7 @@ import { Db } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { BaseChecks, Checks, CodeHost, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
 /** A second issue, whose pull request is #42. */
@@ -35,6 +35,9 @@ class FakeTracker implements Tracker, CodeHost {
   /** A parked issue's probe reads these: an issue or a pull request anywhere the login can read. */
   issueState: (repo: string, n: number) => Promise<"open" | "closed" | null> = async () => null;
   prState: (repo: string, n: number) => Promise<"open" | "closed" | "merged" | null> = async () => null;
+  /** The deploy workflow's runs, when a test sets them. */
+  deploys?: (workflow: string, base: string, since: number) => Promise<DeployRun[]>;
+  rerunWorkflow?: (runId: number) => Promise<void>;
   state: PrState["state"] = "open";
   mergedAt: number | null = null;
   branch = "shogun/7-add-a-health-endpoint";
@@ -3195,6 +3198,87 @@ describe("a restart of the daemon", () => {
     await new RunManager(deps).monitor();
     expect(status(other.id)).toBe("working");
     expect(db.runEvents(other.id).some((e) => e.type === "turn.end")).toBe(false);
+  });
+});
+
+describe("the deploys", () => {
+  const MIN = 60_000;
+  let deploys: DeployRun[] = [];
+  let reran: number[] = [];
+  const dep = (startedAt: number, over: Partial<DeployRun> = {}): DeployRun => ({ id: 9000 + deploys.length, name: "deploy", status: "completed", conclusion: "success", head: "abc", startedAt, finishedAt: startedAt + 10 * MIN, url: `https://github.com/acme/widgets/actions/runs/${9000 + deploys.length}`, ...over });
+  /** A builder whose pull request merged `ago` ms ago. */
+  const merged = async (ago: number) => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { status: "done", outcome: "ready", pr: 41, ended_at: Date.now() - ago - MIN, merged_at: Date.now() - ago });
+    return db.getRun(run.id)!;
+  };
+  const types = (id: string | null) => db.events(100, "acme/widgets").filter((e) => e.run_id === id).map((e) => e.type);
+
+  beforeEach(() => {
+    deploys = [];
+    reran = [];
+    tracker.deploys = async () => deploys;
+    tracker.rerunWorkflow = async (id: number) => void reran.push(id);
+    runs = new RunManager({ ...deps, deployWorkflow: () => "deploy.yml" });
+  });
+
+  it("is not followed without a deploy workflow", async () => {
+    await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN)];
+    await new RunManager(deps).monitor();
+    expect(db.shipped("acme/widgets")).toEqual([]);
+  });
+
+  it("tells a deploy once as it starts and once as it goes live, naming the merge it carries, and keeps where the merge stands", async () => {
+    const run = await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { status: "in_progress", conclusion: null, finishedAt: null })];
+    await runs.monitor();
+    expect(types(run.id)).toContain("deploy.started");
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "deploying", live_at: null, deploy_run: 9000 }]);
+    await runs.monitor();
+    expect(types(run.id).filter((t) => t === "deploy.started")).toHaveLength(1);
+    deploys = [{ ...deploys[0]!, status: "completed", conclusion: "success", finishedAt: Date.now() - 8 * MIN }];
+    await runs.monitor();
+    const live = db.runEvents(run.id).find((e) => e.type === "deploy.live")!;
+    expect(live.summary).toMatch(/^pull request #41 is live: deploy 9000 finished 2[12] min after the merge$/);
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", deploy_run: 9000 }]);
+    await runs.monitor();
+    expect(types(run.id).filter((t) => t === "deploy.live")).toHaveLength(1);
+  });
+
+  it("opens one card on the issue when the deploy fails: retry it runs the workflow again, and the card closes once a later deploy is live", async () => {
+    const run = await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    await runs.monitor();
+    expect(types(run.id)).toContain("deploy.failed");
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "stuck", run_id: null, issue: "7" });
+    expect(card!.question).toBe("#7 Add a health endpoint\nthe deploy of #41 failed: retry it, or open a ci-fixer on main?");
+    expect(card!.choices.map((c) => c.label)).toEqual(["retry the deploy", "fix the base (ci-fixer)"]);
+    await runs.monitor();
+    expect(db.openCards()).toHaveLength(1);
+    await runs.answer(card!.id, { option: 0 });
+    expect(reran).toEqual([9000]);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "retry the deploy" });
+    // The deploy fails again: a new card; then a run goes green and the card goes with it.
+    deploys = [deploys[0]!, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+    await runs.monitor();
+    const [again] = db.openCards();
+    expect(again).toMatchObject({ kind: "stuck", issue: "7" });
+    deploys = [...deploys, dep(Date.now() - 2 * MIN)];
+    await runs.monitor();
+    expect(db.getCard(again!.id)).toMatchObject({ status: "dismissed", answer: "pull request #41 is live" });
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live" }]);
+  });
+
+  it("gives the base to a ci-fixer from the card", async () => {
+    await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    await runs.monitor();
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { option: 1 });
+    expect(db.liveRuns().map((r) => [r.role, r.issue])).toEqual([["ci-fixer", "base-deadbee"]]);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "fix the base (ci-fixer)" });
   });
 });
 

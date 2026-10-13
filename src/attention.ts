@@ -99,6 +99,8 @@ export interface AttentionInput {
   howToQueue?: string;
   /** The agent's usage limit its sessions are stopped on: the one line (`Claude's usage limit, resumes ~11:00`), since when, how many sessions. Null when none. */
   limit?: { line: string; since: number; runs: number } | null;
+  /** Merged pull requests whose deploy failed, with the issue each came from and since when; absent while deploys are not followed or none failed. */
+  deployFailed?: Array<{ pr: number; issue: string; title: string; run: string | null; since: number }>;
   now: number;
 }
 
@@ -202,6 +204,11 @@ export function attentionView(i: AttentionInput): AttentionView {
   }
   for (const r of i.live.filter((r) => r.status === "checking" && byBase(r.pr) != null)) {
     stopped.push({ kind: "pr", issue: r.issue, title: r.title, reason: `pull request #${r.pr} ${waitsForBase}`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: byBase(r.pr)! });
+  }
+
+  // Merged pull requests whose deploy failed: the merge is in, the change is not live; the card on its issue asks what to do.
+  for (const d of i.deployFailed ?? []) {
+    stopped.push({ kind: "pr", issue: d.issue, title: d.title, reason: `the deploy of #${d.pr} failed`, quiet: false, run: d.run, pr: d.pr, page: "/done", since: d.since });
   }
 
   // Pull requests red for hours that nobody is on.
@@ -412,6 +419,7 @@ function stoppedShort(x: StoppedItem): string {
   if (x.kind === "place") return "a place idle";
   if (x.kind === "pr") {
     const base = x.reason.match(/waits for (\S+)'s checks/);
+    if (x.reason.startsWith("the deploy of")) return `deploy of #${x.pr} failed`;
     return base ? `waiting on ${base[1]}` : `pr #${x.pr} red`;
   }
   return `${x.issue ? issueRef(x.issue) : "a run"} gone quiet`;

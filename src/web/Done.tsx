@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { get, issueRef, link, scoped, tokens, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
+import { type Deploy, get, issueRef, link, scoped, tokens, type DoneView, type MergedPr, type TokenStats, type TouchStats } from "./api.ts";
 import { TOKENS, TOUCH } from "./define.ts";
 import { Explain } from "./Explain.tsx";
 import { stageHue } from "./hues.ts";
@@ -91,6 +91,17 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
           </Explain>
         ) : null}
       </span>
+      {item.deploy && (
+        <span className="w-36 flex-none truncate text-right text-11 max-md:hidden" data-deploy={item.deploy.state}>
+          {item.deploy.url ? (
+            <a href={item.deploy.url} target="_blank" rel="noreferrer" className={`no-underline hover:underline ${deployClass(item.deploy.state)}`} title="the deploy run">
+              {item.deploy.words}
+            </a>
+          ) : (
+            <span className={deployClass(item.deploy.state)}>{item.deploy.words}</span>
+          )}
+        </span>
+      )}
       <span className="w-20 flex-none whitespace-nowrap text-right text-11 text-muted max-md:hidden" title="merged">
         <Ago ts={item.merged_at} now={now} /> ago
       </span>
@@ -103,6 +114,19 @@ export function MergedRow({ item, now, onError }: { item: MergedPr; now?: number
       )}
     </div>
   );
+}
+
+/** A deploy's state in its colour: live in merged green, failed in `--danger`, the rest muted. */
+const deployClass = (state: Deploy["state"]) => (state === "live" ? "text-stage-merged" : state === "failed" ? "text-danger" : "text-muted");
+
+/** A span of ms as a tile reads it: `40 s`, `12 min`, `2 h 5 min`. */
+function spanText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
 
 /** How many merged pull requests a page shows; "older" shows the next as many. */
@@ -161,6 +185,7 @@ export function Done({ project, tick, onError }: { project: string; tick: number
       <Section title="merged">
         <div className="flex gap-px border-b border-border bg-border">
           {shown(merged, (m, label) => <Tile key={m.days} label={label} value={String(m.n)} on={m.n > 0} hue={stageHue("merged")} means={MERGED} detail={mergedDetail(m.n, m.auto)} />)}
+          {view.liveMedian !== null && <Tile label="merge to live" value={spanText(view.liveMedian)} on hue={stageHue("merged")} means="the median time from a merge to the deploy that took it live, over the last week's merges" detail="median, last 7 days" />}
         </div>
       </Section>
       <Section title="your touches per merged pull request">

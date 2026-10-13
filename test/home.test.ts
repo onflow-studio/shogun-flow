@@ -109,6 +109,12 @@ describe("stopped", () => {
     expect(v.headline).toBe("Nothing needs you, 2 things have stopped.");
   });
 
+  it("says a merged pull request whose deploy failed, on Done, in the stopped list", () => {
+    const v = view({}, { deployFailed: [{ pr: 41, issue: "7", title: "Add a health endpoint", run: "r9", since: NOW - 20 * MIN }] });
+    expect(v.stopped.map((x) => [x.kind, x.issue, x.reason, x.page, x.since, x.quiet])).toEqual([["pr", "7", "the deploy of #41 failed", "/done", NOW - 20 * MIN, false]]);
+    expect(v.headline).toBe("Nothing needs you, 1 thing has stopped.");
+  });
+
   it("names why a ready issue cannot start, and says when it only waits for a place", () => {
     const plan = { start: [], planning: [], waiting: [{ issue: issue("3"), reason: "conflicts with a run" }, { issue: issue("4"), reason: "the cap of 2 is reached" }] };
     const v = view({ plan }, { lastChange: NOW - 45 * MIN });

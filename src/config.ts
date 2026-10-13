@@ -69,6 +69,12 @@ export const ConfigSchema = z.object({
       baseBranch: z.string().trim().min(1).max(200).nullable().default(null),
     })
     .prefault({}),
+  codeHost: z
+    .object({
+      /** The deploy workflow (its file name, `deploy.yml`, or its name) whose runs on the base branch say when a merge went live; unset = deploys are not followed. */
+      deployWorkflow: z.string().trim().min(1).max(200).nullable().default(null),
+    })
+    .prefault({}),
   dispatch: z
     .object({
       maxAgents: z.number().int().min(1).max(20).default(3),

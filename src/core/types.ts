@@ -43,6 +43,19 @@ export interface PrState {
 }
 
 /** The base branch's checks at its head: what a red pull request is compared with. */
+/** One run of the deploy workflow on the base branch, as the code host lists it. */
+export interface DeployRun {
+  id: number;
+  name: string;
+  status: "queued" | "in_progress" | "completed";
+  /** Null until it completed. */
+  conclusion: "success" | "failure" | "cancelled" | "skipped" | "timed_out" | "neutral" | null;
+  head: string;
+  startedAt: number;
+  finishedAt: number | null;
+  url: string;
+}
+
 export interface BaseChecks {
   /** The commit at the tip of the base branch. */
   head: string;
@@ -125,6 +138,10 @@ export interface CodeHost {
   issueState?(repo: string, number: number): Promise<"open" | "closed" | null>;
   /** For a parked issue's probe: the state of a pull request in any repository the login can read; null when it cannot be read. */
   prState?(repo: string, number: number): Promise<"open" | "closed" | "merged" | null>;
+  /** The runs of the deploy workflow (its file name or name) on the base branch started since `since`, newest first. */
+  deploys?(workflow: string, base: string, since: number): Promise<DeployRun[]>;
+  /** Starts a workflow run again (a failed deploy); throws with the reason when the code host refuses. */
+  rerunWorkflow?(runId: number): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -370,7 +387,29 @@ export interface TouchStats {
 }
 
 /** A merged pull request with the owner's touches and the tokens over the runs that led to it, as the stats count them. */
+/** Where a merged pull request's deploy stands, as the `shipped` table keeps it. */
+export interface ShippedRow {
+  project: string;
+  pr: number;
+  merged_at: number;
+  state: "live" | "deploying" | "failed" | "waiting";
+  live_at: number | null;
+  deploy_run: number | null;
+  deploy_url: string | null;
+  updated_at: number;
+}
+
+/** A merged pull request's deploy on Done: its state in words, when it went live, the deploy's address. */
+export interface Deploy {
+  state: ShippedRow["state"];
+  words: string;
+  liveAt: number | null;
+  url: string | null;
+}
+
 export interface MergedPr extends Usage {
+  /** Its deploy, when the project follows deploys (`codeHost.deployWorkflow`); absent otherwise. */
+  deploy?: Deploy;
   project: string;
   issue: string;
   title: string;

@@ -100,6 +100,25 @@ describe("GitHub as the code host", () => {
     expect(await pr({ statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { context: "ci/lint", state: "ERROR" }, { name: "build", status: "COMPLETED", conclusion: "SUCCESS" }] })).toMatchObject({ checks: "red", failed: ["test", "ci/lint"] });
   });
 
+  it("lists the deploy workflow's runs on the base branch since a time, in the daemon's terms, and runs one again", async () => {
+    const calls: string[][] = [];
+    const rows = [
+      { databaseId: 9001, name: "Deploy", status: "in_progress", conclusion: null, headSha: "abc", createdAt: "2026-10-08T12:00:00Z", startedAt: "2026-10-08T12:00:30Z", updatedAt: "2026-10-08T12:05:00Z", url: "https://github.com/acme/widgets/actions/runs/9001" },
+      { databaseId: 9000, name: "Deploy", status: "completed", conclusion: "FAILURE", headSha: "abb", createdAt: "2026-10-08T11:00:00Z", updatedAt: "2026-10-08T11:09:00Z", url: "https://github.com/acme/widgets/actions/runs/9000" },
+      { databaseId: 8999, name: "Deploy", status: "completed", conclusion: "success", headSha: "aba", createdAt: "2026-10-07T11:00:00Z", updatedAt: "2026-10-07T11:09:00Z", url: "https://github.com/acme/widgets/actions/runs/8999" },
+    ];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: args[1] === "list" ? JSON.stringify(rows) : "", stderr: "" }));
+    const runs = await t.deploys("deploy.yml", "main", Date.parse("2026-10-08T00:00:00Z"));
+    expect(calls[0]).toEqual(["run", "list", "--workflow", "deploy.yml", "--branch", "main", "--limit", "30", "--json", "databaseId,name,status,conclusion,headSha,createdAt,startedAt,updatedAt,url"]);
+    expect(runs.map((r) => [r.id, r.status, r.conclusion, r.startedAt, r.finishedAt])).toEqual([
+      [9001, "in_progress", null, Date.parse("2026-10-08T12:00:30Z"), null],
+      [9000, "completed", "failure", Date.parse("2026-10-08T11:00:00Z"), Date.parse("2026-10-08T11:09:00Z")],
+    ]);
+    expect(runs[0]).toMatchObject({ name: "Deploy", head: "abc", url: "https://github.com/acme/widgets/actions/runs/9001" });
+    await t.rerunWorkflow(9000);
+    expect(calls[1]).toEqual(["run", "rerun", "9000"]);
+  });
+
   it("reads the base branch's checks at its head, check runs and statuses alike, with the names of the failing ones", async () => {
     const calls: string[][] = [];
     const answers = [

@@ -14,8 +14,9 @@ export const timelineHue = (stage: TimelineStage): string => (stage === "stopped
 /** What the stage word on a line says of itself: the pipeline stage's chip, or the last run's ending for one that stopped. */
 function StageWord({ item, focusable }: { item: TimelineItem; focusable: boolean }) {
   const last = [...item.runs].reverse().find((r) => r.ending);
-  const kind = item.stage === "stopped" ? (`ending:${last?.ending ?? "stopped"}` as const) : (`stage:${item.stage}` as const);
-  const word = item.stage === "stopped" ? (last?.ending ?? "stopped") : STAGES[item.stage].name.toLowerCase();
+  // A merge whose deploy went live reads `live`: merged is only the half of it.
+  const kind = item.live ? ("live" as const) : item.stage === "stopped" ? (`ending:${last?.ending ?? "stopped"}` as const) : (`stage:${item.stage}` as const);
+  const word = item.live ? "live" : item.stage === "stopped" ? (last?.ending ?? "stopped") : STAGES[item.stage].name.toLowerCase();
   return (
     <Explain kind={kind} facts={[item.now]} focusable={focusable} className="flex-none text-11" style={{ color: timelineHue(item.stage) }} data-stage={item.stage}>
       {word}

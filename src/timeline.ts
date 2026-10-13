@@ -56,6 +56,8 @@ export interface TimelineItem {
   merged: boolean;
   /** Merged by auto-merge, with no one in the loop. */
   auto: boolean;
+  /** The merge's deploy went live (its chip reads `live`); a failed one reads as a step. False when deploys are not followed. */
+  live: boolean;
   /** The page that digs into it: Planning, Development, Merge, Done or History, as a path. */
   page: string;
 }
@@ -88,6 +90,8 @@ export interface TimelineInput {
   autoMerge: boolean;
   /** The issues the owner parked (`RunManager.parks`): each a line on the timeline saying what it waits for. */
   parks?: ParkView[];
+  /** Where each merged pull request's deploy stands, when the project follows deploys (`shipped`); absent otherwise. */
+  shipped?: Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>;
   now: number;
 }
 
@@ -175,9 +179,17 @@ export function timelineView(i: TimelineInput): TimelineView {
       if (r.pr != null && r.role === "builder" && !fail) steps.push({ text: `PR #${r.pr}`, at: r.ended_at, stage: "reviewing" });
     }
     const mergedAt = runs.filter((r) => r.merged_at != null).map((r) => r.merged_at!);
+    let live = false;
     if (mergedAt.length) {
       const pr = runs.find((r) => r.merged_at != null)!.pr;
       steps.push({ text: pr != null && auto.has(pr) ? "merged on its own" : "merged", at: Math.min(...mergedAt), stage: "merged" });
+      // The merge's deploy, when the project follows them: live, deploying, or failed (which the stuck card on the issue asks about).
+      const ship = pr != null ? i.shipped?.get(pr) : undefined;
+      if (ship?.state === "live") {
+        live = true;
+        steps.push({ text: "live", at: ship.liveAt, stage: "merged" });
+      } else if (ship?.state === "deploying") steps.push({ text: "deploying", at: null, stage: "merged" });
+      else if (ship?.state === "failed") steps.push({ text: "deploy failed", at: null, stage: "stopped" });
     }
     // The plan written and waiting for the owner, and a handed-over pull request, say what they wait for.
     if (staged && !staged.item.run && (staged.stage === "waiting" || staged.stage === "planning")) {
@@ -208,7 +220,7 @@ export function timelineView(i: TimelineInput): TimelineView {
       now: kept.at(-1)!,
       steps, cards: cards.sort((a, b) => a.ts - b.ts),
       runs: runs.map((r) => ({ id: r.id, role: r.role, status: r.status, ending: endingOf(r), started_at: r.started_at, ended_at: r.ended_at, pr: r.pr })),
-      at, merged, auto: merged && pr != null && auto.has(pr), page: PAGE[stage],
+      at, merged, auto: merged && pr != null && auto.has(pr), live, page: PAGE[stage],
     });
   }
 

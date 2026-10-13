@@ -49,6 +49,12 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
     const built = now - (i + 1) * 40 * MIN;
     db.insertRun(run(project, n, { pr: 500 + i, started_at: now - (i + 2) * 40 * MIN, ended_at: built, merged_at: merged ? now - i * 40 * MIN : null }));
     if (i % 2 === 0) db.insertRun(run(project, n, { role: "reviewer", pr: 500 + i, outcome: "ok", last_message: "REVIEW OK", started_at: built + 2 * MIN, ended_at: built + 12 * MIN }));
+    // The project that follows its deploys (`all`): the newest merge is deploying, the rest went live 12 minutes after the merge (a failed one would stall the project's sentence, which the fixture keeps moving).
+    if (all && merged) {
+      const mergedAt = now - i * 40 * MIN;
+      const state = i === 0 ? "deploying" : "live";
+      db.setShipped({ project, pr: 500 + i, merged_at: mergedAt, state, live_at: state === "live" ? mergedAt + 12 * MIN : null, deploy_run: 9000 + i, deploy_url: `https://github.com/${project}/actions/runs/${9000 + i}` }, now);
+    }
   }
   for (let i = 0; i < live; i++) {
     const n = 50 + i;
@@ -96,7 +102,8 @@ export function fixtureApi(webDir?: string) {
   const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-fixture-")));
   const sessions = empty<Sessions>("tmux");
   const served: Served[] = PROJECTS.map((project) => {
-    const config = ConfigSchema.parse({});
+    // gadgets follows its deploys: its Done page says when each merge went live.
+    const config = ConfigSchema.parse(project === PROJECTS[1] ? { codeHost: { deployWorkflow: "deploy.yml" } } : {});
     const tracker = empty<Tracker & CodeHost>("github");
     const roles = () => loadRoles(BUILT_IN_ROLES, join(tmpdir(), "shogun-fixture-no-roles"));
     const runs = new RunManager({
