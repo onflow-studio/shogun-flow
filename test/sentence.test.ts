@@ -35,6 +35,10 @@ describe("home's one sentence", () => {
     expect(homeSentence([project({ mode: "dry" })], NOW).text).toBe("Stalled: off");
     expect(homeSentence([project({ started: false })], NOW).text).toBe("Stalled: not set up yet");
     expect(homeSentence([project({ live: [live({ last_event_at: NOW - 45 * MIN })] })], NOW).text).toBe("Stalled: nothing has moved for 45 min");
+    // The agent's usage limit speaks first and as its own line; a pull request held by a red base says what it waits for.
+    const limit = stopped("2 sessions wait on it and no new one starts; everything resumes on its own", { kind: "limit", issue: null, title: "stalled: Claude's usage limit, resumes ~11:00" });
+    expect(homeSentence([project({ live: [live()], stopped: [stopped("stuck: waits for #331, which isn't queued"), limit] })], NOW).text).toBe("Stalled: Claude's usage limit, resumes ~11:00");
+    expect(homeSentence([project({ live: [live()], stopped: [stopped("pull request #41 waits for main's checks: the failing ones fail on main too", { kind: "pr", pr: 41 })] })], NOW).text).toBe("Stalled: pull request #41 waits for main's checks");
     // What only waits for a place is quiet, not a stall.
     expect(homeSentence([project({ lastActivity: NOW - MIN, stopped: [stopped("only waits for a place", { quiet: true })] })], NOW).kind).toBe("moving");
   });
@@ -57,6 +61,8 @@ describe("what a project is doing, in five words or fewer", () => {
       [project({ stopped: [stopped("conflicts with a run")] }), "#204 cannot start"],
       [project({ stopped: [stopped("", { kind: "place", issue: null, title: "1 place idle for 45 min" })] }), "a place idle"],
       [project({ stopped: [stopped("", { kind: "pr", pr: 41 })] }), "pr #41 red"],
+      [project({ stopped: [stopped("pull request #41 waits for main's checks: the failing ones fail on main too", { kind: "pr", pr: 41 })] }), "waiting on main"],
+      [project({ stopped: [stopped("", { kind: "limit", issue: null, title: "stalled: Claude's usage limit, resumes ~11:00" })] }), "usage limit"],
       [project({ stopped: [stopped("", { kind: "run", run: "r1" })] }), "#204 gone quiet"],
       [project({ stages: [stage("building", [item("585", { run: "r1" }), item("590", { run: "r2" })]), stage("reviewing", [item("591", { run: "r3" })])] }), "building #585, #590"],
       [project({ stages: [stage("building", [item("1", { run: "a" }), item("2", { run: "b" }), item("3", { run: "c" })])] }), "building 3 issues"],

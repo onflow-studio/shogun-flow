@@ -58,8 +58,12 @@ export const ROLE_PLACES: Array<{ on: string; runs: string }> = [
   { on: "after-build", runs: "on the builder's green pull request (reviewer)" },
   { on: "red", runs: "on a handed-over pull request that turns red (ci-fixer)" },
   { on: "after-merge", runs: "on a pull request once it is merged" },
+  { on: "card", runs: "when a card opens, before the inbox and the phone see it (triage)" },
   { on: "every 30m", runs: "on the project as a whole, once per period" },
 ];
+
+/** Triage, in the help's words. */
+export const TRIAGE = "triage reads every card before you do: a question, a blocked run, a report. it answers what an ordinary engineer would (bring main in and carry on, a flaky check, a style choice), and you see a board line; what needs you reaches the inbox as one plain question with two or three choices, the agent's own words behind show the agent's note; the rest is a note on the board. never a merge, a push to the base, a secret, spending or production. idle cards and permissions skip it. its rule of thumb is in roles/triage.md.";
 
 /** Several repositories, one daemon. */
 export const SEVERAL: string[] = [
@@ -143,11 +147,12 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
   { kind: "blocked", answer: "the agent cannot go on: answer it, or acknowledge it" },
   { kind: "ready for review", answer: "a pull request handed to you: acknowledge it, merge it on Merge" },
   { kind: "plan ready", answer: "a planner wrote the plan: build it, or not yet" },
+  { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait" },
   { kind: "failed", answer: "the run failed: retry it, or leave it" },
 ];
 
 export const OUTCOMES: Array<{ line: string; means: string }> = [
-  { line: "READY PR <n>", means: "a builder opened a green pull request" },
+  { line: "READY PR <n>", means: "a builder opened its pull request; the daemon waits for the checks, and a ci-fixer takes red ones" },
   { line: "BLOCKED: <reason>", means: "a builder or ci-fixer cannot go on; a card says why" },
   { line: "REVIEW OK", means: "a reviewer passed the pull request" },
   { line: "REVIEW CHANGES: <reason>", means: "a reviewer sends it back to a builder, once" },

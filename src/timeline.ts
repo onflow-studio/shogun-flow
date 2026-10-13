@@ -127,7 +127,8 @@ function liveStep(r: Run, card: Card | undefined): string {
 
 export function timelineView(i: TimelineInput): TimelineView {
   const cardFor = new Map<string, Card[]>();
-  for (const c of i.cards) cardFor.set(c.run_id, [...(cardFor.get(c.run_id) ?? []), c]);
+  // A card on no run (the dispatcher's `stuck`) is about a queued issue: its line says what it waits for already.
+  for (const c of i.cards) if (c.run_id) cardFor.set(c.run_id, [...(cardFor.get(c.run_id) ?? []), c]);
   const auto = new Set(i.autoMerged);
 
   // Where the pipeline puts each issue, and its item there: the latest stage wins when one is in two (a plan with a build).

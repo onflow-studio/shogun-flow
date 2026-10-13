@@ -34,6 +34,7 @@ import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
+import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
 import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
@@ -108,6 +109,8 @@ export interface ApiDeps {
   startedAt?: number;
   /** The machine's last wake from a sleep, and how long it slept; null when it has not slept. */
   woke?(): { at: number; ms: number } | null;
+  /** The usage limit the project's agent is stopped on, across every served project's runs; null when none. */
+  limit?(project: Served): LimitState | null;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -117,7 +120,12 @@ export function makeApi(d: ApiDeps): Hono {
   const build = buildId(join(webDir, "index.html"));
   const startedAt = d.startedAt ?? Date.now();
   /** The heartbeat: when the daemon last looked at the project's tracker, when it looks next, when it started, and the machine's last wake. */
-  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null });
+  /** The usage limit the project's agent is stopped on, as the one line Home, the status line and the dispatcher say; null when none. */
+  const limitOf = (p: Served, now: number) => {
+    const l = d.limit?.(p) ?? null;
+    return l ? { line: limitLine(l, now), since: l.since, runs: l.runs } : null;
+  };
+  const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null, limit: limitOf(p, Date.now())?.line ?? null });
 
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (the
@@ -305,7 +313,7 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every served project's open cards, oldest first. */
   const inbox = () => {
     const names = new Set(d.projects().map((p) => p.project));
-    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: db.getRun(card.run_id) }));
+    return db.openCards().filter((card) => names.has(card.project)).map((card) => ({ ...card, run: card.run_id ? db.getRun(card.run_id) : null }));
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox() }));
 
@@ -338,6 +346,8 @@ export function makeApi(d: ApiDeps): Hono {
     for (const u of tokens.values()) for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += u[k];
     return c.json({
       startedAt,
+      // The first project's agent's limit on the status line: the limit is the account's, every project on that agent waits.
+      limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
       runs: projects.flatMap((p) => db.liveRuns(p.project)),
@@ -421,7 +431,7 @@ export function makeApi(d: ApiDeps): Hono {
       recent,
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),
-      cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: byId.get(card.run_id) ?? db.getRun(card.run_id) })),
+      cards: db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (byId.get(card.run_id) ?? db.getRun(card.run_id)) : null })),
       started: isStarted(db, p.project),
       heartbeat: heartbeat(p),
     });
@@ -430,7 +440,7 @@ export function makeApi(d: ApiDeps): Hono {
   /** Which stage each piece of the project's work is in, from the plan, the runs, the cards and the pull requests. */
   const pipelineOf = (p: Served, now: number) => {
     const live = db.liveRuns(p.project);
-    const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id) }));
+    const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id)) : null }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
     return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
@@ -440,25 +450,30 @@ export function makeApi(d: ApiDeps): Hono {
   /** How the owner queues an issue on this project's tracker, for Home's next when nothing is ready. */
   const howToQueue = (config: Served["config"]) => (config.tracker.kind === "linear" && config.tracker.readyState ? `move an issue to ${config.tracker.readyState}` : `label an issue \`${config.tracker.readyLabel}\``);
 
-  /** For each handed-over pull request, when its checks turned red, from its last run's events; absent while they are not red. */
-  const redOf = (handed: RunRow[]) => {
+  /** For each handed-over pull request, when its checks turned red (`redSince`), from its last run's events, and when the base branch's red began holding it (`baseRed`: a handed-over one, or a fresh one whose run waits in checking); absent while they are not. */
+  const redOf = (handed: RunRow[], live: RunRow[]) => {
     const last = new Map<number, string>();
     for (const r of handed) last.set(r.pr!, r.id);
     const redSince = new Map<number, number>();
+    const baseRed = new Map<number, number>();
     for (const [pr, id] of last) {
       const e = db.latestEvent(id, ["pr.red", "pr.green"]);
       if (e?.type === "pr.red") redSince.set(pr, e.ts);
     }
-    return redSince;
+    for (const [pr, id] of [...last, ...live.filter((r) => r.status === "checking" && r.pr != null).map((r) => [r.pr!, r.id] as const)]) {
+      const e = db.latestEvent(id, ["base.red", "base.green"]);
+      if (e?.type === "base.red") baseRed.set(pr, e.ts);
+    }
+    return { redSince, baseRed };
   };
 
   /** Home: what needs the owner, what has stopped and why, and the stage strip. */
   const homeOf = (p: Served, now: number) => {
     const { live, cards, handed, mode, view } = pipelineOf(p, now);
-    const redSince = redOf(handed);
+    const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -468,7 +483,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const now = Date.now();
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, now }));
+    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, now }));
   });
 
   /** What got merged: the counts (and how many shogun-flow merged on its own), touches and tokens per merged pull request, and the merged pull requests, newest first. */
@@ -495,7 +510,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
-    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
+    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id, undefined, true), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
   });
 
   app.post("/api/p/:project/runs", async (c) => {
@@ -540,6 +555,8 @@ export function makeApi(d: ApiDeps): Hono {
       return c.json({ ok: true });
     }
     await p.runs.answer(card.id, body);
+    // A stuck issue's answer changes the plan: the next pass is now, not in a minute.
+    if (card.kind === "stuck") void d.dispatch();
     return c.json({ ok: true });
   });
 

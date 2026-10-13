@@ -1,5 +1,6 @@
 // The interfaces the core works through. The core never names a tracker, a code host, an agent
 // or a vendor: everything that differs between setups sits behind one of these.
+import type { AgentLimit } from "./limit.ts";
 
 export interface Issue {
   /** The tracker's identifier, as text: GitHub's number ("42"), Linear's key ("ENG-123"). */
@@ -12,6 +13,8 @@ export interface Issue {
   blockedBy?: string[];
   /** Its open sub-issues, by id; left out when the tracker does not say. */
   openChildren?: string[];
+  /** True when the issue is closed; left out when the tracker does not say. */
+  closed?: boolean;
 }
 
 export type Checks = "green" | "red" | "pending" | "none";
@@ -33,6 +36,19 @@ export interface PrState {
   held: boolean;
   /** The paths its diff changes; null when the code host could not list them all. */
   files: string[] | null;
+  /** The names of its checks that fail; left out when the code host does not name them. */
+  failed?: string[];
+}
+
+/** The base branch's checks at its head: what a red pull request is compared with. */
+export interface BaseChecks {
+  /** The commit at the tip of the base branch. */
+  head: string;
+  checks: Checks;
+  /** The names of the checks that fail there. */
+  failed: string[];
+  /** The commit's address, for the fixer's prompt. */
+  url: string;
 }
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -99,6 +115,10 @@ export interface CodeHost {
    * when it cannot be told; a code host without it runs no checks.
    */
   checksExpected?(): Promise<boolean>;
+  /** The base branch's checks at its head, with the names of the failing ones. A code host without it never finds the base red. */
+  baseChecks?(base: string): Promise<BaseChecks>;
+  /** Runs the pull request's failing checks again at its head, for one whose base went green without moving. Throws with the reason when it cannot. */
+  rerunChecks?(pr: number): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -232,6 +252,8 @@ export interface Agent {
   background?(screen: string): string | null;
   /** The error a turn stopped on when the agent could not reach its model's API (a message or a screen); null otherwise. */
   apiError(text: string): string | null;
+  /** The usage limit a session stopped on (a message or a screen), with the reset time when one is given; null otherwise. */
+  limit?(text: string, now: number): AgentLimit | null;
   /** Whether the agent's API answers again from this machine. */
   reachable(): Promise<boolean>;
   /**
@@ -241,6 +263,12 @@ export interface Agent {
   usage?(payload: Record<string, unknown>): SessionUsage | null;
   /** The last thing the agent said, read from its transcript (a hook payload's `transcript_path`); "" when there is none. */
   lastMessage?(transcriptPath: string): string;
+  /**
+   * A headless one-shot session that reads and answers (triage): the run's sandbox and guard, no
+   * tool that writes, no hooks to the daemon, its stream on stdout; it ends on its own. An agent
+   * without it runs no triage.
+   */
+  oneShotLaunch?(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string };
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -266,6 +294,8 @@ export type RunStatus =
 
 /** The line a run shows while it waits on its own background work (a shell, a monitor, a subagent). */
 export const ON_BACKGROUND = "waiting on its background job";
+/** The line a run shows while its session is stopped on the agent's usage limit: it resumes on its own. */
+export const ON_LIMIT = "stopped on the usage limit";
 
 export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
 
@@ -350,8 +380,17 @@ export interface TokenStats extends Usage {
   merged: number;
 }
 
-/** `proposal`: a change HR made that only the owner applies; its run is HR's session. */
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal";
+/**
+ * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
+ * ready issue waits for an issue nobody queued; the dispatcher's, on no run.
+ */
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "stuck";
+
+/**
+ * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
+ * one plain question), `note` (closed, a line on the board), `failed` (it went through as written).
+ */
+export type TriageVerdict = "handled" | "question" | "note" | "failed";
 
 export interface Choice {
   label: string;
@@ -361,17 +400,26 @@ export interface Choice {
 export interface Card {
   id: number;
   project: string;
-  run_id: string;
+  /** The run it is about; null for the dispatcher's own (`stuck`), which is about an issue. */
+  run_id: string | null;
+  /** The issue a card without a run is about. */
+  issue: string | null;
   ts: number;
   kind: CardKind;
+  /** On a card without a run, the first line names the issue (`#204 Fix the widget`) and the rest is the question. */
   question: string;
   detail: string | null;
   choices: Choice[];
   /** Index of the choice the agent recommends. */
   recommended: number | null;
-  status: "open" | "answered" | "dismissed";
+  /** `pending`: triage reads it; it reaches neither the inbox nor the phone until it has. */
+  status: "open" | "pending" | "answered" | "dismissed";
   answer: string | null;
   answered_at: number | null;
+  /** What triage made of it; null when triage never read it. */
+  triage: TriageVerdict | null;
+  /** The card as the agent wrote it, kept when triage rewrote it, so the owner can still read the agent's note. */
+  before: { question: string; detail: string | null; choices: Choice[] } | null;
 }
 
 /**
@@ -415,5 +463,6 @@ export interface EventRow {
 /** How the owner is reached beyond the board. */
 export interface Notifier {
   readonly kind: string;
-  cardOpened(card: Card, run: Run): Promise<void>;
+  /** A card opened; `run` is null for one on no run (`stuck`). */
+  cardOpened(card: Card, run: Run | null): Promise<void>;
 }

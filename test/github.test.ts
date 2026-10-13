@@ -60,7 +60,7 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] });
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] });
     expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"]]);
   });
 
@@ -94,6 +94,35 @@ describe("GitHub as the code host", () => {
     const { t, calls } = host({});
     await t.updateBranch(41, "1f3a9c0");
     expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
+  });
+
+  it("names a pull request's failing checks, each once", async () => {
+    expect(await pr({ statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { context: "ci/lint", state: "ERROR" }, { name: "build", status: "COMPLETED", conclusion: "SUCCESS" }] })).toMatchObject({ checks: "red", failed: ["test", "ci/lint"] });
+  });
+
+  it("reads the base branch's checks at its head, check runs and statuses alike, with the names of the failing ones", async () => {
+    const calls: string[][] = [];
+    const answers = [
+      JSON.stringify({ sha: "deadbeef1234", html_url: "https://github.com/acme/widgets/commit/deadbeef1234" }),
+      JSON.stringify([{ id: 1, name: "test", status: "completed", conclusion: "failure" }, { id: 2, name: "lint", status: "completed", conclusion: "success" }]),
+      JSON.stringify([{ context: "ci/deploy", state: "pending" }]),
+    ];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
+    expect(await t.baseChecks("main")).toEqual({ head: "deadbeef1234", checks: "red", failed: ["test"], url: "https://github.com/acme/widgets/commit/deadbeef1234" });
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha, html_url}"]);
+    expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/check-runs?per_page=100");
+    expect(calls[2]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/status");
+  });
+
+  it("asks for each failing check run at the pull request's head again, and refuses when there is none", async () => {
+    const calls: string[][] = [];
+    const answers = [JSON.stringify({ headRefOid: "1f3a9c0" }), JSON.stringify([{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "completed", conclusion: "success" }]), "[]", ""];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
+    await t.rerunChecks(41);
+    expect(calls[3]).toEqual(["api", "--method", "POST", "repos/{owner}/{repo}/check-runs/7/rerequest"]);
+    const none = [JSON.stringify({ headRefOid: "1f3a9c0" }), "[]", "[]"];
+    const u = new GithubCodeHost("/tmp/widgets", () => "hold", async () => ({ code: 0, stdout: none.shift()!, stderr: "" }));
+    await expect(u.rerunChecks(41)).rejects.toThrow("no failing check run to run again");
   });
 
   it("tells a branch behind its base from one up to date, against the pull request's own base", async () => {
@@ -201,7 +230,7 @@ describe("GitHub Issues as the tracker", () => {
     await t.toPlan();
     await t.markReady("9", "build it");
     expect(calls).toEqual([
-      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels"],
+      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels,state"],
       ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
     ]);
   });
@@ -219,7 +248,7 @@ describe("GitHub Issues as the tracker", () => {
       return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: number === 5 ? null : "Done when it works.", url: `https://github.com/acme/widgets/issues/${number}`, labels: number === 9 ? [{ name: "blocked" }] : [] }))), stderr: "" };
     });
     const open = await t.open();
-    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels"]);
+    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title,body,url,labels,state"]);
     expect(open.map((i) => Number(i.id))).toEqual([...numbers].reverse());
     const graphql = calls.filter((c) => c[1] === "graphql");
     expect(graphql.map((c) => [...c.at(-1)!.matchAll(/i\d+: issue/g)].length)).toEqual([50, 50, 20]);

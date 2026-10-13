@@ -1,3 +1,4 @@
+import { issueRef } from "./core/outcome.ts";
 import { type Card, LIVE, type Run } from "./core/types.ts";
 import { SECOND_CHANGES } from "./trust.ts";
 
@@ -34,8 +35,15 @@ export interface InboxItem {
   paused: boolean;
   /** The pull request's address, when the card names one. */
   prUrl: string | null;
+  /** The issue the card is about: its run's, or, on a card without a run, the card's own with the address its detail starts with. */
+  issue: { id: string; url: string | null } | null;
   /** The card's own text without the addresses already shown as links; null when there is none. */
   message: string | null;
+  /**
+   * The agent's own words on a card triage rewrote (what it wrote, then its detail), shown behind
+   * "show the agent's note"; null when triage left the card as written.
+   */
+  note: string | null;
   /** The message is a screen (a terminal's lines), not markdown. */
   screen: boolean;
   /** What dismissing it means, or null when its choices already say so. */
@@ -54,6 +62,7 @@ const VERBS: Record<Card["kind"], Verb> = {
   proposal: "APPLY",
   failed: "RETRY",
   blocked: "UNBLOCK",
+  stuck: "DECIDE",
 };
 
 /** A text cut to about `max` characters at a word, never in the middle of one. */
@@ -63,11 +72,6 @@ export function words(text: string, max = 80): string {
   const cut = line.slice(0, max + 1);
   const end = cut.lastIndexOf(" ");
   return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
-}
-
-/** A card that needs nothing: a report on a pull request already merged or closed. */
-export function needsYou(card: InboxCard): boolean {
-  return !(card.kind === "report" && (card.run?.merged_at != null || card.run?.pr_closed_at != null));
 }
 
 /** What the hand-over said about the pull request: the part after "is ready, ". */
@@ -95,20 +99,49 @@ export function prUrlOf(text: string | null): string | null {
 function messageOf(card: InboxCard): string | null {
   const text = card.detail?.trim();
   if (!text) return null;
-  const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked") ? text.split("\n").slice(1).join("\n").trim() : text;
+  const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck") ? text.split("\n").slice(1).join("\n").trim() : text;
   return rest || null;
 }
 
-/** One card as the inbox shows it. */
+/** The issue a card is about, with its address: the run's, or the card's own, whose detail starts with the address. */
+function issueOf(card: InboxCard): InboxItem["issue"] {
+  if (card.run) return { id: card.run.issue, url: card.run.url };
+  if (!card.issue) return null;
+  const first = card.detail?.split("\n")[0]?.trim() ?? "";
+  return { id: card.issue, url: /^https?:\/\/\S+$/.test(first) ? first : null };
+}
+
+/**
+ * One card as the inbox shows it. On a card triage rewrote, the line and choices the owner sees are
+ * triage's, and what the agent wrote (its text, then its detail) is the note behind "show the
+ * agent's note"; what the card is about (a hand-over's hold, say) is still read from the agent's text.
+ */
 export function inboxItem(card: InboxCard): InboxItem {
+  const item = writtenItem(card);
+  if (card.triage !== "question" || !card.before) return item;
+  const lines = card.question.split("\n").filter(Boolean);
+  return { ...item, what: words(lines[0] ?? ""), needs: lines.join(" "), message: null, note: [card.before.question, item.message].filter(Boolean).join("\n\n") || null };
+}
+
+/** The card as the agent wrote it (`before`, when triage rewrote it). */
+function writtenItem(card: InboxCard): InboxItem {
   const run = card.run;
   const role = run?.role ?? "agent";
   const live = !!run && LIVE.includes(run.status);
   const verb = card.kind === "report" && !run?.pr ? "UNBLOCK" : VERBS[card.kind];
-  const title = run?.title ?? words(card.question.split("\n")[0]!, 120);
-  const first = card.question.split("\n")[0]!;
-  const base = { card, verb, title, hold: null, paused: false, prUrl: prUrlOf(card.detail), message: messageOf(card), screen: false, takesText: false };
+  const written = card.before?.question ?? card.question;
+  const first = written.split("\n")[0]!;
+  // A card without a run names its issue on its first line, as a run's title does: the reference is shown apart.
+  const title = run?.title ?? words(card.issue ? first.replace(`${issueRef(card.issue)} `, "") : first, 120);
+  const base = { card, verb, title, hold: null, paused: false, prUrl: prUrlOf(card.detail), issue: issueOf(card), message: messageOf(card), note: null, screen: false, takesText: false };
   switch (card.kind) {
+    case "stuck": {
+      const asks = card.question.split("\n").slice(1).join(" ").trim();
+      const choices = card.choices.map((c) => c.label);
+      const options = choices.length ? `${choices.slice(0, -1).join(", ")}${choices.length > 1 ? ", or " : ""}${choices.at(-1)}` : asks;
+      const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${card.issue ? issueRef(card.issue) : "it"} until you do.`;
+      return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting" };
+    }
     case "ask":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };
     case "screen":
@@ -149,8 +182,8 @@ export function inboxItem(card: InboxCard): InboxItem {
   }
 }
 
-/** Newest first within each group, the groups in the order they block. */
+/** Newest first within each group, the groups in the order they block. Every open card is shown: the daemon closes those whose issue moved on. */
 export function inboxView(cards: InboxCard[]): Array<{ group: Group; label: string; items: InboxItem[] }> {
-  const items = cards.filter(needsYou).map(inboxItem);
+  const items = cards.map(inboxItem);
   return GROUPS.map(({ key, label }) => ({ group: key, label, items: items.filter((i) => i.group === key).sort((a, b) => b.card.ts - a.card.ts) })).filter((g) => g.items.length);
 }

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS events_run ON events (run_id, id);
 CREATE INDEX IF NOT EXISTS runs_project_issue ON runs (project, issue);
 CREATE INDEX IF NOT EXISTS events_project ON events (project, id);
 CREATE TABLE IF NOT EXISTS cards (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT NOT NULL, ts INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, issue TEXT, ts INTEGER NOT NULL,
   kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
   status TEXT NOT NULL, answer TEXT, answered_at INTEGER
 );
@@ -53,7 +53,7 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[] };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null };
 }
 
 export class Db {
@@ -70,6 +70,35 @@ export class Db {
     if (!columns.includes("resumes")) this.db.exec("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0");
     for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
+    this.migrateCards();
+    const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
+    for (const column of ["triage", "before"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
+  }
+
+  /**
+   * Cards once belonged to a run (`run_id NOT NULL`); the dispatcher's own are about an issue.
+   * SQLite cannot drop the constraint, so an older table is rebuilt once, its rows and ids kept.
+   */
+  private migrateCards(): void {
+    const cards = this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string; notnull: number }>;
+    if (!cards.find((c) => c.name === "run_id")?.notnull && cards.some((c) => c.name === "issue")) return;
+    this.db.exec("BEGIN");
+    try {
+      if (!cards.some((c) => c.name === "issue")) this.db.exec("ALTER TABLE cards ADD COLUMN issue TEXT");
+      this.db.exec(`CREATE TABLE cards_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, run_id TEXT, issue TEXT, ts INTEGER NOT NULL,
+        kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT, choices TEXT NOT NULL, recommended INTEGER,
+        status TEXT NOT NULL, answer TEXT, answered_at INTEGER
+      )`);
+      const names = "id, project, run_id, issue, ts, kind, question, detail, choices, recommended, status, answer, answered_at";
+      this.db.exec(`INSERT INTO cards_new (${names}) SELECT ${names} FROM cards`);
+      this.db.exec("DROP TABLE cards");
+      this.db.exec("ALTER TABLE cards_new RENAME TO cards");
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   close(): void {
@@ -331,8 +360,12 @@ export class Db {
 
   // ---- events ----
 
+  /** Told of every event written, after it is: the daemon's log hangs here (`log.ts`), so every decision is one line there too. */
+  onEvent: ((project: string, runId: string | null, actor: string, type: string, summary: string) => void) | null = null;
+
   addEvent(project: string, runId: string | null, actor: string, type: string, summary: string): void {
     this.db.prepare("INSERT INTO events (project, run_id, ts, actor, type, summary) VALUES (?, ?, ?, ?, ?, ?)").run(project, runId, Date.now(), actor, type, summary.slice(0, 500));
+    this.onEvent?.(project, runId, actor, type, summary.slice(0, 500));
   }
 
   /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */
@@ -393,12 +426,20 @@ export class Db {
 
   // ---- cards ----
 
-  /** Opens a card; an open one of the same kind on the same run is replaced, so a run never stacks duplicates, unless `replace` is false. */
-  openCard(c: { project: string; run_id: string; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean }): Card {
-    if (c.replace !== false) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status = 'open'").run(Date.now(), c.run_id, c.kind);
+  /**
+   * Opens a card on a run or, with `run_id` null, on an issue; an open one of the kind on the same
+   * run or issue is replaced, so nothing stacks duplicates, unless `replace` is false. `pending`
+   * while triage reads it: open to nobody yet.
+   */
+  openCard(c: { project: string; run_id: string | null; issue?: string | null; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean; status?: "open" | "pending" }): Card {
+    const issue = c.issue ?? null;
+    if (c.replace !== false) {
+      if (c.run_id) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status IN ('open', 'pending')").run(Date.now(), c.run_id, c.kind);
+      else this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id IS NULL AND project = ? AND issue IS ? AND kind = ? AND status IN ('open', 'pending')").run(Date.now(), c.project, issue, c.kind);
+    }
     const r = this.db
-      .prepare("INSERT INTO cards (project, run_id, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')")
-      .run(c.project, c.run_id, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null);
+      .prepare("INSERT INTO cards (project, run_id, issue, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(c.project, c.run_id, issue, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null, c.status ?? "open");
     return this.getCard(Number(r.lastInsertRowid))!;
   }
 
@@ -407,12 +448,30 @@ export class Db {
     return r ? card(r) : null;
   }
 
-  /** Open cards: of one run, of one project, or every one. */
-  openCards(runId?: string, project?: string): Card[] {
+  /** Open cards: of one run, of one project, or every one; with `pending`, those triage still reads too. */
+  openCards(runId?: string, project?: string, pending = false): Card[] {
     const rows = this.db
-      .prepare("SELECT * FROM cards WHERE status = 'open' AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
-      .all(runId ?? null, runId ?? null, project ?? null, project ?? null);
+      .prepare("SELECT * FROM cards WHERE (status = 'open' OR (? AND status = 'pending')) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
+      .all(pending ? 1 : 0, runId ?? null, runId ?? null, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
+  }
+
+  /**
+   * Triage's verdict on a pending card, which opens it: rewritten (`question`), as written
+   * (`failed`), or to be closed at once (`handled`, `note`). Null when it was no longer pending.
+   */
+  triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"] }): Card | null {
+    const r = this.db
+      .prepare("UPDATE cards SET status = 'open', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ? WHERE id = ? AND status = 'pending'")
+      .run(t.triage, t.question ?? null, t.choices ? JSON.stringify(t.choices) : null, t.before ? JSON.stringify(t.before) : null, id);
+    return Number(r.changes) ? this.getCard(id) : null;
+  }
+
+  /** The owner's last answers to cards of this kind on the project, newest first: what they decided before, for triage. Never triage's own. */
+  pastAnswers(project: string, kind: CardKind, limit = 20): Array<{ question: string; answer: string; ts: number }> {
+    return (this.db
+      .prepare("SELECT COALESCE(json_extract(before, '$.question'), question) AS question, answer, answered_at AS ts FROM cards WHERE project = ? AND kind = ? AND status = 'answered' AND answer IS NOT NULL AND answer NOT LIKE '(%' AND answer <> 'replaced' AND triage IS NOT 'handled' ORDER BY answered_at DESC, id DESC LIMIT ?")
+      .all(project, kind, limit) as Row[]).map((r) => ({ question: String(r.question), answer: String(r.answer), ts: Number(r.ts) }));
   }
 
   /** An open card's detail, written again. */
@@ -421,7 +480,7 @@ export class Db {
   }
 
   closeCard(id: number, status: "answered" | "dismissed", answer: string | null): void {
-    this.db.prepare("UPDATE cards SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status = 'open'").run(status, answer, Date.now(), id);
+    this.db.prepare("UPDATE cards SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status IN ('open', 'pending')").run(status, answer, Date.now(), id);
   }
 
   // ---- settings ----

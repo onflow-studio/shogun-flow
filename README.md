@@ -10,15 +10,15 @@ Status: early. It runs from source; it is not on npm yet.
 
 1. You label a GitHub issue `ready`.
 2. Shogun Flow starts a Claude Code (or Codex) session on it, in a worktree and on a branch of its own.
-3. The agent implements the issue, opens a pull request and waits for its checks. If they fail, it is sent back to fix them.
-4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key.
+3. The agent implements the issue, opens a pull request and ends there. Shogun Flow waits for the checks; if they fail, the CI fixer takes the pull request at once, on the same branch. If what fails also fails on the base branch, the pull request is not the problem: it waits (Home says so, no card), one CI fixer run opens a pull request against the base, and the held ones get their checks run again once the base is green.
+4. Anything it needs from you (a question, a permission, a dead end) becomes one card in the inbox, with lettered choices. You answer with a key. A card whose issue moved on without it closes itself: a plan once its issue is queued or built, a dead end once its pull request merged or closed, anything once its issue is closed.
 5. A second agent, the reviewer, reads the green pull request before you do and posts what it finds on it. If something must change, a builder gets one more round; a second `REVIEW CHANGES` hands the pull request to you and never merges, with the findings on the card.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
 7. While the pull request waits for you, Shogun Flow keeps an eye on it. If its checks turn red or it no longer merges cleanly, a third agent, the CI fixer, brings the branch up to date, fixes what fails and hands it over again.
 
 An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
 
-Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A `ready` issue blocked by an issue nobody queued (not `ready`, not to plan, with no run or pull request) would wait forever: after two passes it asks you once, from the inbox, to queue the blocker too, plan it first, or skip the wait, and the card closes itself once the blocker is queued or closed by any other means; it reaches the phone only after a day. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -143,7 +143,7 @@ shogun-flow add <path>      # add a repository that is set up
 shogun-flow remove <path>   # take one off the list (its runs go on in tmux, unwatched)
 shogun-flow list
 shogun-flow start           # serve every repository on the list; with none, the board opens on adding one
-shogun-flow status          # whether the daemon runs, on which port, what it serves, and whether it is kept running
+shogun-flow status          # whether the daemon runs, on which port, what it serves, whether it is kept running, and the log's last lines
 shogun-flow stop            # stop the daemon; agent sessions go on in tmux
 shogun-flow install         # keep the daemon running: at login, and again after a crash
 shogun-flow uninstall       # stop keeping it running
@@ -157,7 +157,7 @@ To stop the daemon, press ctrl-c in the terminal that started it, or run `shogun
 
 ### Keep it running
 
-Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, starts it again after a crash, and logs to `~/.shogun/daemon.log`. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
+Started from a terminal, the daemon lives as long as that terminal: after a reboot or a crash the board does not answer, and runs in tmux go unwatched until you start it again. `shogun-flow install` hands it to the system instead: a launchd agent on macOS (`~/Library/LaunchAgents/studio.onflow.shogun-flow.plist`), a systemd user unit on Linux (`~/.config/systemd/user/shogun-flow.service`). It runs `shogun-flow start --no-open` now and at every login, and starts it again after a crash; its output goes to the daemon's own log, `~/.shogun/daemon.log`, so a crash lands next to what the daemon decided. A daemon already running from a terminal hands over to it; agent sessions go on in tmux throughout.
 
 `shogun-flow stop` still stops it, until the next login. `shogun-flow uninstall` stops it and removes the agent or unit. `shogun-flow status`, and the board under **Settings → What it needs**, say whether it is kept running and the command that changes it.
 
@@ -305,6 +305,8 @@ The daemon's database, `~/.shogun/shogun.db`, keeps every run, card and event. E
 
 Once a day a sweep tidies up: the folder of a run that ended more than 30 days ago goes, while its row stays, so History, Done and the numbers keep their past; events older than 180 days go too, but merges, reverts and settings changes. Each sweep writes one event, under the daemon's kind on Activity ("kept 30 days: removed 120 run folders"). Change the 30 days with `dispatch.keepRunsDays`, or on Settings under Dispatch.
 
+The daemon's log, `~/.shogun/daemon.log`, says what each pass decided, one timestamped line each, however the daemon was started: a start line per start, a line per dispatch pass that started something or found a different reason not to (`dispatch: acme/widgets nothing ready · acme/gadgets #204 waits for #331 · 1 of 1 working`), each run's start and end, each review, merge, ci-fixer and hand-over, every error caught with its stack, the sweep, and the machine sleeping. It answers "why did nothing start in the last hour" without the database, and holds no secret. `shogun-flow status` shows its last 20 lines. It is never trimmed: delete it when it grows too large.
+
 ### Issues in Linear
 
 Issues can come from Linear while the code and its pull requests stay on GitHub. Set the tracker to Linear with your team's key, and set a personal API key (Linear's settings, Security & access) as `LINEAR_API_KEY`, on the board or in the environment (see Secrets). The key is never in the config file. On the board, **Check** tries the key, the team and its states.
@@ -353,9 +355,9 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer` and `planner`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model` and `agent`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and `triage`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
-`on` says when a role runs, a place in the pipeline or a schedule:
+`on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 
 | `on` | Runs | Built-in |
 | --- | --- | --- |
@@ -363,24 +365,30 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `before-build` | on a ready issue, before the builder; the builder starts with its report | |
 | `build` | on a ready issue, ending on a pull request | builder |
 | `after-build` | on the builder's green pull request, next to the reviewer | reviewer |
-| `red` | on a handed-over pull request that turns red or stops merging | ci-fixer |
+| `red` | on a pull request that is red or stops merging: fresh from a builder, handed over, or the base branch itself | ci-fixer |
 | `after-merge` | on a pull request once it is merged, within a day | |
+| `card` | when a card opens, before the inbox and the phone see it; one role at most, in a headless session that reads only | triage |
 | `every 30m`, `every 2h` | on the project as a whole, once per period (5 minutes to 7 days) | |
 
 The prompt may use placeholders, filled when a run starts. One that does not exist stays as written, and one the role's trigger leaves empty is empty. A role's page on Team lists the placeholders its prompt uses and warns about both.
 
 | Placeholder | Holds | Filled at |
 | --- | --- | --- |
-| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place, not a schedule |
-| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place, not a schedule |
+| `{{issue}}` | the issue as shown: `#42`, `ENG-123` | every place and `card`, not a schedule |
+| `{{number}}` | the issue's id in the tracker: `42`, `ENG-123` | every place and `card`, not a schedule |
 | `{{title}}` | the issue's title; on a schedule, the role's title | everywhere |
 | `{{body}}` | the issue's description, `(no description)` when empty; on a schedule, the role's description | everywhere |
-| `{{url}}` | the issue's address in the tracker | every place, not a schedule |
+| `{{url}}` | the issue's address in the tracker | every place and `card`, not a schedule |
 | `{{repo}}` | the repository's slug: `acme/widgets` | everywhere |
 | `{{branch}}` | the branch the session works on: the run's branch, or the base branch for a role that reads before a pull request exists, after merge or on a schedule | everywhere |
 | `{{base}}` | the base branch pull requests go to: `main` | everywhere |
-| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back) | `after-build`, `red`, `after-merge` |
+| `{{pr}}` | the pull request's number; empty for `build`, where the builder opens it (set only when a review sends it back), and on a card of a run without one | `after-build`, `red`, `after-merge`, `card` |
 | `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
+| `{{card}}` | the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail | `card` |
+| `{{feed}}` | the run's feed: what its session did and said, oldest first | `card` |
+| `{{message}}` | the run's last message, or `(none)` | `card` |
+| `{{checks}}` | the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one | `card` |
+| `{{answers}}` | the owner's last answers to cards of the same kind on the project, newest first; `(none yet)` without any | `card` |
 
 `plan`, `build` and `red` are one role's each. Roles at every other place read and report: a worktree of their own, no tool that edits files, no push. The pull request waits for every `after-build` role; one that ends on `REVIEW CHANGES: <reason>` sends it back to a builder as the reviewer does, once per pull request, and one that ends otherwise just reports. Only a `REVIEW OK` lets auto-merge take it. A role at `after-merge` or on a schedule is a new start: it waits for the project to be live, for a free place under the caps and for the machine to have room. A role whose `on` is not one of these is refused, and the board says why on Roles and in settings. Settings shows each role's trigger and turns any of them off for the project (`roles.off`, by name; the built-in ones keep `roles.review`, `roles.ciFixer` and `roles.plan`).
 
@@ -388,9 +396,15 @@ The reviewer changes no code: it works in a worktree of its own, its session has
 
 On a pull request that changes the agents' instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/`) the reviewer only advises and you decide: auto-merge holds it for you, with the reviewer's findings on its card. A `.claude/` change is always held; a `CLAUDE.md` or `AGENTS.md` change merges on its own only when the reviewer says it just keeps a description in step (`SETUP DOCS ONLY`, see [auto-merge](#auto-merge)).
 
-The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. It is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room. A pull request gets one CI fixer run a day at most: if it turns red again the same day (a check that is broken on the base branch, say), you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. A pull request red on its builder's push gets one at once, in the place the issue holds, and a reviewer reads what it pushes as it would have read the builder's. On a handed-over pull request it is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room, and the pull request gets one CI fixer run a day at most: if it turns red again the same day, you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
+
+A check that is broken on the base branch is nobody's pull request to fix: when a pull request's failing checks fail on the base at its head too, it waits for the base, with no card and no fixer of its own (Home lists it under stopped as waiting for the base's checks), and one CI fixer run starts on a branch from the base, once per red commit, whatever the cap, and opens its own pull request against the base for you to merge. Once the base is green, each held pull request is updated with it so its checks run again (or its failing checks are asked for again when there is nothing to take in), and it goes on from there.
 
 The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
+
+### Triage
+
+Triage reads every card before you do. When an agent asks a question, gets stuck, fails or reports, the card is pending for a few seconds while the `triage` role (`on: card`, Sonnet by default) reads it in a headless session that only reads: the card, the run's feed and last message, the pull request's state and checks, the base branch's checks (through `gh`), the issue, and your last twenty answers to cards of the same kind on the project. It answers with one of three verdicts. `handled`: it answered on your behalf, the way an ordinary engineer would (bring main in and carry on, the sandbox cannot run something CI covers, a flaky check, a style choice), the session gets the reply as yours would, and the board shows a line; nothing reaches the inbox or the phone. `question`: you must decide, and the card reaches the inbox and the phone as one plain sentence under 160 characters with two or three short choices (`#585: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?`, with `fix main first` and `merge anyway`); the agent's own words stay behind "show the agent's note". `note`: nothing needs you, and the card closes as a line on the board. A report of a handed-over pull request is rewritten to two plain lines: what changed, and whether anything is on you. Triage never merges, pushes to the base, touches a secret, spends money or touches production, and a card it cannot answer in a minute, or answers badly, goes through as written with a `triage.failed` event. Its rule of thumb is in [`roles/triage.md`](roles/triage.md): copy it to `.shogun/roles/` to change what it may decide. Idle cards (a session waiting for input) and permissions never go through triage; permissions are yours, and an idle session is resumed or stopped by shogun-flow itself. Triage runs on Claude Code; a project on Codex gets every card as written. Settings → Agent shows the triage role and its model, Team shows it with its numbers, and `roles.off` turns it off.
 
 ### Phone notifications
 
@@ -400,7 +414,7 @@ Cards that block a run can reach your phone through [ntfy](https://ntfy.sh): the
 SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
-The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: an agent's question, a permission, a session held on a prompt, a run that stopped without an outcome, and, with a high priority, a blocked or failed run. Reports of finished pull requests are not sent. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
+The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: a permission, and a card triage read and turned into a question for you (an agent's question, a blocked or failed run, with a high priority for the last two); with triage off or failed, the cards a run waits on as before: a question, a permission, a session held on a prompt, a blocked or failed run. Never a session that is only waiting for input (an idle card: the daemon resumes or stops it itself), never a card triage handled or noted, never a report of a finished pull request. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
 
 ### Auto-merge
 
@@ -437,7 +451,7 @@ A merge that was wrong has a way back: `revert` on a row of Done, or on the merg
 Press `?` on any page (or the `?` in the status bar) for how it works, the pages, the shortcuts, what each label does, the cards and how to answer them, the outcomes, the roles, what the guard refuses, what only you decide and several repositories. Esc closes it. A page's `how this works` opens it at the matching section, with a link to the README section beside it, so it reads offline and on a private fork too.
 
 - **Setup**: a new project shows its setup page instead of Home (the checks, the tracker, the agent, and the issues and the phone, which are optional) until you press Start, which goes live.
-- **Home**: is everything progressing? One sentence: `Moving` (something worked in the last 30 minutes and nothing waits on you), `Stalled: <one reason>` (a blocker nobody queued, a pull request red for hours, a place idle while issues wait, no issues ready, the project off) or `3 questions for you` (a link to the inbox). Under it one row per project: a pulse, its name, what it is doing in a few words (`building #585, #590`, `stuck on #331`, `nothing queued`) and when it last worked; a row opens the project's timeline. Everything else waits behind **more** at the bottom: the headline (`2 things need you, 1 has stopped.`), every project's stages in one grid, what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), what you hold yourself (issues off until the project is live, or labelled to wait: held by you, never stopped), recent (the last five pull requests merged or handed over), next (what the next pass would start, or why nothing would: `nothing ready: label an issue \`ready\``) and the machine. The status line at the bottom says the same sentence on every page.
+- **Home**: is everything progressing? One sentence: `Moving` (something worked in the last 30 minutes and nothing waits on you), `Stalled: <one reason>` (the agent's usage limit, `Claude's usage limit, resumes ~11:00`; a pull request waiting for a red base branch; a blocker nobody queued; a pull request red for hours; a place idle while issues wait; no issues ready; the project off) or `3 questions for you` (a link to the inbox). Under it one row per project: a pulse, its name, what it is doing in a few words (`building #585, #590`, `stuck on #331`, `nothing queued`) and when it last worked; a row opens the project's timeline. Everything else waits behind **more** at the bottom: the headline (`2 things need you, 1 has stopped.`), every project's stages in one grid, what has stopped and why (a ready issue that cannot start, a place idle for 30 minutes while issues wait, a pull request red for an hour or more, a run quiet for 30 minutes without an outcome; one that only waits for a place says so), what you hold yourself (issues off until the project is live, or labelled to wait: held by you, never stopped), recent (the last five pull requests merged or handed over), next (what the next pass would start, or why nothing would: `nothing ready: label an issue \`ready\``) and the machine. The status line at the bottom says the same sentence on every page.
 - **Timeline**: a project's first page. Its issues in motion, one line each, newest first, by day: `#585  built → PR #608 → waiting on checks`, the merged ones greyed at the bottom of their day. Click a line for its steps with times, its runs, its cards, the issue and the pull request, and the page that digs further. Its own **more** holds what the old home showed: what needs you, what has stopped, the stages, recent and next.
 - **Inbox**: the only place you answer anything, and only what needs you: a list on the left, the open item on the right. Each item says what is needed (`ANSWER`, `ALLOW`, `DECIDE`, `APPLY`, `MERGE`, `RETRY`, `UNBLOCK`), in one sentence, with its facts and its own actions; the agent's full note waits behind one line. An agent paused on you comes first, retries last. `j` `k` to move, `enter` to open, `a` `b` `c` to answer, `m` to merge (twice, to confirm), `o` for the pull request. Empty, it says what has stopped elsewhere with a link to it, and offers a sample card (marked as an example, counted nowhere, sending nothing) to see what one looks like before the first.
 - **Planning**: what comes next. The issues waiting to start, each with what holds it; the ones being planned, the planner's runs and the plans waiting for you; then the open issues not queued yet, with what in them would stall an agent. Mark an issue ready, send it to the planner, or take it off the queue.

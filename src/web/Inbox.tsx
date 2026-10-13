@@ -145,7 +145,7 @@ export function ItemRow({ item, selected, fresh, named, onSelect }: { item: Inbo
       <span className="flex items-start gap-2">
         <VerbChip verb={item.verb} focusable={false} />
         <span className="wrap-words verbatim min-w-0 flex-1 text-13 font-medium text-text">
-          {card.run && <span className="text-muted">{issueRef(card.run.issue)} </span>}
+          {item.issue && <span className="text-muted">{issueRef(item.issue.id)} </span>}
           {item.title}
         </span>
       </span>
@@ -281,12 +281,16 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
         </span>
       </div>
       <h1 className="wrap-words verbatim mt-2 text-20 font-medium text-text">{item.title}</h1>
-      {run && (
+      {item.issue && (
         <div className="mt-1 flex flex-wrap gap-x-3 text-12">
-          <a href={run.url} target="_blank" rel="noreferrer" className="text-muted">
-            issue {issueRef(run.issue)}
-          </a>
-          {run.pr && prUrl && (
+          {item.issue.url ? (
+            <a href={item.issue.url} target="_blank" rel="noreferrer" className="text-muted">
+              issue {issueRef(item.issue.id)}
+            </a>
+          ) : (
+            <span className="text-muted">issue {issueRef(item.issue.id)}</span>
+          )}
+          {run?.pr && prUrl && (
             <a href={prUrl} target="_blank" rel="noreferrer" className="text-muted">
               pull request #{run.pr}
             </a>
@@ -373,7 +377,15 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
         </form>
       )}
 
-      {item.message && (
+      {item.message && card.kind === "stuck" && (
+        <section className="mt-6">
+          <div className="label-caps">what it waits for</div>
+          <div className="mt-2">
+            <Folded><Markdown text={item.message} className="text-13" /></Folded>
+          </div>
+        </section>
+      )}
+      {item.message && card.kind !== "stuck" && (
         <section className="mt-6">
           <button type="button" className="flex items-center gap-2 text-12 text-accent hover:underline" aria-expanded={note} aria-controls="agent-note" onClick={() => setNote(!note)} data-note>
             <span aria-hidden="true">{note ? "▾" : "▸"}</span>
@@ -386,7 +398,31 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
           )}
         </section>
       )}
+
+      {item.note && <AgentNote note={item.note} role={run?.role ?? "agent"} />}
     </article>
+  );
+}
+
+/** On a card triage rewrote: what the agent itself wrote, behind "show the agent's note". */
+function AgentNote({ note, role }: { note: string; role: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="mt-6" data-agent-note>
+      <button type="button" className="text-12 text-accent hover:underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "hide the agent's note" : "show the agent's note"}
+      </button>
+      {open && (
+        <div className="mt-2">
+          <div className="label-caps">what the {role} wrote</div>
+          <div className="mt-2">
+            <Folded>
+              <Markdown text={note} className="text-13" />
+            </Folded>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

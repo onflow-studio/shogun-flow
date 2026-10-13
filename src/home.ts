@@ -23,6 +23,8 @@ export function homePaths(home = homeDir()) {
     token: join(home, "token"),
     /** Secrets set on the board, mode 600 (`secrets.ts`). */
     secrets: join(home, "secrets.json"),
+    /** The daemon's log (`log.ts`): what each pass decided, one line each; the service's output goes there too. */
+    log: join(home, "daemon.log"),
   };
 }
 

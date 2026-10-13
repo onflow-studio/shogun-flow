@@ -30,6 +30,13 @@ describe("the heartbeat's words", () => {
     expect(heartbeatText(beat, NOW)).toBe("slept 6 h · looking now · up 2 d");
     expect(heartbeatText({ ...beat, lookedAt: NOW + 170_000, nextAt: NOW + 230_000 }, NOW + 180_000)).toBe("looked 10 s ago · next in 50 s · up 2 d");
   });
+
+  it("says the agent's usage limit in front while sessions are stopped on it", () => {
+    const limit = "Claude's usage limit, resumes ~11:00";
+    expect(heartbeatText({ startedAt: NOW - 2 * 3_600_000, lookedAt: NOW - 12_000, nextAt: NOW + 48_000, limit }, NOW)).toBe("stalled: Claude's usage limit, resumes ~11:00 · looked 12 s ago · next in 48 s · up 2 h");
+    expect(heartbeatText({ startedAt: NOW - 90_000, limit }, NOW)).toBe("stalled: Claude's usage limit, resumes ~11:00 · up 1 min");
+    expect(heartbeatText({ startedAt: NOW - 90_000, limit: null }, NOW)).toBe("up 1 min");
+  });
 });
 
 describe("the daemon's heartbeat", () => {
@@ -82,10 +89,10 @@ describe("the daemon's heartbeat", () => {
   it("names when it started, when it last looked and when it looks next", async () => {
     const { app, headers, path } = api();
     const before = (await (await app.request(`${path}/state`, { headers })).json()) as { heartbeat: unknown };
-    expect(before.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: null, nextAt: null, woke: null });
+    expect(before.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: null, nextAt: null, woke: null, limit: null });
     await app.request(`${path}/dispatch`, { method: "POST", headers, body: "{}" });
     const after = (await (await app.request(`${path}/state`, { headers })).json()) as { heartbeat: unknown };
-    expect(after.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: NOW, nextAt: NOW + 60_000, woke: null });
+    expect(after.heartbeat).toEqual({ startedAt: NOW - 3_600_000, lookedAt: NOW, nextAt: NOW + 60_000, woke: null, limit: null });
   });
 
   it("looks now when asked, and writes it down", async () => {
