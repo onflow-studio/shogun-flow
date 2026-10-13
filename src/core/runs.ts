@@ -8,6 +8,7 @@ import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:f
 import { join } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
+import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
@@ -72,6 +73,8 @@ export interface RunDeps {
   cleanupDelayMs?: number;
   /** How often a handed-over pull request is asked about until it is merged or closed. */
   followEveryMs?: number;
+  /** The deploy workflow whose runs on the base branch say when a merge went live (`codeHost.deployWorkflow`); null when deploys are not followed. */
+  deployWorkflow?(): string | null;
   /** How many days a finished run's folder is kept (`dispatch.keepRunsDays`); 30 without it. */
   keepRunsDays?(): number;
   /** Where each run's own temp folder is made (`makeRunTmp`); `/tmp` without it. */
@@ -2724,6 +2727,7 @@ export class RunManager {
       for (const group of handed.values()) await this.follow(group);
       for (const group of this.offBoard(handed).values()) await this.follow(group, false);
       await this.closeMovedOn();
+      await this.followDeploys(now);
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);
@@ -3090,7 +3094,107 @@ export class RunManager {
   }
 
   /** The owner's choice on a stuck card. A choice the tracker refuses throws, and the card stays open. */
+  // ---- the deploys: each merge followed to the run that took it live ----
+
+  /**
+   * Follows the deploy workflow's runs on the base branch, once per follow: each merged pull request
+   * of the last week gets its state in `shipped` (live, deploying, failed, waiting), and each run is
+   * told once as it starts, goes live or fails (`deploy.started`, `deploy.live`, `deploy.failed`, on
+   * the run that merged the pull request it carries, or on the project). A failed deploy opens one
+   * card on no run, with the merge's issue: retry the deploy, or give the base to a ci-fixer.
+   */
+  private async followDeploys(now: number): Promise<void> {
+    const workflow = this.d.deployWorkflow?.() ?? null;
+    if (!workflow || !this.d.codeHost.deploys) return;
+    const { db, project } = this.d;
+    const merged = db.mergedRuns(now - DEPLOY_WINDOW_MS, project);
+    if (!merged.length) return;
+    const merges = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
+    const since = Math.min(...merges.map((m) => m.mergedAt));
+    let runs;
+    try {
+      runs = await this.d.codeHost.deploys(workflow, this.d.baseBranch, since);
+    } catch (e) {
+      db.addEvent(project, null, "code-host", "deploy.warn", `the deploys could not be read: ${(e as Error).message}`.slice(0, 300));
+      return;
+    }
+    const key = `${project}:deploys`;
+    const known = JSON.parse(db.setting(key) ?? "{}") as Record<string, DeployWord>;
+    const { changes, known: next } = deployChanges(runs, merges, known);
+    const runOf = (pr: number) => merged.find((r) => r.pr === pr) ?? null;
+    for (const c of changes) {
+      const prs = c.carries.map((pr) => `#${pr}`).join(", ");
+      const carrying = prs ? ` carrying ${prs}` : "";
+      const first = c.carries[0] != null ? runOf(c.carries[0]) : null;
+      if (c.word === "started") db.addEvent(project, first?.id ?? null, "code-host", "deploy.started", `deploy ${c.run.id} started${carrying}`);
+      else if (c.word === "live") {
+        for (const pr of c.carries) {
+          const r = runOf(pr);
+          db.addEvent(project, r?.id ?? null, "code-host", "deploy.live", `pull request #${pr} is live: deploy ${c.run.id} finished ${spanWords((c.run.finishedAt ?? now) - (r?.merged_at ?? c.run.startedAt))} after the merge`);
+        }
+        if (!c.carries.length) db.addEvent(project, null, "code-host", "deploy.live", `deploy ${c.run.id} finished, carrying nothing merged by a run`);
+      } else {
+        db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} failed${carrying}: ${c.run.url}`);
+        if (first) await this.deployFailedCard(first, c.run.id, c.run.url);
+      }
+    }
+    for (const s of shippedView(merges, runs)) {
+      db.setShipped({ project, pr: s.pr, merged_at: s.mergedAt, state: s.state, live_at: s.liveAt, deploy_run: s.run?.id ?? null, deploy_url: s.run?.url ?? null }, now);
+      // A merge that went live after its deploy failed: the card asking about that deploy is done with.
+      if (s.state === "live") {
+        const issue = runOf(s.pr)?.issue;
+        for (const c of db.openCards(undefined, project).filter((c) => c.kind === "stuck" && !c.run_id && c.issue === issue && db.setting(`${project}:deploy.card:${c.id}`) !== null)) {
+          db.closeCard(c.id, "dismissed", `pull request #${s.pr} is live`);
+          db.addEvent(project, null, "shogun", "card.closed", `the deploy of #${s.pr} went live: its card is closed`);
+          this.d.changed();
+        }
+      }
+    }
+    db.setSetting(key, JSON.stringify(next));
+    if (changes.length) this.d.changed();
+  }
+
+  /** One card for a failed deploy, on the merged run's issue: retry the deploy, or a ci-fixer on the base. A card already open for the issue is kept. */
+  private async deployFailedCard(merged: Run, runId: number, url: string): Promise<void> {
+    const { db, project } = this.d;
+    if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
+    const choices: Choice[] = [
+      { label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` },
+      ...(this.roleAt("red") && this.d.codeHost.baseChecks ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
+    ];
+    const question = `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: retry it, or open a ci-fixer on ${this.d.baseBranch}?`;
+    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: `${merged.url}\n\n${url}`, choices });
+    db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
+    db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    this.notifyStuck(card);
+  }
+
+  /** The owner's choice on a failed deploy's card: the deploy run again, or the base to a ci-fixer. True when the card was one. */
+  private async answerDeploy(card: Card, a: { option?: number; text?: string }, by: string): Promise<boolean> {
+    const { db, project } = this.d;
+    const runId = db.setting(`${project}:deploy.card:${card.id}`);
+    if (runId === null) return false;
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    if (!choice) return true;
+    if (choice.label.startsWith("retry")) {
+      if (!this.d.codeHost.rerunWorkflow) throw new Error("the code host cannot run a workflow again");
+      await this.d.codeHost.rerunWorkflow(Number(runId));
+      db.addEvent(project, null, by, "deploy.retry", `deploy ${runId} asked to run again`);
+    } else {
+      const base = await this.baseState();
+      if (!base) throw new Error(`${this.d.baseBranch}'s checks could not be read`);
+      await this.fixBase(base.checks === "red" ? base : { ...base, checks: "red", failed: base.failed.length ? base.failed : ["the deploy"] });
+      db.addEvent(project, null, by, "deploy.fix", `a ci-fixer takes ${this.d.baseBranch} after deploy ${runId} failed`);
+    }
+    db.closeCard(card.id, "answered", choice.label);
+    db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    this.d.changed();
+    return true;
+  }
+
   private async answerStuck(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
+    if (await this.answerDeploy(card, a, by)) return;
     const { db, project } = this.d;
     const issue = card.issue!;
     const key = `${project}:${STUCK}${issue}`;

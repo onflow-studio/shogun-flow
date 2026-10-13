@@ -288,6 +288,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "tracker": { "readyLabel": "ready", "planLabel": "shogun:plan", "comment": true, "skipLabels": [] },
   "agent": { "kind": "claude", "model": null, "permissions": "auto" },
   "workspace": { "baseBranch": null },
+  "codeHost": { "deployWorkflow": null },
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
@@ -296,6 +297,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
 ```
 
 An issue carrying one of `skipLabels` (say `["blocked", "on hold"]`, whatever their case) never starts, to be built or planned, even when it is labelled `ready`: the queue shows it waiting, "labelled blocked".
+
+Deploys (`codeHost.deployWorkflow`, say `"deploy.yml"`: the workflow, by file name or name, whose runs on the base branch take a merge to production) are followed with the pull requests: each merge is `live` on the first run that finished green after it, `deploying` while one runs, and its deploy `failed` when the last run after it ended red. Done says it per merged pull request with a merge-to-live median, the timeline adds the step and reads `live`, and a failed deploy opens one card: run the deploy again, or give the base branch to a ci-fixer. Roles may run `on deploy.failed` and `on deploy.live`.
 
 Serial lanes (`dispatch.lanes`, say `[{ "name": "db", "paths": ["packages/db/migrations/*"] }]`) keep pull requests that would conflict every time, two migrations or two edits of one generated file, from being open at once. A lane is held while an open pull request touches one of its paths, or while a builder works on an issue whose plan names it (`lane: db` on a line of its own; the planner writes it when the plan touches the lane's paths, and `{{lanes}}` tells it which). An issue in a held lane waits, "waits for the db lane (#41)", the lane's pull request merges first in the merge line, and a builder in a lane is told what it merges after. Patterns are from the repository's root: `*` matches within one segment, `**` across them, a bare file name matches it anywhere.
 

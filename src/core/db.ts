@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
-import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS triage_rules (
   overrides INTEGER NOT NULL DEFAULT 0, proposal INTEGER, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS triage_rules_project ON triage_rules (project, id);
+CREATE TABLE IF NOT EXISTS shipped (
+  project TEXT NOT NULL, pr INTEGER NOT NULL, merged_at INTEGER NOT NULL, state TEXT NOT NULL,
+  live_at INTEGER, deploy_run INTEGER, deploy_url TEXT, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project, pr)
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -243,6 +248,18 @@ export class Db {
   revertOf(project: string, pr: number): number | null {
     const r = this.db.prepare("SELECT pr FROM runs WHERE project = ? AND reverts = ? AND pr_closed_at IS NULL ORDER BY started_at DESC LIMIT 1").get(project, pr) as { pr: number } | undefined;
     return r?.pr ?? null;
+  }
+
+  /** Where a merged pull request's deploy stands, kept per project and pull request (`shippedView` writes it). */
+  shipped(project: string): ShippedRow[] {
+    return this.db.prepare("SELECT * FROM shipped WHERE project = ? ORDER BY merged_at DESC").all(project) as unknown as ShippedRow[];
+  }
+
+  /** Writes a merge's deploy state; the same state again changes nothing but the time. */
+  setShipped(row: Omit<ShippedRow, "updated_at">, at = Date.now()): void {
+    this.db
+      .prepare("INSERT INTO shipped (project, pr, merged_at, state, live_at, deploy_run, deploy_url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (project, pr) DO UPDATE SET merged_at = excluded.merged_at, state = excluded.state, live_at = excluded.live_at, deploy_run = excluded.deploy_run, deploy_url = excluded.deploy_url, updated_at = excluded.updated_at")
+      .run(row.project, row.pr, row.merged_at, row.state, row.live_at, row.deploy_run, row.deploy_url, at);
   }
 
   /** Runs whose pull request merged since `since`, oldest first. */

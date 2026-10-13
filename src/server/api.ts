@@ -24,6 +24,7 @@ import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatc
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
 import { parseRole, triggerText, type Role } from "../core/roles.ts";
+import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
@@ -531,7 +532,7 @@ export function makeApi(d: ApiDeps): Hono {
     const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), now });
+    const attention = attentionView({ mode, pipeline: view, cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -541,14 +542,31 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const now = Date.now();
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, now }));
+    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, shipped: shippedOf(p), now }));
   });
+
+  /** Where each merged pull request's deploy stands, by pull request, when the project follows deploys; undefined otherwise. */
+  const shippedOf = (p: Served) => (p.config.codeHost.deployWorkflow ? new Map(db.shipped(p.project).map((s) => [s.pr, { state: s.state, liveAt: s.live_at, url: s.deploy_url }])) : undefined);
+  /** The merged pull requests whose deploy failed, with the issue each came from, for Home's stopped items. */
+  const deployFailedOf = (p: Served) => {
+    const failed = (p.config.codeHost.deployWorkflow ? db.shipped(p.project) : []).filter((s) => s.state === "failed");
+    if (!failed.length) return undefined;
+    const merged = db.mergedRuns(Date.now() - DEPLOY_WINDOW_MS, p.project);
+    return failed.map((s) => {
+      const r = merged.find((m) => m.pr === s.pr);
+      return { pr: s.pr, issue: r?.issue ?? "", title: r?.title ?? `pull request #${s.pr}`, run: r?.id ?? null, since: s.updated_at };
+    });
+  };
 
   /** What got merged: the counts (and how many shogun-flow merged on its own), touches and tokens per merged pull request, and the merged pull requests, newest first. */
   app.get("/api/p/:project/done", (c) => {
     const p = served(c);
     const now = Date.now();
-    const pullRequests = db.mergedPrs(200, p.project);
+    const shipped = shippedOf(p);
+    const pullRequests = db.mergedPrs(200, p.project).map((pr) => {
+      const s = shipped?.get(pr.pr);
+      return s ? { ...pr, deploy: { state: s.state, words: shipWords({ state: s.state, liveAt: s.liveAt, mergedAt: pr.merged_at }), liveAt: s.liveAt, url: s.url } } : pr;
+    });
     return c.json({
       merged: { day: db.touchStats(1, now, p.project).merged, week: db.touchStats(7, now, p.project).merged },
       auto: { day: db.autoMerged(1, now, p.project), week: db.autoMerged(7, now, p.project) },
@@ -557,6 +575,8 @@ export function makeApi(d: ApiDeps): Hono {
       since: db.since(p.project),
       now,
       pullRequests,
+      // The median from merge to live over the week's shipped merges; null without a deploy workflow or a merge that went live.
+      liveMedian: shipped ? liveMedian(db.shipped(p.project).map((s) => ({ pr: s.pr, mergedAt: s.merged_at, state: s.state, liveAt: s.live_at, run: null }))) : null,
     });
   });
 

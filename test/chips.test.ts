@@ -35,7 +35,7 @@ function rendered(): ChipKind[] {
     checksKind(null),
     ...reviews.map(reviewKind),
     ...[true, false, null].map(conflictsKind),
-    ...(["files", "hold-label", "held", "doing", "paused", "revert", "example", "held-by-you", "auto-merge", "merged:auto", "touches", "tokens", "trigger-label"] as const),
+    ...(["files", "hold-label", "held", "doing", "paused", "revert", "example", "held-by-you", "auto-merge", "merged:auto", "live", "touches", "tokens", "trigger-label"] as const),
     ...Object.keys(LINE).map((s) => `line:${s}` as ChipKind),
     ...ENDINGS.map((e) => `ending:${e}` as const),
     ...ISSUE_STATES.map((s) => `state:${s}` as const),

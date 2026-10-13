@@ -59,6 +59,26 @@ describe("the timeline", () => {
     expect(view()).toEqual({ days: [], count: 0, moving: 0 });
   });
 
+  it("follows a merge to its deploy: live as a step and the chip, deploying, or deploy failed", () => {
+    const merged = (id: string, pr: number) => run(id, { status: "done", outcome: "ready", pr, started_at: NOW - 5 * HOUR, ended_at: NOW - 4 * HOUR, merged_at: NOW - HOUR });
+    const shipped = new Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>([
+      [50, { state: "live", liveAt: NOW - 48 * MIN }],
+      [51, { state: "deploying", liveAt: null }],
+      [52, { state: "failed", liveAt: null }],
+    ]);
+    const v = view({ merged: [merged("10", 50), merged("11", 51), merged("12", 52)] }, { shipped });
+    const by = Object.fromEntries(v.days[0]!.items.map((x) => [x.issue, x]));
+    expect(by["10"]!.line).toBe("… → built → PR #50 → merged → live");
+    expect(by["10"]).toMatchObject({ live: true, merged: true, stage: "merged" });
+    expect(by["10"]!.steps.at(-1)).toEqual({ text: "live", at: NOW - 48 * MIN, stage: "merged" });
+    expect(by["11"]!.line).toBe("… → built → PR #51 → merged → deploying");
+    expect(by["11"]).toMatchObject({ live: false });
+    expect(by["12"]!.line).toBe("… → built → PR #52 → merged → deploy failed");
+    expect(by["12"]!.steps.at(-1)).toMatchObject({ text: "deploy failed", stage: "stopped" });
+    // Without a deploy workflow nothing is said past the merge.
+    expect(view({ merged: [merged("10", 50)] }).days[0]!.items[0]).toMatchObject({ line: "building → built → PR #50 → merged", live: false });
+  });
+
   it("reads one line per issue: the steps so far, joined by arrows, the last one what it does now", () => {
     const building = run("585", { started_at: NOW - 20 * MIN });
     const checking = run("586", { status: "checking", pr: 608, started_at: NOW - 50 * MIN });
@@ -153,7 +173,8 @@ describe("the fixture", () => {
         const flags = d.items.map((x) => x.merged);
         expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
       }
-      if (p === "acme/gadgets") expect(t.days[0]!.items[0]!.line).toBe("… → PR #500 → in review → review ok → merged");
+      // gadgets follows its deploys: the newest merge is still deploying, the ones before it are live.
+      if (p === "acme/gadgets") expect(t.days[0]!.items.slice(0, 2).map((x) => x.line)).toEqual(["… → in review → review ok → merged → deploying", "… → built → PR #501 → merged → live"]);
     }
   });
 });
