@@ -99,13 +99,13 @@ function Graph({ title, series, now, peak, slices, last, hours }: { title: strin
             {series.map((x) => {
               const v = x.read(s);
               const share = barShare(v, top);
-              const inside = share >= 0.28;
+              const inside = share >= 0.2;
               return (
                 <div key={x.key} className="relative flex h-full min-w-0 flex-1 flex-col justify-end">
-                  {share > 0 && !inside && <span className="mono pb-px text-center text-[9px] leading-none text-muted">{x.figure(v!)}</span>}
+                  {share > 0 && !inside && <span className="mono pb-px text-center text-[9px] leading-none text-muted opacity-60">{x.figure(v!)}</span>}
                   {share > 0 && (
-                    <div className="flex justify-center rounded-t-[2px] pt-0.5" style={{ height: `${share * 100}%`, background: `linear-gradient(to top, color-mix(in srgb, ${x.hue} 55%, transparent), ${x.hue})`, opacity: i === slices.length - 1 ? 1 : 0.8 }} data-value={x.figure(v!)}>
-                      {inside && <span className="mono text-[9px] leading-none font-semibold text-bg">{x.figure(v!)}</span>}
+                    <div className="flex items-end justify-center rounded-t-[2px] pb-0.5" style={{ height: `${share * 100}%`, background: `linear-gradient(to top, color-mix(in srgb, ${x.hue} 55%, transparent), ${x.hue})`, opacity: i === slices.length - 1 ? 1 : 0.8 }} data-value={x.figure(v!)}>
+                      {inside && <span className="mono text-[9px] leading-none text-bg opacity-55">{x.figure(v!)}</span>}
                     </div>
                   )}
                 </div>
