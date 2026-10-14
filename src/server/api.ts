@@ -518,20 +518,52 @@ export function makeApi(d: ApiDeps): Hono {
   /** Jarvis's brief: every served project as Home reads it, the open cards and the last digest, in plain text (`src/jarvis.ts`). */
   const jarvisBriefNow = (catchUp: CatchUp | null = talkCatchUp) => {
     const now = Date.now();
+    const today = new Date(now).setHours(0, 0, 0, 0);
     const projects = d.projects();
+    const team = teamsOf();
     const pulses: PulseInput[] = projects.map((p) => {
       const home = homeOf(p, now);
       return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
     });
     const digest = latestDigest(projects.map((p) => p.project));
     const sentence = homeSentence(pulses, now);
+    // Today's tokens over the served projects, as the overview adds them up.
+    const tokens = { fresh: 0, cached: 0 };
+    for (const p of projects) {
+      const u = db.tokensSince(today, p.project);
+      tokens.fresh += u.input + u.output;
+      tokens.cached += u.cacheRead + u.cacheWrite;
+    }
     const brief = jarvisBrief({
       now,
       sentence,
       limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
-      projects: pulses.map((p) => ({ project: p.project, goal: (db.setting(`${p.project}:goal`) ?? "").trim(), line: projectLine(p, now), mode: p.mode, started: p.started, needs: p.needs, live: p.live.map((r) => ({ role: r.role, issue: r.issue, title: r.title, stage: r.stage })), stopped: p.stopped, stages: p.stages, next: p.next })),
+      machine: { live: db.liveRuns().length, cap: d.maxAgents(), tokens, problems: d.problems() },
+      projects: pulses.map((p, k) => {
+        const s = projects[k]!;
+        return {
+          project: p.project,
+          team: team(s),
+          goal: (db.setting(`${p.project}:goal`) ?? "").trim(),
+          line: projectLine(p, now),
+          mode: p.mode,
+          started: p.started,
+          autoMerge: autoMergeHere(db, p.project, s.config),
+          pull: pullOn(p.project),
+          needs: p.needs,
+          live: p.live.map((r) => ({ role: r.role, issue: r.issue, title: r.title, stage: r.stage, status: r.status, startedAt: r.started_at })),
+          mergeLine: s.runs.mergeLineView().length,
+          ready: p.stages.find((x) => x.key === "ready")?.count ?? 0,
+          mergedToday: new Set(db.mergedRuns(today, p.project).map((r) => r.pr)).size,
+          parked: s.runs.parks(now).length,
+          stopped: p.stopped,
+          stages: p.stages,
+          next: p.next,
+        };
+      }),
       // A permission's question carries its command, which can hold a secret: only the tool's name, as on the phone.
-      cards: inbox().map((c) => ({ project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.kind === "permission" ? permissionWords(c.question) : c.question })),
+      cards: inbox().map((c) => ({ id: c.id, project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.kind === "permission" ? permissionWords(c.question) : c.question })),
+      snoozed: snoozed().length,
       digest: digest ? digest.lines.map((l) => l.text) : null,
       catchUp,
     });
