@@ -6,6 +6,7 @@ import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, PrState, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { TOOLS, type ToolCtx } from "../src/jarvis-tools/index.ts";
 import { issueStory, readPr, readRun, spoken, type PrInfo } from "../src/jarvis-tools/see.ts";
+import { plainText, spokenIssue } from "../src/jarvis-tools/issue.ts";
 import { SecretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import type { TimelineView } from "../src/timeline.ts";
@@ -220,5 +221,33 @@ describe("the API Jarvis sees through", () => {
     expect((body.runs as Array<{ id: string }>).map((r) => r.id)).toEqual(["r1", "r2"]);
     expect((await get(`${P}/issues/%2342/runs`)).body.runs).toHaveLength(2);
     expect((await get(`/api/p/${encodeURIComponent("acme/gadgets")}/issues/42/runs`)).status).toBe(404);
+  });
+
+  it("watches a live run even when an outcome is written before it ends", async () => {
+    const live = run("r2", { status: "checking", outcome: "ok", stage: "waiting on checks" });
+    const ctx = fake({
+      [`${P}/issues/42/runs`]: { runs: [{ ...live, ending: "review ok" }, { ...run("r3", { status: "done", ended_at: NOW - MIN, outcome: "ok", role: "reviewer" }), ending: "review ok" }] },
+      [`${P}/runs/r2`]: { run: live, events: [], cards: [] },
+    });
+    expect(await readRun.run({ project: "acme/widgets", issue: "42" }, ctx)).toContain("The builder on #42, Fix the widget, is waiting on its pull request's checks");
+    expect(ctx.asked).toContain(`GET ${P}/runs/r2`);
+  });
+});
+
+describe("read_issue for the ear", () => {
+  it("makes a markdown description plain sentences, code and links gone, cut near 600", () => {
+    const md = "## Why\nThe **widget** breaks on [empty lists](https://example.com/x).\n\n```ts\nconst a = 1;\n```\n- [ ] add a guard\n- keep `list()` fast\n| a | b |\n|---|---|\n| 1 | 2 |\n<!-- hidden -->";
+    const t = plainText(md);
+    expect(t).toBe("Why. The widget breaks on empty lists. (a code block). add a guard. keep list() fast. a, b. 1, 2.");
+    expect(t).not.toMatch(/https?:|[`#*|]/);
+    const long = plainText("word ".repeat(400));
+    expect(long.length).toBeLessThanOrEqual(600);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("keeps the issue's head and makes only the description plain", () => {
+    const raw = "#42: Fix the widget\nOpen.\nLabels: ready.\n\n# Steps\n1. open `widgets`";
+    expect(spokenIssue(raw)).toBe("#42: Fix the widget\nOpen.\nLabels: ready.\n\nSteps. open widgets.");
+    expect(spokenIssue("#42: x\nOpen.\n\n(no description)")).toBe("#42: x\nOpen.\n\n(no description)");
   });
 });

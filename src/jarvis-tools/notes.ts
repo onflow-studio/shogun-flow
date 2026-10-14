@@ -1,5 +1,6 @@
 // The owner's note to every agent of a project, by voice: set (typed into every live session now)
 // or cleared, through `POST /api/p/:project/notes` as Settings does it.
+import { scrub } from "../jarvis-memory.ts";
 import { noProject, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
 const short = (project: string) => project.slice(project.indexOf("/") + 1);
@@ -62,5 +63,23 @@ export const clearNote: JarvisTool = {
     const project = projectArg(args, ctx);
     await ctx.call("POST", `/api/p/${encodeURIComponent(project)}/notes`, { clear: true });
     return `The note to every agent on ${short(project)} is cleared.`;
+  },
+};
+
+export const readNotes: JarvisTool = {
+  name: "read_notes",
+  description: "Reads the owner's note to every agent of a project, the one every session is told, or says there is none.",
+  parameters: {
+    properties: { project: { type: "string", description: "The project as the brief names it: owner/name, or its short name" } },
+    required: ["project"],
+  },
+  mark: (args) => `reading ${short(text(args, "project", 80))}'s note`,
+  async run(args, ctx) {
+    const arg = text(args, "project");
+    const project = projectOf(arg, ctx.projects());
+    if (!project) return noProject(arg, ctx.projects());
+    const { notes } = await ctx.call<{ notes?: string }>("GET", `/api/p/${encodeURIComponent(project)}/notes`);
+    const note = (notes ?? "").trim();
+    return note ? `The note to every agent on ${short(project)}: "${scrub(note, 1200)}"` : `There is no note to the agents on ${short(project)}.`;
   },
 };

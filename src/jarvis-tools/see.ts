@@ -1,7 +1,7 @@
 // Seeing everything: a pull request as the daemon knows it, what a run is doing now, and an issue's
 // story so far. Lookups only, each through the board's own endpoints, put in words to be spoken.
 import { endingOf, issueRef, type Ending } from "../core/outcome.ts";
-import type { Card, Checks, PrState, Run } from "../core/types.ts";
+import { LIVE, type Card, type Checks, type PrState, type Run } from "../core/types.ts";
 import type { LineItem, MergeItem } from "../core/runs.ts";
 import { FEED_TYPES, feedItems } from "../team.ts";
 import type { TimelineItem, TimelineView } from "../timeline.ts";
@@ -163,10 +163,12 @@ export const readRun: JarvisTool = {
       if (!issue) return "Name the issue, or the run.";
       const { runs } = await ctx.call<{ runs: RunBrief[] }>("GET", `${base}/issues/${encodeURIComponent(issue)}/runs`);
       if (!runs.length) return `No run on ${issueRef(issue)} in ${r.project} yet.`;
-      const pick = runs.filter((x) => x.ending == null).at(-1) ?? runs.at(-1)!;
+      // The live one: not ended, whatever its outcome says so far; else the latest.
+      const pick = runs.filter((x) => x.ended_at == null || LIVE.includes(x.status)).at(-1) ?? runs.at(-1)!;
       id = pick.id;
       others = runs.length - 1;
     }
+    // The run's page also captures 200 lines of its screen, which this summary never reads: the endpoint has no way to leave it out yet.
     return runText(await ctx.call<RunPage>("GET", `${base}/runs/${encodeURIComponent(id)}`), others, ctx.now());
   },
 };
