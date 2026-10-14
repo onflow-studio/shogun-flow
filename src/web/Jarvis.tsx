@@ -5,9 +5,10 @@
 // call told the conversation so far (`historyText`), so Jarvis picks up where it left off.
 import type { Conversation as Talk } from "@elevenlabs/client";
 import { useEffect, useRef, useState } from "react";
+import type { OrbState } from "thinking-orbs";
+import { MODE_DRAWS, resolvePreset } from "thinking-orbs/engine";
 import { historyText, RESUME_GREETING } from "../jarvis.ts";
 import { get, type MachineView, post } from "./api.ts";
-import { Button, Orb } from "./ui.tsx";
 
 type Phase = "idle" | "connecting" | "listening" | "speaking";
 /** A line of the transcript: the owner's, Jarvis's, or a mark between talks (`paused`). */
@@ -64,7 +65,6 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const [hearing, setHearing] = useState<string | null>(null);
   const talk = useRef<Talk | null>(null);
   const brief = useRef("");
-  const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     get<MachineView>("/api/machine")
@@ -73,10 +73,6 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     return () => void talk.current?.endSession();
   }, []);
   useEffect(() => writeKept(lines), [lines]);
-  // Newest on top, so the list goes back to its top. A block, not an arrow's value: scrollTo returns a promise in newer browsers, which React would call as the cleanup.
-  useEffect(() => {
-    list.current?.scrollTo({ top: 0 });
-  }, [lines.length, hearing !== null]);
 
   // While a talk goes on, the brief again each minute, sent only when the board changed.
   useEffect(() => {
@@ -176,13 +172,28 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   if (!machine) return <div className="px-6 py-6 text-muted">reading Jarvis's setup</div>;
   const missing = !machine.jarvis.on ? "Jarvis is off" : !machine.jarvis.key ? "ElevenLabs' key is not set" : !machine.jarvis.agentId ? "Jarvis has no agent yet" : null;
   const idleSays = resumable ? "paused" : "not listening";
+  // On screen only the last exchange: the owner's last words (or what Jarvis hears them say now) and Jarvis's last reply.
+  // A tool at work shows beside the state while it is the newest line of a live talk; the rest of the transcript is kept, unseen.
+  const lastYou = hearing ?? said.findLast((l) => l.who === "you")?.text ?? null;
+  const lastJarvis = said.findLast((l) => l.who === "jarvis")?.text ?? null;
+  const newest = lines.at(-1);
+  const doing = live && newest?.who === "mark" && newest.text !== "paused" ? newest.text : null;
+  const canMute = live && phase !== "connecting";
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex flex-none flex-col items-center gap-4 px-6 pt-10 pb-6 max-md:px-4">
-        <button type="button" className="rounded-full disabled:opacity-50" disabled={!!missing || phase === "connecting"} onClick={go} aria-label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}>
-          <Orb state={ORB[phase]} size={160} label={`Jarvis: ${live ? SAYS[phase] : idleSays}`} />
-        </button>
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1.4fr)] justify-items-center overflow-hidden px-6 max-md:px-4">
+      <div aria-hidden="true" />
+      <button
+        type="button"
+        className="size-[clamp(200px,min(44vmin,44vh),640px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(160px,min(64vw,42vh),320px)]"
+        disabled={!!missing || phase === "connecting"}
+        onClick={go}
+        aria-label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
+        aria-keyshortcuts="Space"
+      >
+        <BigOrb state={ORB[phase]} rest={!live || muted} off={!!missing} label={`Jarvis: ${missing ? "off" : muted ? "muted" : live ? SAYS[phase] : idleSays}`} />
+      </button>
+      <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
         <div className="text-13 text-muted" aria-live="polite">
           {missing ? (
             <>
@@ -190,59 +201,120 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             </>
           ) : (
             <>
-              {muted ? "muted" : live ? SAYS[phase] : idleSays}
-              <span className="text-dim">
-                {" "}
-                · space to {live ? "pause, m to mute" : resumable ? "resume" : "talk"}
-              </span>
+              <span className={live && !muted ? "text-accent" : undefined}>{muted ? "muted" : live ? SAYS[phase] : idleSays}</span>
+              {doing && <span> · {doing}</span>}
             </>
           )}
         </div>
+        {!missing &&
+          (lastYou || lastJarvis ? (
+            <div className="grid gap-3">
+              {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
+              {lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
+            </div>
+          ) : (
+            <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
+          ))}
+        {problem && <p className="text-12 text-danger">{problem}</p>}
         {!missing && (
-          <div className="flex gap-2">
-            <Button variant={live ? "secondary" : "primary"} disabled={phase === "connecting"} onClick={go}>
-              {live ? "pause" : resumable ? "resume" : "talk"}
-            </Button>
-            {live && phase !== "connecting" && (
-              <Button variant="secondary" onClick={mute}>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-12 text-muted">
+            {canMute && (
+              <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={mute} aria-keyshortcuts="M">
                 {muted ? "unmute" : "mute"}
-              </Button>
+              </button>
             )}
             {!live && resumable && (
-              <Button variant="ghost" onClick={() => void start(false)}>
+              <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={() => void start(false)}>
                 new talk
-              </Button>
+              </button>
             )}
+            <span className="max-md:hidden">
+              <kbd className="font-mono">space</kbd> to {live ? "pause" : resumable ? "resume" : "talk"}
+              {canMute && (
+                <>
+                  , <kbd className="font-mono">m</kbd> to {muted ? "unmute" : "mute"}
+                </>
+              )}
+            </span>
           </div>
-        )}
-        {problem && <div className="text-12 text-danger">{problem}</div>}
-      </div>
-      <div ref={list} className="min-h-0 flex-1 overflow-auto border-t border-border px-6 py-4 max-md:px-4">
-        {lines.length || hearing ? (
-          <div className="mx-auto grid max-w-2xl gap-3">
-            {hearing && (
-              <div className="grid grid-cols-[4.5rem_1fr] gap-3 text-13 leading-relaxed" aria-live="off">
-                <span className="text-muted">you</span>
-                <span className="text-muted">{hearing}</span>
-              </div>
-            )}
-            {[...lines].reverse().map((l) =>
-              l.who === "mark" ? (
-                <div key={l.id} className="text-center text-11 text-dim">
-                  {l.text}
-                </div>
-              ) : (
-                <div key={l.id} className="grid grid-cols-[4.5rem_1fr] gap-3 text-13 leading-relaxed">
-                  <span className={l.who === "you" ? "text-muted" : "text-accent"}>{l.who}</span>
-                  <span className="text-text">{l.text}</span>
-                </div>
-              ),
-            )}
-          </div>
-        ) : (
-          <p className="mx-auto max-w-2xl text-12 text-dim">Ask what needs you, what is stuck, or how a project is doing. Jarvis knows what Home knows, and changes nothing. Pause whenever you like: resuming picks up where you left off.</p>
         )}
       </div>
     </div>
   );
+}
+
+/** Whether the owner asked for less motion: the orb then holds one still frame. */
+function useStill(): boolean {
+  const query = "(prefers-reduced-motion: reduce)";
+  const [still, setStill] = useState(() => typeof matchMedia !== "undefined" && matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof matchMedia === "undefined") return;
+    const q = matchMedia(query);
+    const on = (e: MediaQueryListEvent) => setStill(e.matches);
+    q.addEventListener("change", on);
+    return () => q.removeEventListener("change", on);
+  }, []);
+  return still;
+}
+
+/**
+ * The page's orb: the library's 64 design painted at whatever size the page lays it out. `ThinkingOrb` gives its canvas
+ * the preset's pixels (64 or 20, twice that on a dense screen), so drawn at 400px it blurs; this paints the same vector
+ * frame (`thinking-orbs/engine`) into a canvas whose pixels follow its size on screen, so it stays sharp. At rest it
+ * slows and dims; off, or under reduced motion, it holds one frame.
+ */
+function BigOrb({ state, rest, off, label }: { state: OrbState; rest: boolean; off: boolean; label: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const still = useStill();
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const { mode, speed, opts } = resolvePreset(state, 64);
+    const draw = MODE_DRAWS[mode];
+    const pace = speed * (rest ? 0.5 : 1);
+    const frozen = still || off;
+    const paint = () => {
+      const k = canvas.width / 64;
+      ctx.setTransform(k, 0, 0, k, 0, 0);
+      ctx.clearRect(0, 0, 64, 64);
+      draw(ctx, 64, frozen ? 0.6 : (performance.now() / 1000) * pace, true, opts);
+    };
+    let frame = 0;
+    let running = false;
+    const tick = () => {
+      paint();
+      if (running) frame = requestAnimationFrame(tick);
+    };
+    const run = () => {
+      if (running || frozen || document.visibilityState === "hidden") return;
+      running = true;
+      frame = requestAnimationFrame(tick);
+    };
+    const halt = () => {
+      running = false;
+      cancelAnimationFrame(frame);
+    };
+    // The canvas's pixels follow its size on screen and the screen's density (three at most).
+    const fit = () => {
+      const px = Math.max(64, Math.round(canvas.clientWidth * Math.min(3, devicePixelRatio || 1)));
+      if (canvas.width !== px) {
+        canvas.width = px;
+        canvas.height = px;
+      }
+      paint();
+    };
+    const sized = new ResizeObserver(fit);
+    sized.observe(canvas);
+    fit();
+    run();
+    const seen = () => (document.visibilityState === "hidden" ? halt() : run());
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      halt();
+      sized.disconnect();
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [state, rest, off, still]);
+  return <canvas ref={ref} role="img" aria-label={label} className={`block size-full transition-opacity duration-700 motion-reduce:transition-none ${off ? "opacity-30" : rest ? "opacity-60" : "opacity-100"}`} />;
 }
