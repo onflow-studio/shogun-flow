@@ -43,7 +43,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, workingSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
-import { windowHours } from "../core/metrics.ts";
+import { slices, slicesOf, windowHours } from "../core/metrics.ts";
 import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
@@ -1296,11 +1296,14 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ removed: name, note, worktrees: await worktreesLeft() });
   });
 
-  /** The machine's samples over the last day (`?hours=24`) or week (`?hours=168`), thinned for the graphs on Status. */
+  /** The machine's samples over the last day (`?hours=24`) or week (`?hours=168`), thinned, and cut into the bars of the graphs on Status (`slicesOf`). */
   app.get("/api/metrics", (c) => {
     const hours = windowHours(c.req.query("hours"));
     const now = Date.now();
-    return c.json({ hours, since: now - hours * 3_600_000, until: now, samples: db.metrics(now - hours * 3_600_000, now) });
+    const spans = slices(hours, now);
+    const since = spans[0]!.from;
+    const samples = db.metrics(since, now);
+    return c.json({ hours, since, until: now, samples, slices: slicesOf(spans, db.metrics(since, now, Number.MAX_SAFE_INTEGER), (a, b) => db.countsSince(a, b)) });
   });
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */

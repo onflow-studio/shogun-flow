@@ -2,8 +2,8 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Db } from "../src/core/db.ts";
-import { KEEP_METRICS_MS, POINTS, type Sample, sampleOf, thin, windowHours } from "../src/core/metrics.ts";
-import { linePath } from "../src/web/Graphs.tsx";
+import { KEEP_METRICS_MS, POINTS, type Sample, sampleOf, slices, slicesOf, thin, windowHours } from "../src/core/metrics.ts";
+import { barShare } from "../src/web/Graphs.tsx";
 
 const T0 = Date.UTC(2026, 9, 8, 12);
 const MIN = 60_000;
@@ -59,13 +59,32 @@ describe("the machine's samples", () => {
     expect(db.metrics(0, T0 + 10 * MIN)).toHaveLength(10);
   });
 
-  it("draw as a path across the window, a flat zero on the baseline", () => {
-    const samples = [sample(T0, { agents: 0 }), sample(T0 + 30 * MIN, { agents: 2 }), sample(T0 + 60 * MIN, { agents: 1 })];
-    const { d, max } = linePath(samples, (s) => s.agents, T0, T0 + 60 * MIN);
-    expect(max).toBe(2);
-    expect(d).toMatch(/^M2\.0 54\.0 L150\.0 2\.0 L298\.0 28\.0$/);
-    expect(linePath([], (s) => s.agents, T0, T0 + 1).d).toBe("");
-    expect(linePath([sample(T0, { agents: 0 })], (s) => s.agents, T0, T0 + 1).d).toBe("M2.0 54.0");
+  it("cut a window into whole slices: twelve of two hours for a day, seven days for a week", () => {
+    const at = new Date(2026, 9, 14, 9, 25).getTime();
+    const day = slices(24, at);
+    expect(day).toHaveLength(12);
+    expect(new Date(day.at(-1)!.to).getHours()).toBe(10);
+    expect(day.at(-1)!.to - day[0]!.from).toBe(24 * 3_600_000);
+    const week = slices(168, at);
+    expect(week).toHaveLength(7);
+    expect(new Date(week.at(-1)!.to)).toEqual(new Date(2026, 9, 15));
+  });
+
+  it("count each slice exactly and read its samples: the peak of agents, the mean load, the least free memory", () => {
+    const spans = [{ from: T0, to: T0 + 60 * MIN }, { from: T0 + 60 * MIN, to: T0 + 120 * MIN }];
+    const samples = [sample(T0, { agents: 1, load: 0.2, memory: 0.6 }), sample(T0 + 30 * MIN, { agents: 3, load: 0.4, memory: 0.5 })];
+    const got = slicesOf(spans, samples, (a) => ({ merges: a === T0 ? 2 : 0, opened: 1, answered: 0 }));
+    expect(got[0]).toMatchObject({ agents: 3, merges: 2, opened: 1, memory: 0.5 });
+    expect(got[0]!.load).toBeCloseTo(0.3);
+    expect(got[1]).toMatchObject({ agents: null, load: null, memory: null, merges: 0 });
+  });
+
+  it("size a bar against the graph's top, a sliver at the least above zero", () => {
+    expect(barShare(0, 5)).toBe(0);
+    expect(barShare(null, 5)).toBe(0);
+    expect(barShare(5, 5)).toBe(1);
+    expect(barShare(1, 100)).toBe(0.06);
+    expect(barShare(0.3, 0.3)).toBe(0.3);
   });
 
   it("render on Status as four graphs with a figure each and a window toggle", async () => {

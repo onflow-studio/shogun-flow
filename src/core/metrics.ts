@@ -1,7 +1,7 @@
 // The machine's samples over time (pure): what one sample holds, how often one is taken, how long they
 // are kept, and how a window of them is thinned for the board. The daemon takes one every `SAMPLE_MS`
 // from what it already knows (the live runs, the day's events, the machine gauge, the accounts' headroom);
-// Status draws the last day, or the last week, as four small lines.
+// Status draws the last day, or the last week, as four small bar charts (`slicesOf`).
 
 /** How often the daemon samples. */
 export const SAMPLE_MS = 30_000;
@@ -80,4 +80,48 @@ export function sampleOf(at: {
     memory: num(at.machine?.freeMemory ?? 0),
     headroom: Object.fromEntries(Object.entries(at.headroom).map(([k, v]) => [k, Math.min(1, Math.max(0, num(v)))])),
   };
+}
+
+/** One bar of Status's graphs: a slice of the window, its exact counts and what the samples in it read (null with none). */
+export interface Slice {
+  from: number;
+  to: number;
+  /** The most runs at work at once. */
+  agents: number | null;
+  merges: number;
+  opened: number;
+  answered: number;
+  /** The mean load per core. */
+  load: number | null;
+  /** The least free memory. */
+  memory: number | null;
+}
+
+/**
+ * A window cut into whole slices: 12 of two hours for a day, 7 of a day for a week, the last one ending on the next
+ * whole hour (a day's slice at the next local midnight), so each bar is a span a person names.
+ */
+export function slices(hours: number, now: number): Array<{ from: number; to: number }> {
+  const end = new Date(now);
+  if (hours > 24) end.setHours(24, 0, 0, 0);
+  else end.setHours(end.getHours() + (end.getHours() % 2 ? 1 : 2), 0, 0, 0);
+  const n = hours > 24 ? 7 : 12;
+  const step = (hours > 24 ? 24 : 2) * 3_600_000;
+  return Array.from({ length: n }, (_, i) => ({ from: end.getTime() - (n - i) * step, to: end.getTime() - (n - i - 1) * step }));
+}
+
+/** Each slice with its counts (exact, from `count`) and its samples read: the peak of agents, the mean load, the least free memory. */
+export function slicesOf(spans: Array<{ from: number; to: number }>, samples: Sample[], count: (from: number, to: number) => { merges: number; opened: number; answered: number }): Slice[] {
+  return spans.map(({ from, to }) => {
+    const inside = samples.filter((s) => s.ts >= from && s.ts < to);
+    const any = inside.length > 0;
+    return {
+      from,
+      to,
+      ...count(from, to - 1),
+      agents: any ? Math.max(...inside.map((s) => s.agents)) : null,
+      load: any ? inside.reduce((t, s) => t + s.load, 0) / inside.length : null,
+      memory: any ? Math.min(...inside.map((s) => s.memory)) : null,
+    };
+  });
 }
