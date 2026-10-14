@@ -1504,6 +1504,11 @@ export class RunManager {
     return this.placeOfRun(r) === "after-build" && this.d.db.latestEvent(r.id, ["merge.reread"]) != null;
   }
 
+  /** The last reviewer's verdict on a pull request, as the Merge page says it; `none` when no reviewer read it. */
+  reviewOf(pr: number): MergeItem["review"] {
+    return this.verdict(pr);
+  }
+
   /** What the after-build roles said of a pull request: changes when one asks for them, ok when one passed it, none otherwise. */
   private verdict(pr: number): MergeItem["review"] {
     const { readers, after } = this.roundOf(pr);

@@ -29,7 +29,7 @@ import type { RuleProposal } from "../core/learn.ts";
 import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
-import { issueRef } from "../core/outcome.ts";
+import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { teamName } from "../teams.ts";
@@ -791,6 +791,13 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(db.historyPage(served(c).project, { q: c.req.query("q")?.slice(0, 200) ?? null, before: c.req.query("before")?.slice(0, 300) ?? null, limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50 }));
   });
 
+  /** Every run on an issue, oldest first, each with how it ended: for Jarvis to find the one to watch. */
+  app.get("/api/p/:project/issues/:issue/runs", (c) => {
+    const p = served(c);
+    const runs = db.issueRuns(p.project, c.req.param("issue").replace(/^#/, "").slice(0, 80));
+    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r) })) });
+  });
+
   app.get("/api/p/:project/runs/:id", async (c) => {
     const run = runOf(served(c), c.req.param("id"));
     return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id, undefined, true), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
@@ -1057,6 +1064,20 @@ export function makeApi(d: ApiDeps): Hono {
     }
     // The merge line is the daemon's own state: read at each ask, so it moves as it merges.
     return c.json({ autoMerge: autoMergeHere(db, p.project, p.config), method: p.config.merge.method, holdLabel: p.config.tracker.holdLabel, line: p.runs.mergeLineView(), pullRequests: await hit.items });
+  });
+
+  /** One pull request as the daemon knows it: the code host's state, the runs on it, the last review and its place in the merge line. */
+  app.get("/api/p/:project/pr/:pr", async (c) => {
+    const p = served(c);
+    const pr = z.coerce.number().int().positive().parse(c.req.param("pr"));
+    const runs = db.prRuns(p.project, pr);
+    const state = await p.codeHost.pr(pr).catch(() => null);
+    return c.json({
+      pr: state,
+      runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, ending: endingOf(r) })),
+      review: runs.length ? p.runs.reviewOf(pr) : null,
+      line: p.runs.mergeLineView().find((x) => x.pr === pr) ?? null,
+    });
   });
 
   /** The owner's merge button: the daemon merges a green pull request without conflicts (`merged`), or updates one behind its base and merges it once green on the update (`updating`), or answers 400 with why it did neither. */
