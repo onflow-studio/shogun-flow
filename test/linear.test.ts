@@ -125,7 +125,7 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
         case "Issue": {
           const found = issues.find((i) => i.identifier === variables.id || i.id === variables.id);
           if (!found) return null;
-          return { issue: view(found) };
+          return { issue: { ...view(found), state: { type: stateType(found.state), name: found.state } } };
         }
         case "Update": {
           const found = issues.find((i) => i.id === variables.id)!;
@@ -209,6 +209,17 @@ describe("the Linear tracker", () => {
     expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Todo", labels: ["bug"] });
     expect(issues.find((i) => i.identifier === "WID-3")).toMatchObject({ state: "Todo", labels: [] });
     expect(calls.some((c) => c.op === "Comment")).toBe(false);
+  });
+
+  it("closes out a merged issue it moved to In Progress or In Review: it goes to the completed state", async () => {
+    const { t, issues } = linear();
+    await t.claim("WID-12", "started");
+    await t.handOver("WID-12", 41, "in review");
+    await t.merged("WID-12", 41, "Pull request #41 was merged outside shogun-flow.");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Done", labels: ["bug"] });
+    await t.claim("WID-3", "started");
+    await t.merged("WID-3", 42, "merged");
+    expect(issues.find((i) => i.identifier === "WID-3")!.state).toBe("Done");
   });
 
   it("marks an issue ready with the label, or by moving it to the ready state", async () => {

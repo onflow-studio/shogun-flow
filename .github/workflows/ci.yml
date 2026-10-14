@@ -60,8 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         # On the org's own runner (this Mac): GitHub-hosted minutes are billed, and a run that
-        # waits on them blocks every pull request. The clean install on a machine that is not the
-        # owner's (Ubuntu on GitHub) runs on release tags, in release.yml.
+        # waits on them blocks every pull request. The clean install on Linux (a fresh container
+        # per job, on a ci-flow runner) runs on release tags, in release.yml.
         include:
           - os: macos
             runner: onflow

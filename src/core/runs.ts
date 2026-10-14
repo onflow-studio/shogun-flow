@@ -1180,6 +1180,7 @@ export class RunManager {
     }
     this.d.db.updateRun(run.id, { pr: pr.number });
     run.pr = pr.number;
+    if (pr.state === "merged") return this.finishMergedOutside(run, pr);
     if (pr.state !== "open") return this.finishReady(run, pr.number, pr.url, `it is ${pr.state}`);
     const fixer = this.placeOfRun(run) === "red";
     if (fixer && pr.mergeable === false) {
@@ -2033,8 +2034,35 @@ export class RunManager {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
-    if (!this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    await this.trackMerged(run, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`);
     this.cleanup(run);
+  }
+
+  /**
+   * The run's pull request was merged before it ended (by the owner on the code host, another tool,
+   * earlier work): the issue is done, not in review. Nothing is asked of the owner, so no card; the
+   * merge is written and the tracker told once, unless a run on the pull request recorded it already.
+   */
+  private async finishMergedOutside(run: Run, pr: PrState): Promise<void> {
+    const known = this.mergeKnown(pr.number);
+    this.setStatus(run, "done", { outcome: "ready", pr: pr.number, merged_at: pr.mergedAt ?? Date.now() });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    if (!known) {
+      this.event(run, "code-host", "pr.merged", `pull request #${pr.number} was merged before the run ended`);
+      await this.trackMerged(run, pr.number, `Pull request #${pr.number} was merged outside shogun-flow.`);
+    }
+    this.cleanup(run);
+  }
+
+  /** Whether a run on this pull request recorded its merge already: then the tracker was told, and the merge is not written again. */
+  private mergeKnown(pr: number): boolean {
+    return this.d.db.prRuns(this.d.project, pr).some((r) => r.merged_at != null);
+  }
+
+  /** The issue is done: its pull request merged. A revert leaves its issue open (the work it undid is to be done again), and the base's own fix has no issue. */
+  private async trackMerged(run: Run, pr: number, note: string): Promise<void> {
+    if (run.reverts || this.onProject(run)) return;
+    await this.track(run, this.d.tracker.merged(run.issue, pr, note), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
   }
 
   private async finishReady(run: Run, pr: number, url: string, why: string): Promise<void> {
@@ -2552,8 +2580,7 @@ export class RunManager {
       this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by the owner");
     }
     this.event(run, "owner", "pr.merged", `${run.reverts ? `revert of #${run.reverts}, ` : ""}pull request #${pr} merged (${method}) by the owner, green, no conflicts${after}`);
-    // A revert leaves its issue open: the work it undid is to be done again.
-    if (!run.reverts && !this.onProject(run)) await this.track(run, this.d.tracker.merged(run.issue, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`), `marked ${issueRef(run.issue)} done: pull request #${pr} merged`, "the issue was not updated");
+    await this.trackMerged(run, pr, `Pull request #${pr} was merged from shogun-flow's board by the owner.`);
     this.d.changed();
   }
 
@@ -2675,9 +2702,14 @@ export class RunManager {
     if (this.d.db.holdReports(group.map((r) => r.id), false)) this.d.changed();
     for (const kept of [KEEP_UP, KEEP_FIX, KEEP_READ]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
     const now = Date.now();
+    // Merged off the board (the owner on the code host, another tool): the issue is done. A merge a run recorded already was said then.
+    const known = pr.state === "merged" && this.mergeKnown(pr.number);
     for (const r of group) this.d.db.updateRun(r.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
-    if (pr.state === "merged") this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
-    else this.event(run, "code-host", "pr.closed", `pull request #${pr.number} closed without merging`);
+    if (pr.state !== "merged") this.event(run, "code-host", "pr.closed", `pull request #${pr.number} closed without merging`);
+    else if (!known) {
+      this.event(run, "code-host", "pr.merged", `pull request #${pr.number} merged`);
+      await this.trackMerged(run, pr.number, `Pull request #${pr.number} was merged outside shogun-flow.`);
+    }
     for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
   }
@@ -2920,14 +2952,18 @@ export class RunManager {
   /** The pull request of a run held on a blocked or failed card merged or closed without it: the card closes, and the run is over. */
   private async settled(run: Run, card: Card, pr: PrState): Promise<void> {
     const now = Date.now();
-    const how = pr.state === "merged" ? "merged" : "closed without merging";
+    const merged = pr.state === "merged";
+    const how = merged ? "merged" : "closed without merging";
+    const known = merged && this.mergeKnown(pr.number);
     this.closeMoved(run, card, `pull request #${pr.number} ${how}`);
-    this.d.db.updateRun(run.id, pr.state === "merged" ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
-    this.event(run, "code-host", pr.state === "merged" ? "pr.merged" : "pr.closed", `pull request #${pr.number} ${how}`);
+    this.d.db.updateRun(run.id, merged ? { merged_at: pr.mergedAt ?? now } : { pr_closed_at: now });
+    if (!known) this.event(run, "code-host", merged ? "pr.merged" : "pr.closed", `pull request #${pr.number} ${how}`);
+    // Merged without the daemon: the issue is done, said once.
+    if (merged && !known) await this.trackMerged(run, pr.number, `Pull request #${pr.number} was merged outside shogun-flow.`);
     if (!LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) return;
     this.setStatus(run, "done", { outcome: "ready", pr: pr.number });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} is over: pull request #${pr.number} was ${how}.`), `released ${issueRef(run.issue)}: pull request #${pr.number} ${how}`, "release failed");
+    if (!merged) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} is over: pull request #${pr.number} was ${how}.`), `released ${issueRef(run.issue)}: pull request #${pr.number} ${how}`, "release failed");
     this.cleanup(run);
   }
 

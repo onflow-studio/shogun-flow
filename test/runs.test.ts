@@ -252,6 +252,40 @@ describe("a run", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("ends on a pull request merged before it ended: the issue is done, not in review, and nothing is asked", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.state = "merged";
+    const mergedAt = Date.now() - 60_000;
+    tracker.mergedAt = mergedAt;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "The work was done already: pull request #41 is merged.\n\nREADY PR 41" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41, merged_at: mergedAt });
+    expect(tracker.log).toEqual(["claim 7", "merged 7 41"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "pr.merged").map((e) => e.summary)).toEqual(["pull request #41 was merged before the run ended"]);
+    expect(db.runEvents(run.id).find((e) => e.type === "tracker")!.summary).toBe("marked #7 done: pull request #41 merged");
+    expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
+    // The monitor's follow does not tell the tracker again.
+    await runs.monitor();
+    await runs.monitor();
+    expect(tracker.log).toEqual(["claim 7", "merged 7 41"]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "pr.merged")).toHaveLength(1);
+  });
+
+  it("tells the tracker once when a handed-over pull request is merged outside shogun-flow", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    const [card] = db.openCards();
+    tracker.mergedPrs.add(41);
+    await runs.monitor();
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41", "merged 7 41"]);
+    expect(db.getRun(run.id)!.merged_at).not.toBeNull();
+    expect(db.runEvents(run.id).filter((e) => e.type === "pr.merged")).toHaveLength(1);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "merged" });
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("merged"))).toEqual(["merged 7 41"]);
+  });
+
   it("ends at its push: pending checks are waited for, and red ones go to a ci-fixer at once, then a reviewer", async () => {
     review = true;
     const run = await runs.start(ISSUE, "dispatcher");
@@ -1027,7 +1061,8 @@ describe("a card whose issue moved on", () => {
     expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
     expect(db.getRun(run.id)!.merged_at).not.toBeNull();
     expect(db.runEvents(run.id).map((e) => e.type)).toEqual(expect.arrayContaining(["card.closed", "pr.merged"]));
-    expect(tracker.log).toContain("release 7");
+    // Merged: the issue is done, not released.
+    expect(tracker.log.filter((l) => l.startsWith("merged") || l.startsWith("release"))).toEqual(["merged 7 41"]);
     expect(db.openCards()).toEqual([]);
     expect(db.liveRuns()).toEqual([]);
   });
