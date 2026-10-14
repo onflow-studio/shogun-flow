@@ -3,9 +3,10 @@
 import { createHash } from "node:crypto";
 import { Confirmations } from "./confirm.ts";
 import { readIssue } from "./issue.ts";
+import { mergeLine, mergePr, revertPr } from "./merge.ts";
 import type { JarvisTool, ToolArgs, ToolCtx } from "./types.ts";
 
-export const TOOLS: JarvisTool[] = [readIssue];
+export const TOOLS: JarvisTool[] = [readIssue, mergeLine, mergePr, revertPr];
 
 /** The tools as ElevenLabs takes them on the agent: client tools the page answers. An acting tool takes the `confirm` token too. */
 export function toolDefs(tools: JarvisTool[] = TOOLS) {
