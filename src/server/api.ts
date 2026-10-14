@@ -14,6 +14,7 @@ import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
+import { parseWait } from "../core/park.ts";
 import type { IssueProposal } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
@@ -743,6 +744,20 @@ export function makeApi(d: ApiDeps): Hono {
 
   /** The issues the owner parked, each with what it waits for; and the owner's "unpark now". */
   app.get("/api/p/:project/parks", (c) => c.json({ parks: served(c).runs.parks(Date.now()) }));
+  /** The owner parks an issue with no card to type on (Jarvis's park_issue): the inbox's `wait …` words, a live run on it stopped. */
+  app.post("/api/p/:project/park/:issue", async (c) => {
+    const p = served(c);
+    const issue = c.req.param("issue");
+    if (!ISSUE_ID.test(issue)) throw new Error("an issue id is a number or a key like ENG-123");
+    const { wait } = z.object({ wait: z.string().min(1).max(400) }).parse(await c.req.json());
+    const probe = parseWait(wait);
+    if (!probe) throw new Error(`"${wait.slice(0, 80)}" is not a wait: wait until 2026-10-20, wait 3 days, wait for https://…, wait for pkg@1.2.3, wait for owner/repo#12 or wait for owner/repo PR 34`);
+    await p.runs.park(issue, probe, "owner");
+    for (const r of db.liveRuns(p.project).filter((r) => r.issue === issue)) await p.runs.stop(r.id, "owner");
+    auditCache.delete(p.project);
+    d.changed();
+    return c.json({ parks: p.runs.parks(Date.now()) });
+  });
   app.post("/api/p/:project/park/:issue/unpark", async (c) => {
     const p = served(c);
     await p.runs.unpark(c.req.param("issue"), "owner", "the owner unparked it");
