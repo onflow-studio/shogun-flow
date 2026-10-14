@@ -5,9 +5,10 @@ import { Confirmations } from "./confirm.ts";
 import { answerCard, listCards, readCard, snoozeCard } from "./inbox.ts";
 import { readIssue } from "./issue.ts";
 import { clearNote, noteToAgents } from "./notes.ts";
+import { mergeLine, mergePr, revertPr } from "./merge.ts";
 import type { JarvisTool, ToolArgs, ToolCtx } from "./types.ts";
 
-export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote];
+export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr];
 
 /** The tools as ElevenLabs takes them on the agent: client tools the page answers. An acting tool takes the `confirm` token too. */
 export function toolDefs(tools: JarvisTool[] = TOOLS) {
