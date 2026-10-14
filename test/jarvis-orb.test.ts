@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowSprite, isMac, type JarvisMood, LEVEL_SWELL, MAC_ARROW, orbOf, paceOf, reachFor, smoothLevel, swellOf } from "../src/web/JarvisOrb.tsx";
+import { type JarvisMood, LEVEL_SWELL, orbOf, paceOf, reachFor, smoothLevel, swellOf, tiltFor } from "../src/web/JarvisOrb.tsx";
 
 describe("orbOf", () => {
   it("draws each mood as the state documented to mean it", () => {
@@ -8,7 +8,7 @@ describe("orbOf", () => {
       paused: "breathing",
       connecting: "connecting",
       listening: "listening",
-      thinking: "breathing",
+      thinking: "thinking",
       looking: "searching",
       acting: "working",
       speaking: "composing",
@@ -62,7 +62,7 @@ describe("the voice's level", () => {
   });
 });
 
-describe("gravity", () => {
+describe("the pointer", () => {
   it("is felt further around a larger orb, within bounds", () => {
     expect(reachFor(100)).toBe(90);
     expect(reachFor(400)).toBe(160);
@@ -70,23 +70,14 @@ describe("gravity", () => {
     expect(reachFor(2000)).toBe(260);
   });
 
-  it("shows the arrow on a Mac only", () => {
-    expect(isMac({ platform: "MacIntel", maxTouchPoints: 0 })).toBe(true);
-    expect(isMac({ userAgentData: { platform: "macOS" } })).toBe(true);
-    expect(isMac({ platform: "MacIntel", maxTouchPoints: 5 })).toBe(false);
-    expect(isMac({ platform: "Win32" })).toBe(false);
-    expect(isMac({ userAgentData: { platform: "Linux" }, platform: "MacIntel" })).toBe(false);
-    expect(isMac(undefined)).toBe(false);
-  });
-
-  it("draws the arrow at the screen's density, clicking where the system's does", () => {
-    const sprite = arrowSprite(2);
-    expect(sprite).toMatchObject({ width: MAC_ARROW.width, height: MAC_ARROW.height, hotX: 5, hotY: 5 });
-    const svg = decodeURIComponent(sprite.src.replace("data:image/svg+xml,", ""));
-    expect(svg).toContain(`width="${MAC_ARROW.width * 2}"`);
-    expect(svg).toContain(`viewBox="0 0 ${MAC_ARROW.width} ${MAC_ARROW.height}"`);
-    expect(decodeURIComponent(arrowSprite(5).src)).toContain(`width="${MAC_ARROW.width * 3}"`);
-    // The arrow's tip is the click point.
-    expect(MAC_ARROW.path.startsWith(`M${MAC_ARROW.hotX} `)).toBe(true);
+  it("tilts the orb toward the pointer, fully at its edge, fading out past its reach", () => {
+    const box = { left: 100, top: 100, width: 200, height: 200 };
+    expect(tiltFor(200, 200, box, 100)).toEqual({ x: 0, y: 0 });
+    expect(tiltFor(250, 200, box, 100)).toEqual({ x: 0.5, y: 0 });
+    expect(tiltFor(300, 200, box, 100)).toEqual({ x: 1, y: 0 });
+    expect(tiltFor(200, 350, box, 100)).toEqual({ x: 0, y: 0.5 });
+    expect(tiltFor(400, 200, box, 100)).toEqual({ x: 0, y: 0 });
+    expect(tiltFor(401, 200, box, 100)).toBeNull();
+    expect(tiltFor(0, 0, { ...box, width: 0, height: 0 }, 100)).toBeNull();
   });
 });

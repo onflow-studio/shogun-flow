@@ -6,7 +6,7 @@ import type { EventRow, Run } from "./core/types.ts";
 import type { PipelineStage, StageKey } from "./pipeline.ts";
 import { type FeedItem, feedItems } from "./team.ts";
 
-/** How an agent thinks, as an orb (thinking-orbs' states the board uses); null when the run is not at work. */
+/** How an agent thinks, as an orb (the states of `src/web/orb.ts` the floor uses); null when the run is not at work. */
 export type AgentOrb = "connecting" | "working" | "searching" | "composing" | "solving" | "breathing";
 
 /** One agent on the floor: a live run, its orb, and the last line a person would read off its feed. */

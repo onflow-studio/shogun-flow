@@ -6,7 +6,7 @@
 import type { Conversation as Talk } from "@elevenlabs/client";
 import { useEffect, useRef, useState } from "react";
 import { VoiceBeam } from "voice-glow";
-import { historyText, RESUME_GREETING } from "../jarvis.ts";
+import { historyText, RESUME_GREETING } from "../jarvis-history.ts";
 import { get, type MachineView, post } from "./api.ts";
 import { JarvisOrb, type JarvisMood } from "./JarvisOrb.tsx";
 import { addChunk, EMPTY_SPOKEN, type Spoken, wordAt, wordsOf } from "./spoken.ts";

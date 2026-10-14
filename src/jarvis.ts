@@ -289,23 +289,7 @@ export function issueText(issue: Issue, max = 1500): string {
   return out.join("\n");
 }
 
-/** What a resumed talk starts with, in place of the salute. */
-export const RESUME_GREETING = "Where were we?";
-
-/** A transcript line the history is made of. */
-export interface TalkLine {
-  who: "you" | "jarvis";
-  text: string;
-}
-/** The history a resumed talk is told is at most this many lines, the latest. */
-export const HISTORY_LINES = 40;
-
-/** The talk so far, for a resumed talk's `{{history}}`: the latest lines, oldest first. */
-export function historyText(lines: TalkLine[]): string {
-  const last = lines.slice(-HISTORY_LINES);
-  if (!last.length) return "Nothing yet: this is a new conversation.";
-  return ["The owner paused the conversation and came back. Pick up where it left off; do not greet again.", "", ...last.map((l) => `${l.who === "you" ? "Owner" : "You"}: ${l.text}`)].join("\n");
-}
+export { HISTORY_LINES, historyText, RESUME_GREETING, type TalkLine } from "./jarvis-history.ts";
 
 /** The agent the daemon makes in the owner's account: its prompt is the placeholders the session fills. */
 export function agentBody(): Record<string, unknown> {

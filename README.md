@@ -542,7 +542,7 @@ Press `?` on any page (or the `?` in the status bar) for how it works, the pages
 
 ## How it is built
 
-A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan. The board shows agents at work with Jakub Antalik's [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) (MIT).
+A small core (the run lifecycle, the dispatcher, the inbox, the event log) behind a few interfaces, so each can be replaced: the tracker (GitHub Issues or Linear), the code host (GitHub), the agent (Claude Code or Codex), the workspace (a git worktree) and the notifier (the board, and ntfy for your phone). See [CLAUDE.md](CLAUDE.md) for the plan.
 
 ```
 pnpm dev          # run from source
