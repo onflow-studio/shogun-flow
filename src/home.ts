@@ -83,6 +83,18 @@ export const HomeConfigSchema = z.object({
       at: z.string().trim().min(1).default("08:30, 18:30"),
     })
     .prefault({}),
+  /** Jarvis (`src/jarvis.ts`): a voice on the board to talk about every project, through an ElevenLabs agent. Off by default; the key is a secret (`ELEVENLABS_API_KEY`), never in this file. */
+  jarvis: z
+    .object({
+      on: z.boolean().default(false),
+      /** The agent in the owner's ElevenLabs account: made by the daemon, or pasted. */
+      agentId: z.string().regex(/^[A-Za-z0-9_-]{8,80}$/).optional(),
+      /** What Jarvis calls the owner, on this machine only; none, it names no one. */
+      name: z.string().trim().min(1).max(40).optional(),
+      /** The fingerprint of the tools the agent was last given (`toolsHash`): sent again when it changes. */
+      tools: z.string().max(64).optional(),
+    })
+    .prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({

@@ -37,6 +37,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@elevenlabs/client": "1.27.0",
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^24.0.0",

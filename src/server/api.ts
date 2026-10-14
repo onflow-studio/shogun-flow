@@ -40,7 +40,9 @@ import { cached, cloneDir, cloneMatches, cloneSlug, expandPath, ghProblem, githu
 import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
-import { attentionView, combinePipelines, homeSentence, workingSentence, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
+import { attentionView, combinePipelines, homeSentence, workingSentence, projectLine, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
+import { AGENT_ID, conversationToken, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
+import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
@@ -119,6 +121,8 @@ export interface ApiDeps {
   service?(): Promise<ServiceStatus>;
   /** Sends the machine's test to the phone; tests pass a fake. */
   ntfyFetch?: typeof fetch;
+  /** How the daemon reaches ElevenLabs for Jarvis; tests answer from memory. */
+  elevenFetch?: typeof fetch;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
   /** The example roles' folder; the package's `examples/roles/` when unset (tests point it elsewhere). */
@@ -502,8 +506,113 @@ export function makeApi(d: ApiDeps): Hono {
       cards: inbox(),
       snoozed: snoozed(),
       digest: latestDigest(projects.map((p) => p.project)),
+      jarvis: d.home().jarvis.on,
     });
   });
+
+  /** Jarvis's brief: every served project as Home reads it, the open cards and the last digest, in plain text (`src/jarvis.ts`). */
+  const jarvisBriefNow = () => {
+    const now = Date.now();
+    const projects = d.projects();
+    const pulses: PulseInput[] = projects.map((p) => {
+      const home = homeOf(p, now);
+      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
+    });
+    const digest = latestDigest(projects.map((p) => p.project));
+    const sentence = homeSentence(pulses, now);
+    const brief = jarvisBrief({
+      now,
+      sentence,
+      limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
+      projects: pulses.map((p) => ({ project: p.project, goal: (db.setting(`${p.project}:goal`) ?? "").trim(), line: projectLine(p, now), mode: p.mode, started: p.started, needs: p.needs, live: p.live.map((r) => ({ role: r.role, issue: r.issue, title: r.title, stage: r.stage })), stopped: p.stopped, stages: p.stages, next: p.next })),
+      cards: inbox().map((c) => ({ project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.question })),
+      digest: digest ? digest.lines.map((l) => l.text) : null,
+    });
+    return { brief, greeting: jarvisGreeting(sentence, d.home().jarvis.name ?? null) };
+  };
+  /** The agents brought up to this build's events since the daemon started. */
+  const jarvisSynced = new Set<string>();
+  /** The ElevenLabs key, or why Jarvis cannot talk without it. */
+  const elevenKey = () => {
+    const key = d.secrets.get("ELEVENLABS_API_KEY");
+    if (!key) throw new FieldError("jarvis.key", "set ELEVENLABS_API_KEY on the Machine page first");
+    return key;
+  };
+  /** Makes the agent in the owner's ElevenLabs account and keeps its id; or keeps one pasted (`agentId`), or forgets it (null). */
+  app.post("/api/jarvis/agent", async (c) => {
+    const body = z.object({ agentId: z.string().trim().regex(AGENT_ID, "an agent id, as ElevenLabs shows it").nullable() }).partial().parse(await c.req.json().catch(() => ({})));
+    const home = d.home();
+    let agentId: string | undefined;
+    let said: string;
+    if (body.agentId === null) {
+      agentId = undefined;
+      said = "Jarvis's agent forgotten; it stays in the ElevenLabs account";
+    } else if (body.agentId) {
+      agentId = body.agentId;
+      said = "Jarvis's agent set by hand";
+    } else {
+      agentId = await createAgent(elevenKey(), d.elevenFetch);
+      jarvisSynced.add(agentId);
+      home.jarvis.tools = toolsHash();
+      said = "Jarvis's agent made in the ElevenLabs account";
+    }
+    d.saveHome({ ...home, jarvis: { ...home.jarvis, agentId } });
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "jarvis.agent", said);
+    d.changed();
+    return c.json(await machineView());
+  });
+  /** One talk: a conversation token (the key stays here), the instructions, the brief and the first words. */
+  app.post("/api/jarvis/session", async (c) => {
+    const { on, agentId } = d.home().jarvis;
+    if (!on) throw new FieldError("jarvis.on", "Jarvis is off: turn it on on the Machine page");
+    if (!agentId) throw new FieldError("jarvis.agent", "Jarvis has no agent yet: make it on the Machine page");
+    const key = elevenKey();
+    // Once per daemon and agent: an agent made by an older build is brought up to this one's settings, and given the tools again when they changed.
+    if (!jarvisSynced.has(agentId)) {
+      const hash = toolsHash();
+      const home = d.home();
+      await syncAgent(key, agentId, home.jarvis.tools !== hash, d.elevenFetch);
+      if (home.jarvis.tools !== hash) d.saveHome({ ...home, jarvis: { ...home.jarvis, tools: hash } });
+      jarvisSynced.add(agentId);
+    }
+    const token = await conversationToken(key, agentId, d.elevenFetch);
+    const projects = d.projects();
+    if (projects[0]) db.addEvent(projects[0].project, null, "owner", "jarvis.talk", "a talk with Jarvis started");
+    return c.json({ token, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), ...jarvisBriefNow() });
+  });
+  /** What a Jarvis tool may use: the board's own API with the daemon's token, as a click would. */
+  const toolCtx: ToolCtx = {
+    async call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+      const res = await app.request(path, { method, headers: { host: `127.0.0.1:${d.home().port}`, [TOKEN_HEADER]: d.token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      const out = (await res.json().catch(() => ({}))) as T & { error?: string };
+      if (!res.ok) throw new Error(out.error ?? `the board answered ${res.status}`);
+      return out;
+    },
+    projects: () => d.projects().map((p) => p.project),
+    now: () => Date.now(),
+  };
+  const confirmations = new Confirmations();
+  /** A Jarvis tool, called by the agent through the page: a lookup, or an action once the owner said yes (`jarvis-tools/`). */
+  app.post("/api/jarvis/tool/:name", async (c) => {
+    if (!d.home().jarvis.on) throw new FieldError("jarvis.on", "Jarvis is off");
+    const { args } = z.object({ args: z.record(z.string(), z.unknown()).default({}) }).parse(await c.req.json().catch(() => ({})));
+    const result = await runTool(c.req.param("name"), args, toolCtx, confirmations);
+    const first = d.projects()[0];
+    if (result.acted && first) db.addEvent(first.project, null, "owner", "jarvis.act", `by voice, after a yes: ${result.mark.replace(/^done: /, "")}`);
+    return c.json(result);
+  });
+  /** Jarvis's read_issue tool: one issue of a served project, as text to read out. */
+  app.get("/api/jarvis/issue", async (c) => {
+    const slug = (c.req.query("project") ?? "").trim();
+    const id = (c.req.query("issue") ?? "").trim().replace(/^#/, "");
+    const p = d.projects().find((x) => x.project.toLowerCase() === slug.toLowerCase() || x.project.slice(x.project.indexOf("/") + 1).toLowerCase() === slug.toLowerCase());
+    if (!p) return c.json({ text: `No project ${slug.slice(0, 80)} on this board. The projects: ${d.projects().map((x) => x.project).join(", ")}.` });
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return c.json({ text: "That is not an issue id." });
+    const issue = await p.tracker.issue(id).catch(() => null);
+    return c.json({ text: issue ? issueText(issue) : `The tracker of ${p.project} has no issue ${id}, or did not answer.` });
+  });
+  /** The brief again, for the page to send while a talk goes on. */
+  app.get("/api/jarvis/brief", (c) => c.json(jarvisBriefNow()));
 
   /** What the agents are doing, across every served project: the runs live now or ended in the last day, newest first, each with its latest updates. */
   app.get("/api/feed", (c) => {
@@ -1251,7 +1360,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {
@@ -1361,7 +1470,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/machine", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial() })
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
       .partial()
       .parse(await c.req.json());
     const home = d.home();
@@ -1372,7 +1481,10 @@ export function makeApi(d: ApiDeps): Hono {
     // The digest's times are a role's `at`: `08:30, 18:30`; empty, the default ones.
     if (body.digest?.at === "") digest.at = DIGEST_AT;
     if (!digestSlots(digest.at)) throw new FieldError("digest.at", "times of day, as 08:30, 18:30");
-    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone, digest });
+    const { name, ...jarvisOn } = body.jarvis ?? {};
+    // An empty name is none: Jarvis names no one.
+    const jarvis = { ...home.jarvis, ...jarvisOn, ...(name === undefined ? {} : { name: name || undefined }) };
+    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone, digest, jarvis });
     // The cap and the digest are checked above: only the server can be wrong here.
     if (!parsed.success) throw new FieldError("phone.server", "a url, http or https");
     const next = parsed.data;
@@ -1383,6 +1495,9 @@ export function makeApi(d: ApiDeps): Hono {
     if (next.phone.server !== home.phone.server) said.push(`the phone's server ${next.phone.server}`);
     if (next.digest.on !== home.digest.on) said.push(`the digest ${next.digest.on ? "on" : "off"}`);
     if (next.digest.at !== home.digest.at) said.push(`the digest at ${next.digest.at}`);
+    if (next.jarvis.on !== home.jarvis.on) said.push(`Jarvis ${next.jarvis.on ? "on" : "off"}`);
+    // The name itself stays out of the event log.
+    if (next.jarvis.name !== home.jarvis.name) said.push(next.jarvis.name ? "the name Jarvis calls you" : "Jarvis's name for you cleared");
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);
     void d.dispatch();
     d.changed();

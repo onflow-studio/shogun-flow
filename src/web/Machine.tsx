@@ -449,6 +449,69 @@ export function DigestPanel({ view, onChanged, onError }: { view: MachineView; o
   );
 }
 
+/**
+ * Jarvis: a voice to talk about every project, on its page above Home. Off until turned on; it needs
+ * ElevenLabs' key (restricted to ElevenAgents write) and an agent, which the daemon makes in the account.
+ */
+export function JarvisPanel({ view, onChanged, onError }: { view: MachineView; onChanged(v: MachineView): void; onError(e: string): void }) {
+  const [secrets, setSecrets] = useState<SecretView[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState(view.jarvis.name ?? "");
+  const nameDirty = name.trim() !== (view.jarvis.name ?? "");
+  useEffect(() => {
+    get<{ secrets: SecretView[] }>("/api/secrets")
+      .then((r) => setSecrets(r.secrets))
+      .catch((e: Error) => onError(e.message));
+  }, []);
+  const send = (path: string, body: unknown) => {
+    setBusy(true);
+    setError(null);
+    post<MachineView>(path, body)
+      .then(onChanged)
+      .catch((e: Error) => (e instanceof ApiError ? setError(e.message) : onError(e.message)))
+      .finally(() => setBusy(false));
+  };
+  const key = secrets.find((x) => x.name === "ELEVENLABS_API_KEY");
+  return (
+    <Panel id="jarvis" title="Jarvis" about="an experiment: a voice above Home to talk about every project. it knows what Home knows and changes nothing. the voice is an ElevenLabs agent in your account, billed there">
+      <Line label="jarvis" hint={<>on, Jarvis sits above Home in the rail <Def value="off" /></>}>
+        <OnOff label="jarvis" on={view.jarvis.on} onChange={(on) => send("/api/machine", { jarvis: { on } })} />
+      </Line>
+      <Line label="your name" hint="what Jarvis calls you when it says hello; kept on this machine only. empty, it names no one">
+        <input className="field w-56 max-md:w-full" aria-label="your name" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && nameDirty && send("/api/machine", { jarvis: { name: name.trim() } })} />
+        {nameDirty && (
+          <Button variant="primary" disabled={busy} onClick={() => send("/api/machine", { jarvis: { name: name.trim() } })}>
+            save
+          </Button>
+        )}
+      </Line>
+      <Secret
+        secret={key}
+        onChange={(s) => {
+          setSecrets(s);
+          get<MachineView>("/api/machine").then(onChanged).catch(() => {});
+        }}
+        onError={onError}
+      />
+      <Line label="agent" hint="the ElevenLabs agent Jarvis talks through: made in your account once, its voice and model yours to change there" error={error ?? undefined}>
+        {view.jarvis.agentId ? (
+          <>
+            <span className="verbatim text-13 text-muted">{view.jarvis.agentId}</span>
+            <Button variant="ghost" disabled={busy} onClick={() => send("/api/jarvis/agent", { agentId: null })}>
+              forget
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" disabled={busy || !view.jarvis.key} onClick={() => send("/api/jarvis/agent", {})}>
+            {busy ? "making it" : view.jarvis.key ? "make the agent" : "set the key first"}
+          </Button>
+        )}
+      </Line>
+    </Panel>
+  );
+}
+
 export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
@@ -494,6 +557,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
         {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
         {view && <RemotePanel remote={view.remote} onChanged={setView} onError={onError} />}
         {view && <DigestPanel view={view} onChanged={setView} onError={onError} />}
+        {view && <JarvisPanel view={view} onChanged={setView} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />
           {view && <LoopsLine loops={view.loops} />}

@@ -85,6 +85,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
         ]
       : []),
     { keys: "g h", does: "home" },
+    { keys: "g k", does: "Jarvis, when it is on: talk about every project. space talks and ends, m mutes" },
     { keys: "g u", does: "status: every project's stages, what stopped, recent, next, the machine" },
     { keys: "g l", does: "timeline" },
     { keys: "g w", does: "what's next: the product manager and its suggestions" },

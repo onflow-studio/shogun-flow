@@ -12,6 +12,7 @@ export const SECRETS = [
   { name: "LINEAR_API_KEY", what: "Linear's personal API key, for issues from Linear" },
   { name: "SHOGUN_NTFY_TOPIC", what: "the ntfy topic phone notifications go to; anyone who knows it can read them" },
   { name: "OPENAI_API_KEY", what: "OpenAI's API key, for Codex when it runs on an API key rather than a login" },
+  { name: "ELEVENLABS_API_KEY", what: "ElevenLabs' API key, for Jarvis's voice: restricted to ElevenAgents write" },
 ] as const;
 
 export type SecretName = (typeof SECRETS)[number]["name"];

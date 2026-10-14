@@ -66,6 +66,7 @@ describe("the secret store", () => {
       ["LINEAR_API_KEY", "board", "2e71"],
       ["SHOGUN_NTFY_TOPIC", "board", null],
       ["OPENAI_API_KEY", null, null],
+      ["ELEVENLABS_API_KEY", null, null],
     ]);
   });
 });
@@ -117,7 +118,7 @@ describe("settings through the API", () => {
     const db = new Db(":memory:");
     const config = ConfigSchema.parse({ agent: { permissions: "auto" } });
     saveConfig(repo, config);
-    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } }, home);
+    saveHome({ maxAgents: 3, port: 4700, projects: [repo], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: true, server: "https://ntfy.sh" } }, home);
     const store = secretStore({}, home);
     const calls: string[] = [];
     const sent: Array<{ url: string; body: { topic: string; message: string } }> = [];

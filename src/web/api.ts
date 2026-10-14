@@ -130,6 +130,8 @@ export interface ProjectRow {
 export interface Overview {
   /** When the daemon started. */
   startedAt: number;
+  /** Jarvis is on: its page sits above Home in the rail. */
+  jarvis?: boolean;
   /** The usage limit sessions are stopped on (`Claude's usage limit, resumes ~11:00`), for the status line; null when none. */
   limit?: string | null;
   maxAgents: number;
@@ -184,6 +186,8 @@ export interface MachineView {
   phone: MachinePhone;
   /** The digest's switch and times of day (`src/digest.ts`). */
   digest: { on: boolean; at: string };
+  /** Jarvis (`src/jarvis.ts`): its switch, the ElevenLabs agent it talks through, and whether the key is set. */
+  jarvis: { on: boolean; agentId: string | null; name: string | null; key: boolean };
   /** The agents' accounts with their headroom (`src/core/accounts.ts`). */
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */
@@ -398,7 +402,7 @@ export interface SetupView {
 
 /** Where a secret comes from; the board never sees its value. */
 export interface SecretView {
-  name: "LINEAR_API_KEY" | "SHOGUN_NTFY_TOPIC" | "OPENAI_API_KEY";
+  name: "LINEAR_API_KEY" | "SHOGUN_NTFY_TOPIC" | "OPENAI_API_KEY" | "ELEVENLABS_API_KEY";
   what: string;
   source: "env" | "board" | null;
   last4: string | null;

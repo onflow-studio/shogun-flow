@@ -100,7 +100,7 @@ const param = (args: string[], name: string) => args.find((a) => a.startsWith(`$
 function setup(opts: { loggedIn?: boolean; served?: string[]; labelsFail?: boolean } = {}) {
   const userHome = tmp();
   const shogunHome = join(userHome, ".shogun");
-  saveHome({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, phone: { on: true, server: "https://ntfy.sh" } }, shogunHome);
+  saveHome({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: true, server: "https://ntfy.sh" } }, shogunHome);
   const db = new Db(":memory:");
   const calls: string[][] = [];
   const gh = async (args: string[]): Promise<ExecResult> => {
