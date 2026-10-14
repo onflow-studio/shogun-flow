@@ -10,7 +10,15 @@ import { STAGES } from "./route.ts";
 import { Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
 import { digestLabel } from "../digest.ts";
 import { inboxView, type InboxItem } from "../inbox.ts";
+import { hasTeams, teamsOf } from "../teams.ts";
 import { Graphs } from "./Graphs.tsx";
+
+/** The projects in the owner's order, grouped by team when any project is in one (a group's name null for those in none). */
+export function byTeam(projects: ProjectRow[]): { name: string | null; rows: ProjectRow[] }[] {
+  const groups = teamsOf(projects.map((r) => r.project), (p) => projects.find((r) => r.project === p)?.team ?? null);
+  if (!hasTeams(groups)) return [{ name: null, rows: projects }];
+  return groups.map((g) => ({ name: g.name ?? "other", rows: g.projects.map((p) => projects.find((r) => r.project === p)!) }));
+}
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
@@ -123,7 +131,13 @@ export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stage
           <HeadFigure name="per pr" value={ratio(touches)} line={`touches, ${days} days`} className="text-muted" title={touchesText(touches)} />
         </div>
         <div className={head} data-head />
-        {projects.map((row) => {
+        {byTeam(projects).flatMap((group) => [
+          ...(group.name ? [
+            <div key={`team ${group.name}`} className="bg-surface px-page pt-3 pb-1 label-caps text-dim" style={{ gridColumn: "1 / -1" }} data-grid-team={group.name}>
+              <span className="sticky left-0">{group.name}</span>
+            </div>,
+          ] : []),
+          ...group.rows.map((row) => {
           const inbox = inInbox(row.project);
           const { needs, stopped } = row.pipeline;
           return (
@@ -149,7 +163,8 @@ export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stage
               </span>
             </div>
           );
-        })}
+          }),
+        ])}
       </div>
     </div>
   );
@@ -289,7 +304,16 @@ export function Overview({ data }: { data: Data; tick?: number }) {
         {working.text.startsWith("Working") ? <span className="flow-text">{working.text}</span> : working.text}
       </div>
       <Section title="projects" right={<a href="#/status" className="text-12 text-muted">status</a>}>
-        {data.projects.length ? data.projects.map((row) => <ProjectLine key={row.project} row={row} name={names.get(row.project) ?? row.project} />) : <Empty title="no project is served" docs="several-repositories" />}
+        {data.projects.length ? (
+          byTeam(data.projects).map((group) => (
+            <div key={group.name ?? ""} data-team={group.name ?? undefined}>
+              {group.name && <div className="px-page pt-3 pb-1 label-caps text-dim">{group.name}</div>}
+              {group.rows.map((row) => <ProjectLine key={row.project} row={row} name={names.get(row.project) ?? row.project} />)}
+            </div>
+          ))
+        ) : (
+          <Empty title="no project is served" docs="several-repositories" />
+        )}
       </Section>
     </div>
   );
