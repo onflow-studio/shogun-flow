@@ -18,7 +18,7 @@ function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; on
     <li className="flex items-start gap-3 border-b border-border px-page py-2.5 last:border-b-0 max-md:flex-wrap" data-suggestion={s.card}>
       <div className="min-w-0 flex-1 max-md:basis-full">
         <div className="flex min-w-0 items-baseline gap-x-2 text-13 max-md:flex-wrap">
-          <span className="verbatim flex-none text-12 text-muted">{issueRef(s.issue)}</span>
+          <span className="verbatim flex-none whitespace-nowrap text-12 text-muted">{issueRef(s.issue)}</span>
           {s.url ? (
             <a href={s.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 text-text no-underline hover:underline md:truncate" title={s.title}>
               {s.title}
@@ -57,7 +57,7 @@ function LinedUpRows({ word, hue, issues, ranked = false }: { word: string; hue:
           <span className="w-16 flex-none text-11" style={{ color: hue }}>
             {ranked ? `${word} ${k + 1}` : word}
           </span>
-          <span className="verbatim w-14 flex-none text-12 text-muted">{issueRef(i.id)}</span>
+          <span className="verbatim w-20 flex-none whitespace-nowrap text-12 text-muted">{issueRef(i.id)}</span>
           <a href={i.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline hover:underline" title={i.title}>
             {i.title}
           </a>
@@ -87,7 +87,7 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
     <>
       <Section title="goal">
         <div className="flex px-page py-3" data-whats-next-goal>
-          <GoalEditor project={project} goal={view.goal} empty="no goal yet: write one so the product manager reads the backlog against it" onError={onError} />
+          <GoalEditor project={project} goal={view.goal} labelled={false} empty="no goal yet: write one so the product manager reads the backlog against it" onError={onError} />
         </div>
       </Section>
       <Section title={n ? `suggestions · ${n}` : "suggestions"}>

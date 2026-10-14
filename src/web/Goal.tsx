@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { post, scoped } from "./api.ts";
 import { Button } from "./ui.tsx";
 
-export function GoalEditor({ project, goal, compact = false, empty = "no goal yet: the product manager reads the backlog against it", onError }: { project: string; goal: string; compact?: boolean; empty?: string; onError(e: string): void }) {
+export function GoalEditor({ project, goal, compact = false, labelled = true, empty = "no goal yet: the product manager reads the backlog against it", onError }: { project: string; goal: string; compact?: boolean; labelled?: boolean; empty?: string; onError(e: string): void }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(goal);
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export function GoalEditor({ project, goal, compact = false, empty = "no goal ye
   }
   return (
     <div className={`flex min-w-0 flex-1 items-baseline gap-2 ${compact ? "text-12" : "text-13"}`} data-goal>
-      <span className="flex-none text-muted">goal</span>
+      {labelled && <span className="flex-none text-muted">goal</span>}
       <span className={`verbatim min-w-0 flex-1 ${compact ? "truncate" : "whitespace-pre-wrap"} ${goal ? "text-text" : "text-muted"}`} title={goal || undefined}>
         {goal || empty}
       </span>
