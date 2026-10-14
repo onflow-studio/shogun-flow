@@ -69,7 +69,7 @@ describe("Jarvis's catch-up", () => {
     const c = jarvisCatchUp(input({ events: [ev("acme/widgets", "pr.merged", "pull request #41 merged")] }))!;
     expect(jarvisGreeting({ kind: "moving", text: "Moving" }, "Alex", 9, c)).toBe("Good morning, Alex. Since we last talked, pull request 41 on widgets merged. Where do you want to start?");
     expect(jarvisGreeting({ kind: "moving", text: "Moving" }, "Alex", 9, null)).toBe("Good morning, Alex. Everything is moving. What do you want to know?");
-    const brief = jarvisBrief({ now: NOW, sentence: { kind: "moving", text: "Moving" }, limit: null, projects: [], cards: [], digest: null, catchUp: c });
+    const brief = jarvisBrief({ now: NOW, sentence: { kind: "moving", text: "Moving" }, limit: null, machine: { live: 0, cap: 2, tokens: { fresh: 0, cached: 0 }, problems: [] }, projects: [], cards: [], snoozed: 0, digest: null, catchUp: c });
     expect(brief).toContain("## Since the owner's last talk");
     expect(brief).toContain("Pull request 41 on widgets merged.");
   });
