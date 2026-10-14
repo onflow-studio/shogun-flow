@@ -5,10 +5,10 @@
 // call told the conversation so far (`historyText`), so Jarvis picks up where it left off.
 import type { Conversation as Talk } from "@elevenlabs/client";
 import { useEffect, useRef, useState } from "react";
-import type { OrbState } from "thinking-orbs";
-import { MODE_DRAWS, resolvePreset } from "thinking-orbs/engine";
+import { VoiceBeam } from "voice-glow";
 import { historyText, RESUME_GREETING } from "../jarvis.ts";
 import { get, type MachineView, post } from "./api.ts";
+import { JarvisOrb, type JarvisMood } from "./JarvisOrb.tsx";
 
 type Phase = "idle" | "connecting" | "listening" | "speaking";
 /** A line of the transcript: the owner's, Jarvis's, or a mark between talks (`paused`). */
@@ -39,7 +39,10 @@ const BOARD = "[board] say this to the owner:";
 const KEPT_KEY = "shogun.jarvis.talk";
 const KEPT_LINES = 200;
 
-const ORB: Record<Phase, "breathing" | "connecting" | "listening" | "composing"> = { idle: "breathing", connecting: "connecting", listening: "listening", speaking: "composing" };
+/** What Jarvis does between hearing the owner and speaking: thinking it over, looking something up, or acting after a yes. */
+type Busy = "thinking" | "looking" | "acting" | null;
+/** The glow under the page, in the studio's gradient: cyan in the centre, periwinkle outward. */
+const GLOW = ["#00e1ff", "#3fc6ff", "#8c9eff", "#00e1ff", "#8c9eff"];
 const SAYS: Record<Phase, string> = { idle: "paused", connecting: "connecting", listening: "listening", speaking: "speaking" };
 
 function readKept(): Line[] {
@@ -104,6 +107,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const [problem, setProblem] = useState<string | null>(null);
   /** What the owner is saying, as the agent hears it so far; null between sentences. */
   const [hearing, setHearing] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const talk = useRef<Talk | null>(null);
   const brief = useRef("");
   const memo = useRef<Memo>(readMemo());
@@ -214,6 +218,8 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
           session.tools.map((name) => [
             name,
             async (args: Record<string, unknown>) => {
+              // A call with the owner's yes acts; any other looks something up.
+              setBusy(typeof args?.confirm === "string" && args.confirm ? "acting" : "looking");
               const r = await post<{ text: string; mark: string }>(`/api/jarvis/tool/${encodeURIComponent(name)}`, { args: args ?? {} }).catch((e: Error) => ({ text: `The board could not do it: ${e.message}`, mark: `failed: ${name}` }));
               add("mark", r.mark);
               // Forgotten: what this talk said so far is not sent to be remembered either.
@@ -221,6 +227,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
                 memo.current = { ...memo.current, from: spoken.current.length };
                 writeMemo(memo.current);
               }
+              setBusy("thinking");
               return r.text;
             },
           ]),
@@ -230,6 +237,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
         onDisconnect: (details) => {
           talk.current = null;
           setHearing(null);
+          setBusy(null);
           // The daemon is told the talk ended (the next new talk's catch-up starts here) and keeps what was said.
           void post("/api/jarvis/ended", {}).catch(() => {});
           sendMemory(memo.current, spoken.current);
@@ -241,12 +249,17 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
           setMuted(false);
         },
         onError: (message: string) => setProblem(message),
-        onModeChange: ({ mode }) => setPhase(mode === "speaking" ? "speaking" : "listening"),
+        onModeChange: ({ mode }) => {
+          setPhase(mode === "speaking" ? "speaking" : "listening");
+          if (mode === "speaking") setBusy(null);
+        },
         // The voice's own tags (`[calm]`) steer how it speaks; the transcript leaves them out.
         onMessage: ({ message, role }) => {
           if (role === "user") setHearing(null);
           // A board message the page sent is not the owner's words.
           if (role === "user" && message.startsWith("[board]")) return;
+          // The owner finished a sentence: Jarvis thinks until it speaks.
+          if (role === "user") setBusy("thinking");
           add(role === "user" ? "you" : "jarvis", message.replace(/\[[a-z][a-z ]{0,30}\]\s*/gi, "").trim());
         },
         // The owner's words while they speak: the client hands events it has no callback for to onDebug.
@@ -258,6 +271,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     } catch (e) {
       talk.current = null;
       setPhase("idle");
+      setBusy(null);
       const msg = (e as Error).message;
       setProblem(/permission|denied|NotAllowed/i.test(msg) ? "the browser did not let Jarvis use the microphone" : msg);
     }
@@ -297,145 +311,80 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const newest = lines.at(-1);
   const doing = live && newest?.who === "mark" && newest.text !== "paused" ? newest.text : null;
   const canMute = live && phase !== "connecting";
+  const mood: JarvisMood = missing ? "off" : !live || muted ? "paused" : phase === "connecting" ? "connecting" : phase === "speaking" ? "speaking" : (busy ?? "listening");
+  // The voice's level, read each frame by the orb and the glow: Jarvis's own while it speaks, the owner's while it listens.
+  const level = () => {
+    const t = talk.current;
+    if (!t || muted) return 0;
+    try {
+      return phase === "speaking" ? t.getOutputVolume() : phase === "listening" ? t.getInputVolume() : 0;
+    } catch {
+      return 0;
+    }
+  };
 
   return (
-    <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1.4fr)] justify-items-center overflow-hidden px-6 max-md:px-4">
-      <div aria-hidden="true" />
-      <button
-        type="button"
-        className="size-[clamp(200px,min(44vmin,44vh),640px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(160px,min(64vw,42vh),320px)]"
-        disabled={!!missing || phase === "connecting"}
-        onClick={go}
-        aria-label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
-        aria-keyshortcuts="Space"
-      >
-        <BigOrb state={ORB[phase]} rest={!live || muted} off={!!missing} label={`Jarvis: ${missing ? "off" : muted ? "muted" : live ? SAYS[phase] : idleSays}`} />
-      </button>
-      <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
-        <div className="text-13 text-muted" aria-live="polite">
-          {setup ? (
-            <>
-              {setup}: set it up on the <a href="#/machine">Machine page</a>
-            </>
-          ) : missing ? (
-            <span className="text-text">{missing}</span>
-          ) : (
-            <>
-              <span className={live && !muted ? "text-accent" : undefined}>{muted ? "muted" : live ? SAYS[phase] : idleSays}</span>
-              {doing && <span> · {doing}</span>}
-              {!live && news > 0 && <span> · {news === 1 ? "1 new thing" : `${news} new things`}</span>}
-            </>
+    <VoiceBeam type="mobile" level={level} active={live && !muted && phase !== "connecting"} colors={GLOW} theme="dark" idle={0.15} className="h-full">
+      <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1.4fr)] justify-items-center overflow-hidden px-6 max-md:px-4">
+        <div aria-hidden="true" />
+        <JarvisOrb
+          mood={mood}
+          level={level}
+          label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
+          onClick={go}
+          disabled={!!missing || phase === "connecting"}
+          className="size-[clamp(200px,min(44vmin,44vh),640px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(160px,min(64vw,42vh),320px)]"
+        />
+        <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
+          <div className="text-13 text-muted" aria-live="polite">
+            {setup ? (
+              <>
+                {setup}: set it up on the <a href="#/machine">Machine page</a>
+              </>
+            ) : missing ? (
+              <span className="text-text">{missing}</span>
+            ) : (
+              <>
+                <span className={live && !muted ? "text-accent" : undefined}>{muted ? "muted" : live ? SAYS[phase] : idleSays}</span>
+                {doing ? <span> · {doing}</span> : busy === "thinking" && phase === "listening" && <span> · thinking</span>}
+                {!live && news > 0 && <span> · {news === 1 ? "1 new thing" : `${news} new things`}</span>}
+              </>
+            )}
+          </div>
+          {!missing &&
+            (lastYou || lastJarvis ? (
+              <div className="grid gap-3">
+                {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
+                {lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
+              </div>
+            ) : (
+              <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
+            ))}
+          {problem && <p className="text-12 text-danger">{problem}</p>}
+          {!missing && (
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-12 text-muted">
+              {canMute && (
+                <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={mute} aria-keyshortcuts="M">
+                  {muted ? "unmute" : "mute"}
+                </button>
+              )}
+              {!live && resumable && (
+                <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={() => void start(false)}>
+                  new talk
+                </button>
+              )}
+              <span className="max-md:hidden">
+                <kbd className="font-mono">space</kbd> to {live ? "pause" : resumable ? "resume" : "talk"}
+                {canMute && (
+                  <>
+                    , <kbd className="font-mono">m</kbd> to {muted ? "unmute" : "mute"}
+                  </>
+                )}
+              </span>
+            </div>
           )}
         </div>
-        {!missing &&
-          (lastYou || lastJarvis ? (
-            <div className="grid gap-3">
-              {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
-              {lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
-            </div>
-          ) : (
-            <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
-          ))}
-        {problem && <p className="text-12 text-danger">{problem}</p>}
-        {!missing && (
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-12 text-muted">
-            {canMute && (
-              <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={mute} aria-keyshortcuts="M">
-                {muted ? "unmute" : "mute"}
-              </button>
-            )}
-            {!live && resumable && (
-              <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={() => void start(false)}>
-                new talk
-              </button>
-            )}
-            <span className="max-md:hidden">
-              <kbd className="font-mono">space</kbd> to {live ? "pause" : resumable ? "resume" : "talk"}
-              {canMute && (
-                <>
-                  , <kbd className="font-mono">m</kbd> to {muted ? "unmute" : "mute"}
-                </>
-              )}
-            </span>
-          </div>
-        )}
       </div>
-    </div>
+    </VoiceBeam>
   );
-}
-
-/** Whether the owner asked for less motion: the orb then holds one still frame. */
-function useStill(): boolean {
-  const query = "(prefers-reduced-motion: reduce)";
-  const [still, setStill] = useState(() => typeof matchMedia !== "undefined" && matchMedia(query).matches);
-  useEffect(() => {
-    if (typeof matchMedia === "undefined") return;
-    const q = matchMedia(query);
-    const on = (e: MediaQueryListEvent) => setStill(e.matches);
-    q.addEventListener("change", on);
-    return () => q.removeEventListener("change", on);
-  }, []);
-  return still;
-}
-
-/**
- * The page's orb: the library's 64 design painted at whatever size the page lays it out. `ThinkingOrb` gives its canvas
- * the preset's pixels (64 or 20, twice that on a dense screen), so drawn at 400px it blurs; this paints the same vector
- * frame (`thinking-orbs/engine`) into a canvas whose pixels follow its size on screen, so it stays sharp. At rest it
- * slows and dims; off, or under reduced motion, it holds one frame.
- */
-function BigOrb({ state, rest, off, label }: { state: OrbState; rest: boolean; off: boolean; label: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const still = useStill();
-  useEffect(() => {
-    const canvas = ref.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    const { mode, speed, opts } = resolvePreset(state, 64);
-    const draw = MODE_DRAWS[mode];
-    const pace = speed * (rest ? 0.5 : 1);
-    const frozen = still || off;
-    const paint = () => {
-      const k = canvas.width / 64;
-      ctx.setTransform(k, 0, 0, k, 0, 0);
-      ctx.clearRect(0, 0, 64, 64);
-      draw(ctx, 64, frozen ? 0.6 : (performance.now() / 1000) * pace, true, opts);
-    };
-    let frame = 0;
-    let running = false;
-    const tick = () => {
-      paint();
-      if (running) frame = requestAnimationFrame(tick);
-    };
-    const run = () => {
-      if (running || frozen || document.visibilityState === "hidden") return;
-      running = true;
-      frame = requestAnimationFrame(tick);
-    };
-    const halt = () => {
-      running = false;
-      cancelAnimationFrame(frame);
-    };
-    // The canvas's pixels follow its size on screen and the screen's density (three at most).
-    const fit = () => {
-      const px = Math.max(64, Math.round(canvas.clientWidth * Math.min(3, devicePixelRatio || 1)));
-      if (canvas.width !== px) {
-        canvas.width = px;
-        canvas.height = px;
-      }
-      paint();
-    };
-    const sized = new ResizeObserver(fit);
-    sized.observe(canvas);
-    fit();
-    run();
-    const seen = () => (document.visibilityState === "hidden" ? halt() : run());
-    document.addEventListener("visibilitychange", seen);
-    return () => {
-      halt();
-      sized.disconnect();
-      document.removeEventListener("visibilitychange", seen);
-    };
-  }, [state, rest, off, still]);
-  return <canvas ref={ref} role="img" aria-label={label} className={`block size-full transition-opacity duration-700 motion-reduce:transition-none ${off ? "opacity-30" : rest ? "opacity-60" : "opacity-100"}`} />;
 }
