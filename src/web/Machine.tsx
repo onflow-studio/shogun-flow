@@ -474,7 +474,7 @@ export function JarvisPanel({ view, onChanged, onError }: { view: MachineView; o
   };
   const key = secrets.find((x) => x.name === "ELEVENLABS_API_KEY");
   return (
-    <Panel id="jarvis" title="Jarvis" about="an experiment: a voice above Home to talk about every project. it knows what Home knows and changes nothing. the voice is an ElevenLabs agent in your account, billed there">
+    <Panel id="jarvis" title="Jarvis" about="an experiment: a voice above Home to talk about every project. it knows what Home knows, looks deeper when asked, and changes things only after your spoken yes. the voice is an ElevenLabs agent in your account, billed there">
       <Line label="jarvis" hint={<>on, Jarvis sits above Home in the rail <Def value="off" /></>}>
         <OnOff label="jarvis" on={view.jarvis.on} onChange={(on) => send("/api/machine", { jarvis: { on } })} />
       </Line>

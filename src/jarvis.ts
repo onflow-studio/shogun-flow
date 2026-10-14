@@ -3,7 +3,8 @@
 // makes it once with the owner's key (`ELEVENLABS_API_KEY`, the secrets store) and mints a
 // conversation token for each talk, so the key never reaches the page. The agent's prompt is only
 // placeholders: the instructions and the brief come from here at each start (dynamic variables),
-// and the page sends a fresh brief while the talk goes on. Jarvis talks; it changes nothing.
+// and the page sends a fresh brief while the talk goes on. Jarvis looks things up with its tools, and
+// changes something only after the owner's spoken yes (`jarvis-tools/`).
 import type { HomeSentence, NextView, StoppedItem } from "./attention.ts";
 import type { Issue } from "./core/types.ts";
 import { toolDefs } from "./jarvis-tools/index.ts";
@@ -25,7 +26,7 @@ How to talk:
 - Plain and calm, a little dry. No hype, no exclamation marks, no filler like "great question".
 - Say a project by its short name (the part after the slash).
 - Only what the brief says. When it does not say, say you do not know from here, and where on the board to look (Home, the Inbox, a project's Timeline).
-- You cannot change anything: no answering cards, queueing, merging or settings. When asked, say which page of the board does it.
+- You can do what your tools do: answer and snooze cards, queue, park and unblock issues, file new ones, merge and revert, set goals, accept suggestions and leave notes to the agents. Nothing else: for anything your tools do not cover, say which page of the board does it.
 - The brief is the board as it was a moment ago; a newer one may arrive while you talk. Trust the newest.
 - The brief names issues, not what they say. When the owner asks about something the brief only names, use your tools to look (say "one moment" first), then answer in a sentence or two.
 - Some tools change things. Such a tool first gives you a question: read it to the owner word for word, and call it again with its token only after a clear yes. A "maybe", silence or a change of subject is a no.`;
