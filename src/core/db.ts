@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, type Card, type CardKind, type Choice, type EventRow, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -97,6 +97,10 @@ export class Db {
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
     for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
     if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
+    // The product manager's open proposals were inbox cards (`proposal`); they are What's next's suggestions now.
+    this.db.exec(`UPDATE cards SET kind = 'suggestion' WHERE kind = 'proposal' AND status IN ('open', 'pending') AND EXISTS (SELECT 1 FROM settings s WHERE s.key = cards.project || ':hr.proposal:' || cards.id AND s.value LIKE '{"kind":"issue"%')`);
+    const chatColumns = (this.db.prepare("PRAGMA table_info(hr_messages)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!chatColumns.includes("chat")) this.db.exec("ALTER TABLE hr_messages ADD COLUMN chat TEXT NOT NULL DEFAULT 'hr'");
   }
 
   /**
@@ -556,12 +560,20 @@ export class Db {
     return r ? card(r) : null;
   }
 
-  /** Open cards: of one run, of one project, or every one; with `pending`, those triage still reads too. A snoozed one is left out until its time. */
+  /**
+   * Open cards: of one run, of one project, or every one; with `pending`, those triage still reads too. A snoozed one is
+   * left out until its time, and the product manager's suggestions always: they are What's next's, never the inbox's.
+   */
   openCards(runId?: string, project?: string, pending = false, now = Date.now()): Card[] {
     const rows = this.db
-      .prepare("SELECT * FROM cards WHERE (status = 'open' OR (? AND status = 'pending')) AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
+      .prepare("SELECT * FROM cards WHERE kind != 'suggestion' AND (status = 'open' OR (? AND status = 'pending')) AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
       .all(pending ? 1 : 0, now, runId ?? null, runId ?? null, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
+  }
+
+  /** The product manager's open suggestions in a project, oldest first: What's next shows them, nothing counts them. */
+  suggestionCards(project: string): Card[] {
+    return (this.db.prepare("SELECT * FROM cards WHERE kind = 'suggestion' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }
 
   /** The open cards the owner snoozed and whose time has not come, soonest back first: of one project, or every one. */
@@ -693,22 +705,23 @@ export class Db {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 
-  // ---- HR's chat ----
+  // ---- the chats: HR's on Team, the product manager's on What's next ----
 
-  addHrMessage(m: { project: string; who: HrMessage["who"]; text: string; choices?: Choice[]; status?: HrMessage["status"] }): HrMessage {
-    const r = this.db.prepare("INSERT INTO hr_messages (project, ts, who, text, choices, status) VALUES (?, ?, ?, ?, ?, ?)").run(m.project, Date.now(), m.who, m.text.slice(0, 20_000), JSON.stringify(m.choices ?? []), m.status ?? null);
-    return this.hrMessages(m.project, 1, Number(r.lastInsertRowid))[0]!;
+  addHrMessage(m: { project: string; who: HrMessage["who"]; text: string; choices?: Choice[]; status?: HrMessage["status"]; chat?: ChatKind }): HrMessage {
+    const chat = m.chat ?? "hr";
+    const r = this.db.prepare("INSERT INTO hr_messages (project, chat, ts, who, text, choices, status) VALUES (?, ?, ?, ?, ?, ?, ?)").run(m.project, chat, Date.now(), m.who, m.text.slice(0, 20_000), JSON.stringify(m.choices ?? []), m.status ?? null);
+    return this.hrMessages(m.project, 1, Number(r.lastInsertRowid), chat)[0]!;
   }
 
-  /** The project's chat with HR, oldest first: the latest `limit` messages, or the one with `id`. */
-  hrMessages(project: string, limit = 200, id?: number): HrMessage[] {
-    const rows = this.db.prepare("SELECT * FROM hr_messages WHERE project = ? AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT ?").all(project, id ?? null, id ?? null, limit) as Row[];
-    return rows.reverse().map((r) => ({ ...(r as unknown as HrMessage), choices: JSON.parse(String(r.choices)) as Choice[] }));
+  /** A project's chat (HR's unless said), oldest first: the latest `limit` messages, or the one with `id`. */
+  hrMessages(project: string, limit = 200, id?: number, chat: ChatKind = "hr"): HrMessage[] {
+    const rows = this.db.prepare("SELECT * FROM hr_messages WHERE project = ? AND chat = ? AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT ?").all(project, chat, id ?? null, id ?? null, limit) as Row[];
+    return rows.reverse().map(({ chat: _, ...r }) => ({ ...(r as unknown as HrMessage), choices: JSON.parse(String(r.choices)) as Choice[] }));
   }
 
-  /** Closes HR's open questions in the project. */
-  closeHrQuestions(project: string, status: "answered" | "dismissed"): void {
-    this.db.prepare("UPDATE hr_messages SET status = ? WHERE project = ? AND who = 'ask' AND status = 'open'").run(status, project);
+  /** Closes the open questions of a project's chat (HR's unless said). */
+  closeHrQuestions(project: string, status: "answered" | "dismissed", chat: ChatKind = "hr"): void {
+    this.db.prepare("UPDATE hr_messages SET status = ? WHERE project = ? AND chat = ? AND who = 'ask' AND status = 'open'").run(status, project, chat);
   }
 
   // ---- moving from a repository's own database ----

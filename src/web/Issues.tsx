@@ -82,10 +82,10 @@ const MARK: Record<AuditFinding["kind"], string> = { "nothing-ready": "var(--col
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
-/** The product manager's open proposal on the issue: a chip in the signal colour that opens its card. */
+/** The product manager's open proposal on the issue: a chip in the signal colour that opens What's next, where it is answered. */
 export function ProposalChip({ proposal }: { proposal: { card: number; move: string; what: string } }) {
   return (
-    <a href={`#/inbox/${proposal.card}`} className="no-underline" data-proposal={proposal.card} onClick={(e) => e.stopPropagation()}>
+    <a href={link("/next")} className="no-underline" data-proposal={proposal.card} onClick={(e) => e.stopPropagation()}>
       <Badge kind={`proposal:${proposal.move}` as ChipKind} facts={[proposal.what]} className="border-signal/40 text-signal">
         {proposal.move === "wont-do" ? "won't do?" : `${proposal.move}?`}
       </Badge>

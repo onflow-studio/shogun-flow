@@ -3,7 +3,7 @@ import { RULE_AFTER, type RulesView, type RuleView } from "../core/rules.ts";
 import { type FeedRun, get, issueRef, link, post, type RoleCard, scoped, type TeamView } from "./api.ts";
 import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
-import { Hr } from "./Hr.tsx";
+import { Hr } from "./Chat.tsx";
 import { NotesEditor } from "./Notes.tsx";
 import { usePoll } from "./poll.ts";
 import { filterFeed, foldItems, kindClass, readFeedShown, threadFeed, togglePick, writeFeedShown } from "./team.ts";

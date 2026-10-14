@@ -216,7 +216,7 @@ describe("every page of the board", () => {
     "#/",
     "#/inbox",
     `#/inbox?project=${P}`,
-    ...["timeline", "timeline/8", "planning", "development", "development/aaaa0001", "merge", "done", "history", "history/aaaa0002", "activity", "team", "team/builder"].map((x) => `#/p/${P}/${x}`),
+    ...["timeline", "timeline/8", "next", "planning", "development", "development/aaaa0001", "merge", "done", "history", "history/aaaa0002", "activity", "team", "team/builder"].map((x) => `#/p/${P}/${x}`),
     ...["", "/tracker", "/agent", "/dispatch", "/labels", "/roles", "/phone", "/notes", "/checks"].map((x) => `#/p/${P}/settings${x}`),
     ...[1, 2, 3, 4, 5, 6].map((n) => `#/p/acme/gadgets/setup/step-${n}`),
     "#/add",
@@ -255,5 +255,5 @@ describe("every page of the board", () => {
     if (help.unnamed.length || help.dim.length) found.help = help;
     expect(found).toEqual({});
     act(() => root.unmount());
-  });
+  }, 20_000);
 });

@@ -15,6 +15,8 @@ export const ENV_BIN = join(PKG_ROOT, "bin", "shogun-env.mjs");
 export const HR_BIN = join(PKG_ROOT, "bin", "shogun-hr.mjs");
 /** HR's prompt: it is not a role, so it is kept apart from them. */
 export const HR_PROMPT = join(PKG_ROOT, "prompts", "hr.md");
+/** The product manager's prompt for its chat on What's next; its scheduled role is `roles/product-manager.md`. */
+export const PM_PROMPT = join(PKG_ROOT, "prompts", "pm.md");
 
 /** What shogun-flow keeps inside a repository. */
 export function repoPaths(repo: string) {

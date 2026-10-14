@@ -446,7 +446,7 @@ export interface TokenStats extends Usage {
  * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
  * ready issue waits for an issue nobody queued; the dispatcher's, on no run.
  */
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "stuck";
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck";
 
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
@@ -517,11 +517,15 @@ export interface TriageRule {
  * A line of the chat with HR: what the owner said, what HR said, a question HR asks (`ask`, with
  * its choices, `open` until answered), a change HR made, or a note from shogun-flow.
  */
+/** The chats with an agent on the board: HR on Team, the product manager on What's next. */
+export type ChatKind = "hr" | "pm";
+
+/** A line of a chat: the owner's, the agent's (`hr`, `pm`), its question (`ask`), a change made, a note. */
 export interface HrMessage {
   id: number;
   project: string;
   ts: number;
-  who: "owner" | "hr" | "ask" | "change" | "note";
+  who: "owner" | "hr" | "pm" | "ask" | "change" | "note";
   text: string;
   choices: Choice[];
   status: "open" | "answered" | "dismissed" | null;

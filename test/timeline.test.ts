@@ -172,14 +172,14 @@ describe("the fixture", () => {
     const app = fixtureApi();
     const o = (await (await app.request("/api/overview", { headers })).json()) as { sentence: { kind: string; text: string }; projects: Array<{ project: string; pulse: { doing: string; sentence: { kind: string; text: string } } }> };
     expect(o.sentence.kind).toBe("questions");
-    // Three questions from agents, and the product manager's two proposals.
-    expect(o.sentence.text).toBe("5 questions for you");
+    // Three questions from agents; the product manager's two suggestions are What's next's, never counted.
+    expect(o.sentence.text).toBe("3 questions for you");
     // Exactly what the Inbox badge counts: the open cards the inbox shows.
     const inbox = (await (await app.request("/api/inbox", { headers })).json()) as { cards: unknown[] };
-    expect(inbox.cards).toHaveLength(5);
+    expect(inbox.cards).toHaveLength(3);
     expect(Object.fromEntries(o.projects.map((p) => [p.project, p.pulse.sentence.kind]))).toEqual({ "acme/widgets": "questions", "acme/gadgets": "moving", "acme/tools": "stalled" });
-    expect(o.projects.map((p) => p.pulse.sentence.text)).toEqual(["5 questions for you", "Moving", "Stalled: no issues ready"]);
-    expect(o.projects.map((p) => p.pulse.doing)).toEqual(["5 questions for you", "merged #100", "nothing queued"]);
+    expect(o.projects.map((p) => p.pulse.sentence.text)).toEqual(["3 questions for you", "Moving", "Stalled: no issues ready"]);
+    expect(o.projects.map((p) => p.pulse.doing)).toEqual(["3 questions for you", "merged #100", "nothing queued"]);
   });
 
   it("answers a timeline for each project, the merged lines last in their day", async () => {

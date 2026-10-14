@@ -10,8 +10,8 @@ export function railNames(projects: string[]): Map<string, string> {
   return new Map(projects.map((p) => [p, seen.get(repo(p).toLowerCase())! > 1 ? p : repo(p)]));
 }
 
-/** A project's pages under the selector, in the rail's order: the timeline, Team and Settings, then the rest behind `more`. Its inbox is the main one's, filtered. */
-export const PROJECT_PAGES: View[] = ["timeline", "team", "settings", ...(["planning", "development", "merge", "done", "history", "activity"] as View[])];
+/** A project's pages under the selector, in the rail's order: the timeline, What's next, Team and Settings, then the rest behind `more`. Its inbox is the main one's, filtered. */
+export const PROJECT_PAGES: View[] = ["timeline", "next", "team", "settings", ...(["planning", "development", "merge", "done", "history", "activity"] as View[])];
 /** The project's pages the rail keeps behind `more`, folded until one of them is open. */
 export const MORE_PAGES: View[] = ["planning", "development", "merge", "done", "history", "activity"];
 

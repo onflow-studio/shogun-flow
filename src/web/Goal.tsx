@@ -1,10 +1,10 @@
 // The project's goal: one paragraph the owner writes, which the product manager reads the backlog
-// against. Shown and edited in place on Planning's bar and in Settings → Dispatch.
+// against. Shown and edited in place on What's next, on Planning's bar and in Settings → Dispatch.
 import { useEffect, useState } from "react";
 import { post, scoped } from "./api.ts";
 import { Button } from "./ui.tsx";
 
-export function GoalEditor({ project, goal, compact = false, onError }: { project: string; goal: string; compact?: boolean; onError(e: string): void }) {
+export function GoalEditor({ project, goal, compact = false, empty = "no goal yet: the product manager reads the backlog against it", onError }: { project: string; goal: string; compact?: boolean; empty?: string; onError(e: string): void }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(goal);
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export function GoalEditor({ project, goal, compact = false, onError }: { projec
     <div className={`flex min-w-0 flex-1 items-baseline gap-2 ${compact ? "text-12" : "text-13"}`} data-goal>
       <span className="flex-none text-muted">goal</span>
       <span className={`verbatim min-w-0 flex-1 ${compact ? "truncate" : "whitespace-pre-wrap"} ${goal ? "text-text" : "text-muted"}`} title={goal || undefined}>
-        {goal || "no goal yet: the product manager reads the backlog against it"}
+        {goal || empty}
       </span>
       <button type="button" className="flex-none text-12 text-accent hover:underline" onClick={() => setEditing(true)}>
         {goal ? "edit" : "write it"}

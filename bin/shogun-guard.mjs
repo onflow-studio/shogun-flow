@@ -1199,6 +1199,11 @@ export function hrRefusal(command) {
   return "HR runs shogun-hr and nothing else, one command at a time: read files with your file tools";
 }
 
+/** Why a session that runs no command (the product manager's chat, `SHOGUN_NO_COMMANDS`) may not run this one: it may run none. */
+export function noCommandRefusal() {
+  return "this session runs no command: read files with your file tools; the issues are in your prompt";
+}
+
 /**
  * Why a command tool other than Bash is refused: `Monitor` runs a command in the same shell
  * environment as Bash under another name (its `ws` form opens a WebSocket from Claude Code's own
@@ -1374,11 +1379,11 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
+      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_NO_COMMANDS === "1" ? noCommandRefusal() : env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
-    if (process.env.SHOGUN_HR === "1") why = "the command could not be read";
+    if (process.env.SHOGUN_HR === "1" || process.env.SHOGUN_NO_COMMANDS === "1") why = "the command could not be read";
     // Nor a file write held to an allowlist: it may write only where it was shown to.
     if (process.argv.includes("--allow")) why = "the file tool's call could not be read";
   }

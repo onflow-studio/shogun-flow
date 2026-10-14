@@ -50,7 +50,7 @@ export function closeRunDirs(dataDir: string, live: (id: string) => boolean): { 
     }
     if (st.isDirectory()) for (const name of readdirSync(path)) close(join(path, name));
   };
-  for (const kind of ["runs", "hr"]) {
+  for (const kind of ["runs", "hr", "pm"]) {
     const top = join(dataDir, kind);
     if (!existsSync(top)) continue;
     for (const id of readdirSync(top)) {

@@ -745,7 +745,7 @@ export class RunManager {
       readOnly,
       ...(this.notes() ? { notes: this.notes() } : {}),
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
-      closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
+      closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
       ...(Object.keys(settings.mcpServers ?? {}).length ? { mcpServers: settings.mcpServers } : {}),
       ...(resume ? { resume } : {}),
@@ -1890,7 +1890,7 @@ export class RunManager {
     this.cleanup(run);
   }
 
-  // ---- the product manager's proposals: moves the owner accepts or rejects from the inbox ----
+  // ---- the product manager's proposals: moves the owner accepts or rejects on What's next ----
 
   /** The project's goal, as the owner wrote it on Planning (`<project>:goal`); empty without one. */
   goal(): string {
@@ -1909,25 +1909,28 @@ export class RunManager {
     return p.kind === "issue" ? (p as IssueProposal) : null;
   }
 
-  /** The open proposals, each with its card: for the Planning page's chips. */
+  /** The open proposals, each with its card: What's next's suggestions and the Planning page's chips. */
   proposals(): Array<{ card: Card; proposal: IssueProposal }> {
-    return this.d.db
-      .openCards(undefined, this.d.project)
-      .filter((c) => c.kind === "proposal")
-      .flatMap((card) => {
-        const proposal = this.proposalOf(card);
-        return proposal ? [{ card, proposal }] : [];
-      });
+    return this.d.db.suggestionCards(this.d.project).flatMap((card) => {
+      const proposal = this.proposalOf(card);
+      return proposal ? [{ card, proposal }] : [];
+    });
+  }
+
+  /** A role on the project ends its report with `PROPOSE …` lines (the product manager): each becomes a suggestion, on its run. */
+  private async proposeFromReport(run: Run): Promise<void> {
+    await this.propose(run.last_message ?? "", run);
   }
 
   /**
-   * A role on the project ends its report with `PROPOSE …` lines (the product manager): each is a
-   * card in the inbox the owner accepts or rejects, kept as HR's proposals are; an older open
-   * proposal on the same issue is replaced. Nothing moves here.
+   * The `PROPOSE …` lines a message ends with, from a role's report (`run`) or the product manager's
+   * chat (no run): each is a `suggestion` card the owner accepts or rejects on What's next, kept as
+   * HR's proposals are; an older open proposal on the same issue is replaced. Nothing moves here.
+   * Returns the proposals made.
    */
-  private async proposeFromReport(run: Run): Promise<void> {
-    const proposals = parseProposals(run.last_message ?? "");
-    if (!proposals.length) return;
+  async propose(message: string, run: Run | null, by = "product-manager"): Promise<IssueProposal[]> {
+    const proposals = parseProposals(message);
+    if (!proposals.length) return [];
     for (const p of proposals) {
       for (const open of this.proposals().filter((x) => x.proposal.issue === p.issue)) {
         this.d.db.closeCard(open.card.id, "dismissed", "replaced");
@@ -1935,11 +1938,14 @@ export class RunManager {
       }
       const issue = await this.d.tracker.issue(p.issue).catch(() => null);
       const { question, detail } = proposalCardText(p, issue?.title ?? null);
-      const card = this.d.db.openCard({ project: this.d.project, run_id: run.id, issue: p.issue, kind: "proposal", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
+      const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
-      this.event(run, "shogun", "proposal", `${run.role} proposes to ${p.what}: ${p.why}`.slice(0, 300));
+      const summary = `${run?.role ?? by} proposes to ${p.what}: ${p.why}`.slice(0, 300);
+      if (run) this.event(run, "shogun", "proposal", summary);
+      else this.d.db.addEvent(this.d.project, null, by, "proposal", summary);
     }
     this.d.changed();
+    return proposals;
   }
 
   /** The owner's (or, after the wait, shogun-flow's) accept: the move is written through the tracker, with an event. */
@@ -1949,7 +1955,11 @@ export class RunManager {
     if (!card || !p || card.status !== "open") return;
     const note = `${by === "owner" ? "The owner accepted" : "shogun-flow accepted, after two hours without a word from the owner,"} the product manager's proposal to ${p.what}: ${p.why}`;
     const t = this.d.tracker;
-    if (p.move === "next") {
+    if (p.move === "build" || p.move === "plan") {
+      if (p.move === "plan" && t.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then build it");
+      await t.mark(p.issue, p.move === "build" ? "ready" : "plan", note);
+      this.d.db.addEvent(this.d.project, card.run_id, by, "issues.mark", `queued ${issueRef(p.issue)} to ${p.move}: the product manager's proposal`);
+    } else if (p.move === "next") {
       await t.mark(p.issue, "next", note);
       const key = `${this.d.project}:next.rank`;
       const rank = JSON.parse(this.d.db.setting(key) ?? "[]") as string[];
@@ -3279,7 +3289,7 @@ export class RunManager {
         env: this.d.env(run.id),
         guardCommand: this.d.guardCommand,
         envFile: this.d.envFile?.() ?? null,
-        closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr")],
+        closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
         ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
         ...(this.d.tmpRoot ? { tmp: this.d.tmpRoot } : {}),
         timeoutMs,

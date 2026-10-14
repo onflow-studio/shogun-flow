@@ -12,6 +12,7 @@ import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
+import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import type { IssueProposal } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
@@ -23,7 +24,7 @@ import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Con
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
-import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, settingPatch, type HrChat } from "../core/hr.ts";
+import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, PM_PREFIX, settingPatch, type Chat, type HrChat, type PmChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
 import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
@@ -74,6 +75,8 @@ export interface Served {
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
   /** The chat with HR on the Team page. */
   hr?: HrChat;
+  /** The chat with the product manager on What's next. */
+  pm?: PmChat;
 }
 
 export interface ApiDeps {
@@ -189,10 +192,11 @@ export function makeApi(d: ApiDeps): Hono {
     }
   };
 
-  /** Whether a run (or an HR session) ended longer ago than a last hook takes to arrive: its secret is no good any more. */
+  /** Whether a run (or a chat's session, HR's or the product manager's) ended longer ago than a last hook takes to arrive: its secret is no good any more. */
   function endedLongAgo(id: string): boolean {
     const before = Date.now() - ENDED_GRACE_MS;
     if (id.startsWith(HR_PREFIX)) return d.projects().some((p) => p.hr?.endedBefore(id, before));
+    if (id.startsWith(PM_PREFIX)) return d.projects().some((p) => p.pm?.endedBefore(id, before));
     const run = db.getRun(id);
     return !!run && !LIVE.includes(run.status) && (run.ended_at ?? 0) < before;
   }
@@ -540,8 +544,11 @@ export function makeApi(d: ApiDeps): Hono {
   // A session knows its run, not its project: the run says which project's manager hears it.
   app.post("/api/hooks/:runId/:event", async (c) => {
     const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    if (c.req.param("runId").startsWith(HR_PREFIX)) {
-      d.projects().find((x) => x.hr?.owns(c.req.param("runId")))?.hr?.onHook(c.req.param("runId"), c.req.param("event"), payload);
+    // A chat's session (HR's, the product manager's) is told from a run by its id's prefix.
+    const id = c.req.param("runId");
+    if (id.startsWith(HR_PREFIX) || id.startsWith(PM_PREFIX)) {
+      const chat = d.projects().flatMap((x) => [x.hr, x.pm]).find((x) => x?.owns(id));
+      chat?.onHook(id, c.req.param("event"), payload);
       return c.json({ ok: true });
     }
     const run = db.getRun(c.req.param("runId"));
@@ -716,6 +723,10 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
     const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
+    if (card.kind === "suggestion") {
+      await answerSuggestion(p, card, body.option === 0);
+      return c.json({ ok: true });
+    }
     if (card.kind === "proposal") {
       if (proposalOf(card)?.kind === "triage-rule") p.runs.learn.choose(card, body.option ?? -1);
       else if (body.option === 0) await applyProposal(p, card);
@@ -736,10 +747,11 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
-  app.post("/api/p/:project/cards/:id/dismiss", (c) => {
+  app.post("/api/p/:project/cards/:id/dismiss", async (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
-    if (card.kind === "proposal" && proposalOf(card)?.kind === "triage-rule") p.runs.learn.dismissed(card);
+    if (card.kind === "suggestion") await answerSuggestion(p, card, false);
+    else if (card.kind === "proposal" && proposalOf(card)?.kind === "triage-rule") p.runs.learn.dismissed(card);
     else if (card.kind === "proposal") declineProposal(p, card);
     else p.runs.dismiss(card.id);
     return c.json({ ok: true });
@@ -1432,30 +1444,81 @@ export function makeApi(d: ApiDeps): Hono {
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
     return c.json({ ...team, feed: feedView(feed) });
   });
-  // ---- HR: the chat on the Team page ----
+  // ---- the chats: HR's on the Team page (`/hr`), the product manager's on What's next (`/pm`) ----
 
   const hrOf = (p: Served) => {
     if (!p.hr) throw new NotFound("no HR in this project");
     return p.hr;
   };
-  app.get("/api/p/:project/hr", async (c) => c.json(await hrOf(served(c)).view()));
-  /** The owner's words go to HR's session as text, and only there: this runs nothing. */
-  app.post("/api/p/:project/hr", async (c) => {
+  const pmOf = (p: Served) => {
+    if (!p.pm) throw new NotFound("no product manager in this project");
+    return p.pm;
+  };
+  for (const [path, of] of [
+    ["hr", hrOf],
+    ["pm", pmOf],
+  ] as Array<[string, (p: Served) => Chat]>) {
+    app.get(`/api/p/:project/${path}`, async (c) => c.json(await of(served(c)).view()));
+    /** The owner's words go to the chat's session as text, and only there: this runs nothing. */
+    app.post(`/api/p/:project/${path}`, async (c) => {
+      const p = served(c);
+      const { text } = z.object({ text: z.string().trim().min(1, "say something").max(20_000) }).parse(await c.req.json());
+      await of(p).say(text);
+      return c.json(await of(p).view());
+    });
+    app.post(`/api/p/:project/${path}/answer`, async (c) => {
+      const p = served(c);
+      const { message, option } = z.object({ message: z.number().int().positive(), option: z.number().int().min(0).max(20) }).parse(await c.req.json());
+      await of(p).answer(message, option);
+      return c.json(await of(p).view());
+    });
+    app.post(`/api/p/:project/${path}/end`, async (c) => {
+      const p = served(c);
+      await of(p).end();
+      return c.json(await of(p).view());
+    });
+  }
+
+  // ---- What's next: the goal, the product manager's suggestions, what is lined up, its chat ----
+
+  /** The product-manager role: whether the project has one, and whether it runs. */
+  const pmRole = (p: Served) => {
+    const role = p.roles().find((r) => r.name === "product-manager" && !r.error);
+    return { exists: !!role, on: !!role && !rolesOff(p.config, p.roles()).includes(role.name) };
+  };
+  const whatsNext = async (p: Served) => {
+    let issues: IssueAudit["issues"] | null = null;
+    let next: string[] | null = null;
+    let error: string | null = null;
+    try {
+      const a = await audit(p);
+      issues = a.issues;
+      next = a.pull?.next ?? null;
+    } catch (e) {
+      error = `could not read the issues: ${(e as Error).message}`;
+    }
+    const empty = { status: "none" as const, messages: [], attach: null, quietSince: null };
+    return whatsNextView({ goal: goalOf(p.project), role: pmRole(p), proposals: typeof p.runs.proposals === "function" ? p.runs.proposals() : [], issues, next, error, chat: p.pm ? await p.pm.view() : empty });
+  };
+  app.get("/api/p/:project/whats-next", async (c) => c.json(await whatsNext(served(c))));
+  /** The owner accepts or rejects one of the product manager's suggestions: the move through the tracker (accept), an event either way. */
+  const answerSuggestion = async (p: Served, card: Card, accept: boolean) => {
+    if (card.kind !== "suggestion" || card.status !== "open") throw new Error("that suggestion is not open");
+    const proposal = p.runs.proposalOf(card);
+    if (!proposal) {
+      db.closeCard(card.id, "dismissed", null);
+      throw new Error("this suggestion is gone: ask the product manager again");
+    }
+    if (!accept) return p.runs.rejectProposal(card.id, "owner");
+    await p.runs.acceptProposal(card.id, "owner");
+    auditCache.delete(p.project);
+    // Queued to build or to plan: the next pass is now, not in a minute.
+    if (proposal.move === "build" || proposal.move === "plan") void d.dispatch();
+  };
+  app.post("/api/p/:project/suggestions/:id/:answer{accept|reject}", async (c) => {
     const p = served(c);
-    const { text } = z.object({ text: z.string().trim().min(1, "say something").max(20_000) }).parse(await c.req.json());
-    await hrOf(p).say(text);
-    return c.json(await hrOf(p).view());
-  });
-  app.post("/api/p/:project/hr/answer", async (c) => {
-    const p = served(c);
-    const { message, option } = z.object({ message: z.number().int().positive(), option: z.number().int().min(0).max(20) }).parse(await c.req.json());
-    await hrOf(p).answer(message, option);
-    return c.json(await hrOf(p).view());
-  });
-  app.post("/api/p/:project/hr/end", async (c) => {
-    const p = served(c);
-    await hrOf(p).end();
-    return c.json(await hrOf(p).view());
+    await answerSuggestion(p, cardOf(p, c.req.param("id")), c.req.param("answer") === "accept");
+    return c.json(await whatsNext(p));
   });
 
   // ---- HR's proposals: what only the owner decides, applied from the inbox ----

@@ -25,6 +25,7 @@ import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
 import { Timeline } from "./Timeline.tsx";
+import { WhatsNext } from "./WhatsNext.tsx";
 import { Button, Empty, Ninja, ProjectName, Ticks, typing } from "./ui.tsx";
 
 const ICONS: Record<View | "more", string> = {
@@ -33,6 +34,8 @@ const ICONS: Record<View | "more", string> = {
   status: "M3 16h14M5 13V9M9 13V5M13 13v-3",
   // A line of time with its stops.
   timeline: "M3 10h14M6 7v6M10 7v6M14 7v6",
+  // A signpost: which way next.
+  next: "M10 3v14M10 4.5h5.5l2 2-2 2H10M10 10.5H4.5l-2 2 2 2H10",
   inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
   planning: "M5 3h10v14H5zM8 7h4M8 10h4M8 13h2",
   development: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
@@ -63,9 +66,10 @@ const TOP: Array<{ view: View; label: string; key: string }> = [
   { view: "status", label: "Status", key: "u" },
   { view: "inbox", label: "Inbox", key: "i" },
 ];
-/** A project's pages under the selector: the timeline first, then Team and Settings; the rest wait behind `more`. */
+/** A project's pages under the selector: the timeline first, then What's next, Team and Settings; the rest wait behind `more`. */
 const VIEWS: Array<{ view: View; label: string; key: string }> = [
   { view: "timeline", label: "Timeline", key: "l" },
+  { view: "next", label: "What's next", key: "w" },
   { view: "team", label: "Team", key: "t" },
   { view: "settings", label: "Settings", key: "s" },
 ];
@@ -352,6 +356,7 @@ export function App() {
             {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
             {!setup && view === "done" && <Done project={state.project} tick={tick} onError={onError} />}
+            {!setup && view === "next" && <WhatsNext project={state.project} tick={tick} onError={onError} />}
             {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
             {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
             {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
@@ -664,7 +669,7 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { overview: "Home", status: "Status", timeline: "Timeline", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { overview: "Home", status: "Status", timeline: "Timeline", next: "What's next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

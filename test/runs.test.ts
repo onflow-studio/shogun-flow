@@ -3120,7 +3120,7 @@ describe("roles on a trigger", () => {
     const [pm] = db.liveRuns();
     expect(pm).toMatchObject({ role: "product-manager" });
     await says(pm!.id, "Read it all.\n\nPROPOSE next #12 at 1: it blocks the goal\nPROPOSE later #34: next quarter\nPROPOSE duplicate #56 of #12: the same bug\nPROPOSE split #78: A | B");
-    const cards = db.openCards().filter((c) => c.kind === "proposal");
+    const cards = db.suggestionCards("acme/widgets");
     expect(cards.map((c) => [c.issue, c.choices.map((x) => x.label)])).toEqual([
       ["12", ["accept", "reject"]],
       ["34", ["accept", "reject"]],
@@ -3147,7 +3147,7 @@ describe("roles on a trigger", () => {
     expect(tracker.log.filter((l) => l.startsWith("close "))).toEqual(["close 56"]);
     await runs.acceptProposal(cards[3]!.id);
     expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 next", "mark 78 off"]);
-    expect(db.openCards().filter((c) => c.kind === "proposal")).toEqual([]);
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
 
     // A second report on an issue replaces the open proposal on it.
     db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
@@ -3158,9 +3158,43 @@ describe("roles on a trigger", () => {
     await runs.monitor();
     const [third] = db.liveRuns();
     await says(third!.id, "PROPOSE wont-do #90: b");
-    const open = db.openCards().filter((c) => c.kind === "proposal");
+    const open = db.suggestionCards("acme/widgets");
     expect(open).toHaveLength(1);
     expect(runs.proposalOf(open[0]!)).toMatchObject({ move: "wont-do", issue: "90" });
+  });
+
+  it("keeps the product manager's suggestions out of every open card the inbox and the counts read", async () => {
+    extraRoles = [role("product-manager", "every 6h")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    await says(pm!.id, "PROPOSE next #12 at 1: a");
+    expect(db.suggestionCards("acme/widgets")).toHaveLength(1);
+    expect(db.openCards().filter((c) => c.issue === "12")).toEqual([]);
+    expect(db.openCards(undefined, "acme/widgets").some((c) => c.kind === "suggestion")).toBe(false);
+  });
+
+  it("a chat turn's PROPOSE lines make suggestions on no run; accepting a build or a plan queues the issue, with an event", async () => {
+    const made = await runs.propose("Start with the checkout.\n\nPROPOSE build #12: written up and small\nPROPOSE plan #34: no done when yet", null);
+    expect(made.map((p) => p.what)).toEqual(["queue #12 to build", "queue #34 to plan"]);
+    const cards = db.suggestionCards("acme/widgets");
+    expect(cards.map((c) => [c.kind, c.run_id, c.issue])).toEqual([
+      ["suggestion", null, "12"],
+      ["suggestion", null, "34"],
+    ]);
+    expect(db.events(10, "acme/widgets").filter((e) => e.type === "proposal").map((e) => [e.actor, e.run_id, e.summary])).toContainEqual(["product-manager", null, "product-manager proposes to queue #12 to build: written up and small"]);
+    // Two hours on, neither starts work on its own.
+    await runs.autoAcceptProposals(Date.now() + 3 * 3_600_000);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual([]);
+    await runs.acceptProposal(cards[0]!.id);
+    await runs.acceptProposal(cards[1]!.id);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 ready", "mark 34 plan"]);
+    const events = db.events(20, "acme/widgets");
+    expect(events.filter((e) => e.type === "issues.mark").map((e) => [e.actor, e.summary])).toEqual([
+      ["owner", "queued #34 to plan: the product manager's proposal"],
+      ["owner", "queued #12 to build: the product manager's proposal"],
+    ]);
+    expect(events.filter((e) => e.type === "proposal.accepted").map((e) => e.summary)).toEqual(["the owner accepted: queue #34 to plan", "the owner accepted: queue #12 to build"]);
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
   });
 
   it("accepts a move to next or later on its own after two hours, never a close, and not on a pattern the owner wants asked every time", async () => {
@@ -3168,7 +3202,7 @@ describe("roles on a trigger", () => {
     await runs.monitor();
     const [pm] = db.liveRuns();
     await says(pm!.id, "PROPOSE next #12 at 1: a\nPROPOSE later #34: b\nPROPOSE duplicate #56 of #12: c");
-    const cards = db.openCards().filter((c) => c.kind === "proposal");
+    const cards = db.suggestionCards("acme/widgets");
     const rule = db.addTriageRule({ project: "acme/widgets", kind: "proposal", pattern: "proposal: later", answer: "ask" });
     db.updateTriageRule(rule.id, { status: "ask" });
     // Too young: nothing moves. Three hours on (the monitor's clock): the harmless one goes, the asked-every-time and the close wait.

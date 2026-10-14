@@ -18,14 +18,15 @@ import { LoopHealth } from "../core/loops.ts";
 import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
-import { HrChat } from "../core/hr.ts";
+import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { accountsOf, accountViews, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
-import { pullDecision, pullTarget, type PullInput } from "../core/pull.ts";
+import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
 import type { Issue } from "../core/types.ts";
-import { issueFlags } from "../audit.ts";
+import { auditIssues, issueFlags, newIssue } from "../audit.ts";
+import { pmBrief } from "../whatsnext.ts";
 import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
@@ -35,7 +36,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, repoPaths, SECRET_BIN } from "../paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
@@ -297,6 +298,37 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         unreadable: () => (config.agent.envFile ? [envFilePath(config.agent.envFile, repo)] : []),
         changed,
       }),
+      pm: new PmChat({
+        db,
+        project,
+        repo,
+        dataDir: paths.data,
+        agent: () => agents[config.agent.kind],
+        model: () => config.agent.model,
+        sessions,
+        prompt: () => readFileSync(PM_PROMPT, "utf8"),
+        // The goal, the open issues as the tracker has them now and the suggestions open, read when a session starts.
+        fill: async () => {
+          const t = config.tracker;
+          const proposals = self.runs.proposals().map((x) => x.proposal);
+          try {
+            const [issues, ready, next] = await Promise.all([tracker.open(), t.kind === "linear" && t.readyState ? tracker.ready() : Promise.resolve([]), tracker.next()]);
+            const audit = auditIssues({ tracker: t, issues, live: db.liveRuns(project).map((r) => r.issue), ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: t.kind !== "linear", newIssue: newIssue(t, project) });
+            const rank = JSON.parse(db.setting(`${project}:next.rank`) ?? "[]") as string[];
+            return pmBrief({ goal: self.runs.goal(), issues, audit: audit.issues, next: rankNext(next, rank).map((i) => i.id), proposals });
+          } catch (e) {
+            return { ...pmBrief({ goal: self.runs.goal(), issues: [], audit: [], next: [], proposals }), issues: `(the tracker did not answer: ${(e as Error).message}. say so to the owner, and talk about the goal meanwhile)` };
+          }
+        },
+        // A turn that ends with PROPOSE lines makes suggestions, on no run.
+        propose: async (message) => (await self.runs.propose(message, null)).map((p) => p.what),
+        hookCommand,
+        guardCommand,
+        env,
+        hookSecret,
+        unreadable: () => (config.agent.envFile ? [envFilePath(config.agent.envFile, repo)] : []),
+        changed,
+      }),
     };
     served.set(repo, self);
     db.addEvent(project, null, "shogun", "project.serve", `serving ${project} from ${repo}`);
@@ -475,7 +507,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
             permissions: permissionsHere(db, p.project, p.config) ?? "ask",
             model: p.config.agent.model ?? null,
             envFile: envFileLaunch(p.config.agent.envFile, p.repo, node),
-            closedDirs: [join(data, "runs"), join(data, "hr")],
+            closedDirs: [join(data, "runs"), join(data, "hr"), join(data, "pm")],
             ...(p.config.agent.hosts?.length ? { hosts: p.config.agent.hosts } : {}),
         }),
         force,
@@ -563,7 +595,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         void dispatch();
       }
       await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
-      for (const p of served.values()) void p.hr?.endIfIdle().catch((e) => log.error(`hr: ${p.project}`, e));
+      for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
       probe.collect();
       probeEagerly();
     },

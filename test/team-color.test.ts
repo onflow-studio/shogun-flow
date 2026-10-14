@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FeedRun, HrView, RoleCard } from "../src/web/api.ts";
-import { Hr } from "../src/web/Hr.tsx";
+import { Hr } from "../src/web/Chat.tsx";
 import { kindClass, threadFeed } from "../src/web/team.ts";
 import { Card, FeedGroup } from "../src/web/Team.tsx";
 import { HUES, roleOrb, runOrb } from "../src/web/ui.tsx";
