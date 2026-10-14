@@ -719,6 +719,14 @@ export class Db {
     return rows.reverse().map(({ chat: _, ...r }) => ({ ...(r as unknown as HrMessage), choices: JSON.parse(String(r.choices)) as Choice[] }));
   }
 
+  /** What the chats' agents said (`hr`, `pm`, `ask`) in any of these projects after `since` and up to `until`, oldest first: Jarvis's alerts. */
+  chatLinesBetween(projects: string[], since: number, until: number, limit = 500): Array<{ id: number; project: string; chat: ChatKind; ts: number; who: "hr" | "pm" | "ask" }> {
+    if (!projects.length) return [];
+    return this.db
+      .prepare(`SELECT id, project, chat, ts, who FROM hr_messages WHERE project IN (${projects.map(() => "?").join(",")}) AND who IN ('hr', 'pm', 'ask') AND ts > ? AND ts <= ? ORDER BY id ASC LIMIT ?`)
+      .all(...projects, since, until, limit) as unknown as Array<{ id: number; project: string; chat: ChatKind; ts: number; who: "hr" | "pm" | "ask" }>;
+  }
+
   /** Closes the open questions of a project's chat (HR's unless said). */
   closeHrQuestions(project: string, status: "answered" | "dismissed", chat: ChatKind = "hr"): void {
     this.db.prepare("UPDATE hr_messages SET status = ? WHERE project = ? AND chat = ? AND who = 'ask' AND status = 'open'").run(status, project, chat);

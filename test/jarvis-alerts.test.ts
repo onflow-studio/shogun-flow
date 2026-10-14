@@ -91,6 +91,21 @@ describe("what Jarvis interrupts a talk for", () => {
     expect(jarvisAlerts(events, [], T0, { now: NOW, lastSaid: NOW - ALERT_PACE_MS }).say).toContain("108");
   });
 
+  it("says HR answered or the product manager asks, once per chat, and nothing for the owner's own words", () => {
+    const chats = [
+      { project: "acme/widgets", chat: "hr" as const, ts: T0 + 1, who: "hr" as const },
+      { project: "acme/widgets", chat: "hr" as const, ts: T0 + 2, who: "hr" as const },
+      { project: "acme/gadgets", chat: "pm" as const, ts: T0 + 3, who: "pm" as const },
+      { project: "acme/gadgets", chat: "pm" as const, ts: T0 + 4, who: "ask" as const },
+      { project: "acme/tools", chat: "hr" as const, ts: T0 - 1, who: "hr" as const },
+    ];
+    const r = jarvisAlerts([], [], T0, { now: NOW, chats });
+    expect(r.alerts.map((a) => [a.kind, a.text])).toEqual([
+      ["chat", "HR answered on widgets."],
+      ["chat", "The product manager asks you something on gadgets."],
+    ]);
+  });
+
   it("tells the agent how to treat a board message", () => {
     expect(jarvisInstructions(null)).toContain('starts with "[board]"');
   });
@@ -165,5 +180,16 @@ describe("GET /api/jarvis/alerts", () => {
     expect(loadHome(home).jarvis.interrupt).toBe(false);
     expect(await get<Answer>(`/api/jarvis/alerts?since=${since}`)).toMatchObject({ say: null, count: 2 });
     expect(db.events(5).map((e) => e.summary)).toContain("Jarvis stays quiet in a talk when something needs you for every project");
+  });
+
+  it("says HR answered from the chat's lines, and leaves the owner's own and other projects' out", async () => {
+    const { db, get } = setup();
+    const first = await get<Answer>("/api/jarvis/alerts");
+    const since = first.next - 1;
+    db.addHrMessage({ project: "acme/widgets", who: "owner", text: "add a security reviewer" });
+    db.addHrMessage({ project: "acme/elsewhere", who: "hr", text: "not served here" });
+    db.addHrMessage({ project: "acme/widgets", who: "hr", text: "I can add it at after-build." });
+    const r = await get<Answer>(`/api/jarvis/alerts?since=${since}`);
+    expect(r).toMatchObject({ count: 1, say: "HR answered on widgets." });
   });
 });

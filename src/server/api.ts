@@ -679,7 +679,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (since === null) return c.json({ say: null, count: 0, next: now });
     const projects = d.projects().map((p) => p.project);
     const cards = inbox().map((card) => ({ ...card, issue: card.issue ?? card.run?.issue ?? null }));
-    const out = jarvisAlerts(db.eventsBetween(projects, Math.max(since, now - 86_400_000), now), cards, since, { now, lastSaid: num(c.req.query("last")) });
+    const from = Math.max(since, now - 86_400_000);
+    const out = jarvisAlerts(db.eventsBetween(projects, from, now), cards, since, { now, lastSaid: num(c.req.query("last")), chats: db.chatLinesBetween(projects, from, now) });
     const { on, interrupt } = d.home().jarvis;
     return c.json({ say: on && interrupt !== false ? out.say : null, count: out.alerts.length, next: out.next });
   });
