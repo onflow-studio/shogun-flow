@@ -67,10 +67,10 @@ jobs:
       fail-fast: false
       matrix:
         # macOS on the org's own runner (this Mac): GitHub bills macOS minutes at 10x.
-        # Ubuntu stays on GitHub: a machine that is not the owner's.
+        # Ubuntu on a ci-flow runner: a fresh container per job, so nothing of the owner's.
         include:
           - os: ubuntu
-            runner: ubuntu-latest
+            runner: [self-hosted, onflow-linux]
           - os: macos
             runner: onflow
     runs-on: ${{ matrix.runner }}
