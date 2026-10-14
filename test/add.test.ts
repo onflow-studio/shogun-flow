@@ -313,8 +313,8 @@ describe("adding a repository", () => {
     expect(t.modes.get("acme/widgets")).toBe("dry");
     expect(isStarted(t.db, "acme/widgets")).toBe(false);
     expect(t.db.events(10, "acme/widgets").map((e) => [e.type, e.summary])).toEqual([["project.add", `added from the board: ${repo}`]]);
-    // The ready, plan, working, review and next labels, the later and won't-do ones for the product manager's moves, and the hold label.
-    expect(t.calls.filter((c) => c[0] === "label" && c[1] === "create").length).toBe(8);
+    // The ready, plan, working, review, waiting and next labels, the later and won't-do ones for the product manager's moves, and the hold label.
+    expect(t.calls.filter((c) => c[0] === "label" && c[1] === "create").length).toBe(9);
   });
 
   it("clones a repository first, then adds it", async () => {

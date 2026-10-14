@@ -124,6 +124,7 @@ export class GithubTracker extends Gh implements Tracker {
       [l.plan, "B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides"],
       [l.working, "8C9EFF", "An agent is working on it"],
       [l.review, "FF2BD6", "Its pull request is waiting for review"],
+      [l.waiting, "7FB2C2", "Parked: shogun-flow queues it again once what it waits for comes"],
       [l.next, "D8C8A0", "Lined up: shogun-flow pulls it into the queue as the queue empties"],
       [l.later, "3F6674", "Later: the product manager's move, accepted by the owner"],
       [l.wontDo, "3F6674", "Won't do: the product manager's move, accepted by the owner"],

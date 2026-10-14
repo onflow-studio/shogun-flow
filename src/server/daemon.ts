@@ -332,6 +332,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     };
     served.set(repo, self);
     db.addEvent(project, null, "shogun", "project.serve", `serving ${project} from ${repo}`);
+    // A label a later version uses is made in a repository set up before it: a write naming a missing label fails.
+    tracker
+      .setup()
+      .then((made) => made.length && db.addEvent(project, null, "shogun", "tracker", `made the missing labels: ${made.join(", ")}`))
+      .catch((e: Error) => db.addEvent(project, null, "shogun", "tracker.setup-failed", `could not make the missing labels: ${e.message}`));
     try {
       self.runs.closeFolders();
     } catch (e) {
