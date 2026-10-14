@@ -32,7 +32,8 @@ import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, homeDir, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { addProject, aliveDaemon, homeDir, homePaths, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
 import { BUILT_IN_ROLES, EXAMPLE_ROLES, repoPaths, WEB_DIR } from "../paths.ts";
@@ -1555,6 +1556,12 @@ export function makeApi(d: ApiDeps): Hono {
 
   /** The machine's own settings: the cap, the port, the phone, the accounts, the daemon's loops and the worktrees left behind. */
   app.get("/api/machine", async (c) => c.json(await machineView()));
+
+  /** The daemon log's last `n` entries (20 unless said, 200 at most), as `shogun-flow status` prints them; an error's stack stays indented under it. */
+  app.get("/api/machine/log", (c) => {
+    const n = Math.min(200, Math.max(1, Math.floor(Number(c.req.query("n") ?? "20")) || 20));
+    return c.json({ lines: tailLog(homePaths(d.homeDir ?? homeDir()).log, n) });
+  });
 
   /** Removes a worktree no live run uses, from the Machine page; one in use is refused. */
   app.delete("/api/p/:project/worktrees/:name", async (c) => {
