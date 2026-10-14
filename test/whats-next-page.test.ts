@@ -34,7 +34,7 @@ describe("the What's next page", () => {
     const doc = render({
       ...empty,
       goal: "ship the checkout",
-      suggestions: [{ card: 7, issue: "12", title: "Fix the <checkout> total", url: "https://example.com/acme/widgets/issues/12", move: "build", line: "build it now", why: "it blocks the goal", ts: Date.now() - 60_000, autoAt: null }],
+      suggestions: [{ card: 7, issue: "12", title: "Fix the <checkout> total", url: "https://example.com/acme/widgets/issues/12", move: "build", line: "build it now", what: "queue #12 to build", why: "it blocks the goal", ts: Date.now() - 60_000, autoAt: null }],
       linedUp: { build: [], plan: [], next: [{ id: "13", title: "Dark mode", url: "https://example.com/acme/widgets/issues/13" }, { id: "14", title: "Export", url: "https://example.com/acme/widgets/issues/14" }] },
     });
     expect([...doc.querySelectorAll(".label-caps")].map((x) => x.textContent)).toEqual(["goal", "suggestions · 1", "lined up"]);

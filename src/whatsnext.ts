@@ -7,7 +7,7 @@
 import type { AuditIssue } from "./audit.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef } from "./core/outcome.ts";
-import { AUTO_ACCEPT_MS, HARMLESS, type IssueProposal, type Move, moveLine } from "./core/proposals.ts";
+import { AUTO_ACCEPT_MS, HARMLESS, type IssueProposal, type Move, moveLine, moveWords } from "./core/proposals.ts";
 import type { Card, Issue } from "./core/types.ts";
 
 /** How much of each issue's body the product manager is told. */
@@ -25,6 +25,8 @@ export interface Suggestion {
   move: Move;
   /** The move in a few plain words: `build it now`, `line it up next, at 2`. */
   line: string;
+  /** The move in words with the issue named: `queue #10 to build` (`moveWords`). */
+  what: string;
   why: string;
   ts: number;
   /** When it is accepted on its own (a move to next or later), or null: it waits for the click. */
@@ -80,7 +82,7 @@ export function whatsNextView(input: WhatsNextInput): WhatsNextView {
   const byId = new Map((input.issues ?? []).map((i) => [i.id, i]));
   const suggestions = input.proposals.map(({ card, proposal: p }): Suggestion => {
     const issue = byId.get(p.issue);
-    return { card: card.id, issue: p.issue, title: issue?.title ?? titleOf(card, p.issue), url: issue?.url ?? null, move: p.move, line: moveLine(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null };
+    return { card: card.id, issue: p.issue, title: issue?.title ?? titleOf(card, p.issue), url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null };
   });
   const line = (i: AuditIssue): LinedUpIssue => ({ id: i.id, title: i.title, url: i.url });
   const issues = input.issues;
