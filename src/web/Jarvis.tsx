@@ -24,6 +24,8 @@ interface Session {
   instructions: string;
   brief: string;
   greeting: string;
+  /** What Jarvis remembers from earlier talks (`src/jarvis-memory.ts`). */
+  memory: string;
 }
 
 /** How often the page asks for the brief again while a talk goes on. */
@@ -52,6 +54,40 @@ function writeKept(lines: Line[]): void {
   }
 }
 
+/**
+ * The talk the transcript belongs to, for the daemon's memory of it: its id (a paused and resumed talk
+ * is one) and the line it is kept from (after the owner asked Jarvis to forget, what came before is not sent).
+ */
+const MEMO_KEY = "shogun.jarvis.memo";
+interface Memo {
+  id: string;
+  from: number;
+}
+const newMemo = (): Memo => ({ id: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, from: 0 });
+function readMemo(): Memo {
+  try {
+    const m = JSON.parse(localStorage.getItem(MEMO_KEY) ?? "null") as Memo | null;
+    return m && typeof m.id === "string" && typeof m.from === "number" ? m : newMemo();
+  } catch {
+    return newMemo();
+  }
+}
+function writeMemo(m: Memo): void {
+  try {
+    localStorage.setItem(MEMO_KEY, JSON.stringify(m));
+  } catch {
+    // Storage refused: the memo lives as long as the page.
+  }
+}
+/** Sends a talk's lines for Jarvis to remember; `keepalive` when the tab is closing. */
+function sendMemory(memo: Memo, lines: Array<{ who: "you" | "jarvis"; text: string }>, keepalive = false): void {
+  const kept = lines.slice(memo.from).slice(-400).map(({ who, text }) => ({ who, text: text.slice(0, 4000) }));
+  if (!kept.some((l) => l.who === "you")) return;
+  void fetch("/api/jarvis/memory", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: memo.id, lines: kept }), keepalive }).catch(() => {});
+}
+/** The microphone needs a secure context: over plain http (the board reached by a private network's address) the browser hides it. */
+const NO_MIC = "the microphone needs https: open the board through your private network's https address";
+
 /** The transcript's line ids, unique over every talk on the page. */
 let nextLine = 10_000;
 
@@ -65,6 +101,9 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const [hearing, setHearing] = useState<string | null>(null);
   const talk = useRef<Talk | null>(null);
   const brief = useRef("");
+  const memo = useRef<Memo>(readMemo());
+  /** The transcript's spoken lines now, for the callbacks a talk was started with. */
+  const spoken = useRef<Array<{ who: "you" | "jarvis"; text: string }>>([]);
 
   useEffect(() => {
     get<MachineView>("/api/machine")
@@ -90,16 +129,35 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   }, [phase === "idle" || phase === "connecting"]);
 
   const said = lines.filter((l): l is Line & { who: "you" | "jarvis" } => l.who !== "mark");
-  const add = (who: Line["who"], text: string) => setLines((l) => [...l, { id: nextLine++, who, text }]);
+  spoken.current = said;
+  // A tab closed mid-talk: what was said is still kept.
+  useEffect(() => {
+    const away = () => {
+      if (talk.current) sendMemory(memo.current, spoken.current, true);
+    };
+    window.addEventListener("pagehide", away);
+    return () => window.removeEventListener("pagehide", away);
+  }, []);
+  const add =(who: Line["who"], text: string) => setLines((l) => [...l, { id: nextLine++, who, text }]);
 
   /** A talk: a new one with a salute, or, resuming, one told the conversation so far. */
   const start = async (resume: boolean) => {
     setProblem(null);
+    if (!navigator.mediaDevices) {
+      setProblem(NO_MIC);
+      return;
+    }
     setPhase("connecting");
-    if (!resume) setLines([]);
+    if (!resume) {
+      // The talk before is kept for Jarvis to remember, and the new one has an id of its own.
+      sendMemory(memo.current, spoken.current);
+      memo.current = newMemo();
+      writeMemo(memo.current);
+      setLines([]);
+    }
     try {
       await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop()));
-      const [{ Conversation }, session] = await Promise.all([import("@elevenlabs/client"), post<Session>("/api/jarvis/session", {})]);
+      const [{ Conversation }, session] = await Promise.all([import("@elevenlabs/client"), post<Session>("/api/jarvis/session", { resume })]);
       brief.current = session.brief;
       talk.current = await Conversation.startSession({
         conversationToken: session.token,
@@ -111,15 +169,23 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             async (args: Record<string, unknown>) => {
               const r = await post<{ text: string; mark: string }>(`/api/jarvis/tool/${encodeURIComponent(name)}`, { args: args ?? {} }).catch((e: Error) => ({ text: `The board could not do it: ${e.message}`, mark: `failed: ${name}` }));
               add("mark", r.mark);
+              // Forgotten: what this talk said so far is not sent to be remembered either.
+              if (name === "forget_memory" && r.mark.startsWith("done:")) {
+                memo.current = { ...memo.current, from: spoken.current.length };
+                writeMemo(memo.current);
+              }
               return r.text;
             },
           ]),
         ),
-        dynamicVariables: { instructions: session.instructions, brief: session.brief, greeting: resume ? RESUME_GREETING : session.greeting, history: historyText(resume ? said : []) },
+        dynamicVariables: { instructions: session.instructions, brief: session.brief, greeting: resume ? RESUME_GREETING : session.greeting, history: historyText(resume ? said : []), memory: session.memory },
         onConnect: () => setPhase("listening"),
         onDisconnect: (details) => {
           talk.current = null;
           setHearing(null);
+          // The daemon is told the talk ended (the next new talk's catch-up starts here) and keeps what was said.
+          void post("/api/jarvis/ended", {}).catch(() => {});
+          sendMemory(memo.current, spoken.current);
           // Said when the talk did not end by the owner's hand.
           if (details.reason === "error") setProblem(`the talk dropped: ${details.message}`);
           else if (details.reason === "agent") setProblem(`Jarvis ended the talk${details.closeReason ? `: ${details.closeReason}` : ""}`);
@@ -170,7 +236,10 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   });
 
   if (!machine) return <div className="px-6 py-6 text-muted">reading Jarvis's setup</div>;
-  const missing = !machine.jarvis.on ? "Jarvis is off" : !machine.jarvis.key ? "ElevenLabs' key is not set" : !machine.jarvis.agentId ? "Jarvis has no agent yet" : null;
+  const setup = !machine.jarvis.on ? "Jarvis is off" : !machine.jarvis.key ? "ElevenLabs' key is not set" : !machine.jarvis.agentId ? "Jarvis has no agent yet" : null;
+  // Over plain http from another device (a phone on the private network) the browser hides the microphone.
+  const noMic = !navigator.mediaDevices;
+  const missing = setup ?? (noMic ? NO_MIC : null);
   const idleSays = resumable ? "paused" : "not listening";
   // On screen only the last exchange: the owner's last words (or what Jarvis hears them say now) and Jarvis's last reply.
   // A tool at work shows beside the state while it is the newest line of a live talk; the rest of the transcript is kept, unseen.
@@ -195,10 +264,12 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       </button>
       <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
         <div className="text-13 text-muted" aria-live="polite">
-          {missing ? (
+          {setup ? (
             <>
-              {missing}: set it up on the <a href="#/machine">Machine page</a>
+              {setup}: set it up on the <a href="#/machine">Machine page</a>
             </>
+          ) : missing ? (
+            <span className="text-text">{missing}</span>
           ) : (
             <>
               <span className={live && !muted ? "text-accent" : undefined}>{muted ? "muted" : live ? SAYS[phase] : idleSays}</span>
