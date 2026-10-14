@@ -319,6 +319,14 @@ export class LinearTracker implements Tracker {
     await this.update(issue, { state: this.opts().states.working, remove: this.readyLabel() }, note);
   }
 
+  /** Filed in the configured team, in the state Linear gives a new issue there, with no label. */
+  async create(title: string, body: string): Promise<Issue> {
+    const team = await this.team();
+    const d = await this.gql<{ issueCreate: { success: boolean; issue: LinearIssue | null } }>(`mutation Create($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { ${ISSUE} } } }`, { input: { teamId: team.id, title, description: body } });
+    if (!d.issueCreate.success || !d.issueCreate.issue) throw new Error(`linear: the team ${team.key} did not take the new issue`);
+    return toIssue(d.issueCreate.issue);
+  }
+
   /** Closed as a duplicate: the team's duplicate state, else its cancelled one; the note always goes as a comment. */
   async close(issue: string, note: string): Promise<void> {
     const team = await this.team();

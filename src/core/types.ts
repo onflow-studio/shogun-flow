@@ -88,6 +88,8 @@ export interface Tracker {
   open(): Promise<Issue[]>;
   /** The owner queued the issue from the board: to be built (it joins the ready queue), to be planned first, or off both queues; `later` and `wont-do` are the product manager's accepted moves, off every queue and the next list. */
   mark(issue: string, as: "ready" | "plan" | "off" | "waiting" | "next" | "later" | "wont-do", note: string): Promise<void>;
+  /** Files a new issue with the owner's title and description, on no queue; the issue as filed. Left out, the tracker cannot file one from the board. */
+  create?(title: string, body: string): Promise<Issue>;
   /** Closes the issue as a duplicate of another, with the note as a comment (the product manager's accepted move). Left out, duplicates are only commented. */
   close?(issue: string, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */

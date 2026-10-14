@@ -978,6 +978,29 @@ export function makeApi(d: ApiDeps): Hono {
   /** Every open issue and what in the backlog would stall a run. A tracker that cannot be read answers 400. */
   app.get("/api/p/:project/issues/audit", async (c) => c.json(await audit(served(c))));
 
+  /**
+   * Files a new issue in the project's tracker, on no queue (`issues/mark` queues it): an
+   * `issue.opened` event by the owner, and the id noted as seen so the audit does not write a second.
+   */
+  app.post("/api/p/:project/issues/new", async (c) => {
+    const p = served(c);
+    const body = z
+      .object({
+        title: z.string().transform((s) => s.replace(/\s+/g, " ").trim()).pipe(z.string().min(1, "the issue needs a title").max(TITLE_MAX, `a title of at most ${TITLE_MAX} characters`)),
+        body: z.string().max(BODY_MAX, `a description of at most ${BODY_MAX} characters`).default(""),
+      })
+      .parse(await c.req.json());
+    if (!p.tracker.create) throw new Error(`the ${p.tracker.kind} tracker cannot file an issue from the board`);
+    const issue = await p.tracker.create(body.title, body.body.trim());
+    auditCache.delete(p.project);
+    const key = `${p.project}:issues.seen`;
+    const raw = db.setting(key);
+    if (raw) db.setSetting(key, JSON.stringify([...(JSON.parse(raw) as string[]), issue.id].slice(-2000)));
+    db.addEvent(p.project, null, "owner", "issue.opened", `${issueRef(issue.id)} ${issue.title}`.slice(0, 300));
+    d.changed();
+    return c.json({ issue: { id: issue.id, title: issue.title, url: issue.url }, written: !issueFlags(issue).includes("no-done-when") });
+  });
+
   /** Queues issues from the audit or the planning page: to build (the ready label, or Linear's ready state), to plan first, or off both queues. */
   app.post("/api/p/:project/issues/mark", async (c) => {
     const p = served(c);
@@ -1927,6 +1950,9 @@ const MERGE_TTL_MS = 20_000;
 const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
 const ISSUE_ID = /^[\w-]{1,64}$/;
+/** A new issue's title and description, within what GitHub and Linear take. */
+const TITLE_MAX = 250;
+const BODY_MAX = 20_000;
 
 /** What the guard answers a request that is not the board's own. */
 const NOT_ALLOWED = "not allowed: the board's API answers the board only";

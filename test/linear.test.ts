@@ -134,6 +134,14 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           if (input.labelIds) found.labels = input.labelIds.map((id) => labels.find((l) => l.id === id)!.name);
           return { issueUpdate: { success: true } };
         }
+        case "Create": {
+          const input = variables.input as { teamId: string; title: string; description: string };
+          const team = input.teamId === "t-wid" ? "WID" : "OPS";
+          const made = issue(Math.max(...issues.filter((i) => i.team === team).map((i) => i.number)) + 1, input.title, "Backlog", [], team);
+          made.description = input.description;
+          issues.push(made);
+          return { issueCreate: { success: true, issue: view(made) } };
+        }
         case "Comment":
           return { commentCreate: { success: true } };
       }
@@ -185,6 +193,14 @@ describe("the Linear tracker", () => {
     expect(await t.issue("WID-12")).toMatchObject({ id: "WID-12", body: "About add a version endpoint", labels: ["ready", "bug"] });
     expect(await t.issue("OPS-7")).toBeNull();
     expect(await t.issue("WID-99")).toBeNull();
+  });
+
+  it("files a new issue in the configured team, with no label", async () => {
+    const { t, calls } = linear();
+    const made = await t.create("Pause the exam timer when the tab is hidden", "Done when: it pauses.");
+    expect(made).toEqual({ id: "WID-13", title: "Pause the exam timer when the tab is hidden", body: "Done when: it pauses.", url: "https://linear.example.com/acme/issue/WID-13", labels: [] });
+    expect(calls.find((c) => c.op === "Create")!.variables).toEqual({ input: { teamId: "t-wid", title: "Pause the exam timer when the tab is hidden", description: "Done when: it pauses." } });
+    expect(await t.issue("WID-13")).toMatchObject({ title: "Pause the exam timer when the tab is hidden" });
   });
 
   it("claims an issue: it moves to In Progress, loses the ready label and gets a comment", async () => {
