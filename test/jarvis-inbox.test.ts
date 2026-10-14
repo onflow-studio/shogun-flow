@@ -26,12 +26,13 @@ const card = (over: Partial<Card> & { run?: Run | null } = {}): Card & { run: Ru
 });
 
 /** A board answering from fixtures; every request recorded. */
-function board(cards: Array<Card & { run: Run | null }>, projects = ["acme/widgets", "acme/gadgets"]) {
+function board(cards: Array<Card & { run: Run | null }>, projects = ["acme/widgets", "acme/gadgets"], snoozed: Array<Card & { run: Run | null }> = [], note = "") {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const ctx: ToolCtx = {
     async call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
       calls.push({ method, path, body });
-      if (path === "/api/inbox") return { cards, snoozed: [] } as T;
+      if (path === "/api/inbox") return { cards, snoozed } as T;
+      if (path.endsWith("/notes") && method === "GET") return { notes: note } as T;
       if (path.endsWith("/notes")) return { notes: "", sent: 2, skipped: 1 } as T;
       return { ok: true } as T;
     },
@@ -137,5 +138,43 @@ describe("Jarvis's inbox tools", () => {
 
     expect((await runTool("note_to_agents", { project: "widgets", text: " " }, ctx, c)).text).toMatch(/note is empty/);
     expect((await runTool("clear_note", { project: "nope" }, ctx, c)).text).toMatch(/No project "nope"/);
+  });
+
+  it("reaches a snoozed card: counted in the list, read, answered and dismissed", async () => {
+    const asleep = card({ id: 9, snoozed_until: 5_000, question: "Ship the beta flag?", run: run({ id: "r9", issue: "44" }) });
+    const { ctx, posts } = board([card()], undefined, [asleep]);
+    const list = (await runTool("list_cards", {}, ctx, new Confirmations())).text;
+    expect(list).toContain("1 snoozed: card 9");
+    const read = (await runTool("read_card", { card: "9" }, ctx, new Confirmations())).text;
+    expect(read).toContain("Snoozed: it comes back on its own later.");
+    expect(read).toContain("Card 9, widgets, issue 44");
+    const c = new Confirmations();
+    const asked = await runTool("answer_card", { card: "9", choice: 2 }, ctx, c);
+    await runTool("answer_card", { card: "9", choice: 2, confirm: tokenOf(asked.text) }, ctx, c);
+    expect(posts()[0]).toEqual({ method: "POST", path: "/api/p/acme%2Fwidgets/cards/9/answer", body: { option: 1 } });
+    expect((await runTool("snooze_card", { card: "9" }, ctx, c)).text).toMatch(/snoozed already/);
+    const { ctx: empty } = board([], undefined, [asleep]);
+    expect((await runTool("list_cards", {}, empty, c)).text).toBe("Nothing waits for the owner. 1 snoozed: card 9; read_card reads one.");
+  });
+
+  it("dismisses a card after the yes, through the inbox's own dismiss", async () => {
+    const { ctx, posts } = board([card()]);
+    const c = new Confirmations();
+    const asked = await runTool("dismiss_card", { card: "7" }, ctx, c);
+    expect(asked.text).toContain("Dismiss the card from widgets's builder on 42 without answering it?");
+    expect(posts()).toEqual([]);
+    const done = await runTool("dismiss_card", { card: "7", confirm: tokenOf(asked.text) }, ctx, c);
+    expect(done.acted).toBe(true);
+    expect(posts()).toEqual([{ method: "POST", path: "/api/p/acme%2Fwidgets/cards/7/dismiss", body: {} }]);
+    expect((await runTool("dismiss_card", { card: "70" }, ctx, c)).text).toMatch(/no open card 70/);
+  });
+
+  it("reads the note to every agent, or says there is none", async () => {
+    const { ctx, calls } = board([], undefined, [], "Do not touch the billing module today.");
+    const said = (await runTool("read_notes", { project: "widgets" }, ctx, new Confirmations())).text;
+    expect(said).toBe('The note to every agent on widgets: "Do not touch the billing module today."');
+    expect(calls.at(-1)).toEqual({ method: "GET", path: "/api/p/acme%2Fwidgets/notes", body: undefined });
+    const { ctx: none } = board([]);
+    expect((await runTool("read_notes", { project: "acme/gadgets" }, none, new Confirmations())).text).toBe("There is no note to the agents on gadgets.");
   });
 });

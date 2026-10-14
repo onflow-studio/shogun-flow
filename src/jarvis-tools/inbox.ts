@@ -26,9 +26,10 @@ export function spoken(s: string, max = 300): string {
   return words(line, max);
 }
 
-async function openCards(ctx: ToolCtx): Promise<InboxCard[]> {
-  const r = await ctx.call<{ cards: InboxCard[] }>("GET", "/api/inbox");
-  return r.cards ?? [];
+/** The inbox as `GET /api/inbox` gives it: the open cards, and those the owner snoozed. */
+async function inboxCards(ctx: ToolCtx): Promise<{ cards: InboxCard[]; snoozed: InboxCard[] }> {
+  const r = await ctx.call<{ cards?: InboxCard[]; snoozed?: InboxCard[] }>("GET", "/api/inbox");
+  return { cards: r.cards ?? [], snoozed: r.snoozed ?? [] };
 }
 
 /** The card a spoken id names: `12`, `#12`, `card 12`. */
@@ -40,8 +41,10 @@ function cardId(args: ToolArgs): number | null {
 async function findCard(args: ToolArgs, ctx: ToolCtx): Promise<InboxItem> {
   const id = cardId(args);
   if (id === null) throw new Error(`"${text(args, "card", 40)}" is not a card id: list the cards first.`);
-  const card = (await openCards(ctx)).find((c) => c.id === id);
-  if (!card) throw new Error(`There is no open card ${id}: it may have been answered, dismissed or snoozed already.`);
+  // A snoozed card is still open: it can be read, answered or dismissed before it comes back.
+  const { cards, snoozed } = await inboxCards(ctx);
+  const card = cards.find((c) => c.id === id) ?? snoozed.find((c) => c.id === id);
+  if (!card) throw new Error(`There is no open card ${id}: it may have been answered or dismissed already.`);
   return inboxItem(card);
 }
 
@@ -91,15 +94,19 @@ export const listCards: JarvisTool = {
     const arg = text(args, "project");
     const project = arg ? projectOf(arg, ctx.projects()) : null;
     if (arg && !project) return noProject(arg, ctx.projects());
-    const cards = (await openCards(ctx)).filter((c) => !project || c.project === project);
+    const inbox = await inboxCards(ctx);
+    const cards = inbox.cards.filter((c) => !project || c.project === project);
+    const snoozed = inbox.snoozed.filter((c) => !project || c.project === project);
     const items = inboxView(cards).flatMap((g) => g.items);
-    if (!items.length) return project ? `Nothing waits for the owner on ${short(project)}.` : "Nothing waits for the owner.";
+    const asleep = snoozed.length ? `${snoozed.length} snoozed: ${snoozed.slice(0, LIST_MAX).map((c) => `card ${c.id}`).join(", ")}${snoozed.length > LIST_MAX ? " and more" : ""}; read_card reads one.` : "";
+    if (!items.length) return [project ? `Nothing waits for the owner on ${short(project)}.` : "Nothing waits for the owner.", asleep].filter(Boolean).join(" ");
     const out = [`${items.length} ${items.length === 1 ? "card waits" : "cards wait"} for the owner.`];
     for (const item of items.slice(0, LIST_MAX)) {
       const issue = item.issue ? `, issue ${item.issue.id}` : "";
       out.push(`Card ${item.card.id}, ${short(item.card.project)}${issue}, ${item.verb}${item.paused ? ", agent paused" : ""}: ${spoken(needsOf(item), 200)} ${choicesLine(item)}`.trim());
     }
     if (items.length > LIST_MAX) out.push(`And ${items.length - LIST_MAX} more.`);
+    if (asleep) out.push(asleep);
     return out.join("\n");
   },
 };
@@ -121,6 +128,7 @@ export const readCard: JarvisTool = {
     }
     const { card } = item;
     const out = [`Card ${card.id}, ${short(card.project)}${item.issue ? `, issue ${item.issue.id}` : ""} "${spoken(item.title, 120)}", ${item.verb}.`];
+    if ((item.card.snoozed_until ?? 0) > ctx.now()) out.push("Snoozed: it comes back on its own later.");
     out.push(item.paused ? "The agent is paused until the owner answers." : "No agent is paused on it.");
     out.push(`Needs: ${spoken(needsOf(item), 400)}`);
     // A permission's message and note show the command: they stay on the board.
@@ -171,11 +179,32 @@ export const snoozeCard: JarvisTool = {
   acts: true,
   async readback(args, ctx) {
     const item = await findCard(args, ctx);
+    if ((item.card.snoozed_until ?? 0) > ctx.now()) throw new Error(`Card ${item.card.id} is snoozed already.`);
     return `Snooze the card from ${who(item)} for four hours?`;
   },
   async run(args, ctx) {
     const item = await findCard(args, ctx);
     await ctx.call("POST", `/api/p/${encodeURIComponent(item.card.project)}/cards/${item.card.id}/snooze`, {});
     return `Snoozed the card from ${who(item)}; it comes back in four hours.`;
+  },
+};
+
+export const dismissCard: JarvisTool = {
+  name: "dismiss_card",
+  description: "Dismisses one open or snoozed inbox card without answering it, as the inbox's dismiss does: a suggestion or a proposal is declined, any other card closed. The agent, if one waits on it, gets no answer.",
+  parameters: {
+    properties: { card: { type: "string", description: "The card id list_cards gave: 12" } },
+    required: ["card"],
+  },
+  mark: (args) => `dismiss card ${text(args, "card", 20)}`,
+  acts: true,
+  async readback(args, ctx) {
+    const item = await findCard(args, ctx);
+    return `Dismiss the card from ${who(item)} without answering it?`;
+  },
+  async run(args, ctx) {
+    const item = await findCard(args, ctx);
+    await ctx.call("POST", `/api/p/${encodeURIComponent(item.card.project)}/cards/${item.card.id}/dismiss`, {});
+    return `Dismissed the card from ${who(item)}.`;
   },
 };

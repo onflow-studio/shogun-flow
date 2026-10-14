@@ -2,13 +2,15 @@
 // them here, nowhere else: the agent's tool list, the page's dispatch and the confirmations follow.
 import { createHash } from "node:crypto";
 import { Confirmations } from "./confirm.ts";
-import { answerCard, listCards, readCard, snoozeCard } from "./inbox.ts";
 import { chatTools } from "./chats.ts";
+import { answerCard, dismissCard, listCards, readCard, snoozeCard } from "./inbox.ts";
+import { boardTools } from "./board.ts";
 import { fileIssue } from "./dictate.ts";
 import { directionTools } from "./direction.ts";
 import { readIssue } from "./issue.ts";
 import { forgetMemory } from "./memory.ts";
-import { clearNote, noteToAgents } from "./notes.ts";
+import { clearNote, noteToAgents, readNotes } from "./notes.ts";
+import { findTools } from "./find.ts";
 import { mergeLine, mergePr, revertPr } from "./merge.ts";
 import { moveTools } from "./move.ts";
 import { runTools } from "./runs.ts";
@@ -18,7 +20,9 @@ import { workTools } from "./work.ts";
 import { teamTools } from "./team.ts";
 import { safeSpeech, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
-export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr, ...moveTools, fileIssue, ...directionTools, readPr, readRun, issueStory, forgetMemory, ...runTools, ...numberTools, ...workTools, ...teamTools, ...chatTools];
+
+
+export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr, ...moveTools, fileIssue, ...directionTools, readPr, readRun, issueStory, forgetMemory, ...runTools, ...numberTools, ...workTools, ...teamTools, ...chatTools, dismissCard, readNotes, ...boardTools, ...findTools];
 
 /** The tools as ElevenLabs takes them on the agent: client tools the page answers. An acting tool takes the `confirm` token too. */
 export function toolDefs(tools: JarvisTool[] = TOOLS) {
