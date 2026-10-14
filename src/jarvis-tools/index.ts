@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { Confirmations } from "./confirm.ts";
 import { answerCard, listCards, readCard, snoozeCard } from "./inbox.ts";
+import { chatTools } from "./chats.ts";
 import { fileIssue } from "./dictate.ts";
 import { directionTools } from "./direction.ts";
 import { readIssue } from "./issue.ts";
@@ -14,9 +15,10 @@ import { runTools } from "./runs.ts";
 import { issueStory, readPr, readRun } from "./see.ts";
 import { numberTools } from "./numbers.ts";
 import { workTools } from "./work.ts";
+import { teamTools } from "./team.ts";
 import { safeSpeech, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
-export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr, ...moveTools, fileIssue, ...directionTools, readPr, readRun, issueStory, forgetMemory, ...runTools, ...numberTools, ...workTools];
+export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr, ...moveTools, fileIssue, ...directionTools, readPr, readRun, issueStory, forgetMemory, ...runTools, ...numberTools, ...workTools, ...teamTools, ...chatTools];
 
 /** The tools as ElevenLabs takes them on the agent: client tools the page answers. An acting tool takes the `confirm` token too. */
 export function toolDefs(tools: JarvisTool[] = TOOLS) {

@@ -2,7 +2,8 @@
 // daemon every few seconds what happened since it last asked; this decides what is worth saying out
 // loud and how, and keeps quiet for the noise. Worth it: a new card that reaches the inbox and the
 // phone (`reachesPhone`), a handed-over pull request turning red, a failed deploy, the agents'
-// usage limit, a pull request the owner queued to merge going in. Not worth it: tool calls, feed
+// usage limit, a pull request the owner queued to merge going in, HR or the product manager answering
+// or asking in its chat. Not worth it: tool calls, feed
 // lines, cards triage handled or still reads, what the owner just did (an owner's merge at once is
 // theirs; one queued and merged later is news).
 import { reachesPhone } from "./adapters/ntfy.ts";
@@ -13,7 +14,15 @@ export const ALERT_PACE_MS = 30_000;
 /** A folded interruption names this many things, then says how many more there are. */
 export const FOLD_MAX = 3;
 
-export type AlertKind = "card" | "red" | "deploy" | "limit" | "merged";
+export type AlertKind = "card" | "red" | "deploy" | "limit" | "merged" | "chat";
+
+/** A line HR or the product manager wrote in its chat: an answer (`hr`, `pm`) or a question (`ask`). */
+export interface AlertChatLine {
+  project: string;
+  chat: "hr" | "pm";
+  ts: number;
+  who: "hr" | "pm" | "ask";
+}
 
 export interface Alert {
   /** One per thing: two events about one thing say it once. */
@@ -29,6 +38,8 @@ export interface Alert {
 export type AlertCard = Pick<Card, "id" | "project" | "run_id" | "issue" | "ts" | "kind" | "question" | "status" | "triage">;
 
 export interface AlertOptions {
+  /** The chats' lines since `since`, HR's and the product manager's: "HR answered on widgets." */
+  chats?: AlertChatLine[];
   now?: number;
   /** When Jarvis last interrupted the owner in this talk; null when it has not. */
   lastSaid?: number | null;
@@ -130,6 +141,17 @@ export function jarvisAlerts(events: EventRow[], cards: AlertCard[], since: numb
       // The owner's merge that waited (queued, or updated first) went in: good news, short.
       const pr = /pull request #(\d+)/.exec(e.summary)?.[1];
       add({ key: `merged:${e.project}:${pr ?? e.id}`, kind: "merged", project: e.project, ts: e.ts, text: sentence(spokenAlert(`${p}: pull request #${pr ?? "?"} merged, as you asked`)) });
+    }
+  }
+
+  // A chat that answered or asked since: once per chat, a question over an answer.
+  const chatLines = (opts.chats ?? []).filter((l) => l.ts > since && l.ts <= now);
+  for (const chat of ["hr", "pm"] as const) {
+    for (const project of new Set(chatLines.filter((l) => l.chat === chat).map((l) => l.project))) {
+      const lines = chatLines.filter((l) => l.chat === chat && l.project === project);
+      const asks = lines.some((l) => l.who === "ask");
+      const who = chat === "hr" ? "HR" : "The product manager";
+      add({ key: `chat:${project}:${chat}`, kind: "chat", project, ts: lines[lines.length - 1]!.ts, text: `${who} ${asks ? "asks you something" : "answered"} on ${short(project)}.` });
     }
   }
 
