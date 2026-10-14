@@ -3559,6 +3559,18 @@ describe("a red base branch", () => {
     expect(fixers()).toHaveLength(1);
   });
 
+  it("closes the base fixer's card and stops it once the base is green again", async () => {
+    await redPush(["test"]);
+    const [fixer] = fixers();
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "BLOCKED: the code host will not start jobs on main" });
+    const [card] = db.openCards().filter((c) => c.run_id === fixer!.id);
+    expect(card).toBeDefined();
+    tracker.base = { head: "cafe00001234", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/cafe00001234" };
+    await runs.monitor();
+    expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "main is green again at cafe000" });
+    expect(db.getRun(fixer!.id)!.status).toBe("stopped");
+  });
+
   it("holds a pull request whose failing checks fail on the base too, without a card, and starts one ci-fixer on the base", async () => {
     const builder = await redPush(["test"]);
     expect(builder).toMatchObject({ status: "checking", pr: 41 });
@@ -3667,6 +3679,27 @@ describe("a red base branch", () => {
 });
 
 const NOW_T = Date.now();
+
+describe("the parts of a queued issue", () => {
+  const PARENT: Issue = { ...ISSUE, openChildren: ["8"] };
+  const parts = () => [{ parent: PARENT, parts: ["8"] }];
+
+  it("queues each part once, as queueAs says, with an event and no card", async () => {
+    await runs.queueParts(parts(), () => "ready");
+    await runs.queueParts(parts(), () => "ready");
+    expect(tracker.log).toEqual(["mark 8 ready"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.activity(["acme/widgets"], { limit: 1 }).events.map((e) => e.summary)).toEqual(["#8 queued to build: a part of #7, which was queued to build"]);
+  });
+
+  it("leaves a part queueAs holds, and one that is closed", async () => {
+    await runs.queueParts(parts(), () => null);
+    expect(tracker.log).toEqual([]);
+    tracker.issue = async (id) => ({ ...(id === "8" ? OTHER : ISSUE), closed: true });
+    await runs.queueParts([{ parent: PARENT, parts: ["9"] }], () => "plan");
+    expect(tracker.log).toEqual([]);
+  });
+});
 
 describe("a ready issue stuck on a blocker nobody queued", () => {
   const BLOCKED: Issue = { ...ISSUE, blockedBy: ["8"] };

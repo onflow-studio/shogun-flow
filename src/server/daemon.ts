@@ -19,7 +19,7 @@ import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { accountsOf, accountViews, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
@@ -482,6 +482,12 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
         const seen = stuck.get(p.project);
         if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
+        // The parts of an issue the owner queued are queued with it: to build when written up, else to plan.
+        if (seen) {
+          const canPlan = p.config.tracker.kind !== "linear" && rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length > 0;
+          const queueAs = (part: Issue) => (skipLabel(part, [...p.config.tracker.skipLabels, p.config.tracker.holdLabel]) ? null : canPlan && issueFlags(part).includes("no-done-when") ? "plan" : "ready");
+          await p.runs.queueParts(partsOn(next, seen.onTheWay), queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "parts.error", (e as Error).message));
+        }
       }
     } catch (e) {
       log.error("dispatch", e);

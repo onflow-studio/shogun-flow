@@ -295,14 +295,26 @@ export function Overview({ data }: { data: Data; tick?: number }) {
   const items = inboxView(data.cards).flatMap((g) => g.items);
   const needs = needsOf(items);
   const working = workingLine(data);
+  // What stopped and needs doing, in every live project; what only waits for a place, or for the owner's own hold, is not on Home.
+  const stopped = working.kind === "stalled" ? data.projects.flatMap((row) => row.pipeline.stoppedItems.filter((item) => !item.quiet).map((item) => ({ project: row.project, item }))) : [];
   return (
     <div className="mx-auto w-full max-w-[1200px] py-4" data-home>
       <Section title={items.length ? `needs you · ${items.length}` : "needs you"} right={items.length ? <a href="#/inbox" className="text-12 text-muted">inbox</a> : undefined}>
         {needs.length ? needs.map((need) => <NeedRow key={need.key} need={need} name={names.get(need.project) ?? need.project} />) : <div className="px-page py-3 text-13 text-muted" data-needs-none>Nothing needs you.</div>}
       </Section>
-      <div className={`px-page pb-6 text-15 ${working.kind === "stalled" ? "text-warning" : "text-text"}`} data-working={working.kind}>
-        {working.text.startsWith("Working") ? <span className="flow-text">{working.text}</span> : working.text}
-      </div>
+      {stopped.length ? (
+        // What stopped is never a sentence alone: each line says why, and a stuck one carries its fix.
+        <Section title={`stopped · ${stopped.length}`} right={<a href="#/status" className="text-12 text-muted">status</a>}>
+          {stopped.map(({ project, item }, i) => (
+            <StoppedRow key={i} item={item} project={project} />
+          ))}
+          <div className="pb-4" />
+        </Section>
+      ) : (
+        <div className={`px-page pb-6 text-15 ${working.kind === "stalled" ? "text-warning" : "text-text"}`} data-working={working.kind}>
+          {working.text.startsWith("Working") ? <span className="flow-text">{working.text}</span> : working.text}
+        </div>
+      )}
       <Section title="projects" right={<a href="#/status" className="text-12 text-muted">status</a>}>
         {data.projects.length ? (
           byTeam(data.projects).map((group) => (

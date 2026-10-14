@@ -151,6 +151,13 @@ describe("the overview's machine bar", () => {
     // Stalled: the reason, never "working".
     const stalled = { ...data, working: { kind: "stalled", text: "Stalled: widgets · usage limit" } };
     expect(renderToStaticMarkup(h(Overview, { data: stalled as never }))).toContain("Stalled: widgets · usage limit");
+    // Stalled on something to do: each stopped line with why, a stuck one with its fix in place, and no bare sentence.
+    const item = { kind: "issue", issue: "623", title: "Client history", reason: "stuck: waits for its sub-issues (#626, #627), which aren't queued", quiet: false, run: null, pr: null, page: "/planning", since: null, fix: { ids: ["626", "627"], plan: false } };
+    const withStop = { ...stalled, projects: projects.map((r, i) => (i ? r : { ...r, pipeline: { ...r.pipeline, stoppedItems: [item, { ...item, issue: "9", quiet: true, fix: undefined }] } })) };
+    const stopPage = renderToStaticMarkup(h(Overview, { data: withStop as never }));
+    expect(stopPage).toContain("stopped · 1");
+    expect(stopPage).toContain('data-fix="626,627"');
+    expect(stopPage).not.toContain('data-working="stalled"');
     // A card waiting on the owner is a line naming its work and what is asked, opening it in the Inbox.
     const card = { id: 12, project: "acme/widgets", run_id: null, kind: "ask", question: "Keep the old name?", choices: null, status: "open", ts: 1, run: null };
     const asked = renderToStaticMarkup(h(Overview, { data: { ...data, cards: [card] } as never }));

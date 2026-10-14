@@ -11,7 +11,7 @@ import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
@@ -147,6 +147,8 @@ const FIX_EVERY_MS = 86_400_000;
 const STUCK = "stuck:";
 /** The blockers an issue no longer waits for, `<project>:unblock:<issue>`: the owner skipped the wait. */
 const UNBLOCK = "unblock:";
+/** A part of a queued issue the run manager queued, or chose not to: `<project>:parts:<id>`. */
+const PARTS = "parts:";
 /** A parked issue, `<project>:park:<issue>`: what it waits for and since when (`Park`). */
 const PARK = "park:";
 /** The stuck card's last choice: the owner types what to wait for. */
@@ -2856,6 +2858,26 @@ export class RunManager {
   }
 
   /**
+   * The cards of runs on the base branch's red commit, once the base is green again: what they asked
+   * about is gone, so they close, and such a run still live without a pull request of its own stops.
+   */
+  private async closeBaseGreen(cards: Card[]): Promise<void> {
+    const onBase = cards.flatMap((card) => {
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+      return run?.issue.startsWith(BASE_FIX) ? [{ card, run }] : [];
+    });
+    if (!onBase.length) return;
+    const base = await this.baseState();
+    if (base?.checks !== "green") return;
+    for (const { card, run } of onBase) {
+      if (this.d.db.getCard(card.id)?.status !== "open") continue;
+      this.closeMoved(run, card, `${this.d.baseBranch} is green again at ${short(base.head)}`);
+      const now = this.d.db.getRun(run.id) ?? run;
+      if (LIVE.includes(now.status) && now.pr == null) await this.stop(run.id, "shogun");
+    }
+  }
+
+  /**
    * Cards whose issue moved on without them, closed so the inbox, the phone and the counts agree: a plan
    * card once its issue is queued, being built, has a pull request or is closed; a blocked or failed card
    * once its pull request merged or closed (the run is over with it); any card once its issue is closed,
@@ -2866,6 +2888,7 @@ export class RunManager {
     this.closeSettledReports();
     const cards = this.d.db.openCards(undefined, this.d.project);
     if (!cards.length) return;
+    await this.closeBaseGreen(cards);
     const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
     let open: Set<string> | null = null;
     let ready: Set<string> | null = null;
@@ -3474,6 +3497,31 @@ export class RunManager {
       }
       const card = await this.openStuck(issue, blockers);
       db.setSetting(key, JSON.stringify({ blockers, card: card.id }));
+    }
+  }
+
+  /**
+   * Queues the parts of an issue the owner queued (`partsOn`): each open sub-issue nobody queued goes
+   * to build, or to plan when `queueAs` says it is not written up, with an `issues.mark` event. Once per
+   * part (the setting `<project>:parts:<id>`): a part the owner takes off the queue afterwards stays off.
+   * `queueAs` returns null for a part that must not move on its own (a hold or skip label).
+   */
+  async queueParts(list: Parts[], queueAs: (part: Issue) => "ready" | "plan" | null): Promise<void> {
+    const { db, project, tracker } = this.d;
+    for (const { parent, parts } of list) {
+      for (const id of parts) {
+        const key = `${project}:${PARTS}${id}`;
+        if (db.setting(key)) continue;
+        const part = await tracker.issue(id).catch(() => null);
+        if (!part || part.closed) continue;
+        const as = queueAs(part);
+        db.setSetting(key, JSON.stringify({ parent: parent.id, as }));
+        if (!as) continue;
+        const words = `${issueRef(id)} queued to ${as === "ready" ? "build" : "plan"}: a part of ${issueRef(parent.id)}, which was queued to build`;
+        await tracker.mark(id, as, `shogun-flow: ${words}.`);
+        db.addEvent(project, null, "shogun", "issues.mark", words);
+        this.d.changed();
+      }
     }
   }
 

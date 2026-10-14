@@ -10,7 +10,7 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
-import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, partsOn, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
@@ -1243,6 +1243,12 @@ describe("stuckOn", () => {
     // #5 waits for #2, which is on the way; #6 waits for its sub-issues; #8 is planned, which waits for nothing.
     expect(stuckOn(plan, new Set(["2"]))).toEqual([{ issue: iss(4, ["2", "9"]), blockers: ["9"] }]);
     expect(stuckOn(plan, new Set(["2", "9"]))).toEqual([]);
+  });
+
+  it("partsOn names a queued issue's open sub-issues nobody queued, and no other wait", () => {
+    const plan = planDispatch({ mode: "live", cap: 5, ready: [{ ...iss(6), openChildren: ["7", "8"] }, iss(4, ["9"])], live: [] });
+    expect(partsOn(plan, new Set(["8"]))).toEqual([{ parent: { ...iss(6), openChildren: ["7", "8"] }, parts: ["7"] }]);
+    expect(partsOn(plan, new Set(["7", "8"]))).toEqual([]);
   });
 
   it("leaves out the blockers the owner skipped the wait on, in the plan and in what is stuck", () => {

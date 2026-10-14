@@ -106,6 +106,26 @@ export function stuckOn(plan: DispatchPlan, onTheWay: Set<string>, skipped: Reco
   return out;
 }
 
+/** A queued issue held by its own sub-issues, and those of them nobody queued. */
+export interface Parts {
+  parent: Issue;
+  parts: string[];
+}
+
+/**
+ * The plan's ready issues that wait for open sub-issues nobody queued, oldest first. Pure. The owner
+ * queued the whole, so its parts are queued with it: the run manager does it (`queueParts`), no card.
+ */
+export function partsOn(plan: DispatchPlan, onTheWay: Set<string>): Parts[] {
+  const out: Parts[] = [];
+  for (const { issue, reason } of plan.waiting) {
+    if (plan.planning.includes(issue.id) || !reason.startsWith("waits for its sub-issues")) continue;
+    const parts = (issue.openChildren ?? []).filter((id) => !onTheWay.has(id));
+    if (parts.length) out.push({ parent: issue, parts });
+  }
+  return out;
+}
+
 /** The first of `skip` the issue carries, whatever its case, as the issue spells it; null when it carries none. */
 export function skipLabel(issue: Issue, skip: string[] = []): string | null {
   const wanted = new Set(skip.map((l) => l.toLowerCase()));
