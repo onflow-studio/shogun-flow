@@ -99,7 +99,7 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
           </ul>
         ) : (
           <div className="px-page py-3 text-13 text-muted" data-no-suggestions>
-            <p>no suggestions. ask the product manager on the right, or it reads the backlog every 6 hours when it is on.</p>
+            <p>no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.</p>
             {!view.role.on && (
               <p className="mt-1">
                 {view.role.exists ? "its role is off: " : "this project has no product-manager role: "}

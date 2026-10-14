@@ -21,7 +21,7 @@ describe("the What's next page", () => {
     expect([...doc.querySelectorAll(".label-caps")].map((x) => x.textContent)).toEqual(["goal", "suggestions", "lined up"]);
     expect(doc.querySelector("[data-whats-next-goal]")!.textContent).toContain("no goal yet: write one so the product manager reads the backlog against it");
     const none = doc.querySelector("[data-no-suggestions]")!;
-    expect(none.textContent).toContain("no suggestions. ask the product manager on the right, or it reads the backlog every 6 hours when it is on.");
+    expect(none.textContent).toContain("no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.");
     expect(none.textContent).toContain("its role is off: turn it on from Team");
     expect(none.querySelector("a")!.getAttribute("href")).toMatch(/team\/product-manager$/);
     expect(doc.body.textContent).toContain("nothing lined up: accept a suggestion, or queue issues on Planning.");
