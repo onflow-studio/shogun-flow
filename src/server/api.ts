@@ -45,6 +45,8 @@ import { attentionView, combinePipelines, homeSentence, workingSentence, project
 import { AGENT_ID, conversationToken, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
 import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
 import { jarvisAlerts } from "../jarvis-alerts.ts";
+import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
+import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
@@ -513,7 +515,7 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Jarvis's brief: every served project as Home reads it, the open cards and the last digest, in plain text (`src/jarvis.ts`). */
-  const jarvisBriefNow = () => {
+  const jarvisBriefNow = (catchUp: CatchUp | null = talkCatchUp) => {
     const now = Date.now();
     const projects = d.projects();
     const pulses: PulseInput[] = projects.map((p) => {
@@ -529,8 +531,21 @@ export function makeApi(d: ApiDeps): Hono {
       projects: pulses.map((p) => ({ project: p.project, goal: (db.setting(`${p.project}:goal`) ?? "").trim(), line: projectLine(p, now), mode: p.mode, started: p.started, needs: p.needs, live: p.live.map((r) => ({ role: r.role, issue: r.issue, title: r.title, stage: r.stage })), stopped: p.stopped, stages: p.stages, next: p.next })),
       cards: inbox().map((c) => ({ project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.question })),
       digest: digest ? digest.lines.map((l) => l.text) : null,
+      catchUp,
     });
-    return { brief, greeting: jarvisGreeting(sentence, d.home().jarvis.name ?? null) };
+    return { brief, greeting: jarvisGreeting(sentence, d.home().jarvis.name ?? null, new Date(now).getHours(), catchUp) };
+  };
+  /** The catch-up the current talk opened with: kept in its brief while it goes on, and when it is resumed. */
+  let talkCatchUp: CatchUp | null = null;
+  /** A talk is live now: the next new talk's catch-up starts here. */
+  const talkLive = () => db.setSetting(LAST_TALK, String(Date.now()));
+  /** What changed over every served project since a talk was last live (`src/jarvis-catchup.ts`). */
+  const catchUpNow = (): CatchUp | null => {
+    const last = Number(db.setting(LAST_TALK));
+    if (!Number.isFinite(last) || last <= 0) return null;
+    const now = Date.now();
+    const names = d.projects().map((p) => p.project);
+    return jarvisCatchUp({ since: last, now, events: db.eventsBetween(names, Math.max(last, now - CATCHUP_WINDOW_MS), now), cards: inbox() });
   };
   /** The agents brought up to this build's events since the daemon started. */
   const jarvisSynced = new Set<string>();
@@ -578,9 +593,36 @@ export function makeApi(d: ApiDeps): Hono {
       jarvisSynced.add(agentId);
     }
     const token = await conversationToken(key, agentId, d.elevenFetch);
+    const { resume } = z.object({ resume: z.boolean().default(false) }).parse(await c.req.json().catch(() => ({})));
+    // A new talk opens with what changed since a talk was last live; a resumed one keeps the catch-up it had.
+    if (!resume) talkCatchUp = catchUpNow();
+    talkLive();
     const projects = d.projects();
-    if (projects[0]) db.addEvent(projects[0].project, null, "owner", "jarvis.talk", "a talk with Jarvis started");
-    return c.json({ token, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), ...jarvisBriefNow() });
+    if (projects[0]) db.addEvent(projects[0].project, null, "owner", "jarvis.talk", resume ? "a talk with Jarvis resumed" : "a talk with Jarvis started");
+    return c.json({ token, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), memory: memoryText(readMemory(db.setting(MEMORY_SETTING))), ...jarvisBriefNow() });
+  });
+  /** The page's talk ended (paused or dropped): the next catch-up starts here. */
+  app.post("/api/jarvis/ended", (c) => {
+    talkLive();
+    return c.json({ ok: true });
+  });
+  /** A finished talk's lines, kept as a short digest for the talks after it (`src/jarvis-memory.ts`); a paused and resumed talk is one, by its id. */
+  app.post("/api/jarvis/memory", async (c) => {
+    const body = z
+      .object({
+        id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, "a talk id"),
+        lines: z.array(z.object({ who: z.enum(["you", "jarvis"]), text: z.string().max(4000) })).max(400),
+      })
+      .parse(await c.req.json().catch(() => ({})));
+    db.setSetting(MEMORY_SETTING, JSON.stringify(remember(readMemory(db.setting(MEMORY_SETTING)), body.id, body.lines, Date.now())));
+    return c.json({ ok: true });
+  });
+  /** Forgets what Jarvis remembers from earlier talks: the owner's preferences and the talks' digests. */
+  app.post("/api/jarvis/memory/clear", (c) => {
+    db.setSetting(MEMORY_SETTING, JSON.stringify(EMPTY_MEMORY));
+    const first = d.projects()[0];
+    if (first) db.addEvent(first.project, null, "owner", "jarvis.memory", "Jarvis forgot what it remembered from earlier talks");
+    return c.json({ ok: true });
   });
   /** What a Jarvis tool may use: the board's own API with the daemon's token, as a click would. */
   const toolCtx: ToolCtx = {
@@ -614,7 +656,11 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ text: issue ? issueText(issue) : `The tracker of ${p.project} has no issue ${id}, or did not answer.` });
   });
   /** The brief again, for the page to send while a talk goes on. */
-  app.get("/api/jarvis/brief", (c) => c.json(jarvisBriefNow()));
+  app.get("/api/jarvis/brief", (c) => {
+    // Asked each minute while a talk is live: a tab closed mid-talk still leaves when it was last live.
+    talkLive();
+    return c.json(jarvisBriefNow());
+  });
   /**
    * What Jarvis interrupts a live talk for since `since` (`jarvisAlerts`): `say`, one sentence or null, and `next`, where the
    * page asks from next time. `last`: when Jarvis last interrupted, for the pace. Without `since`, nothing yet: where to start.

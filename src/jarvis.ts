@@ -10,6 +10,7 @@ import type { Issue } from "./core/types.ts";
 import { toolDefs } from "./jarvis-tools/index.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { PipelineStage } from "./pipeline.ts";
+import { catchUpBrief, catchUpSpoken, type CatchUp } from "./jarvis-catchup.ts";
 
 export const ELEVEN_API = "https://api.elevenlabs.io";
 /** The agent's name in the owner's ElevenLabs account. */
@@ -30,7 +31,8 @@ How to talk:
 - The brief is the board as it was a moment ago; a newer one may arrive while you talk. Trust the newest.
 - The brief names issues, not what they say. When the owner asks about something the brief only names, use your tools to look (say "one moment" first), then answer in a sentence or two.
 - A message that starts with "[board]" is not the owner speaking: it is the board telling you something happened that needs the owner. Say it to the owner in one short sentence, in your own words, then stop and listen. Do not answer the board, do not ask it anything, and do not repeat it later unless the owner asks.
-- Some tools change things. Such a tool first gives you a question: read it to the owner word for word, and call it again with its token only after a clear yes. A "maybe", silence or a change of subject is a no.`;
+- Some tools change things. Such a tool first gives you a question: read it to the owner word for word, and call it again with its token only after a clear yes. A "maybe", silence or a change of subject is a no.
+- What you remember from earlier talks is what the owner said before: keep to the preferences they stated there. When they ask you to forget it, use forget_memory.`;
 
 export interface BriefRun {
   role: string;
@@ -72,6 +74,8 @@ export interface BriefInput {
   cards: BriefCard[];
   /** The latest digest's lines, when there is one. */
   digest: string[] | null;
+  /** What changed since the owner's last talk, for this talk (`jarvisCatchUp`). */
+  catchUp?: CatchUp | null;
 }
 
 const short = (project: string) => project.slice(project.indexOf("/") + 1);
@@ -107,6 +111,7 @@ export function jarvisBrief(input: BriefInput): string {
     out.push("", "## Waiting for the owner, oldest first");
     for (const c of input.cards) out.push(`${short(c.project)}${c.issue ? ` ${issueRef(c.issue)}` : ""}, ${c.kind}: ${oneLine(c.question)}`);
   }
+  if (input.catchUp) out.push("", catchUpBrief(input.catchUp));
   if (input.digest?.length) out.push("", "## The last digest", ...input.digest.map((l) => oneLine(l)));
   const text = out.join("\n");
   return text.length > BRIEF_MAX ? `${text.slice(0, BRIEF_MAX - 30)}\n… (the rest is on the board)` : text;
@@ -123,9 +128,13 @@ export function salute(hour: number, name: string | null): string {
   return `${part}${name ? `, ${name}` : ""}.`;
 }
 
-/** What Jarvis says first: a salute, then the board's sentence, spoken. */
-export function jarvisGreeting(sentence: HomeSentence, name: string | null = null, hour = new Date().getHours()): string {
+/**
+ * What Jarvis says first: a salute, then the board's sentence, spoken. With a catch-up, the salute,
+ * at most three sentences of what changed since the last talk, then a question.
+ */
+export function jarvisGreeting(sentence: HomeSentence, name: string | null = null, hour = new Date().getHours(), catchUp: CatchUp | null = null): string {
   const hi = salute(hour, name);
+  if (catchUp?.lines.length) return `${hi} ${catchUpSpoken(catchUp)} Where do you want to start?`;
   if (sentence.kind === "questions") return `${hi} ${sentence.text}. Where do you want to start?`;
   if (sentence.kind === "stalled") return `${hi} ${sentence.text}. Want the details?`;
   return `${hi} Everything is moving. What do you want to know?`;
@@ -138,7 +147,7 @@ export function jarvisGreeting(sentence: HomeSentence, name: string | null = nul
 export const CLIENT_EVENTS = ["audio", "interruption", "agent_response", "user_transcript", "tentative_user_transcript", "agent_response_correction", "agent_tool_response"];
 
 /** The agent's prompt: the placeholders a talk fills. */
-export const AGENT_PROMPT = "{{instructions}}\n\n# The board now\n\n{{brief}}\n\n# Earlier in this conversation\n\n{{history}}";
+export const AGENT_PROMPT = "{{instructions}}\n\n# What you remember from earlier talks\n\n{{memory}}\n\n# The board now\n\n{{brief}}\n\n# Earlier in this conversation\n\n{{history}}";
 
 /**
  * How the agent behaves in a talk: never asks whether the owner is still there (`turn_timeout` -1),
@@ -146,7 +155,7 @@ export const AGENT_PROMPT = "{{instructions}}\n\n# The board now\n\n{{brief}}\n\
  */
 export function agentSettings() {
   return {
-    agent: { prompt: { prompt: AGENT_PROMPT }, dynamic_variables: { dynamic_variable_placeholders: { greeting: "Here.", instructions: "You are Jarvis.", brief: "Nothing yet.", history: "Nothing yet." } } },
+    agent: { prompt: { prompt: AGENT_PROMPT }, dynamic_variables: { dynamic_variable_placeholders: { greeting: "Here.", instructions: "You are Jarvis.", brief: "Nothing yet.", history: "Nothing yet.", memory: "Nothing yet." } } },
     turn: { turn_timeout: -1 },
     conversation: { client_events: CLIENT_EVENTS, max_duration_seconds: 3600 },
   };
