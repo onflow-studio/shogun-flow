@@ -59,7 +59,7 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
   const calls: Array<{ op: string; variables: Record<string, unknown> }> = [];
   /** "blocks" relations between issues, by identifier: `from` blocks `to`. */
   const relations: Array<{ type: string; from: string; to: string }> = [];
-  const stateType = (name: string) => (name === "Done" ? "completed" : name === "Canceled" ? "canceled" : name === "Todo" ? "unstarted" : "started");
+  const stateType = (name: string) => (name === "Done" ? "completed" : name === "Canceled" ? "canceled" : name === "Duplicate" ? "duplicate" : name === "Todo" ? "unstarted" : "started");
   const withLinks = (i: (typeof issues)[number]) => ({
     ...view(i),
     state: { type: stateType(i.state) },
@@ -234,7 +234,7 @@ describe("the Linear tracker", () => {
 
   it("lists every open issue of the team, oldest first, with what blocks it and its open sub-issues", async () => {
     const { t, issues, relations, issue, calls } = linear();
-    issues.push(issue(8, "Shipped already", "Done", []), issue(9, "Part one", "Todo", [], "WID"), issue(10, "Part two", "Done", []), issue(11, "Dropped", "Canceled", []));
+    issues.push(issue(8, "Shipped already", "Done", []), issue(9, "Part one", "Todo", [], "WID"), issue(10, "Part two", "Done", []), issue(11, "Dropped", "Canceled", []), issue(13, "Said twice", "Duplicate", []));
     issues.find((i) => i.identifier === "WID-9")!.parent = "WID-5";
     issues.find((i) => i.identifier === "WID-10")!.parent = "WID-5";
     relations.push({ type: "blocks", from: "WID-3", to: "WID-12" }, { type: "blocks", from: "WID-8", to: "WID-12" }, { type: "related", from: "WID-9", to: "WID-12" });

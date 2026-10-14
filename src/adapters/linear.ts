@@ -60,10 +60,11 @@ interface LinearTeam {
 }
 
 const ISSUE = "id identifier number title description url labels { nodes { id name } }";
-/** Issues that are done or cancelled never come back to the queue. */
-const OPEN = { type: { nin: ["completed", "canceled"] } };
+/** Issues that are done, cancelled or closed as a duplicate (Linear's own state type) never come back to the queue. */
+const CLOSED_TYPES = ["completed", "canceled", "duplicate"];
+const OPEN = { type: { nin: CLOSED_TYPES } };
 
-const DONE = new Set(["completed", "canceled"]);
+const DONE = new Set(CLOSED_TYPES);
 /** Per page of `open()`, and per issue's sub-issues and relations: small enough for Linear's query complexity limit. */
 const OPEN_PAGE = 50;
 const LINKED = 25;
