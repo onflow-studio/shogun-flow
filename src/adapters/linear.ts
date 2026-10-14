@@ -43,6 +43,7 @@ interface LinearIssue {
   url: string;
   labels: { nodes: Array<{ id: string; name: string }> };
   team?: { key: string };
+  state?: { type: string; name?: string };
 }
 
 /** An issue as `open()` reads it: what blocks it, and its sub-issues, with whether each is still open. */
@@ -280,7 +281,7 @@ export class LinearTracker implements Tracker {
 
   /** Null only when Linear says there is no such issue; a refused key or an outage reaches the caller. */
   private async find(id: string): Promise<LinearIssue | null> {
-    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } } }`, { id }).catch((e: Error) => {
+    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } state { type name } } }`, { id }).catch((e: Error) => {
       if (/entity not found/i.test(e.message)) return null;
       throw e;
     });
@@ -339,8 +340,17 @@ export class LinearTracker implements Tracker {
     await this.update(issue, { remove: this.readyLabel() }, note);
   }
 
+  /**
+   * Done: the ready label off, and an issue still in the state a run's start or hand-over moved it to
+   * goes to the team's completed state (Linear's GitHub integration may have moved it there already;
+   * a state the owner chose is left alone).
+   */
   async merged(issue: string, _pr: number, note: string): Promise<void> {
-    await this.update(issue, { remove: this.readyLabel() }, note);
+    const o = this.opts();
+    const at = (await this.find(issue))?.state?.name?.toLowerCase();
+    const ours = at !== undefined && [o.states.working, o.states.review].some((s) => s.toLowerCase() === at);
+    const done = ours ? (await this.team()).states.nodes.find((s) => s.type === "completed")?.name : undefined;
+    await this.update(issue, { ...(done ? { state: done } : {}), remove: this.readyLabel() }, note);
   }
 
   /** Back to the backlog (a not started state other than ready), off the queue, and the note always said. */
