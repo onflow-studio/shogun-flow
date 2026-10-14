@@ -11,7 +11,7 @@ import { clearNote, noteToAgents } from "./notes.ts";
 import { mergeLine, mergePr, revertPr } from "./merge.ts";
 import { moveTools } from "./move.ts";
 import { issueStory, readPr, readRun } from "./see.ts";
-import type { JarvisTool, ToolArgs, ToolCtx } from "./types.ts";
+import { safeSpeech, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
 export const TOOLS: JarvisTool[] = [readIssue, listCards, readCard, answerCard, snoozeCard, noteToAgents, clearNote, mergeLine, mergePr, revertPr, ...moveTools, fileIssue, ...directionTools, readPr, readRun, issueStory, forgetMemory];
 
@@ -46,6 +46,12 @@ export interface ToolResult {
 
 /** Runs a tool by name: a lookup at once, an acting tool after its readback and the owner's yes. */
 export async function runTool(name: string, args: ToolArgs, ctx: ToolCtx, confirmations: Confirmations, tools: JarvisTool[] = TOOLS): Promise<ToolResult> {
+  const r = await runOne(name, args, ctx, confirmations, tools);
+  // Whatever a tool said, what leaves for the voice has no address, no markdown and nothing that looks like a key.
+  return { ...r, text: safeSpeech(r.text), mark: safeSpeech(r.mark) };
+}
+
+async function runOne(name: string, args: ToolArgs, ctx: ToolCtx, confirmations: Confirmations, tools: JarvisTool[]): Promise<ToolResult> {
   const tool = tools.find((t) => t.name === name);
   if (!tool) return { text: `There is no tool ${name.slice(0, 40)}.`, mark: `no tool ${name.slice(0, 40)}`, acted: false };
   const mark = tool.mark(args);

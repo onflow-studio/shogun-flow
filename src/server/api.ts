@@ -44,6 +44,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, workingSentence, projectLine, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { AGENT_ID, signedUrl, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
 import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
+import { notByVoice, permissionWords } from "../jarvis-tools/types.ts";
 import { jarvisAlerts } from "../jarvis-alerts.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
@@ -529,7 +530,8 @@ export function makeApi(d: ApiDeps): Hono {
       sentence,
       limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
       projects: pulses.map((p) => ({ project: p.project, goal: (db.setting(`${p.project}:goal`) ?? "").trim(), line: projectLine(p, now), mode: p.mode, started: p.started, needs: p.needs, live: p.live.map((r) => ({ role: r.role, issue: r.issue, title: r.title, stage: r.stage })), stopped: p.stopped, stages: p.stages, next: p.next })),
-      cards: inbox().map((c) => ({ project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.question })),
+      // A permission's question carries its command, which can hold a secret: only the tool's name, as on the phone.
+      cards: inbox().map((c) => ({ project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.kind === "permission" ? permissionWords(c.question) : c.question })),
       digest: digest ? digest.lines.map((l) => l.text) : null,
       catchUp,
     });
@@ -627,6 +629,8 @@ export function makeApi(d: ApiDeps): Hono {
   /** What a Jarvis tool may use: the board's own API with the daemon's token, as a click would. */
   const toolCtx: ToolCtx = {
     async call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+      const refused = notByVoice(method, path);
+      if (refused) throw new Error(refused);
       // Every write as JSON, a body or not: the guard refuses any other (`NOT_ALLOWED`, 415), as it would a form post.
       const write = method !== "GET";
       const res = await app.request(path, { method, headers: { host: `127.0.0.1:${d.home().port}`, [TOKEN_HEADER]: d.token, ...(write ? { "content-type": "application/json" } : {}) }, ...(write ? { body: JSON.stringify(body ?? {}) } : {}) });

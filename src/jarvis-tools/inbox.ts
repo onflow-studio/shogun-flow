@@ -4,7 +4,10 @@
 // follow as they do for a click.
 import type { Card, Run } from "../core/types.ts";
 import { inboxItem, inboxView, words, type InboxItem } from "../inbox.ts";
-import { noProject, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
+import { noProject, permissionWords, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
+
+/** What a card needs, as Jarvis may say it: a permission names only its tool, never the command it asks about. */
+const needsOf = (item: InboxItem) => (item.card.kind === "permission" ? `Allow or deny ${permissionWords(item.card.question)}.` : item.needs);
 
 type InboxCard = Card & { run: Run | null };
 
@@ -94,7 +97,7 @@ export const listCards: JarvisTool = {
     const out = [`${items.length} ${items.length === 1 ? "card waits" : "cards wait"} for the owner.`];
     for (const item of items.slice(0, LIST_MAX)) {
       const issue = item.issue ? `, issue ${item.issue.id}` : "";
-      out.push(`Card ${item.card.id}, ${short(item.card.project)}${issue}, ${item.verb}${item.paused ? ", agent paused" : ""}: ${spoken(item.needs, 200)} ${choicesLine(item)}`.trim());
+      out.push(`Card ${item.card.id}, ${short(item.card.project)}${issue}, ${item.verb}${item.paused ? ", agent paused" : ""}: ${spoken(needsOf(item), 200)} ${choicesLine(item)}`.trim());
     }
     if (items.length > LIST_MAX) out.push(`And ${items.length - LIST_MAX} more.`);
     return out.join("\n");
@@ -119,9 +122,10 @@ export const readCard: JarvisTool = {
     const { card } = item;
     const out = [`Card ${card.id}, ${short(card.project)}${item.issue ? `, issue ${item.issue.id}` : ""} "${spoken(item.title, 120)}", ${item.verb}.`];
     out.push(item.paused ? "The agent is paused until the owner answers." : "No agent is paused on it.");
-    out.push(`Needs: ${spoken(item.needs, 400)}`);
-    if (item.message) out.push(`Message: ${spoken(item.message, 1200)}`);
-    if (item.note) out.push(`The agent's own note: ${spoken(item.note, 800)}`);
+    out.push(`Needs: ${spoken(needsOf(item), 400)}`);
+    // A permission's message and note show the command: they stay on the board.
+    if (item.message && card.kind !== "permission") out.push(`Message: ${spoken(item.message, 1200)}`);
+    if (item.note && card.kind !== "permission") out.push(`The agent's own note: ${spoken(item.note, 800)}`);
     const choices = choicesLine(item);
     if (choices) out.push(choices);
     if (item.verb === "MERGE") out.push("Merging is a separate step, on the board.");
