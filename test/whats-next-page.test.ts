@@ -22,11 +22,12 @@ describe("the What's next page", () => {
     expect(doc.querySelector("[data-whats-next-goal]")!.textContent).toContain("no goal yet: write one so the product manager reads the backlog against it");
     const none = doc.querySelector("[data-no-suggestions]")!;
     expect(none.textContent).toContain("no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.");
-    expect(none.textContent).toContain("its role is off: turn it on from Team");
+    expect(none.querySelector("[data-pm-off]")!.textContent).toContain("it is off in this project.");
+    expect(none.querySelector("[data-pm-off] button")!.textContent).toBe("turn on");
     expect(none.querySelector("a")!.getAttribute("href")).toMatch(/team\/product-manager$/);
     expect(doc.body.textContent).toContain("nothing lined up: accept a suggestion, or queue issues on Planning.");
     // With the role on, no hint to turn it on.
-    expect(render({ ...empty, role: { exists: true, on: true } }).querySelector("[data-no-suggestions]")!.textContent).not.toContain("turn it on");
+    expect(render({ ...empty, role: { exists: true, on: true } }).querySelector("[data-no-suggestions]")!.textContent).not.toContain("turn on");
   });
 
   it("gives each suggestion one row: the title verbatim, the move in plain words, why under it, accept and reject", () => {

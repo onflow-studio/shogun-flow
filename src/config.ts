@@ -155,6 +155,15 @@ export function rolesOff(config: Config, roles: Array<{ name: string; defaultOff
   ];
 }
 
+/** The config patch that turns a role on or off in this project, whichever way the role is switched: its own switch, `roles.on` for one that ships off, else `roles.off`. */
+export function roleSwitchPatch(config: Config, role: { name: string; defaultOff: boolean }, on: boolean): Record<string, unknown> {
+  const key = ROLE_SWITCHES[role.name as keyof typeof ROLE_SWITCHES];
+  const offList = on ? config.roles.off.filter((n) => n !== role.name) : [...new Set([...config.roles.off, role.name])];
+  if (key) return { roles: { [key]: on, off: config.roles.off.filter((n) => n !== role.name) } };
+  if (role.defaultOff) return { roles: { on: on ? [...new Set([...config.roles.on, role.name])] : config.roles.on.filter((n) => n !== role.name), off: config.roles.off.filter((n) => n !== role.name) } };
+  return { roles: { off: offList } };
+}
+
 export function loadConfig(repo: string): { config: Config; exists: boolean } {
   const file = repoPaths(repo).config;
   if (!existsSync(file)) return { config: ConfigSchema.parse({}), exists: false };

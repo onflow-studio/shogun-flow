@@ -5,6 +5,7 @@ import { endingHue, runPage } from "./history.ts";
 import { RUNS, SUCCESS, TOUCH, TOUCHES_PER_RUN } from "./define.ts";
 import { Hr } from "./Chat.tsx";
 import { NotesEditor } from "./Notes.tsx";
+import { RoleSwitch } from "./RoleSwitch.tsx";
 import { usePoll } from "./poll.ts";
 import { filterFeed, foldItems, kindClass, readFeedShown, threadFeed, togglePick, writeFeedShown } from "./team.ts";
 import { docs } from "./help.ts";
@@ -222,7 +223,7 @@ function AddRole({ project, have, onAdded }: { project: string; have: string[]; 
 }
 
 /** A role's setup: what it is, when and on what it runs, its version and where it comes from, and its prompt. */
-export function RoleSetup({ role }: { role: RoleCard }) {
+export function RoleSetup({ role, project }: { role: RoleCard; project: string }) {
   const rows: Array<[string, ReactNode]> = [
     ["when", role.when],
     ["on", role.on],
@@ -253,7 +254,12 @@ export function RoleSetup({ role }: { role: RoleCard }) {
       </div>
       {role.description && <p className="verbatim mt-1 max-w-[80ch] text-muted">{role.description}</p>}
       {role.error && <p className="verbatim mt-2 max-w-[80ch] text-danger">refused, it never runs: {role.error}</p>}
-      {role.off && <p className="mt-2 text-warning">turned off in this project (settings, roles)</p>}
+      {role.off && (
+        <div className="mt-2 flex flex-wrap items-center gap-3" data-role-off>
+          <span className="text-warning">off in this project</span>
+          <RoleSwitch project={project} role={role.name} on={false} />
+        </div>
+      )}
       {role.placeholderWarnings.length > 0 && (
         <ul className="verbatim mt-2 max-w-[80ch] text-warning" aria-label="placeholders">
           {role.placeholderWarnings.map((w) => (
@@ -275,7 +281,12 @@ export function RoleSetup({ role }: { role: RoleCard }) {
         ))}
       </dl>
       {role.rules && <Rules rules={role.rules} />}
-      <pre className="screen verbatim mt-3 whitespace-pre-wrap p-3 text-muted">{role.prompt}</pre>
+      <p className="mt-4 max-w-[80ch] text-12 text-muted" data-role-shared>
+        {role.source === "built-in"
+          ? "the built-in prompt, the same for every project. It needs no change to fit this one: each run reads this project's goal, its CLAUDE.md and README, and its open issues. To change it for this project only, ask HR; it writes a copy into this repository's .shogun/roles/."
+          : "this repository's own copy in .shogun/roles/: it applies to this project only."}
+      </p>
+      <pre className="screen verbatim mt-2 whitespace-pre-wrap p-3 text-muted">{role.prompt}</pre>
     </div>
   );
 }
@@ -429,7 +440,7 @@ export function Team({ project, openRole, tick }: { project: string; openRole: s
               {feedShown ? "hide the feed" : "show the feed"}
             </button>
           </div>
-          <div className="p-4">{openRole && role ? <RoleSetup role={role} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} project={project} onAdded={() => get<TeamData>(scoped("/team", project)).then(setTeam).catch(() => {})} /> : <Empty title="no roles" docs="roles" />}</div>
+          <div className="p-4">{openRole && role ? <RoleSetup role={role} project={project} /> : openRole ? <Empty title={`no role named ${openRole}`} hint="pick one on the team" /> : roles.length ? <Chart team={team} openRole={null} project={project} onAdded={() => get<TeamData>(scoped("/team", project)).then(setTeam).catch(() => {})} /> : <Empty title="no roles" docs="roles" />}</div>
         </div>
         {feedShown && (
           <aside id="team-feed" aria-label="what the agents are doing" className="border-t border-border min-[1400px]:w-[380px] min-[1400px]:flex-none min-[1400px]:overflow-auto min-[1400px]:border-t-0 min-[1400px]:border-l">

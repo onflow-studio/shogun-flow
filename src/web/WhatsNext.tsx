@@ -5,6 +5,7 @@ import { type CSSProperties, useState } from "react";
 import { get, issueRef, type LinedUp, type LinedUpIssue, link, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
 import { PmChat } from "./Chat.tsx";
 import { GoalEditor } from "./Goal.tsx";
+import { RoleSwitch } from "./RoleSwitch.tsx";
 import { stageHue } from "./hues.ts";
 import { usePoll } from "./poll.ts";
 import { Ago, Button, Empty, PanelEdge, Section, usePanelWidth } from "./ui.tsx";
@@ -100,12 +101,18 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
         ) : (
           <div className="px-page py-3 text-13 text-muted" data-no-suggestions>
             <p>no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.</p>
-            {!view.role.on && (
-              <p className="mt-1">
-                {view.role.exists ? "its role is off: " : "this project has no product-manager role: "}
-                <a href={link("/team/product-manager")}>{view.role.exists ? "turn it on from Team" : "see Team"}</a>
-              </p>
-            )}
+            {!view.role.on &&
+              (view.role.exists ? (
+                <div className="mt-2 flex flex-wrap items-center gap-3" data-pm-off>
+                  <span>it is off in this project.</span>
+                  <RoleSwitch project={project} role="product-manager" on={false} />
+                  <a href={link("/team/product-manager")} className="text-12 text-muted">what it does</a>
+                </div>
+              ) : (
+                <p className="mt-1">
+                  this project has no product-manager role: <a href={link("/team")}>see Team</a>
+                </p>
+              ))}
           </div>
         )}
       </Section>

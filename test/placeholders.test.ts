@@ -49,7 +49,7 @@ describe("role placeholders", () => {
     const card = teamView({ roles: [role], off: [], config: ConfigSchema.parse({}), stats: [] }).groups[0]!.roles[0]!;
     expect(card.placeholders).toEqual(["issue", "pr"]);
     expect(card.placeholderWarnings).toEqual(["{{pr}} is empty at build"]);
-    const html = renderToStaticMarkup(h(RoleSetup, { role: card }));
+    const html = renderToStaticMarkup(h(RoleSetup, { role: card, project: "acme/widgets" }));
     expect(html).toContain("{{issue}} {{pr}}");
     expect(html).toContain("{{pr}} is empty at build");
   });

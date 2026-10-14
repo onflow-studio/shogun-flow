@@ -20,7 +20,7 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check, type Run } from "../checks.ts";
-import { ConfigSchema, ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -1432,6 +1432,16 @@ export function makeApi(d: ApiDeps): Hono {
     db.addEvent(p.project, null, "owner", "role.add", `added the ${name} example role · .shogun/roles/${name}.md, left uncommitted: fill in its setup section`);
     d.changed();
     return c.json({ file, roles: p.roles().map((r) => ({ name: r.name, title: r.title, when: triggerText(r.trigger) })) });
+  });
+  /** Turns a role on or off in this project in one click, through the config like Settings → Roles. */
+  app.post("/api/p/:project/roles/:name/switch", async (c) => {
+    const p = served(c);
+    const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
+    const role = p.roles().find((r) => r.name === c.req.param("name"));
+    if (!role) return c.json({ error: `no role named ${c.req.param("name")}` }, 404);
+    const r = await applyConfig(p, roleSwitchPatch(p.config, role, on), "owner");
+    if (r.status === 200) d.changed();
+    return c.json(r.body, r.status);
   });
   app.get("/api/p/:project/roles", (c) => {
     const p = served(c);

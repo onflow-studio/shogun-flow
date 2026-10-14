@@ -8,7 +8,7 @@ import { writeLaunch } from "../src/core/rundir.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
-import { ConfigSchema, rolesOff } from "../src/config.ts";
+import { ConfigSchema, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
@@ -1018,6 +1018,14 @@ describe("adapters and config", () => {
     expect(parseRole("reviewer.md", "---\nname: reviewer\n---\nReview", "repository").trigger).toEqual({ kind: "place", place: "after-build" });
     // Any other role without one is listed and never runs.
     expect(parseRole("notes.md", "Notes", "repository")).toMatchObject({ trigger: null, error: null });
+  });
+
+  it("roleSwitchPatch turns a role on or off whichever way it is switched", () => {
+    const config = ConfigSchema.parse({ roles: { off: ["gardener"] } });
+    expect(roleSwitchPatch(config, { name: "product-manager", defaultOff: true }, true)).toEqual({ roles: { on: ["product-manager"], off: ["gardener"] } });
+    expect(roleSwitchPatch(config, { name: "gardener", defaultOff: false }, true)).toEqual({ roles: { off: [] } });
+    expect(roleSwitchPatch(config, { name: "triage", defaultOff: false }, false)).toEqual({ roles: { off: ["gardener", "triage"] } });
+    expect(roleSwitchPatch(config, { name: "reviewer", defaultOff: false }, true)).toEqual({ roles: { review: true, off: ["gardener"] } });
   });
 
   it("reads default: off and paths:, and rolesOff counts a role that ships off as off until the project turns it on", () => {
