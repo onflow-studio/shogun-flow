@@ -42,7 +42,7 @@ import { lastProbe, probeCheck } from "../probe.ts";
 import { ignoredSecrets } from "../secretfiles.ts";
 import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, workingSentence, projectLine, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
-import { AGENT_ID, conversationToken, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
+import { AGENT_ID, signedUrl, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
 import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
 import { jarvisAlerts } from "../jarvis-alerts.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
@@ -592,14 +592,14 @@ export function makeApi(d: ApiDeps): Hono {
       if (home.jarvis.tools !== hash) d.saveHome({ ...home, jarvis: { ...home.jarvis, tools: hash } });
       jarvisSynced.add(agentId);
     }
-    const token = await conversationToken(key, agentId, d.elevenFetch);
+    const url = await signedUrl(key, agentId, d.elevenFetch);
     const { resume } = z.object({ resume: z.boolean().default(false) }).parse(await c.req.json().catch(() => ({})));
     // A new talk opens with what changed since a talk was last live; a resumed one keeps the catch-up it had.
     if (!resume) talkCatchUp = catchUpNow();
     talkLive();
     const projects = d.projects();
     if (projects[0]) db.addEvent(projects[0].project, null, "owner", "jarvis.talk", resume ? "a talk with Jarvis resumed" : "a talk with Jarvis started");
-    return c.json({ token, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), memory: memoryText(readMemory(db.setting(MEMORY_SETTING))), ...jarvisBriefNow() });
+    return c.json({ url, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), memory: memoryText(readMemory(db.setting(MEMORY_SETTING))), ...jarvisBriefNow() });
   });
   /** The page's talk ended (paused or dropped): the next catch-up starts here. */
   app.post("/api/jarvis/ended", (c) => {

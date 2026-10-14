@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentBody, agentSettings, BRIEF_MAX, historyText, issueText, syncAgent, conversationToken, createAgent, jarvisBrief, jarvisGreeting, jarvisInstructions, salute, type BriefInput } from "../src/jarvis.ts";
+import { agentBody, agentSettings, BRIEF_MAX, historyText, issueText, syncAgent, signedUrl, createAgent, jarvisBrief, jarvisGreeting, jarvisInstructions, salute, type BriefInput } from "../src/jarvis.ts";
 
 const input = (over: Partial<BriefInput> = {}): BriefInput => ({
   now: new Date(2026, 9, 14, 9, 30).getTime(),
@@ -75,7 +75,7 @@ describe("ElevenLabs", () => {
 
   it("says why it refused, never the key", async () => {
     const f = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
-    const e = await conversationToken("sk_secret", "agent_123456789", f).catch((x: Error) => x);
+    const e = await signedUrl("sk_secret", "agent_123456789", f).catch((x: Error) => x);
     expect((e as Error).message).toMatch(/refused the key/);
     expect((e as Error).message).not.toContain("sk_secret");
   });

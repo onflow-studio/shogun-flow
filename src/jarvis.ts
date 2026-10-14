@@ -232,13 +232,16 @@ export async function syncAgent(key: string, agentId: string, withTools: boolean
   if (!res.ok) throw new Error(elevenError(res.status, "updating the agent"));
 }
 
-/** A conversation token for one talk over WebRTC: short-lived, good for this agent only. */
-export async function conversationToken(key: string, agentId: string, f: Fetch = fetch): Promise<string> {
-  const res = await f(`${ELEVEN_API}/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": key }, signal: AbortSignal.timeout(15_000) });
+/**
+ * A signed address for one talk over a websocket: short-lived, good for this agent only. The page talks this way
+ * because only the websocket carries the voice's word timings (`onAudioAlignment`), which bold each word as it is said.
+ */
+export async function signedUrl(key: string, agentId: string, f: Fetch = fetch): Promise<string> {
+  const res = await f(`${ELEVEN_API}/v1/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(agentId)}`, { headers: { "xi-api-key": key }, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(elevenError(res.status, "starting a talk"));
-  const body = (await res.json()) as { token?: string };
-  if (!body.token) throw new Error("ElevenLabs gave no token");
-  return body.token;
+  const body = (await res.json()) as { signed_url?: string };
+  if (!body.signed_url) throw new Error("ElevenLabs gave no address");
+  return body.signed_url;
 }
 
 /** An agent id as ElevenLabs writes them, for one pasted by hand. */

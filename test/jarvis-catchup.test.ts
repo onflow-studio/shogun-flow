@@ -92,7 +92,7 @@ function setup() {
     phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as never,
     plan: null,
   };
-  const eleven = (async (url: string | URL) => new Response(JSON.stringify(String(url).includes("/token") ? { token: "conv-token" } : {}), { status: 200 })) as typeof fetch;
+  const eleven = (async (url: string | URL) => new Response(JSON.stringify(String(url).includes("get-signed-url") ? { signed_url: "wss://example.com/talk" } : {}), { status: 200 })) as typeof fetch;
   const app = makeApi({
     token: "test-token",
     db,

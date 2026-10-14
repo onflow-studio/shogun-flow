@@ -9,6 +9,7 @@ import { VoiceBeam } from "voice-glow";
 import { historyText, RESUME_GREETING } from "../jarvis.ts";
 import { get, type MachineView, post } from "./api.ts";
 import { JarvisOrb, type JarvisMood } from "./JarvisOrb.tsx";
+import { addChunk, EMPTY_SPOKEN, type Spoken, wordAt, wordsOf } from "./spoken.ts";
 
 type Phase = "idle" | "connecting" | "listening" | "speaking";
 /** A line of the transcript: the owner's, Jarvis's, or a mark between talks (`paused`). */
@@ -18,7 +19,8 @@ interface Line {
   text: string;
 }
 interface Session {
-  token: string;
+  /** The talk's signed address, short-lived. */
+  url: string;
   /** The tools the agent may call; the page hands each call to the daemon. */
   tools: string[];
   instructions: string;
@@ -108,6 +110,9 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   /** What the owner is saying, as the agent hears it so far; null between sentences. */
   const [hearing, setHearing] = useState<string | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
+  /** The reply being said, with when each character is said (`spoken.ts`); empty between replies. */
+  const voiced = useRef<Spoken>(EMPTY_SPOKEN);
+  const [voicing, setVoicing] = useState(false);
   const talk = useRef<Talk | null>(null);
   const brief = useRef("");
   const memo = useRef<Memo>(readMemo());
@@ -211,8 +216,9 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       const [{ Conversation }, session] = await Promise.all([import("@elevenlabs/client"), post<Session>("/api/jarvis/session", { resume })]);
       brief.current = session.brief;
       talk.current = await Conversation.startSession({
-        conversationToken: session.token,
-        connectionType: "webrtc",
+        // A websocket, not WebRTC: only it carries the word timings the reply is shown with.
+        signedUrl: session.url,
+        connectionType: "websocket",
         // The agent's tools, each handed to the daemon, which runs it and says what to show (`jarvis-tools/`).
         clientTools: Object.fromEntries(
           session.tools.map((name) => [
@@ -252,6 +258,20 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
         onModeChange: ({ mode }) => {
           setPhase(mode === "speaking" ? "speaking" : "listening");
           if (mode === "speaking") setBusy(null);
+          // A reply ends: the next one starts its words afresh.
+          if (mode !== "speaking") {
+            voiced.current = EMPTY_SPOKEN;
+            setVoicing(false);
+          }
+        },
+        // Each chunk of the voice comes with its characters and their times: the word being said is shown in bold.
+        onAudioAlignment: (a) => {
+          voiced.current = addChunk(voiced.current, a, performance.now());
+          setVoicing(true);
+        },
+        onInterruption: () => {
+          voiced.current = EMPTY_SPOKEN;
+          setVoicing(false);
         },
         // The voice's own tags (`[calm]`) steer how it speaks; the transcript leaves them out.
         onMessage: ({ message, role }) => {
@@ -355,7 +375,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             (lastYou || lastJarvis ? (
               <div className="grid gap-3">
                 {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
-                {lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
+                {phase === "speaking" && voicing ? <SaidNow spoken={voiced} /> : lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
               </div>
             ) : (
               <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
@@ -386,5 +406,34 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
         </div>
       </div>
     </VoiceBeam>
+  );
+}
+
+/**
+ * Jarvis's reply as it is said: the words said so far, the one being said in bold, the rest still faint. It follows
+ * its own clock (one frame at a time while the voice plays), so the page around it does not draw again per word.
+ */
+function SaidNow({ spoken }: { spoken: { current: Spoken } }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    let frame = 0;
+    const tick = () => {
+      setNow(performance.now());
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const words = wordsOf(spoken.current);
+  const at = wordAt(words, now);
+  return (
+    <p className="line-clamp-6 text-15 leading-relaxed" aria-live="off">
+      {words.map((w, i) => (
+        <span key={i} className={i === at ? "font-semibold text-text" : i < at ? "text-text" : "text-muted"}>
+          {w.text}
+          {i < words.length - 1 ? " " : ""}
+        </span>
+      ))}
+    </p>
   );
 }
