@@ -44,6 +44,7 @@ import { isSecretName, type SecretStore } from "../secrets.ts";
 import { attentionView, combinePipelines, homeSentence, workingSentence, projectLine, projectPipeline, projectPulse, type PulseInput } from "../attention.ts";
 import { AGENT_ID, conversationToken, createAgent, issueText, syncAgent, jarvisBrief, jarvisGreeting, jarvisInstructions } from "../jarvis.ts";
 import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
+import { jarvisAlerts } from "../jarvis-alerts.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
@@ -614,6 +615,22 @@ export function makeApi(d: ApiDeps): Hono {
   });
   /** The brief again, for the page to send while a talk goes on. */
   app.get("/api/jarvis/brief", (c) => c.json(jarvisBriefNow()));
+  /**
+   * What Jarvis interrupts a live talk for since `since` (`jarvisAlerts`): `say`, one sentence or null, and `next`, where the
+   * page asks from next time. `last`: when Jarvis last interrupted, for the pace. Without `since`, nothing yet: where to start.
+   * With `jarvis.interrupt` off, `say` is always null; the count of new things stays for the page's quiet line.
+   */
+  app.get("/api/jarvis/alerts", (c) => {
+    const now = Date.now();
+    const num = (v: string | undefined) => (v && /^\d{1,15}$/.test(v) ? Number(v) : null);
+    const since = num(c.req.query("since"));
+    if (since === null) return c.json({ say: null, count: 0, next: now });
+    const projects = d.projects().map((p) => p.project);
+    const cards = inbox().map((card) => ({ ...card, issue: card.issue ?? card.run?.issue ?? null }));
+    const out = jarvisAlerts(db.eventsBetween(projects, Math.max(since, now - 86_400_000), now), cards, since, { now, lastSaid: num(c.req.query("last")) });
+    const { on, interrupt } = d.home().jarvis;
+    return c.json({ say: on && interrupt !== false ? out.say : null, count: out.alerts.length, next: out.next });
+  });
 
   /** What the agents are doing, across every served project: the runs live now or ended in the last day, newest first, each with its latest updates. */
   app.get("/api/feed", (c) => {
@@ -1419,7 +1436,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {
@@ -1529,7 +1546,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/machine", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), interrupt: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
       .partial()
       .parse(await c.req.json());
     const home = d.home();
@@ -1555,6 +1572,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (next.digest.on !== home.digest.on) said.push(`the digest ${next.digest.on ? "on" : "off"}`);
     if (next.digest.at !== home.digest.at) said.push(`the digest at ${next.digest.at}`);
     if (next.jarvis.on !== home.jarvis.on) said.push(`Jarvis ${next.jarvis.on ? "on" : "off"}`);
+    if ((next.jarvis.interrupt !== false) !== (home.jarvis.interrupt !== false)) said.push(`Jarvis ${next.jarvis.interrupt !== false ? "speaks up" : "stays quiet"} in a talk when something needs you`);
     // The name itself stays out of the event log.
     if (next.jarvis.name !== home.jarvis.name) said.push(next.jarvis.name ? "the name Jarvis calls you" : "Jarvis's name for you cleared");
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);

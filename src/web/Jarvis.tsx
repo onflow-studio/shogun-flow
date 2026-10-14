@@ -28,6 +28,11 @@ interface Session {
 
 /** How often the page asks for the brief again while a talk goes on. */
 const BRIEF_EVERY_MS = 60_000;
+/** How often the page asks what needs the owner while a talk goes on, and while it is paused (for the quiet count). */
+const ALERTS_EVERY_MS = 10_000;
+const ALERTS_PAUSED_MS = 30_000;
+/** How a board message starts, so the agent tells it from the owner's words (`INSTRUCTIONS` in `src/jarvis.ts`). */
+const BOARD = "[board] say this to the owner:";
 /** The transcript kept in this browser across reloads, the latest lines. */
 const KEPT_KEY = "shogun.jarvis.talk";
 const KEPT_LINES = 200;
@@ -89,6 +94,48 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     return () => clearInterval(t);
   }, [phase === "idle" || phase === "connecting"]);
 
+  // Jarvis speaks up (`src/jarvis-alerts.ts`): while a talk is live the daemon is asked every `ALERTS_EVERY_MS` what needs the
+  // owner since it was last asked, and what it says is handed to the agent as a board message it speaks at once; never while
+  // Jarvis speaks (the next ask brings it again). Paused, nothing is spoken: the count shows quietly under the orb.
+  const phaseNow = useRef(phase);
+  phaseNow.current = phase;
+  const [news, setNews] = useState(0);
+  const talking = phase !== "idle" && phase !== "connecting";
+  useEffect(() => {
+    if (phase === "connecting") return;
+    let since: number | null = null;
+    let last: number | null = null;
+    let stop = false;
+    if (talking) setNews(0);
+    const ask = () => {
+      if (talking && phaseNow.current !== "listening" && since !== null) return;
+      const q = since === null ? "" : `?since=${since}${talking && last !== null ? `&last=${last}` : ""}`;
+      get<{ say: string | null; count: number; next: number }>(`/api/jarvis/alerts${q}`)
+        .then((r) => {
+          if (stop) return;
+          if (!talking) {
+            // Paused: the baseline stays where the talk paused, so the count is everything since.
+            if (since === null) since = r.next;
+            else setNews(r.count);
+            return;
+          }
+          if (r.say && since !== null) {
+            if (phaseNow.current !== "listening" || !talk.current) return;
+            talk.current.sendUserMessage(`${BOARD} ${r.say}`);
+            last = r.next;
+          }
+          since = r.next;
+        })
+        .catch(() => {});
+    };
+    ask();
+    const t = setInterval(ask, talking ? ALERTS_EVERY_MS : ALERTS_PAUSED_MS);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [talking, phase === "connecting"]);
+
   const said = lines.filter((l): l is Line & { who: "you" | "jarvis" } => l.who !== "mark");
   const add = (who: Line["who"], text: string) => setLines((l) => [...l, { id: nextLine++, who, text }]);
 
@@ -132,6 +179,8 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
         // The voice's own tags (`[calm]`) steer how it speaks; the transcript leaves them out.
         onMessage: ({ message, role }) => {
           if (role === "user") setHearing(null);
+          // A board message the page sent is not the owner's words.
+          if (role === "user" && message.startsWith("[board]")) return;
           add(role === "user" ? "you" : "jarvis", message.replace(/\[[a-z][a-z ]{0,30}\]\s*/gi, "").trim());
         },
         // The owner's words while they speak: the client hands events it has no callback for to onDebug.
@@ -203,6 +252,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             <>
               <span className={live && !muted ? "text-accent" : undefined}>{muted ? "muted" : live ? SAYS[phase] : idleSays}</span>
               {doing && <span> · {doing}</span>}
+              {!live && news > 0 && <span> · {news === 1 ? "1 new thing" : `${news} new things`}</span>}
             </>
           )}
         </div>

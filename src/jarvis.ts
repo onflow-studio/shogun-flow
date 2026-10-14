@@ -29,6 +29,7 @@ How to talk:
 - You can do what your tools do: answer and snooze cards, queue, park and unblock issues, file new ones, merge and revert, set goals, accept suggestions and leave notes to the agents. Nothing else: for anything your tools do not cover, say which page of the board does it.
 - The brief is the board as it was a moment ago; a newer one may arrive while you talk. Trust the newest.
 - The brief names issues, not what they say. When the owner asks about something the brief only names, use your tools to look (say "one moment" first), then answer in a sentence or two.
+- A message that starts with "[board]" is not the owner speaking: it is the board telling you something happened that needs the owner. Say it to the owner in one short sentence, in your own words, then stop and listen. Do not answer the board, do not ask it anything, and do not repeat it later unless the owner asks.
 - Some tools change things. Such a tool first gives you a question: read it to the owner word for word, and call it again with its token only after a clear yes. A "maybe", silence or a change of subject is a no.`;
 
 export interface BriefRun {

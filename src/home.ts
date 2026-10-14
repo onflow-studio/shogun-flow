@@ -93,6 +93,8 @@ export const HomeConfigSchema = z.object({
       name: z.string().trim().min(1).max(40).optional(),
       /** The fingerprint of the tools the agent was last given (`toolsHash`): sent again when it changes. */
       tools: z.string().max(64).optional(),
+      /** Whether Jarvis speaks up in a live talk when something needs the owner (`src/jarvis-alerts.ts`); on unless false. */
+      interrupt: z.boolean().optional(),
     })
     .prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
