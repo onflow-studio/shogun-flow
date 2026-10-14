@@ -112,7 +112,7 @@ export function StageGrid({ stages, projects, inInbox, needs, stopped }: { stage
   const cell = "flex items-center justify-end bg-surface px-page py-1.5 text-12 no-underline";
   return (
     // Scrolls both ways inside its own box, so the head row stays on top (sticky) as the rows go under it.
-    <div className="isolate max-h-[70dvh] overflow-auto overscroll-contain border-b border-border" data-grid>
+    <div className="isolate max-h-[70dvh] overflow-auto overscroll-x-contain border-b border-border" data-grid>
       <div className="grid min-w-min gap-px bg-border" style={{ gridTemplateColumns: columns }}>
         <div className="sticky top-0 left-0 z-30 flex items-end bg-surface px-page py-3 text-12 text-muted" data-head>all projects</div>
         {stages.map((s) => (
