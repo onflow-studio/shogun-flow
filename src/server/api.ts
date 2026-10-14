@@ -875,11 +875,11 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(db.historyPage(served(c).project, { q: c.req.query("q")?.slice(0, 200) ?? null, before: c.req.query("before")?.slice(0, 300) ?? null, limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50 }));
   });
 
-  /** Every run on an issue, oldest first, each with how it ended: for Jarvis to find the one to watch. */
+  /** Every run on an issue, oldest first, each with how it ended and its tokens: for Jarvis to find the one to watch, and to say what it used. */
   app.get("/api/p/:project/issues/:issue/runs", (c) => {
     const p = served(c);
     const runs = db.issueRuns(p.project, c.req.param("issue").replace(/^#/, "").slice(0, 80));
-    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r) })) });
+    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r), tokens_in: r.tokens_in, tokens_out: r.tokens_out, tokens_cache_read: r.tokens_cache_read, tokens_cache_write: r.tokens_cache_write, model: r.model })) });
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
