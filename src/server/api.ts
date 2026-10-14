@@ -627,7 +627,9 @@ export function makeApi(d: ApiDeps): Hono {
   /** What a Jarvis tool may use: the board's own API with the daemon's token, as a click would. */
   const toolCtx: ToolCtx = {
     async call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
-      const res = await app.request(path, { method, headers: { host: `127.0.0.1:${d.home().port}`, [TOKEN_HEADER]: d.token, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      // Every write as JSON, a body or not: the guard refuses any other (`NOT_ALLOWED`, 415), as it would a form post.
+      const write = method !== "GET";
+      const res = await app.request(path, { method, headers: { host: `127.0.0.1:${d.home().port}`, [TOKEN_HEADER]: d.token, ...(write ? { "content-type": "application/json" } : {}) }, ...(write ? { body: JSON.stringify(body ?? {}) } : {}) });
       const out = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) throw new Error(out.error ?? `the board answered ${res.status}`);
       return out;

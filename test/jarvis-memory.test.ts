@@ -82,7 +82,7 @@ describe("Jarvis's memory", () => {
   });
 });
 
-function setup() {
+function setup(runs: Partial<RunManager> = {}) {
   const db = new Db(":memory:");
   let home: HomeConfig = { maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: true, agentId: "agent_test_123" }, phone: { on: false, server: "https://ntfy.sh" } };
   const project: Served = {
@@ -92,7 +92,7 @@ function setup() {
     config: ConfigSchema.parse({ agent: { permissions: "auto" } }),
     tracker: {} as Tracker,
     codeHost: {} as CodeHost,
-    runs: { mergeQueue: async () => [], mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
+    runs: { mergeQueue: async () => [], mergeLineView: () => [], parks: () => [], ...runs } as unknown as RunManager,
     roles: () => [],
     rolesDir: "",
     phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as never,
@@ -138,5 +138,20 @@ describe("the memory through the API", () => {
     expect(db.events(10, "acme/widgets").some((e) => e.type === "jarvis.memory")).toBe(true);
     const after = (await (await post("/api/jarvis/session", {})).json()) as { memory: string };
     expect(after.memory).toMatch(/^Nothing yet/);
+  });
+});
+
+describe("a tool through the board's own API", () => {
+  it("merges after the yes, though the merge takes no body: every write goes as JSON", async () => {
+    const merged: number[] = [];
+    const item = { issue: "42", title: "Fix the widget", url: "https://example.com/42", run: "r1", role: "builder", pr: 41, prUrl: null, review: { verdict: "ok", reason: null }, checks: "green", mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 3, at: 0 };
+    const { post } = setup({ mergeQueue: async () => [item] as never, mergeByOwner: (async (pr: number) => (merged.push(pr), "merged")) as never });
+    const tool = async (args: Record<string, unknown>) => (await (await post("/api/jarvis/tool/merge_pr", { args })).json()) as { text: string; acted: boolean };
+    const asked = await tool({ project: "acme/widgets", pr: "41" });
+    expect(asked.acted).toBe(false);
+    const token = asked.text.match(/confirm "([0-9a-f]+)"/)![1];
+    const done = await tool({ project: "acme/widgets", pr: "41", confirm: token });
+    expect(done.acted).toBe(true);
+    expect(merged).toEqual([41]);
   });
 });
