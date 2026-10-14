@@ -301,6 +301,13 @@ describe("GitHub Issues as the tracker", () => {
     ]);
   });
 
+  it("files a new issue with no label, and reads its number off the address gh prints", async () => {
+    const { t, calls } = tracker({ stdout: "https://github.com/acme/widgets/issues/12\n" });
+    expect(await t.create("Pause the exam timer when the tab is hidden", "Done when: it pauses.")).toEqual({ id: "12", title: "Pause the exam timer when the tab is hidden", body: "Done when: it pauses.", url: "https://github.com/acme/widgets/issues/12", labels: [] });
+    expect(calls).toEqual([["issue", "create", "--title", "Pause the exam timer when the tab is hidden", "--body", "Done when: it pauses."]]);
+    await expect(tracker({ stdout: "" }).t.create("x", "")).rejects.toThrow(/no issue address/);
+  });
+
   it("lists the next list by its label, oldest first, and leaves the rank to the board", async () => {
     const calls: string[][] = [];
     const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {

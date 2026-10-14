@@ -2,10 +2,11 @@
 // them here, nowhere else: the agent's tool list, the page's dispatch and the confirmations follow.
 import { createHash } from "node:crypto";
 import { Confirmations } from "./confirm.ts";
+import { fileIssue } from "./dictate.ts";
 import { readIssue } from "./issue.ts";
 import type { JarvisTool, ToolArgs, ToolCtx } from "./types.ts";
 
-export const TOOLS: JarvisTool[] = [readIssue];
+export const TOOLS: JarvisTool[] = [readIssue, fileIssue];
 
 /** The tools as ElevenLabs takes them on the agent: client tools the page answers. An acting tool takes the `confirm` token too. */
 export function toolDefs(tools: JarvisTool[] = TOOLS) {

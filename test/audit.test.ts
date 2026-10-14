@@ -119,6 +119,7 @@ describe("the issues audit through the API", () => {
     const store = secretStore({}, home);
     const reads = { open: 0 };
     const marked: string[] = [];
+    const created: Array<{ title: string; body: string }> = [];
     let failOn: string | null = null;
     let down = false;
     const tracker = {
@@ -133,6 +134,10 @@ describe("the issues audit through the API", () => {
       mark: async (id: string, as: string) => {
         if (id === failOn) throw new Error("gh issue edit: not found");
         marked.push(`${id} ${as}`);
+      },
+      create: async (title: string, body: string) => {
+        created.push({ title, body });
+        return issue("12", [], body, { title });
       },
     } as unknown as Tracker;
     const dispatched = { n: 0, changed: 0 };
@@ -173,7 +178,7 @@ describe("the issues audit through the API", () => {
     const get = async (path: string) => answer(await app.request(path, { headers: host }));
     const post = async (path: string, body: unknown = {}) => answer(await app.request(path, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify(body) }));
     const p = `/api/p/${encodeURIComponent("acme/widgets")}`;
-    return { db, get, post, p, reads, marked, dispatched, config, fail: (id: string) => void (failOn = id), down: (v: boolean) => void (down = v) };
+    return { db, get, post, p, reads, marked, created, tracker, dispatched, config, fail: (id: string) => void (failOn = id), down: (v: boolean) => void (down = v) };
   }
 
   it("answers the audit, read once in 30 seconds, and 400 when the tracker cannot be read", async () => {
@@ -248,6 +253,27 @@ describe("the issues audit through the API", () => {
     expect(db.setting("acme/widgets:goal")).toBeNull();
     expect(db.events(10, "acme/widgets")[0]!.summary).toBe("the goal was cleared");
     expect((await post(`${p}/goal`, { goal: "x".repeat(4001) })).status).toBe(400);
+  });
+
+  it("files a new issue on no queue, with an issue.opened event and no second one from the audit", async () => {
+    const { db, get, post, p, created, dispatched } = setup();
+    await get(`${p}/issues/audit`);
+    const r = (await post(`${p}/issues/new`, { title: "  Pause the exam timer\n when the tab is hidden ", body: "It keeps counting.\nDone when: it pauses. " })) as unknown as { status: number; body: { issue: { id: string; title: string; url: string }; written: boolean } };
+    expect(r).toEqual({ status: 200, body: { issue: { id: "12", title: "Pause the exam timer when the tab is hidden", url: "https://github.com/acme/widgets/issues/12" }, written: true } });
+    expect(created).toEqual([{ title: "Pause the exam timer when the tab is hidden", body: "It keeps counting.\nDone when: it pauses." }]);
+    expect(dispatched).toEqual({ n: 0, changed: 1 });
+    const opened = () => db.events(20, "acme/widgets").filter((e) => e.type === "issue.opened").map((e) => `${e.actor}: ${e.summary}`);
+    expect(opened()).toEqual(["owner: #12 Pause the exam timer when the tab is hidden"]);
+    expect(JSON.parse(db.setting("acme/widgets:issues.seen")!)).toContain("12");
+    expect(await post(`${p}/issues/new`, { title: " ", body: "" })).toEqual({ status: 400, body: { error: "the issue needs a title" } });
+    expect((await post(`${p}/issues/new`, { title: "x".repeat(251) })).status).toBe(400);
+    expect(created).toHaveLength(1);
+  });
+
+  it("refuses a new issue where the tracker cannot file one", async () => {
+    const { post, p, tracker } = setup();
+    delete (tracker as { create?: unknown }).create;
+    expect(await post(`${p}/issues/new`, { title: "Something" })).toEqual({ status: 400, body: { error: "the github tracker cannot file an issue from the board" } });
   });
 
   it("takes issues off the queue, with an event of its own", async () => {

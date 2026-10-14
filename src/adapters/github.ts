@@ -221,6 +221,14 @@ export class GithubTracker extends Gh implements Tracker {
     else await this.relabel(issue, null, [l.ready, l.plan, l.waiting, l.next], note);
   }
 
+  /** Filed with no label: `gh issue create` prints the new issue's address, its number at the end. */
+  async create(title: string, body: string): Promise<Issue> {
+    const url = (await this.gh(["issue", "create", "--title", title, "--body", body])).trim().split("\n").pop()!.trim();
+    const number = url.match(/\/issues\/(\d+)$/)?.[1];
+    if (!number) throw new Error(`gh issue create: no issue address in its answer`);
+    return { id: number, title, body, url, labels: [] };
+  }
+
   /** Closed as not planned, the note as its comment: a duplicate the owner accepted. */
   async close(issue: string, note: string): Promise<void> {
     await this.gh(["issue", "close", issue, "--reason", "not planned", "--comment", note]);
