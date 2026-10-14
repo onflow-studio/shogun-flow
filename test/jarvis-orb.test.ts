@@ -17,8 +17,8 @@ describe("orbOf", () => {
   });
 
   it("holds off still and faint, slows and dims paused, and runs the rest in full", () => {
-    expect(orbOf("off")).toEqual({ state: "breathing", speed: 0, opacity: 0.3, still: true });
-    expect(orbOf("paused")).toEqual({ state: "breathing", speed: 0.5, opacity: 0.6, still: false });
+    expect(orbOf("off")).toEqual({ state: "breathing", speed: 0, opacity: 0.4, still: true });
+    expect(orbOf("paused")).toEqual({ state: "breathing", speed: 0.5, opacity: 0.75, still: false });
     for (const mood of ["connecting", "listening", "thinking", "looking", "acting", "speaking"] as const) {
       expect(orbOf(mood), mood).toMatchObject({ speed: 1, opacity: 1, still: false });
     }

@@ -48,6 +48,7 @@ export interface OrbCanvas {
   stroke(): void;
   fill(): void;
   createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient;
+  createConicGradient?(start: number, x: number, y: number): CanvasGradient;
 }
 
 export interface OrbFrame {
@@ -247,7 +248,7 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
 
   // The breath under everything: a soft disc that swells with the state's glow and the voice.
   const breath = state === "breathing" ? 0.5 + 0.5 * Math.sin(t * 1.1) : state === "thinking" ? 0.6 + 0.4 * Math.sin(t * 2.6) : 0.85;
-  const glowA = (small ? 0.26 : 0.14 + 0.1 * breath) * tune.glow * (1 + 1.2 * level);
+  const glowA = (small ? 0.26 : 0.18 + 0.12 * breath) * tune.glow * (1 + 1.2 * level);
   const glowR = R * (0.62 + 0.05 * breath + 0.08 * level);
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
   grad.addColorStop(0, rgba(ORB_INK.accent, glowA * alpha));
@@ -264,7 +265,8 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   // Connecting: how much of the globe and the rings exist yet, over a cycle.
   const CONNECT_T = 3.2;
   const cp = state === "connecting" ? (t % CONNECT_T) / CONNECT_T : 1;
-  const built = state === "connecting" ? smooth((cp - 0.35) / 0.45) * (cp > 0.92 ? 1 - (cp - 0.92) / 0.08 : 1) : 1;
+  // Connecting: the rings start faint and the globe fills in as the nodes wire up; nothing goes dark between cycles.
+  const built = state === "connecting" ? 0.45 + 0.55 * smooth((cp - 0.2) / 0.6) : 1;
 
   // The globe: dots over a wire (large) or dots alone (small), turned toward the pointer.
   const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level);
@@ -274,16 +276,16 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   const scanX = state === "searching" ? Math.sin(t * 1.9) * 1.15 : Number.NaN;
   if (!small) {
     const lines = wire(48).map((l) => l.map((p) => turn(p, rot)));
-    const wa = 0.22 * built * (state === "thinking" ? 1.2 : 1);
+    const wa = 0.28 * built * (state === "thinking" ? 1.2 : 1);
     for (const l of lines) strokeDepth(ctx, l, cx, cy, coreR, ORB_INK.accent, wa, wa * 0.3, px * 0.7, true);
   }
   const dots = sphere(small ? 22 : 84);
-  const dotR = (small ? 0.075 : 0.02) * R;
+  const dotR = (small ? 0.075 : 0.024) * R;
   for (let i = 0; i < dots.length; i++) {
     const p = turn(dots[i]!, rot);
     const depth = (p[2] + 1) / 2;
     let a = (small ? 0.4 + 0.6 * depth : 0.25 + 0.75 * depth) * built;
-    if (state === "connecting" && hash(i) > cp * 1.4) continue;
+    if (state === "connecting" && hash(i) > 0.3 + 0.7 * smooth((cp - 0.1) / 0.7)) continue;
     if (!Number.isNaN(scanX)) {
       const d = Math.abs(p[0] - scanX);
       if (d < 0.22) a = Math.min(1, a + (1 - d / 0.22) * 0.9);
@@ -299,6 +301,17 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
     ctx.moveTo(cx + scanX * coreR, cy - h);
     ctx.lineTo(cx + scanX * coreR, cy + h);
     ctx.stroke();
+  }
+
+  // Large: a ring of small dots just outside the globe, turning the other way, so the HUD reads from the core out.
+  if (!small) {
+    const n = 40;
+    const r = R * 0.49;
+    const a0 = -t * tune.spin * 0.08 * TAU;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i / n) * TAU;
+      dot(ctx, cx + Math.cos(a) * r + tx * R * 0.015, cy + Math.sin(a) * r + ty * R * 0.015, Math.max(px * 0.5, R * 0.007), rgba(ORB_INK.info, 0.35 * built));
+    }
   }
 
   // The rings: a faint full circle, the arcs turning on it, and ticks on the middle one; each shifts with the pointer.
@@ -318,16 +331,19 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
       continue;
     }
     ring(ctx, ox, oy, r, 0, TAU, w * 0.6, rgba(ORB_INK.info, ringA * 0.28));
-    const snap = solvingSnap && k < 2 ? solvingSnap : null;
+    const snap = solvingSnap && k === 0 ? solvingSnap : null;
     const color = k === 1 ? ORB_INK.info : ORB_INK.accent;
     if (snap) {
       // Solving: six segments that drift out of line, then click back; a flash when they do.
-      const n = 6;
+      const n = 8;
       for (let i = 0; i < n; i++) {
         const base = (i / n) * TAU + spinA;
-        const jitter = (hash(i * 3 + k * 11 + snap.cycle * 7) - 0.5) * 1.4 * snap.scramble;
+        const seed = i * 3 + k * 11 + snap.cycle * 7;
+        const jitter = (hash(seed) - 0.5) * 2 * snap.scramble;
+        const out = (hash(seed + 50) - 0.5) * R * 0.22 * snap.scramble;
         const a0 = base + jitter;
-        ring(ctx, ox, oy, r, a0, a0 + TAU * 0.09, w, rgba(color, Math.min(1, ringA * (1 + 0.6 * snap.flash) + 0.3 * snap.flash)));
+        const dim = 1 - 0.45 * snap.scramble;
+        ring(ctx, ox, oy, r + out, a0, a0 + TAU * 0.09, w * (1 + 0.6 * snap.flash), rgba(color, Math.min(1, ringA * dim * (1 + 0.6 * snap.flash) + 0.35 * snap.flash)));
       }
     } else {
       for (const [s, len] of spec.arcs) {
@@ -350,6 +366,11 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
     }
   }
 
+  // Solving's click: a bright ring that leaves the inner ring and fades as it widens.
+  if (solvingSnap && solvingSnap.flash > 0) {
+    const f = solvingSnap.flash;
+    ring(ctx, cx, cy, R * (0.6 + 0.3 * (1 - f)), 0, TAU, Math.max(px, R * 0.012), rgba(ORB_INK.core, 0.5 * f));
+  }
   switch (state) {
     case "connecting":
       connecting(ctx, cx, cy, R, cp, small, px);
@@ -405,44 +426,59 @@ function waveRing(ctx: OrbCanvas, cx: number, cy: number, r: number, t: number, 
   ctx.lineCap = "butt";
 }
 
-/** Connecting: nodes light up one by one round the middle ring and a line runs from each to the next. */
+/** Connecting: nodes light up one by one, scattered round the middle ring, each wiring itself to the last; the whole fades once wired. */
 function connecting(ctx: OrbCanvas, cx: number, cy: number, R: number, p: number, small: boolean, px: number) {
-  const n = small ? 5 : 8;
+  const n = small ? 5 : 9;
   const r = R * (small ? 0.72 : 0.79);
-  const fade = p > 0.92 ? 1 - (p - 0.92) / 0.08 : 1;
-  const wiring = clamp01(p / 0.45);
-  const spin = p * 0.6;
+  const fade = p > 0.88 ? 1 - (p - 0.88) / 0.12 : 1;
+  const wiring = clamp01(p / 0.6);
   const at = (i: number): [number, number] => {
-    const a = (i / n) * TAU - Math.PI / 2 + spin;
-    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+    // Each node at its own angle and a little in or out, so the wiring is a constellation, not a polygon.
+    const a = i * 2.39996 + p * 0.3;
+    const rr = r * (0.82 + 0.3 * hash(i * 7 + 2));
+    return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr];
   };
-  ctx.lineWidth = px * 0.8;
+  ctx.lineWidth = Math.max(px * 0.6, R * 0.006);
   for (let i = 0; i < n; i++) {
     const on = clamp01((wiring * n - i) * 1.5);
     if (on <= 0) continue;
     const [x, y] = at(i);
-    dot(ctx, x, y, Math.max(px * 1.4, R * 0.024), rgba(ORB_INK.core, on * fade));
-    const link = clamp01(wiring * n - i - 0.4);
-    if (link <= 0) continue;
-    const [nx, ny] = at(i + 1);
-    ctx.strokeStyle = rgba(ORB_INK.accent, 0.8 * fade);
+    const rad = Math.max(px * 1.2, R * 0.02);
+    dot(ctx, x, y, rad * (0.8 + 0.6 * on), rgba(ORB_INK.core, on * fade));
+    dot(ctx, x, y, rad * 2.2, rgba(ORB_INK.accent, 0.25 * on * fade));
+    if (i === 0) continue;
+    const link = clamp01(wiring * n - i + 0.4);
+    // Wired to the nearest node already lit, so the lines run round the ring rather than across the globe.
+    let lx = 0;
+    let ly = 0;
+    let best = Number.POSITIVE_INFINITY;
+    for (let j = 0; j < i; j++) {
+      const [jx, jy] = at(j);
+      const d = (jx - x) ** 2 + (jy - y) ** 2;
+      if (d < best) {
+        best = d;
+        lx = jx;
+        ly = jy;
+      }
+    }
+    ctx.strokeStyle = rgba(ORB_INK.accent, 0.6 * fade);
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + (nx - x) * link, y + (ny - y) * link);
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx + (x - lx) * link, ly + (y - ly) * link);
     ctx.stroke();
   }
 }
 
 /** Thinking: short dashes of thought run round the rings in both directions, out of step, while the globe turns. */
 function thinking(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, small: boolean, px: number) {
-  const lanes = small ? [{ r: 0.6, n: 3, v: 1.1 }] : [{ r: 0.6, n: 4, v: 1.1 }, { r: 0.79, n: 3, v: -0.75 }, { r: 0.96, n: 5, v: 0.5 }];
+  const lanes = small ? [{ r: 0.74, n: 3, v: 1.1 }] : [{ r: 0.6, n: 4, v: 1.1 }, { r: 0.79, n: 3, v: -0.75 }, { r: 0.96, n: 5, v: 0.5 }];
   ctx.lineCap = "round";
   for (const lane of lanes) {
     const r = R * lane.r;
     for (let i = 0; i < lane.n; i++) {
       const a0 = t * lane.v + (i / lane.n) * TAU + Math.sin(t * 0.7 + i) * 0.4;
       const len = 0.03 + 0.03 * (0.5 + 0.5 * Math.sin(t * 2.3 + i * 1.7));
-      ring(ctx, cx, cy, r, a0, a0 + len * TAU, Math.max(px * 1.2, R * 0.022), rgba(ORB_INK.core, 0.75));
+      ring(ctx, cx, cy, r, a0, a0 + len * (small ? 2 : 1) * TAU, Math.max(px * (small ? 1.8 : 1.2), R * 0.022), rgba(ORB_INK.core, small ? 0.95 : 0.75));
     }
   }
   ctx.lineCap = "butt";
@@ -481,28 +517,38 @@ function orbits(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, sm
         ctx.lineTo(cx + p1[0] * a, cy + p1[1] * a);
         ctx.stroke();
       }
-      dot(ctx, cx + head[0] * a, cy + head[1] * a, Math.max(px * 1.4, R * 0.022) * (0.7 + 0.5 * depth), rgba(ORB_INK.core, 0.5 + 0.5 * depth));
+      dot(ctx, cx + head[0] * a, cy + head[1] * a, Math.max(px * 1.4, R * (small ? 0.07 : 0.022)) * (0.7 + 0.5 * depth), rgba(ORB_INK.core, 0.5 + 0.5 * depth));
     }
   }
   ctx.lineCap = "butt";
 }
 
-/** Searching: a radar sweep round the outer band, its wake fading behind it. */
+/** Searching: a radar sweep round the outer band, its wake fading behind it (a conic gradient where the canvas has one). */
 function sweep(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, small: boolean) {
   const head = -t * 2.2;
-  const r0 = R * (small ? 0.62 : 0.81);
+  const r0 = R * (small ? 0.62 : 0.84);
   const r1 = R * 0.95;
-  const steps = small ? 6 : 12;
-  const span = 1.1;
-  ctx.lineWidth = r1 - r0;
+  const span = 1.2;
   const rm = (r0 + r1) / 2;
-  for (let i = 0; i < steps; i++) {
-    const a1 = head + (i / steps) * span;
-    const a2 = head + ((i + 1) / steps) * span + 0.01;
-    ctx.strokeStyle = rgba(ORB_INK.accent, 0.3 * (1 - i / steps) ** 2);
+  ctx.lineWidth = r1 - r0;
+  if (ctx.createConicGradient) {
+    // The gradient runs clockwise from the head: bright at the head, nothing a span later.
+    const g = ctx.createConicGradient(head, cx, cy);
+    g.addColorStop(0, rgba(ORB_INK.accent, 0.5));
+    g.addColorStop(span / TAU, rgba(ORB_INK.accent, 0));
+    g.addColorStop(1, rgba(ORB_INK.accent, 0));
+    ctx.strokeStyle = g;
     ctx.beginPath();
-    ctx.arc(cx, cy, rm, a1, a2);
+    ctx.arc(cx, cy, rm, head, head + span + 0.02);
     ctx.stroke();
+  } else {
+    const steps = small ? 6 : 12;
+    for (let i = 0; i < steps; i++) {
+      ctx.strokeStyle = rgba(ORB_INK.accent, 0.3 * (1 - i / steps) ** 2);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rm, head + (i / steps) * span, head + ((i + 1) / steps) * span + 0.01);
+      ctx.stroke();
+    }
   }
   // The leading edge.
   ctx.lineWidth = Math.max(1, R * 0.015);
@@ -521,9 +567,9 @@ function threads(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, s
   const drift = rotation(t * 0.25, 0.3);
   ctx.lineCap = "round";
   for (let k = 0; k < n; k++) {
-    const f1 = 2 + k;
-    const f2 = 3;
-    const f3 = 4 - k;
+    const f1 = 1 + k;
+    const f2 = 2;
+    const f3 = 3 - k;
     const ph = t * 0.35 + k * 1.3;
     const curve: Vec[] = [];
     for (let i = 0; i < pts; i++) {
@@ -532,7 +578,7 @@ function threads(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, s
       curve.push(turn(turn(p, drift), rot));
     }
     const color = k === 0 ? ORB_INK.accent : ORB_INK.info;
-    strokeDepth(ctx, curve, cx, cy, a, color, 0.55 + 0.3 * level, 0.14, Math.max(px * 0.9, R * 0.012), true);
+    strokeDepth(ctx, curve, cx, cy, a, color, (k === 0 ? 0.6 : 0.4) + 0.3 * level, 0.12, Math.max(px * 0.8, R * 0.009), true);
     // The head and its wake.
     const hu = (t * 0.9 + k * 0.5) % 1;
     const hi = Math.floor(hu * pts);

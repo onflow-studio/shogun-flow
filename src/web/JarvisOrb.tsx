@@ -25,9 +25,9 @@ export interface OrbLook {
 export function orbOf(mood: JarvisMood): OrbLook {
   switch (mood) {
     case "off":
-      return { state: "breathing", speed: 0, opacity: 0.3, still: true };
+      return { state: "breathing", speed: 0, opacity: 0.4, still: true };
     case "paused":
-      return { state: "breathing", speed: 0.5, opacity: 0.6, still: false };
+      return { state: "breathing", speed: 0.5, opacity: 0.75, still: false };
     case "connecting":
       return { state: "connecting", speed: 1, opacity: 1, still: false };
     case "listening":
