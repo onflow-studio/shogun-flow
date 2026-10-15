@@ -353,7 +353,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
           label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
           onClick={go}
           disabled={!!missing || phase === "connecting"}
-          className="size-[clamp(200px,min(44vmin,44vh),640px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(160px,min(64vw,42vh),320px)]"
+          className="size-[clamp(240px,min(62vmin,60vh),860px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(200px,min(86vw,52vh),420px)]"
         />
         <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
           <div className="text-13 text-muted" aria-live="polite">
@@ -375,7 +375,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             (lastYou || lastJarvis ? (
               <div className="grid gap-3">
                 {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
-                {phase === "speaking" && voicing ? <SaidNow spoken={voiced} /> : lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
+                {phase === "speaking" ? voicing && <SaidNow spoken={voiced} /> : lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
               </div>
             ) : (
               <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
@@ -410,9 +410,12 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
 }
 
 /**
- * Jarvis's reply as it is said: the words said so far, the one being said in bold, the rest still faint. It follows
- * its own clock (one frame at a time while the voice plays), so the page around it does not draw again per word.
+ * Jarvis's reply as it is said: only the words said so far, the one being said in bold, so the text never runs ahead
+ * of the voice; a long reply keeps its latest `SAID_TAIL` words. It follows its own clock (one frame at a time while
+ * the voice plays), so the page around it does not draw again per word.
  */
+const SAID_TAIL = 60;
+
 function SaidNow({ spoken }: { spoken: { current: Spoken } }) {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
@@ -426,12 +429,14 @@ function SaidNow({ spoken }: { spoken: { current: Spoken } }) {
   }, []);
   const words = wordsOf(spoken.current);
   const at = wordAt(words, now);
+  const from = Math.max(0, at - SAID_TAIL + 1);
   return (
-    <p className="line-clamp-6 text-15 leading-relaxed" aria-live="off">
-      {words.map((w, i) => (
-        <span key={i} className={i === at ? "font-semibold text-text" : i < at ? "text-text" : "text-muted"}>
+    <p className="text-15 leading-relaxed text-text" aria-live="off">
+      {from > 0 && <span className="text-muted">… </span>}
+      {words.slice(from, at + 1).map((w, k) => (
+        <span key={from + k} className={from + k === at ? "font-semibold" : undefined}>
           {w.text}
-          {i < words.length - 1 ? " " : ""}
+          {from + k < at ? " " : ""}
         </span>
       ))}
     </p>

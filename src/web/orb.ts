@@ -299,24 +299,13 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   const built = state === "connecting" ? 0.45 + 0.55 * smooth((cp - 0.2) / 0.6) : 1;
 
   // The core: fine filaments, closed loops that bend, breathe and drift apart at the state's pace, turned toward the pointer.
-  const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level) * (1 + 0.16 * flow.depth * (breath - 0.5));
+  const coreR = R * (small ? 0.44 : 0.46) * (1 + 0.05 * level) * (1 + 0.16 * flow.depth * (breath - 0.5));
   const rot = rotation(tx * 0.7, ty * 0.5);
   const solvingSnap = state === "solving" ? snapOf(t) : null;
   const n = small ? 4 : 18;
   const shown = state === "connecting" ? Math.max(1, Math.ceil(n * clamp01(cp * 1.4))) : n;
   const glint = solvingSnap ? 1 + 0.6 * solvingSnap.flash : 1;
   filaments(ctx, cx, cy, coreR, t, flow, level, n, shown, small ? 40 : 140, px * (small ? 0.8 : 0.6), (small ? 1.6 : 1) * built * glint, rot, solvingSnap?.scramble ?? 0, breath);
-
-  // Large: a hairline just outside the core with a short arc turning the other way, so the HUD reads from the core out.
-  if (!small) {
-    const r = R * 0.49;
-    const a0 = -t * tune.spin * 0.08 * TAU;
-    const ox = cx + tx * R * 0.015;
-    const oy = cy + ty * R * 0.015;
-    ring(ctx, ox, oy, r, 0, TAU, px * 0.5, rgba(ORB_INK.info, 0.22 * built));
-    ring(ctx, ox, oy, r, a0, a0 + TAU * 0.12, px * 0.8, rgba(ORB_INK.info, 0.5 * built));
-    ring(ctx, ox, oy, r, a0 + Math.PI, a0 + Math.PI + TAU * 0.04, px * 0.8, rgba(ORB_INK.info, 0.5 * built));
-  }
 
   // The rings: a faint full circle, the arcs turning on it, and ticks on the middle one; each shifts with the pointer.
   const WAVE_T = state === "listening";
