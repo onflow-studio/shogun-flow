@@ -1,14 +1,14 @@
 // The orb: shogun-flow's own, drawn on a plain 2D canvas (no WebGL, no filters, so it looks the same everywhere and
-// stays cheap in a list of twenty). A HUD in the board's light, all hairlines: a wireframe globe at the core under a
-// soft glow, light running along its lines, and around it segmented rings with ticks that turn at their own paces. Each state is a different way of
+// stays cheap in a list of twenty). All hairlines in the board's light: at the core a strand of fine filaments under a
+// soft glow, bending and breathing, and around it segmented rings with ticks that turn at their own paces. Each state is a different way of
 // moving, so a glance says what the agent does:
 //   breathing   waiting: everything slow, the glow swells and fades like a breath
-//   connecting  starting: nodes light up around a ring and wire themselves together, then the globe fills in
+//   connecting  starting: nodes light up around a ring and wire themselves together, then the filaments come in one by one
 //   listening   hearing: the inner ring is a waveform rolling with the voice
-//   thinking    reasoning: the globe turns while thoughts (short dashes) run round the rings and the glow pulses
-//   working     building: particles fly on tilted orbits round the core
-//   searching   looking something up: a radar sweep round the outer ring and a scan line across the globe
-//   composing   writing or speaking: threads of light plait around the core, a bright head running along each
+//   thinking    reasoning: the filaments twist while thoughts (short dashes) run round the rings and the glow pulses
+//   working     building: the strand twists fast, light running along it
+//   searching   looking something up: a radar sweep round the outer ring
+//   composing   writing or speaking: the strand sways with the voice, light running along it
 //   solving     fixing: the ring segments scramble, then click back into line with a flash
 // Pure: `drawOrb` paints one frame from the state, the clock and the size; the components own the canvas and the clock.
 
@@ -57,7 +57,7 @@ export interface OrbFrame {
   t: number;
   /** The side of the square the orb fills, in the canvas's units. */
   size: number;
-  /** Where the pointer is, -1..1 on each axis from the orb's centre: the globe turns toward it and the rings shift. */
+  /** Where the pointer is, -1..1 on each axis from the orb's centre: the core turns toward it and the rings shift. */
   tilt?: { x: number; y: number };
   /** The voice's level, 0..1: the glow brightens, the waveform grows. */
   level?: number;
@@ -171,38 +171,7 @@ function ring(ctx: OrbCanvas, cx: number, cy: number, r: number, a0: number, a1:
   ctx.stroke();
 }
 
-const meridianCache = new Map<string, Vec[][]>();
-/** The globe's wire: `m` great circles through the poles, then the latitudes, each of `n` points. */
-function wire(n: number, m: number, lats: readonly number[]): Vec[][] {
-  const key = `${n}:${m}:${lats.join(",")}`;
-  let lines = meridianCache.get(key);
-  if (!lines) {
-    lines = [];
-    for (let k = 0; k < m; k++) {
-      const lon = (k * Math.PI) / m;
-      const pts: Vec[] = [];
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * TAU;
-        pts.push([Math.cos(a) * Math.cos(lon), Math.sin(a), Math.cos(a) * Math.sin(lon)]);
-      }
-      lines.push(pts);
-    }
-    for (const lat of lats) {
-      const y = Math.sin(lat);
-      const rr = Math.cos(lat);
-      const pts: Vec[] = [];
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * TAU;
-        pts.push([Math.cos(a) * rr, y, Math.sin(a) * rr]);
-      }
-      lines.push(pts);
-    }
-    meridianCache.set(key, lines);
-  }
-  return lines;
-}
-
-/** How a state tunes the shared parts: the pace of the rings and globe, the glow, and how bright the arcs are. */
+/** How a state tunes the shared parts: the pace of the rings, the glow, and how bright the arcs are. */
 interface Tune {
   spin: number;
   yaw: number;
@@ -226,6 +195,61 @@ const RINGS = [
   { r: 0.79, w: 0.0032, a: 0.55, dir: -1, arcs: [[0.1, 0.28], [0.55, 0.06]] as [number, number][] },
   { r: 0.96, w: 0.0024, a: 0.45, dir: 1, arcs: [[0, 0.05], [0.33, 0.05], [0.66, 0.05]] as [number, number][] },
 ];
+
+/** How a state moves the filaments: how far they bend, how fast, and how far apart they drift. */
+interface Flow {
+  amp: number;
+  speed: number;
+  spread: number;
+  /** How many bright stretches run along the strand, and how fast. */
+  runners: number;
+  run: number;
+}
+const FLOWS: Record<OrbState, Flow> = {
+  breathing: { amp: 0.08, speed: 0.3, spread: 0.3, runners: 0, run: 0 },
+  connecting: { amp: 0.1, speed: 0.6, spread: 0.35, runners: 0, run: 0 },
+  listening: { amp: 0.07, speed: 0.7, spread: 0.3, runners: 0, run: 0 },
+  thinking: { amp: 0.17, speed: 1, spread: 0.6, runners: 1, run: 0.25 },
+  working: { amp: 0.13, speed: 1.4, spread: 0.5, runners: 4, run: 0.6 },
+  searching: { amp: 0.11, speed: 0.8, spread: 0.45, runners: 0, run: 0 },
+  composing: { amp: 0.1, speed: 0.9, spread: 0.4, runners: 2, run: 0.35 },
+  solving: { amp: 0.12, speed: 0.7, spread: 0.45, runners: 0, run: 0 },
+};
+
+/** The filaments: `shown` of `n` closed loops, each a circle bent by three slow waves out of step with its neighbours',
+ *  tilted a little apart from them, so together they read as one living strand that twists and breathes. */
+function filaments(ctx: OrbCanvas, cx: number, cy: number, r: number, t: number, flow: Flow, level: number, n: number, shown: number, pts: number, width: number, alpha: number, rot: Rot, scramble: number) {
+  const s = flow.speed;
+  for (let i = 0; i < shown; i++) {
+    const f = n === 1 ? 0 : i / (n - 1) - 0.5;
+    const spread = flow.spread * (1 + 0.8 * scramble);
+    const tilt = rotation(f * spread * 2.4 + t * 0.12 * s + Math.sin(t * 0.21 + i * 0.7) * 0.15, 0.55 + f * spread * 1.8 + Math.sin(t * 0.33 + i) * 0.12);
+    const ph = i * 0.42 + scramble * hash(i) * 3;
+    const amp = flow.amp + 0.24 * level + 0.12 * scramble;
+    const curve: Vec[] = [];
+    for (let j = 0; j < pts; j++) {
+      const a = (j / pts) * TAU;
+      const k = 1 + amp * (0.55 * Math.sin(2 * a + t * s * 1.3 + ph) + 0.3 * Math.sin(3 * a - t * s * 0.9 + ph * 1.7) + 0.15 * Math.sin(5 * a + t * s * 2.1 - ph));
+      const z = amp * 0.9 * Math.sin(3 * a + t * s + ph * 0.6);
+      curve.push(turn(turn([Math.cos(a) * k, Math.sin(a) * k, z], tilt), rot));
+    }
+    // The middle of the strand brightest, its edges fading out.
+    const mid = 1 - Math.min(1, Math.abs(f) * 1.6);
+    strokeDepth(ctx, curve, cx, cy, r, i % 3 === 2 ? ORB_INK.info : ORB_INK.accent, alpha * (0.18 + 0.42 * mid), alpha * (0.05 + 0.08 * mid), width, true);
+    // Light running along the strand: on the filaments nearest its middle, a bright stretch fading behind.
+    const lane = Math.round((n - 1) / 2 + (i % 2 ? 1 : -1) * Math.ceil(i / 2));
+    if (flow.runners && i < flow.runners * 2 && i % 2 === 0 && lane >= 0 && lane < shown) {
+      const dir = (i / 2) % 2 ? -1 : 1;
+      const head = Math.floor((((t * flow.run * (1 + 0.6 * level) * dir + hash(i + 5)) % 1) + 1) * pts) % pts;
+      const tail = Math.round(pts * 0.22);
+      for (let k = 0; k < tail; k++) {
+        const fade = 1 - k / tail;
+        const seg = [curve[(head - dir * (k + 1) + pts * 2) % pts]!, curve[(head - dir * k + pts * 2) % pts]!];
+        strokeDepth(ctx, seg, cx, cy, r, ORB_INK.core, alpha * 0.9 * fade, alpha * 0.2 * fade, width * (1.8 - fade * 0.2 - 0.8 * (1 - fade)), false);
+      }
+    }
+  }
+}
 
 /** Paints one frame. `ctx` is cleared and transformed by the caller; the orb fills the square `size`. */
 export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
@@ -262,64 +286,22 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
 
   ctx.globalAlpha = alpha;
 
-  // Connecting: how much of the globe and the rings exist yet, over a cycle.
+  // Connecting: how much of the core and the rings exist yet, over a cycle.
   const CONNECT_T = 3.2;
   const cp = state === "connecting" ? (t % CONNECT_T) / CONNECT_T : 1;
-  // Connecting: the rings start faint and the globe fills in as the nodes wire up; nothing goes dark between cycles.
+  // Connecting: the rings start faint and the filaments come in as the nodes wire up; nothing goes dark between cycles.
   const built = state === "connecting" ? 0.45 + 0.55 * smooth((cp - 0.2) / 0.6) : 1;
 
-  // The globe: a wire of hairlines, turned toward the pointer, with light running along it.
+  // The core: fine filaments, closed loops that bend, breathe and drift apart at the state's pace, turned toward the pointer.
   const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level);
-  const rot = rotation(t * tune.yaw + tx * 0.7, 0.42 + ty * 0.5);
+  const rot = rotation(tx * 0.7, ty * 0.5);
   const solvingSnap = state === "solving" ? snapOf(t) : null;
-  // Searching: a scan line sweeps across the globe; the wire near it lights up.
-  const scanX = state === "searching" ? Math.sin(t * 1.9) * 1.15 : Number.NaN;
-  const lines = (small ? wire(32, 3, [0]) : wire(72, 6, [-0.9, -0.45, 0, 0.45, 0.9])).map((l) => l.map((p) => turn(p, rot)));
-  const flash = solvingSnap ? 1 + 0.5 * solvingSnap.flash : 1;
-  const wa = (small ? 0.55 : 0.3) * built * (state === "thinking" ? 1.2 : 1) * flash;
-  for (let k = 0; k < lines.length; k++) {
-    let l = lines[k]!;
-    // Connecting: each line draws itself in, one after another.
-    if (state === "connecting") {
-      const shown = Math.floor(l.length * clamp01(cp * 1.6 - (k / lines.length) * 0.6));
-      if (shown < 2) continue;
-      l = l.slice(0, shown);
-    }
-    strokeDepth(ctx, l, cx, cy, coreR, ORB_INK.accent, wa, wa * 0.25, px * (small ? 0.8 : 0.6), state !== "connecting");
-  }
-  // The light running along the wire: a short bright stretch on some of the lines, each at its own pace.
-  const runners = small ? 1 : 4;
-  const pace = 0.08 + 0.25 * tune.spin;
-  for (let i = 0; i < runners; i++) {
-    const l = lines[(i * 3 + 1) % lines.length]!;
-    const head = Math.floor(((t * pace * (i % 2 ? -1 : 1) + hash(i + 3)) % 1 + 1) * l.length) % l.length;
-    const tail = Math.round(l.length * (small ? 0.3 : 0.16));
-    for (let s = 0; s < tail; s += 2) {
-      const seg = [l[(head - s - 2 + l.length * 2) % l.length]!, l[(head - s + l.length) % l.length]!];
-      const fade = 1 - s / tail;
-      strokeDepth(ctx, seg, cx, cy, coreR, ORB_INK.core, 0.85 * fade * built, 0.15 * fade * built, px * (small ? 1 : 0.9), false);
-    }
-  }
-  if (!Number.isNaN(scanX) && Math.abs(scanX) < 1) {
-    // The wire close to the scan line, brighter.
-    for (const l of lines) {
-      for (let i = 0; i < l.length; i++) {
-        const p0 = l[i]!;
-        const p1 = l[(i + 1) % l.length]!;
-        const d = Math.abs((p0[0] + p1[0]) / 2 - scanX);
-        if (d < 0.2) strokeDepth(ctx, [p0, p1], cx, cy, coreR, ORB_INK.core, 0.8 * (1 - d / 0.2), 0.2 * (1 - d / 0.2), px * 0.8, false);
-      }
-    }
-    const h = Math.sqrt(1 - scanX * scanX) * coreR;
-    ctx.lineWidth = px * 0.8;
-    ctx.strokeStyle = rgba(ORB_INK.core, 0.6);
-    ctx.beginPath();
-    ctx.moveTo(cx + scanX * coreR, cy - h);
-    ctx.lineTo(cx + scanX * coreR, cy + h);
-    ctx.stroke();
-  }
+  const n = small ? 4 : 18;
+  const shown = state === "connecting" ? Math.max(1, Math.ceil(n * clamp01(cp * 1.4))) : n;
+  const glint = solvingSnap ? 1 + 0.6 * solvingSnap.flash : 1;
+  filaments(ctx, cx, cy, coreR, t, FLOWS[state], level, n, shown, small ? 40 : 140, px * (small ? 0.8 : 0.6), (small ? 1.6 : 1) * built * glint, rot, solvingSnap?.scramble ?? 0);
 
-  // Large: a hairline just outside the globe with a short arc turning the other way, so the HUD reads from the core out.
+  // Large: a hairline just outside the core with a short arc turning the other way, so the HUD reads from the core out.
   if (!small) {
     const r = R * 0.49;
     const a0 = -t * tune.spin * 0.08 * TAU;
@@ -335,7 +317,7 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   for (let k = 0; k < RINGS.length; k++) {
     const spec = RINGS[k]!;
     if (small && k === 1) continue;
-    // Small: the inner ring sits further out, with room for the globe; the outer one is a faint edge.
+    // Small: the inner ring sits further out, with room for the core; the outer one is a faint edge.
     const r = R * (small ? (k === 0 ? 0.74 : 0.96) : spec.r);
     const ox = cx + tx * R * 0.03 * (k + 1);
     const oy = cy + ty * R * 0.03 * (k + 1);
@@ -394,14 +376,8 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
     case "thinking":
       thinking(ctx, cx, cy, R, t, small, px);
       break;
-    case "working":
-      orbits(ctx, cx, cy, R, t, small, px, rot);
-      break;
     case "searching":
       sweep(ctx, cx, cy, R, t, small);
-      break;
-    case "composing":
-      threads(ctx, cx, cy, R, t, small, px, rot, level);
       break;
     default:
       break;
@@ -463,7 +439,7 @@ function connecting(ctx: OrbCanvas, cx: number, cy: number, R: number, p: number
     dot(ctx, x, y, rad * (0.8 + 0.4 * on), rgba(ORB_INK.core, on * fade));
     if (i === 0) continue;
     const link = clamp01(wiring * n - i + 0.4);
-    // Wired to the nearest node already lit, so the lines run round the ring rather than across the globe.
+    // Wired to the nearest node already lit, so the lines run round the ring rather than across the core.
     let lx = 0;
     let ly = 0;
     let best = Number.POSITIVE_INFINITY;
@@ -484,7 +460,7 @@ function connecting(ctx: OrbCanvas, cx: number, cy: number, R: number, p: number
   }
 }
 
-/** Thinking: short dashes of thought run round the rings in both directions, out of step, while the globe turns. */
+/** Thinking: short dashes of thought run round the rings in both directions, out of step, while the filaments twist. */
 function thinking(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, small: boolean, px: number) {
   const lanes = small ? [{ r: 0.74, n: 3, v: 1.1 }] : [{ r: 0.6, n: 4, v: 1.1 }, { r: 0.79, n: 3, v: -0.75 }, { r: 0.96, n: 5, v: 0.5 }];
   ctx.lineCap = "round";
@@ -494,45 +470,6 @@ function thinking(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, 
       const a0 = t * lane.v + (i / lane.n) * TAU + Math.sin(t * 0.7 + i) * 0.4;
       const len = 0.03 + 0.03 * (0.5 + 0.5 * Math.sin(t * 2.3 + i * 1.7));
       ring(ctx, cx, cy, r, a0, a0 + len * (small ? 2 : 1) * TAU, px * (small ? 1.8 : 1.4), rgba(ORB_INK.core, small ? 0.95 : 0.75));
-    }
-  }
-  ctx.lineCap = "butt";
-}
-
-/** Working: particles with trails on three tilted orbits round the core. */
-function orbits(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, small: boolean, px: number, rot: Rot) {
-  const n = small ? 2 : 3;
-  const a = R * 0.5;
-  ctx.lineCap = "round";
-  for (let k = 0; k < n; k++) {
-    const plane = (k / n) * Math.PI + 0.3;
-    const cpl = Math.cos(plane);
-    const spl = Math.sin(plane);
-    const pos = (u: number): Vec => {
-      // A circle in a plane tilted by `plane` round the z axis, then the globe's own turn.
-      const p: Vec = [Math.cos(u) * cpl, Math.cos(u) * spl, Math.sin(u)];
-      return turn(p, rot);
-    };
-    // The faint path.
-    const path: Vec[] = [];
-    for (let i = 0; i < 40; i++) path.push(pos((i / 40) * TAU));
-    strokeDepth(ctx, path, cx, cy, a, ORB_INK.info, 0.18, 0.06, px * 0.6, true);
-    for (let j = 0; j < (small ? 1 : 2); j++) {
-      const u = t * (1.6 + k * 0.35) * (k % 2 ? -1 : 1) + j * Math.PI + k;
-      const head = pos(u);
-      const depth = (head[2] + 1) / 2;
-      // The trail: a few steps back along the orbit, fading.
-      ctx.lineWidth = px;
-      for (let s = 1; s <= 12; s++) {
-        const p0 = pos(u - s * 0.06 * (k % 2 ? -1 : 1));
-        const p1 = pos(u - (s - 1) * 0.06 * (k % 2 ? -1 : 1));
-        ctx.strokeStyle = rgba(s < 3 ? ORB_INK.core : ORB_INK.accent, 0.8 * (1 - s / 12) * (0.4 + 0.6 * depth));
-        ctx.beginPath();
-        ctx.moveTo(cx + p0[0] * a, cy + p0[1] * a);
-        ctx.lineTo(cx + p1[0] * a, cy + p1[1] * a);
-        ctx.stroke();
-      }
-      if (small) dot(ctx, cx + head[0] * a, cy + head[1] * a, px * 1.4 * (0.7 + 0.5 * depth), rgba(ORB_INK.core, 0.5 + 0.5 * depth));
     }
   }
   ctx.lineCap = "butt";
@@ -572,36 +509,4 @@ function sweep(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, sma
   ctx.moveTo(cx + Math.cos(head) * r0, cy + Math.sin(head) * r0);
   ctx.lineTo(cx + Math.cos(head) * r1, cy + Math.sin(head) * r1);
   ctx.stroke();
-}
-
-/** Composing: threads of light plaited round the core, each with a bright head running along it. */
-function threads(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, small: boolean, px: number, rot: Rot, level: number) {
-  const n = small ? 1 : 2;
-  const pts = small ? 70 : 170;
-  const a = R * (0.47 + 0.04 * level);
-  const drift = rotation(t * 0.25, 0.3);
-  ctx.lineCap = "round";
-  for (let k = 0; k < n; k++) {
-    const f1 = 1 + k;
-    const f2 = 2;
-    const f3 = 3 - k;
-    const ph = t * 0.35 + k * 1.3;
-    const curve: Vec[] = [];
-    for (let i = 0; i < pts; i++) {
-      const u = (i / pts) * TAU;
-      const p: Vec = [Math.sin(f1 * u + ph), Math.sin(f2 * u + ph * 0.6), Math.sin(f3 * u + ph * 0.4)];
-      curve.push(turn(turn(p, drift), rot));
-    }
-    const color = k === 0 ? ORB_INK.accent : ORB_INK.info;
-    strokeDepth(ctx, curve, cx, cy, a, color, (k === 0 ? 0.45 : 0.3) + 0.3 * level, 0.1, px * 0.7, true);
-    // The head: a bright stretch running along the thread, fading behind.
-    const hu = (t * 0.9 + k * 0.5) % 1;
-    const hi = Math.floor(hu * pts);
-    const tail = small ? 10 : 22;
-    for (let s = 0; s < tail; s++) {
-      const fade = 1 - s / tail;
-      strokeDepth(ctx, [curve[(hi - s - 1 + pts) % pts]!, curve[(hi - s + pts) % pts]!], cx, cy, a, ORB_INK.core, 0.95 * fade, 0.25 * fade, px * (1.4 - 0.6 * s / tail), false);
-    }
-  }
-  ctx.lineCap = "butt";
 }
