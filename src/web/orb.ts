@@ -1,6 +1,6 @@
 // The orb: shogun-flow's own, drawn on a plain 2D canvas (no WebGL, no filters, so it looks the same everywhere and
-// stays cheap in a list of twenty). A HUD in the board's light: a dotted wireframe globe at the core under a soft
-// glow, and around it segmented rings with ticks that turn at their own paces. Each state is a different way of
+// stays cheap in a list of twenty). A HUD in the board's light, all hairlines: a wireframe globe at the core under a
+// soft glow, light running along its lines, and around it segmented rings with ticks that turn at their own paces. Each state is a different way of
 // moving, so a glance says what the agent does:
 //   breathing   waiting: everything slow, the glow swells and fades like a breath
 //   connecting  starting: nodes light up around a ring and wire themselves together, then the globe fills in
@@ -172,14 +172,14 @@ function ring(ctx: OrbCanvas, cx: number, cy: number, r: number, a0: number, a1:
 }
 
 const meridianCache = new Map<string, Vec[][]>();
-/** The globe's wire: great circles through the poles and a few latitudes. */
-function wire(n: number): Vec[][] {
-  const key = String(n);
+/** The globe's wire: `m` great circles through the poles, then the latitudes, each of `n` points. */
+function wire(n: number, m: number, lats: readonly number[]): Vec[][] {
+  const key = `${n}:${m}:${lats.join(",")}`;
   let lines = meridianCache.get(key);
   if (!lines) {
     lines = [];
-    for (let k = 0; k < 4; k++) {
-      const lon = (k * Math.PI) / 4;
+    for (let k = 0; k < m; k++) {
+      const lon = (k * Math.PI) / m;
       const pts: Vec[] = [];
       for (let i = 0; i < n; i++) {
         const a = (i / n) * TAU;
@@ -187,7 +187,7 @@ function wire(n: number): Vec[][] {
       }
       lines.push(pts);
     }
-    for (const lat of [-0.62, 0, 0.62]) {
+    for (const lat of lats) {
       const y = Math.sin(lat);
       const rr = Math.cos(lat);
       const pts: Vec[] = [];
@@ -222,9 +222,9 @@ const TUNES: Record<OrbState, Tune> = {
 
 /** The rings, from the core out: radius, width and base alpha as a share of the orb, and the arcs each carries (start and length in turns). */
 const RINGS = [
-  { r: 0.6, w: 0.012, a: 0.78, dir: 1, arcs: [[0, 0.16], [0.42, 0.07], [0.7, 0.04]] as [number, number][] },
-  { r: 0.79, w: 0.009, a: 0.55, dir: -1, arcs: [[0.1, 0.28], [0.55, 0.06]] as [number, number][] },
-  { r: 0.96, w: 0.006, a: 0.45, dir: 1, arcs: [[0, 0.05], [0.33, 0.05], [0.66, 0.05]] as [number, number][] },
+  { r: 0.6, w: 0.0045, a: 0.78, dir: 1, arcs: [[0, 0.16], [0.42, 0.07], [0.7, 0.04]] as [number, number][] },
+  { r: 0.79, w: 0.0032, a: 0.55, dir: -1, arcs: [[0.1, 0.28], [0.55, 0.06]] as [number, number][] },
+  { r: 0.96, w: 0.0024, a: 0.45, dir: 1, arcs: [[0, 0.05], [0.33, 0.05], [0.66, 0.05]] as [number, number][] },
 ];
 
 /** Paints one frame. `ctx` is cleared and transformed by the caller; the orb fills the square `size`. */
@@ -240,8 +240,8 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   const cx = R;
   const cy = R;
   const tune = TUNES[state];
-  // One "pixel" of line: never under 1.4 units, so a 20px orb on a 2x screen still has visible lines.
-  const px = Math.max(1.4, size / 64);
+  // One hairline: about a CSS pixel on a large orb, never under 1.4 units, so a 20px orb on a 2x screen still has visible lines.
+  const px = Math.max(1.4, size / 300);
 
   ctx.globalCompositeOperation = "lighter";
   ctx.lineCap = "butt";
@@ -268,50 +268,66 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   // Connecting: the rings start faint and the globe fills in as the nodes wire up; nothing goes dark between cycles.
   const built = state === "connecting" ? 0.45 + 0.55 * smooth((cp - 0.2) / 0.6) : 1;
 
-  // The globe: dots over a wire (large) or dots alone (small), turned toward the pointer.
+  // The globe: a wire of hairlines, turned toward the pointer, with light running along it.
   const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level);
   const rot = rotation(t * tune.yaw + tx * 0.7, 0.42 + ty * 0.5);
   const solvingSnap = state === "solving" ? snapOf(t) : null;
-  // Searching: a scan line sweeps across the globe; the dots near it light up.
+  // Searching: a scan line sweeps across the globe; the wire near it lights up.
   const scanX = state === "searching" ? Math.sin(t * 1.9) * 1.15 : Number.NaN;
-  if (!small) {
-    const lines = wire(48).map((l) => l.map((p) => turn(p, rot)));
-    const wa = 0.28 * built * (state === "thinking" ? 1.2 : 1);
-    for (const l of lines) strokeDepth(ctx, l, cx, cy, coreR, ORB_INK.accent, wa, wa * 0.3, px * 0.7, true);
-  }
-  const dots = sphere(small ? 22 : 84);
-  const dotR = (small ? 0.075 : 0.024) * R;
-  for (let i = 0; i < dots.length; i++) {
-    const p = turn(dots[i]!, rot);
-    const depth = (p[2] + 1) / 2;
-    let a = (small ? 0.4 + 0.6 * depth : 0.25 + 0.75 * depth) * built;
-    if (state === "connecting" && hash(i) > 0.3 + 0.7 * smooth((cp - 0.1) / 0.7)) continue;
-    if (!Number.isNaN(scanX)) {
-      const d = Math.abs(p[0] - scanX);
-      if (d < 0.22) a = Math.min(1, a + (1 - d / 0.22) * 0.9);
+  const lines = (small ? wire(32, 3, [0]) : wire(72, 6, [-0.9, -0.45, 0, 0.45, 0.9])).map((l) => l.map((p) => turn(p, rot)));
+  const flash = solvingSnap ? 1 + 0.5 * solvingSnap.flash : 1;
+  const wa = (small ? 0.55 : 0.3) * built * (state === "thinking" ? 1.2 : 1) * flash;
+  for (let k = 0; k < lines.length; k++) {
+    let l = lines[k]!;
+    // Connecting: each line draws itself in, one after another.
+    if (state === "connecting") {
+      const shown = Math.floor(l.length * clamp01(cp * 1.6 - (k / lines.length) * 0.6));
+      if (shown < 2) continue;
+      l = l.slice(0, shown);
     }
-    if (solvingSnap) a *= 0.8 + 0.2 * solvingSnap.flash;
-    dot(ctx, cx + p[0] * coreR, cy + p[1] * coreR, dotR * (0.6 + 0.5 * depth), rgba(depth > 0.55 ? ORB_INK.core : ORB_INK.accent, a));
+    strokeDepth(ctx, l, cx, cy, coreR, ORB_INK.accent, wa, wa * 0.25, px * (small ? 0.8 : 0.6), state !== "connecting");
+  }
+  // The light running along the wire: a short bright stretch on some of the lines, each at its own pace.
+  const runners = small ? 1 : 4;
+  const pace = 0.08 + 0.25 * tune.spin;
+  for (let i = 0; i < runners; i++) {
+    const l = lines[(i * 3 + 1) % lines.length]!;
+    const head = Math.floor(((t * pace * (i % 2 ? -1 : 1) + hash(i + 3)) % 1 + 1) * l.length) % l.length;
+    const tail = Math.round(l.length * (small ? 0.3 : 0.16));
+    for (let s = 0; s < tail; s += 2) {
+      const seg = [l[(head - s - 2 + l.length * 2) % l.length]!, l[(head - s + l.length) % l.length]!];
+      const fade = 1 - s / tail;
+      strokeDepth(ctx, seg, cx, cy, coreR, ORB_INK.core, 0.85 * fade * built, 0.15 * fade * built, px * (small ? 1 : 0.9), false);
+    }
   }
   if (!Number.isNaN(scanX) && Math.abs(scanX) < 1) {
+    // The wire close to the scan line, brighter.
+    for (const l of lines) {
+      for (let i = 0; i < l.length; i++) {
+        const p0 = l[i]!;
+        const p1 = l[(i + 1) % l.length]!;
+        const d = Math.abs((p0[0] + p1[0]) / 2 - scanX);
+        if (d < 0.2) strokeDepth(ctx, [p0, p1], cx, cy, coreR, ORB_INK.core, 0.8 * (1 - d / 0.2), 0.2 * (1 - d / 0.2), px * 0.8, false);
+      }
+    }
     const h = Math.sqrt(1 - scanX * scanX) * coreR;
-    ctx.lineWidth = px;
-    ctx.strokeStyle = rgba(ORB_INK.core, 0.7);
+    ctx.lineWidth = px * 0.8;
+    ctx.strokeStyle = rgba(ORB_INK.core, 0.6);
     ctx.beginPath();
     ctx.moveTo(cx + scanX * coreR, cy - h);
     ctx.lineTo(cx + scanX * coreR, cy + h);
     ctx.stroke();
   }
 
-  // Large: a ring of small dots just outside the globe, turning the other way, so the HUD reads from the core out.
+  // Large: a hairline just outside the globe with a short arc turning the other way, so the HUD reads from the core out.
   if (!small) {
-    const n = 40;
     const r = R * 0.49;
     const a0 = -t * tune.spin * 0.08 * TAU;
-    for (let i = 0; i < n; i++) {
-      const a = a0 + (i / n) * TAU;
-      dot(ctx, cx + Math.cos(a) * r + tx * R * 0.015, cy + Math.sin(a) * r + ty * R * 0.015, Math.max(px * 0.5, R * 0.007), rgba(ORB_INK.info, 0.35 * built));
-    }
+    const ox = cx + tx * R * 0.015;
+    const oy = cy + ty * R * 0.015;
+    ring(ctx, ox, oy, r, 0, TAU, px * 0.5, rgba(ORB_INK.info, 0.22 * built));
+    ring(ctx, ox, oy, r, a0, a0 + TAU * 0.12, px * 0.8, rgba(ORB_INK.info, 0.5 * built));
+    ring(ctx, ox, oy, r, a0 + Math.PI, a0 + Math.PI + TAU * 0.04, px * 0.8, rgba(ORB_INK.info, 0.5 * built));
   }
 
   // The rings: a faint full circle, the arcs turning on it, and ticks on the middle one; each shifts with the pointer.
@@ -323,14 +339,14 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
     const r = R * (small ? (k === 0 ? 0.74 : 0.96) : spec.r);
     const ox = cx + tx * R * 0.03 * (k + 1);
     const oy = cy + ty * R * 0.03 * (k + 1);
-    const w = small ? px * (k === 0 ? 1.1 : 0.6) : Math.max(px * 0.6, size * spec.w);
+    const w = small ? px * (k === 0 ? 1.1 : 0.6) : Math.max(px * 0.8, size * spec.w);
     const ringA = (small && k === 0 ? 1 : spec.a) * tune.arcs * built;
     const spinA = t * tune.spin * spec.dir * (0.9 - 0.25 * k) * TAU * 0.12;
     if (k === 0 && WAVE_T) {
       waveRing(ctx, ox, oy, r, t, level, w, rgba(ORB_INK.accent, 0.8), small ? 36 : 96);
       continue;
     }
-    ring(ctx, ox, oy, r, 0, TAU, w * 0.6, rgba(ORB_INK.info, ringA * 0.28));
+    ring(ctx, ox, oy, r, 0, TAU, px * 0.5, rgba(ORB_INK.info, ringA * 0.28));
     const snap = solvingSnap && k === 0 ? solvingSnap : null;
     const color = k === 1 ? ORB_INK.info : ORB_INK.accent;
     if (snap) {
@@ -353,8 +369,8 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
     }
     if (k === 1 && !small) {
       const n = 48;
-      ctx.lineWidth = px * 0.6;
-      ctx.strokeStyle = rgba(ORB_INK.core, ringA * 0.7);
+      ctx.lineWidth = px * 0.5;
+      ctx.strokeStyle = rgba(ORB_INK.core, ringA * 0.6);
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const a = (i / n) * TAU - spinA * 0.5;
@@ -369,7 +385,7 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   // Solving's click: a bright ring that leaves the inner ring and fades as it widens.
   if (solvingSnap && solvingSnap.flash > 0) {
     const f = solvingSnap.flash;
-    ring(ctx, cx, cy, R * (0.6 + 0.3 * (1 - f)), 0, TAU, Math.max(px, R * 0.012), rgba(ORB_INK.core, 0.5 * f));
+    ring(ctx, cx, cy, R * (0.6 + 0.3 * (1 - f)), 0, TAU, px, rgba(ORB_INK.core, 0.5 * f));
   }
   switch (state) {
     case "connecting":
@@ -438,14 +454,13 @@ function connecting(ctx: OrbCanvas, cx: number, cy: number, R: number, p: number
     const rr = r * (0.82 + 0.3 * hash(i * 7 + 2));
     return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr];
   };
-  ctx.lineWidth = Math.max(px * 0.6, R * 0.006);
+  ctx.lineWidth = px * 0.7;
   for (let i = 0; i < n; i++) {
     const on = clamp01((wiring * n - i) * 1.5);
     if (on <= 0) continue;
     const [x, y] = at(i);
-    const rad = Math.max(px * 1.2, R * 0.02);
-    dot(ctx, x, y, rad * (0.8 + 0.6 * on), rgba(ORB_INK.core, on * fade));
-    dot(ctx, x, y, rad * 2.2, rgba(ORB_INK.accent, 0.25 * on * fade));
+    const rad = Math.max(px, R * 0.008);
+    dot(ctx, x, y, rad * (0.8 + 0.4 * on), rgba(ORB_INK.core, on * fade));
     if (i === 0) continue;
     const link = clamp01(wiring * n - i + 0.4);
     // Wired to the nearest node already lit, so the lines run round the ring rather than across the globe.
@@ -478,7 +493,7 @@ function thinking(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, 
     for (let i = 0; i < lane.n; i++) {
       const a0 = t * lane.v + (i / lane.n) * TAU + Math.sin(t * 0.7 + i) * 0.4;
       const len = 0.03 + 0.03 * (0.5 + 0.5 * Math.sin(t * 2.3 + i * 1.7));
-      ring(ctx, cx, cy, r, a0, a0 + len * (small ? 2 : 1) * TAU, Math.max(px * (small ? 1.8 : 1.2), R * 0.022), rgba(ORB_INK.core, small ? 0.95 : 0.75));
+      ring(ctx, cx, cy, r, a0, a0 + len * (small ? 2 : 1) * TAU, px * (small ? 1.8 : 1.4), rgba(ORB_INK.core, small ? 0.95 : 0.75));
     }
   }
   ctx.lineCap = "butt";
@@ -507,17 +522,17 @@ function orbits(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, sm
       const head = pos(u);
       const depth = (head[2] + 1) / 2;
       // The trail: a few steps back along the orbit, fading.
-      ctx.lineWidth = Math.max(px, R * 0.014);
-      for (let s = 1; s <= 6; s++) {
-        const p0 = pos(u - s * 0.09 * (k % 2 ? -1 : 1));
-        const p1 = pos(u - (s - 1) * 0.09 * (k % 2 ? -1 : 1));
-        ctx.strokeStyle = rgba(ORB_INK.accent, (0.5 - s * 0.07) * (0.4 + 0.6 * depth));
+      ctx.lineWidth = px;
+      for (let s = 1; s <= 12; s++) {
+        const p0 = pos(u - s * 0.06 * (k % 2 ? -1 : 1));
+        const p1 = pos(u - (s - 1) * 0.06 * (k % 2 ? -1 : 1));
+        ctx.strokeStyle = rgba(s < 3 ? ORB_INK.core : ORB_INK.accent, 0.8 * (1 - s / 12) * (0.4 + 0.6 * depth));
         ctx.beginPath();
         ctx.moveTo(cx + p0[0] * a, cy + p0[1] * a);
         ctx.lineTo(cx + p1[0] * a, cy + p1[1] * a);
         ctx.stroke();
       }
-      dot(ctx, cx + head[0] * a, cy + head[1] * a, Math.max(px * 1.4, R * (small ? 0.07 : 0.022)) * (0.7 + 0.5 * depth), rgba(ORB_INK.core, 0.5 + 0.5 * depth));
+      if (small) dot(ctx, cx + head[0] * a, cy + head[1] * a, px * 1.4 * (0.7 + 0.5 * depth), rgba(ORB_INK.core, 0.5 + 0.5 * depth));
     }
   }
   ctx.lineCap = "butt";
@@ -551,7 +566,7 @@ function sweep(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, sma
     }
   }
   // The leading edge.
-  ctx.lineWidth = Math.max(1, R * 0.015);
+  ctx.lineWidth = Math.max(1, R * 0.005);
   ctx.strokeStyle = rgba(ORB_INK.core, 0.85);
   ctx.beginPath();
   ctx.moveTo(cx + Math.cos(head) * r0, cy + Math.sin(head) * r0);
@@ -578,14 +593,14 @@ function threads(ctx: OrbCanvas, cx: number, cy: number, R: number, t: number, s
       curve.push(turn(turn(p, drift), rot));
     }
     const color = k === 0 ? ORB_INK.accent : ORB_INK.info;
-    strokeDepth(ctx, curve, cx, cy, a, color, (k === 0 ? 0.6 : 0.4) + 0.3 * level, 0.12, Math.max(px * 0.8, R * 0.009), true);
-    // The head and its wake.
+    strokeDepth(ctx, curve, cx, cy, a, color, (k === 0 ? 0.45 : 0.3) + 0.3 * level, 0.1, px * 0.7, true);
+    // The head: a bright stretch running along the thread, fading behind.
     const hu = (t * 0.9 + k * 0.5) % 1;
     const hi = Math.floor(hu * pts);
-    for (let s = 0; s < 14; s++) {
-      const p = curve[(hi - s + pts) % pts]!;
-      const depth = (p[2] + 1) / 2;
-      dot(ctx, cx + p[0] * a, cy + p[1] * a, Math.max(px * 1.3, R * 0.02) * (1 - s * 0.05) * (0.6 + 0.4 * depth), rgba(ORB_INK.core, (1 - s / 14) * (0.4 + 0.6 * depth)));
+    const tail = small ? 10 : 22;
+    for (let s = 0; s < tail; s++) {
+      const fade = 1 - s / tail;
+      strokeDepth(ctx, [curve[(hi - s - 1 + pts) % pts]!, curve[(hi - s + pts) % pts]!], cx, cy, a, ORB_INK.core, 0.95 * fade, 0.25 * fade, px * (1.4 - 0.6 * s / tail), false);
     }
   }
   ctx.lineCap = "butt";
