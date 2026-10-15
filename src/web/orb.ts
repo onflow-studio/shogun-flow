@@ -2,7 +2,7 @@
 // stays cheap in a list of twenty). All hairlines in the board's light: at the core a strand of fine filaments under a
 // soft glow, bending and breathing, and around it segmented rings with ticks that turn at their own paces. Each state is a different way of
 // moving, so a glance says what the agent does:
-//   breathing   waiting: everything slow, the glow swells and fades like a breath
+//   breathing   waiting: everything slow and the breath deepest (every state breathes, at its own rate)
 //   connecting  starting: nodes light up around a ring and wire themselves together, then the filaments come in one by one
 //   listening   hearing: the inner ring is a waveform rolling with the voice
 //   thinking    reasoning: the filaments twist while thoughts (short dashes) run round the rings and the glow pulses
@@ -204,28 +204,33 @@ interface Flow {
   /** How many bright stretches run along the strand, and how fast. */
   runners: number;
   run: number;
+  /** Breaths a second, and how deep: the strand swells, opens and brightens on the way in, gathers on the way out. */
+  rate: number;
+  depth: number;
 }
 const FLOWS: Record<OrbState, Flow> = {
-  breathing: { amp: 0.08, speed: 0.3, spread: 0.3, runners: 0, run: 0 },
-  connecting: { amp: 0.1, speed: 0.6, spread: 0.35, runners: 0, run: 0 },
-  listening: { amp: 0.07, speed: 0.7, spread: 0.3, runners: 0, run: 0 },
-  thinking: { amp: 0.17, speed: 1, spread: 0.6, runners: 1, run: 0.25 },
-  working: { amp: 0.13, speed: 1.4, spread: 0.5, runners: 4, run: 0.6 },
-  searching: { amp: 0.11, speed: 0.8, spread: 0.45, runners: 0, run: 0 },
-  composing: { amp: 0.1, speed: 0.9, spread: 0.4, runners: 2, run: 0.35 },
-  solving: { amp: 0.12, speed: 0.7, spread: 0.45, runners: 0, run: 0 },
+  breathing: { amp: 0.08, speed: 0.3, spread: 0.3, runners: 0, run: 0, rate: 0.17, depth: 1 },
+  connecting: { amp: 0.1, speed: 0.6, spread: 0.35, runners: 0, run: 0, rate: 0.3, depth: 0.6 },
+  listening: { amp: 0.07, speed: 0.7, spread: 0.3, runners: 0, run: 0, rate: 0.22, depth: 0.7 },
+  thinking: { amp: 0.17, speed: 1, spread: 0.6, runners: 1, run: 0.25, rate: 0.38, depth: 0.6 },
+  working: { amp: 0.13, speed: 1.4, spread: 0.5, runners: 4, run: 0.6, rate: 0.45, depth: 0.5 },
+  searching: { amp: 0.11, speed: 0.8, spread: 0.45, runners: 0, run: 0, rate: 0.28, depth: 0.6 },
+  composing: { amp: 0.1, speed: 0.9, spread: 0.4, runners: 2, run: 0.35, rate: 0.26, depth: 0.6 },
+  solving: { amp: 0.12, speed: 0.7, spread: 0.45, runners: 0, run: 0, rate: 0.3, depth: 0.5 },
 };
 
 /** The filaments: `shown` of `n` closed loops, each a circle bent by three slow waves out of step with its neighbours',
  *  tilted a little apart from them, so together they read as one living strand that twists and breathes. */
-function filaments(ctx: OrbCanvas, cx: number, cy: number, r: number, t: number, flow: Flow, level: number, n: number, shown: number, pts: number, width: number, alpha: number, rot: Rot, scramble: number) {
-  const s = flow.speed;
+function filaments(ctx: OrbCanvas, cx: number, cy: number, r: number, t: number, flow: Flow, level: number, n: number, shown: number, pts: number, width: number, alpha: number, rot: Rot, scramble: number, breath: number) {
+  const open = 1 + flow.depth * (breath - 0.5);
   for (let i = 0; i < shown; i++) {
     const f = n === 1 ? 0 : i / (n - 1) - 0.5;
-    const spread = flow.spread * (1 + 0.8 * scramble);
+    // Each filament at its own pace, a little out of step with the rest, as living things are.
+    const s = flow.speed * (0.75 + 0.5 * hash(i + 17));
+    const spread = flow.spread * (1 + 0.8 * scramble) * (0.7 + 0.6 * open - 0.3);
     const tilt = rotation(f * spread * 2.4 + t * 0.12 * s + Math.sin(t * 0.21 + i * 0.7) * 0.15, 0.55 + f * spread * 1.8 + Math.sin(t * 0.33 + i) * 0.12);
     const ph = i * 0.42 + scramble * hash(i) * 3;
-    const amp = flow.amp + 0.24 * level + 0.12 * scramble;
+    const amp = (flow.amp + 0.24 * level + 0.12 * scramble) * open;
     const curve: Vec[] = [];
     for (let j = 0; j < pts; j++) {
       const a = (j / pts) * TAU;
@@ -235,7 +240,7 @@ function filaments(ctx: OrbCanvas, cx: number, cy: number, r: number, t: number,
     }
     // The middle of the strand brightest, its edges fading out.
     const mid = 1 - Math.min(1, Math.abs(f) * 1.6);
-    strokeDepth(ctx, curve, cx, cy, r, i % 3 === 2 ? ORB_INK.info : ORB_INK.accent, alpha * (0.18 + 0.42 * mid), alpha * (0.05 + 0.08 * mid), width, true);
+    strokeDepth(ctx, curve, cx, cy, r, i % 3 === 2 ? ORB_INK.info : ORB_INK.accent, alpha * (0.18 + 0.42 * mid) * (0.75 + 0.5 * flow.depth * breath), alpha * (0.05 + 0.08 * mid), width, true);
     // Light running along the strand: on the filaments nearest its middle, a bright stretch fading behind.
     const lane = Math.round((n - 1) / 2 + (i % 2 ? 1 : -1) * Math.ceil(i / 2));
     if (flow.runners && i < flow.runners * 2 && i % 2 === 0 && lane >= 0 && lane < shown) {
@@ -270,10 +275,11 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   ctx.globalCompositeOperation = "lighter";
   ctx.lineCap = "butt";
 
-  // The breath under everything: a soft disc that swells with the state's glow and the voice.
-  const breath = state === "breathing" ? 0.5 + 0.5 * Math.sin(t * 1.1) : state === "thinking" ? 0.6 + 0.4 * Math.sin(t * 2.6) : 0.85;
-  const glowA = (small ? 0.26 : 0.18 + 0.12 * breath) * tune.glow * (1 + 1.2 * level);
-  const glowR = R * (0.62 + 0.05 * breath + 0.08 * level);
+  // The breath: in every state, at the state's own rate; the glow under everything swells with it and with the voice.
+  const flow = FLOWS[state];
+  const breath = breathOf(t * flow.rate);
+  const glowA = (small ? 0.26 : 0.14 + 0.2 * breath * flow.depth) * tune.glow * (1 + 1.2 * level);
+  const glowR = R * (0.58 + 0.12 * breath * flow.depth + 0.08 * level);
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
   grad.addColorStop(0, rgba(ORB_INK.accent, glowA * alpha));
   grad.addColorStop(0.55, rgba(ORB_INK.accent, glowA * 0.35 * alpha));
@@ -293,13 +299,13 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   const built = state === "connecting" ? 0.45 + 0.55 * smooth((cp - 0.2) / 0.6) : 1;
 
   // The core: fine filaments, closed loops that bend, breathe and drift apart at the state's pace, turned toward the pointer.
-  const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level);
+  const coreR = R * (small ? 0.44 : 0.38) * (1 + 0.05 * level) * (1 + 0.16 * flow.depth * (breath - 0.5));
   const rot = rotation(tx * 0.7, ty * 0.5);
   const solvingSnap = state === "solving" ? snapOf(t) : null;
   const n = small ? 4 : 18;
   const shown = state === "connecting" ? Math.max(1, Math.ceil(n * clamp01(cp * 1.4))) : n;
   const glint = solvingSnap ? 1 + 0.6 * solvingSnap.flash : 1;
-  filaments(ctx, cx, cy, coreR, t, FLOWS[state], level, n, shown, small ? 40 : 140, px * (small ? 0.8 : 0.6), (small ? 1.6 : 1) * built * glint, rot, solvingSnap?.scramble ?? 0);
+  filaments(ctx, cx, cy, coreR, t, flow, level, n, shown, small ? 40 : 140, px * (small ? 0.8 : 0.6), (small ? 1.6 : 1) * built * glint, rot, solvingSnap?.scramble ?? 0, breath);
 
   // Large: a hairline just outside the core with a short arc turning the other way, so the HUD reads from the core out.
   if (!small) {
@@ -384,6 +390,14 @@ export function drawOrb(ctx: OrbCanvas, frame: OrbFrame): void {
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "source-over";
+}
+
+/** A breath at phase `p` (in breaths): 0 out, 1 in; in over two fifths, out slower, then a short rest. */
+export function breathOf(p: number): number {
+  const f = ((p % 1) + 1) % 1;
+  if (f < 0.4) return (1 - Math.cos((Math.PI * f) / 0.4)) / 2;
+  if (f < 0.88) return (1 + Math.cos((Math.PI * (f - 0.4)) / 0.48)) / 2;
+  return 0;
 }
 
 /** Solving's cycle: the segments drift apart over the first half, hold, then snap back with a flash. */

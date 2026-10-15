@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drawOrb, hash, ORB_LABELS, ORB_STATES, type OrbCanvas, rgba, snapOf, sphere, STILL_T } from "../src/web/orb.ts";
+import { breathOf, drawOrb, hash, ORB_LABELS, ORB_STATES, type OrbCanvas, rgba, snapOf, sphere, STILL_T } from "../src/web/orb.ts";
 
 /** A canvas that counts what a frame asks of it. */
 function recorder() {
@@ -92,6 +92,16 @@ describe("the pieces", () => {
       expect(h).toBeLessThan(1);
       expect(hash(i)).toBe(h);
     }
+  });
+
+  it("breathes in, out more slowly, then rests", () => {
+    expect(breathOf(0)).toBe(0);
+    expect(breathOf(0.4)).toBeCloseTo(1, 6);
+    expect(breathOf(0.2)).toBeCloseTo(0.5, 6);
+    expect(breathOf(0.64)).toBeCloseTo(0.5, 6);
+    expect(breathOf(0.95)).toBe(0);
+    expect(breathOf(1.4)).toBeCloseTo(1, 6);
+    expect(breathOf(-0.6)).toBeCloseTo(1, 6);
   });
 
   it("solving scrambles, holds, then snaps back with a flash", () => {
