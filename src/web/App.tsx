@@ -506,7 +506,7 @@ function readMore(): boolean {
  * A project's pages in the rail: Timeline, Team and Settings, then `more`, which unfolds Planning, Development, Merge,
  * Done, History and Activity. It stays open while one of them is the page, and is remembered in this browser otherwise.
  */
-function ProjectPages({ project, view, working, page = view }: { project: string; view: View; working: number; page?: View | null }) {
+function ProjectPages({ project, view, working, page = view, compact = false }: { project: string; view: View; working: number; page?: View | null; /** Under the project in the rail's list: smaller rows. */ compact?: boolean }) {
   const [more, setMore] = useState(readMore);
   const inMore = page != null && MORE_PAGES.includes(page);
   const open = more || inMore;
@@ -517,16 +517,16 @@ function ProjectPages({ project, view, working, page = view }: { project: string
     } catch {}
   };
   const row = (v: { view: View; label: string }) => (
-    <a key={v.view} href={link(`/${v.view}`, project)} className="rail-row no-underline" aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
+    <a key={v.view} href={link(`/${v.view}`, project)} className={`rail-row no-underline ${compact ? "rail-sub" : ""}`} aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
       <Icon view={v.view} />
       <span className="flex-1 folded:hidden">{v.label}</span>
       {v.view === "development" && working > 0 && <span className="text-12 text-muted folded:hidden">{working}</span>}
     </a>
   );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto" aria-label={`${project}: pages`} role="group">
+    <div className={compact ? "pb-1" : "min-h-0 flex-1 overflow-y-auto"} aria-label={`${project}: pages`} role="group">
       {VIEWS.map(row)}
-      <button type="button" className="rail-row text-muted" aria-expanded={open} aria-controls="rail-more" onClick={toggle} title={open ? "fewer pages" : "more pages: planning, development, merge, done, history, activity"} data-rail-more>
+      <button type="button" className={`rail-row text-muted ${compact ? "rail-sub" : ""}`} aria-expanded={open} aria-controls="rail-more" onClick={toggle} title={open ? "fewer pages" : "more pages: planning, development, merge, done, history, activity"} data-rail-more>
         <Icon view="more" />
         <span className="flex-1 folded:hidden">{open ? "less" : "more"}</span>
       </button>
@@ -652,22 +652,32 @@ function ProjectsRail({ projects, overview, project, here, view, id, setup, pick
       <div className="rail-top">
         <RailTop view={view} needs={all} here={!here} jarvis={!!overview?.jarvis} />
       </div>
-      <ProjectSelector projects={projects} rows={overview?.projects ?? []} current={project} view={view} id={id} picking={picking} onReorder={onReorder} onTeam={onTeam} />
-      {started ? (
-        <>
-          <ProjectPages project={project} view={view} working={working} page={page} />
-          {panels}
-        </>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto" aria-label={`${project}: pages`} role="group">
-          {(["setup", "settings"] as View[]).map((v) => (
-            <a key={v} href={link(`/${v}`, project)} className="rail-row no-underline" aria-current={page === v ? "page" : undefined} title={`${project}: ${VIEW_NAMES[v]}`}>
-              <Icon view={v} />
-              <span className="flex-1 folded:hidden">{VIEW_NAMES[v]}</span>
-            </a>
-          ))}
-        </div>
-      )}
+      <ProjectSelector
+        projects={projects}
+        rows={overview?.projects ?? []}
+        current={project}
+        view={view}
+        id={id}
+        picking={picking}
+        onReorder={onReorder}
+        onTeam={onTeam}
+        pages={
+          started ? (
+            <ProjectPages project={project} view={view} working={working} page={page} compact />
+          ) : (
+            <div className="pb-1" aria-label={`${project}: pages`} role="group">
+              {(["setup", "settings"] as View[]).map((v) => (
+                <a key={v} href={link(`/${v}`, project)} className="rail-row rail-sub no-underline" aria-current={page === v ? "page" : undefined} title={`${project}: ${VIEW_NAMES[v]}`}>
+                  <Icon view={v} />
+                  <span className="flex-1 folded:hidden">{VIEW_NAMES[v]}</span>
+                </a>
+              ))}
+            </div>
+          )
+        }
+      />
+      {started && panels}
+      <AddLink adding={view === "add"} />
       <RailEdge />
     </nav>
   );

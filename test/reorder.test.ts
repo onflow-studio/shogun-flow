@@ -155,16 +155,18 @@ describe("reordering on the board", () => {
     return { el, done: () => act(() => root.unmount()) };
   };
 
-  it("shows the general items, the selector and one set of pages, and keeps the page when switching", async () => {
+  it("shows the general items, every project and the current one's pages under it, and keeps the page when switching", async () => {
     const { el, done } = await mount("#/p/acme/gadgets/merge");
     const nav = el.querySelector("nav[aria-label=menu]")!;
     const rows = [...nav.querySelectorAll<HTMLAnchorElement>("a.rail-row")].map((a) => a.textContent);
     // Merge is behind `more`, so `more` is open and the six pages show under Timeline, Team and Settings.
-    expect(rows).toEqual(["Home", "Status", "Inbox", "Timeline", "What's next", "Team", "Settings", "Planning", "Development", "Merge", "Done", "History", "Activity"]);
+    expect(rows).toEqual(["Home", "Status", "Inbox", "Timeline", "What's next", "Team", "Settings", "Planning", "Development", "Merge", "Done", "History", "Activity", "add a repository"]);
+    // Every project is on the rail, the current one's pages under it, smaller than the board's own.
+    expect([...nav.querySelectorAll("a.rail-project")].map((a) => a.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
+    expect(nav.querySelector("a.rail-project[aria-current=true]")!.closest("li")!.querySelectorAll("a.rail-sub")).toHaveLength(10);
     expect(nav.querySelector("[data-rail-more]")!.getAttribute("aria-expanded")).toBe("true");
     expect(nav.querySelector("[data-group]")).toBeNull();
     expect(el.querySelector("header [aria-haspopup]")).toBeNull();
-    expect(nav.querySelector("button.selector")!.textContent).toContain("gadgets");
     expect(nav.querySelector("a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/p/acme/gadgets/merge");
 
     // `]` and `[` step through the projects on the same page, going round.
@@ -178,22 +180,16 @@ describe("reordering on the board", () => {
     await settle();
     expect(location.hash).toBe("#/p/acme/tools/merge");
 
-    // `g j` opens the list with its filter focused.
+    // `g j` focuses the current project on the rail; the arrows move between the projects; each keeps the page.
     await key("g");
     await key("j");
     await settle();
-    const filter = el.querySelector<HTMLInputElement>("input[aria-label='filter projects']")!;
-    expect(document.activeElement).toBe(filter);
-    expect([...el.querySelectorAll("a.selector-option")].map((a) => a.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
-    expect(el.querySelector("a.selector-option[aria-current=true]")!.getAttribute("data-project")).toBe("acme/tools");
-    // the arrows move between the filter and the list; Enter in the filter picks the first project shown (filtering itself: rail.test.ts).
-    await key("ArrowDown", {}, filter);
-    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/widgets");
+    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/tools");
     await key("ArrowUp", {}, document.activeElement!);
-    expect(document.activeElement).toBe(filter);
-    await key("Enter", {}, filter);
-    await settle();
-    expect(location.hash).toBe("#/p/acme/widgets/merge");
+    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/gadgets");
+    await key("ArrowUp", {}, document.activeElement!);
+    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/widgets");
+    expect(document.activeElement?.getAttribute("href")).toBe("#/p/acme/widgets/merge");
     expect(el.querySelector("[role=dialog]")).toBeNull();
     done();
   });
@@ -211,12 +207,11 @@ describe("reordering on the board", () => {
     done();
   });
 
-  it("moves a project in the selector's list with Alt+arrows or a drag, keeps its hue and its focus, and says where it went", async () => {
-    // The selector is there on the pages across projects too.
+  it("moves a project in the rail's list with Alt+arrows or a drag, keeps its hue and its focus, and says where it went", async () => {
+    // The projects are on the rail on the pages across projects too.
     const { el, done } = await mount("#/inbox");
-    await act(async () => el.querySelector<HTMLButtonElement>("button.selector")!.click());
-    const list = () => [...el.querySelectorAll<HTMLElement>("a.selector-option")].map((o) => o.dataset.project);
-    const option = (p: string) => el.querySelector<HTMLAnchorElement>(`a.selector-option[data-project="${p}"]`)!;
+    const list = () => [...el.querySelectorAll<HTMLElement>("a.rail-project")].map((o) => o.dataset.project);
+    const option = (p: string) => el.querySelector<HTMLAnchorElement>(`a.rail-project[data-project="${p}"]`)!;
     const square = (p: string) => (option(p).querySelector(".inline-block.size-2") as HTMLElement).style.background;
     expect(list()).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
     const hue = square("acme/widgets");

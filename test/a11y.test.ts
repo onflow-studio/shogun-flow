@@ -240,13 +240,6 @@ describe("every page of the board", () => {
       const problems = { unnamed: [...unnamed(el), ...labelled], dim: dimText(el) };
       if (problems.unnamed.length || problems.dim.length) found[page] = problems;
     }
-    // The project selector's list, open.
-    await act(async () => el.querySelector<HTMLButtonElement>("button.selector")!.click());
-    await settle();
-    expect(el.querySelector('[role="dialog"][aria-label="projects"]')).not.toBeNull();
-    const selector = { unnamed: unnamed(el), dim: dimText(el) };
-    if (selector.unnamed.length || selector.dim.length) found.selector = selector;
-    await act(async () => el.querySelector<HTMLButtonElement>("button.selector")!.click());
     // The help, over the last page.
     await act(async () => (el.querySelector('button[aria-label="help"]') as HTMLButtonElement).click());
     await settle();

@@ -325,6 +325,89 @@ kbd,
 .rail-row[aria-current="page"]::before {
   display: none;
 }
+/* The rail's list of projects: every one, by team; the current one's pages under it, smaller than the board's own. */
+.rail-projects {
+  padding: 4px 0;
+  border-top: 1px solid var(--color-border);
+}
+.rail-team {
+  padding: 10px 20px 2px;
+  font-size: 10px;
+  letter-spacing: 1.2px;
+  color: var(--color-muted);
+}
+.rail-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  height: 30px;
+  margin: 1px 8px;
+  padding: 0 12px;
+  border-radius: var(--radius-row);
+  font-size: 13px;
+  color: var(--color-muted);
+  text-decoration: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.rail-project:hover {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+.rail-project[aria-current="true"] {
+  color: var(--color-text);
+  font-weight: 500;
+}
+.rail-project:focus-visible {
+  outline: none;
+  background: var(--color-top);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.rail-project[data-moving] {
+  position: relative;
+  background: var(--color-top);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.rail-project[data-moving]::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--color-accent), var(--color-info));
+}
+.rail-row.rail-sub {
+  height: 26px;
+  margin: 0 8px;
+  padding-left: 28px;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.rail-row.rail-sub svg {
+  width: 13px;
+  height: 13px;
+}
+.rail-row.rail-sub:hover {
+  color: var(--color-text);
+}
+.rail-row.rail-sub[aria-current="page"] {
+  color: #fff;
+  font-weight: 500;
+  box-shadow: none;
+}
+[data-rail-icons] .rail-project,
+[data-rail-icons] .rail-row.rail-sub {
+  justify-content: center;
+  padding: 0 4px;
+}
+@media (max-width: 1100px) {
+  .rail-project,
+  .rail-row.rail-sub {
+    justify-content: center;
+    padding: 0 4px;
+  }
+}
 /* The rail's panels: dispatch and the accounts, under the pages. */
 .rail-panel {
   margin: 8px;

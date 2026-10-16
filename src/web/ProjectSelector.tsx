@@ -1,4 +1,4 @@
-import { type KeyboardEvent as KeyEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent as KeyEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ProjectRow, projectIndex } from "./api.ts";
 import { hasTeams, teamAt, teamsOf } from "../teams.ts";
 import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTo, railNames, selectorLine, stepProject, switchTarget } from "./rail.ts";
@@ -11,9 +11,10 @@ const square = (project: string) => <span aria-hidden="true" className="inline-b
  * The rail's project selector: the project whose pages sit below it (its square, short name and a line on
  * how it is), opening a list of every project in the owner's order with type-to-filter. Picking one keeps
  * the page. `[` and `]` go to the previous and next project, `g j` opens it. In the list a project moves
- * by drag (a long press for a finger) or Alt+arrows; the daemon keeps the order.
+ * by drag (a long press for a finger) or Alt+arrows; the daemon keeps the order. Given `pages`, it is the rail's list
+ * instead: every project at once, grouped by team, the current one with its pages under it, and `g j` focuses it.
  */
-export function ProjectSelector({ projects, rows, current, view, id, picking = 0, onReorder, onTeam }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void; /** A project dropped inside another team joins it. */ onTeam?(project: string, team: string | null): void }) {
+export function ProjectSelector({ projects, rows, current, view, id, picking = 0, onReorder, onTeam, pages }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void; /** A project dropped inside another team joins it. */ onTeam?(project: string, team: string | null): void; /** The current project's pages: the list is laid out in the rail, every project shown. */ pages?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const box = useRef<HTMLDivElement>(null);
@@ -59,7 +60,8 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
   useEffect(() => {
     if (picking === asked.current) return;
     asked.current = picking;
-    setOpen(true);
+    if (pages !== undefined) list.current?.querySelector<HTMLElement>('a[aria-current="true"]')?.focus();
+    else setOpen(true);
   }, [picking]);
 
   // `[` and `]` step through the projects.
@@ -174,7 +176,7 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
         }
         const all = options();
         const at = all.indexOf(e.currentTarget);
-        if (e.key === "ArrowUp" && at === 0) filter.current?.focus();
+        if (e.key === "ArrowUp" && at === 0 && pages === undefined) filter.current?.focus();
         else all[Math.max(0, Math.min(all.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
       }
     },
@@ -187,6 +189,33 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
     const el = list.current?.querySelector<HTMLElement>(`a[data-project="${CSS.escape(p)}"]`);
     if (el && document.activeElement !== el) el.focus();
   }, [projects]);
+
+  if (pages !== undefined) {
+    const groups = teamsOf(shown, teamOf);
+    const option = (p: string) => (
+      <li key={p}>
+        <ProjectOption project={p} name={names.get(p) ?? p} row={rowOf(p)} href={target(p)} current={p === current} moving={drag?.project === p} move={handlers(p)} rail />
+        {p === current && !drag && pages}
+      </li>
+    );
+    return (
+      <div ref={box} className="rail-projects min-h-0 flex-1 overflow-y-auto" aria-label="projects" role="group">
+        <ul ref={list}>
+          {hasTeams(groups)
+            ? groups.map((g) => (
+                <li key={g.name ?? ""} data-team={g.name ?? ""}>
+                  <div className="rail-team label-caps folded:hidden" aria-hidden="true">{g.name ?? "other projects"}</div>
+                  <ul>{g.projects.map(option)}</ul>
+                </li>
+              ))
+            : shown.map(option)}
+        </ul>
+        <p className="sr-only" aria-live="polite">
+          {said}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div ref={box} className="selector-box">
@@ -268,17 +297,17 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
 type OptionMove = Partial<{ [K in "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onContextMenu" | "onClick" | "onKeyDown"]: (e: never) => void }>;
 
 /** One project in the selector's list: its square and name, live or off, the agents at work, the current one marked. */
-export function ProjectOption({ project, name, row, href, current, moving = false, move = {} }: { project: string; name: string; row: ProjectRow | null; href: string; current: boolean; moving?: boolean; move?: OptionMove }) {
+export function ProjectOption({ project, name, row, href, current, moving = false, move = {}, rail = false }: { project: string; name: string; row: ProjectRow | null; href: string; current: boolean; moving?: boolean; move?: OptionMove; /** A row of the rail's list, not the menu's. */ rail?: boolean }) {
   const started = row?.started ?? true;
   const live = row?.mode === "live" && started;
   const state = !row ? null : !started ? "setting up" : live ? "live" : "off";
   const working = row?.runs ?? 0;
   return (
-    <a href={href} className="selector-option" data-project={project} data-moving={moving || undefined} aria-current={current ? "true" : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={`${project}${state ? `: ${state}` : ""}${working ? `, ${working} working` : ""}`} {...(move as object)}>
+    <a href={href} className={rail ? "rail-project" : "selector-option"} data-project={project} data-moving={moving || undefined} aria-current={current ? "true" : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={`${project}${state ? `: ${state}` : ""}${working ? `, ${working} working` : ""}`} {...(move as object)}>
       {square(project)}
-      <span className="verbatim min-w-0 flex-1 truncate">{name}</span>
+      <span className="verbatim min-w-0 flex-1 truncate folded:hidden">{name}</span>
       {working > 0 && (
-        <span className="flex flex-none items-center gap-1 text-12 text-muted">
+        <span className="flex flex-none items-center gap-1 text-12 text-muted folded:hidden">
           <span className="rail-orb" aria-hidden="true">
             <Orb state="working" />
           </span>
@@ -286,10 +315,12 @@ export function ProjectOption({ project, name, row, href, current, moving = fals
           <span className="sr-only"> working</span>
         </span>
       )}
-      {state && <span className={`rail-dot ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
-      <svg viewBox="0 0 10 10" className={`size-2.5 flex-none ${current ? "text-accent" : "invisible"}`} aria-hidden="true">
-        <path d="M1.5 5.5l2.5 2.5 4.5-6" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      </svg>
+      {state && <span className={`rail-dot ${rail ? "folded:hidden" : ""} ${live ? "bg-accent" : "bg-warning"}`} role="img" aria-label={state} />}
+      {!rail && (
+        <svg viewBox="0 0 10 10" className={`size-2.5 flex-none ${current ? "text-accent" : "invisible"}`} aria-hidden="true">
+          <path d="M1.5 5.5l2.5 2.5 4.5-6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      )}
     </a>
   );
 }
