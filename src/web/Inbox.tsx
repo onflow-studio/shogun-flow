@@ -117,19 +117,23 @@ function AsideFold({ name, label, cards, named, open, back }: { name: string; la
     <Fold name={name} label={`${label} · ${items.length}`} open={open}>
       <ul className="pb-2" aria-label={`${label} cards`} data-snoozed={label}>
         {items.map((i) => (
-          <li key={i.card.id} className="row cursor-default gap-2 text-12" data-snoozed-card={i.card.id}>
-            <VerbChip verb={i.verb} focusable={false} />
-            <span className="wrap-words verbatim min-w-0 flex-1 text-muted">
-              {i.issue && <span>{issueRef(i.issue.id)} </span>}
-              {i.title}
+          <li key={i.card.id} className="inbox-row cursor-default" data-snoozed-card={i.card.id}>
+            <span className="flex items-start gap-2">
+              <VerbChip verb={i.verb} focusable={false} />
+              <span className="wrap-words verbatim min-w-0 flex-1 text-13 text-muted">
+                {i.issue && <span className="text-dim">{issueRef(i.issue.id)} </span>}
+                {i.title}
+              </span>
+            </span>
+            <span className="wrap-words mt-1 block text-12 text-dim">
               {named && (
                 <>
-                  <span className="text-dim" aria-hidden="true"> · </span>
                   <ProjectName project={i.card.project} name={i.card.project.slice(i.card.project.indexOf("/") + 1)} className="align-middle" />
+                  <span aria-hidden="true"> · </span>
                 </>
               )}
+              <span data-back-at>{back(i.card)}</span>
             </span>
-            <span className="mono flex-none text-11 text-dim" data-back-at>{back(i.card)}</span>
           </li>
         ))}
       </ul>
