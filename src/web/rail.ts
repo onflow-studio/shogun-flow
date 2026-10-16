@@ -1,5 +1,6 @@
 // The rail's project selector: one project's pages at a time, the others a pick away.
 
+import { teamName, teamsOf } from "../teams.ts";
 import type { View } from "./route.ts";
 
 /** Each project's short name: the repository without its owner, unless another project shares that name. */
@@ -145,4 +146,35 @@ export function dropIndex(y: number, others: Array<{ top: number; height: number
 /** What a screen reader hears once a project moved. */
 export function movedText(name: string, order: string[], project: string): string {
   return `moved ${name} to ${order.indexOf(project) + 1} of ${order.length}`;
+}
+
+/** The rail's order: the projects as its teams group them, the projects in no team last. */
+export function railOrder(projects: string[], teamOf: (project: string) => string | null): string[] {
+  return teamsOf(projects, teamOf).flatMap((g) => g.projects);
+}
+
+/**
+ * A project one step up (-1) or down (1) the rail: within its team, or, at its team's edge, into the next team, at
+ * that team's near end (the place stays, the team changes). Null at either end of the rail.
+ */
+export function stepInRail(projects: string[], project: string, dir: -1 | 1, teamOf: (project: string) => string | null): { order: string[]; team: string | null } | null {
+  const order = railOrder(projects, teamOf);
+  const i = order.indexOf(project);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= order.length) return null;
+  const own = teamName(teamOf(project));
+  const next = teamName(teamOf(order[j]!));
+  return own === next ? { order: moveTo(order, project, j), team: own } : { order, team: next };
+}
+
+/** The rail's order with a team's projects moved as one to place `to` among the teams; the projects in no team stay last. */
+export function moveTeam(projects: string[], team: string, to: number, teamOf: (project: string) => string | null): string[] {
+  const groups = teamsOf(projects, teamOf);
+  const named = groups.filter((g) => g.name !== null);
+  const names = moveTo(
+    named.map((g) => g.name!),
+    team,
+    to,
+  );
+  return [...names.flatMap((n) => named.find((g) => g.name === n)!.projects), ...groups.filter((g) => g.name === null).flatMap((g) => g.projects)];
 }

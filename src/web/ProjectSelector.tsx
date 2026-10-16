@@ -1,7 +1,7 @@
 import { type KeyboardEvent as KeyEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ProjectRow, projectIndex } from "./api.ts";
-import { hasTeams, teamAt, teamsOf } from "../teams.ts";
-import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTo, railNames, selectorLine, stepProject, switchTarget } from "./rail.ts";
+import { hasTeams, teamAt, teamName, teamsOf } from "../teams.ts";
+import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTeam, moveTo, railNames, railOrder, selectorLine, stepInRail, stepProject, switchTarget } from "./rail.ts";
 import type { View } from "./route.ts";
 import { HUES, Orb, typing } from "./ui.tsx";
 
@@ -85,7 +85,9 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
   const [said, setSaid] = useState("");
   const refocus = useRef<string | null>(null);
   const filtering = query.trim() !== "";
-  const shown = filtering ? filterProjects(projects, query) : (drag?.order ?? projects);
+  // In the rail the list is grouped by team, so a drag works on the order as the teams show it.
+  const base = pages !== undefined ? railOrder(projects, teamOf) : projects;
+  const shown = filtering ? filterProjects(projects, query) : (drag?.order ?? base);
 
   const lift = () => {
     const p = press.current;
@@ -95,8 +97,8 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
     try {
       p.el.setPointerCapture(p.id);
     } catch {}
-    p.order = projects;
-    setDrag({ project: p.project, order: projects });
+    p.order = base;
+    setDrag({ project: p.project, order: base });
   };
   const drop = (keep: boolean) => {
     const p = press.current;
@@ -106,11 +108,11 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
     if (!p.on) return;
     dragged.current = true;
     setDrag(null);
-    if (keep && p.order.join("\n") !== projects.join("\n")) {
+    const team = teamAt(p.order, p.project, teamOf);
+    if (keep && (p.order.join("\n") !== base.join("\n") || team !== teamOf(p.project))) {
       onReorder(p.order);
       setSaid(movedText(names.get(p.project) ?? p.project, p.order, p.project));
       // Dropped inside another team, it joins it.
-      const team = teamAt(p.order, p.project, teamOf);
       if (team !== teamOf(p.project)) onTeam?.(p.project, team);
     }
   };
@@ -134,17 +136,20 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
       dragged.current = false;
       if (filtering || e.button !== 0 || press.current) return;
       const mouse = e.pointerType === "mouse";
-      press.current = { project, el: e.currentTarget, id: e.pointerId, mouse, y: e.clientY, on: false, order: projects, timer: window.setTimeout(lift, LONG_PRESS_MS) };
+      press.current = { project, el: e.currentTarget, id: e.pointerId, mouse, y: e.clientY, on: false, order: base, timer: window.setTimeout(lift, LONG_PRESS_MS) };
+      // A mouse keeps the moves however fast it leaves the row; a finger only once the long press lifts it.
+      if (mouse) captured(e.currentTarget, e.pointerId);
     },
     onPointerMove: (e: PointerEvent<HTMLAnchorElement>) => {
       const p = press.current;
       if (!p || p.id !== e.pointerId) return;
       if (!p.on) {
         const far = Math.abs(e.clientY - p.y);
-        if (p.mouse && far > DRAG_PX) lift();
         // A finger that moves before the long press is scrolling the list.
-        else if (!p.mouse && far > 8) drop(false);
-        return;
+        if (!p.mouse && far > 8) return drop(false);
+        if (!p.mouse || far <= DRAG_PX) return;
+        // The move that lifts it moves it too.
+        lift();
       }
       const others = options().filter((o) => o.dataset.project !== p.project);
       const order = moveTo(p.order, p.project, dropIndex(e.clientY, others.map((o) => o.getBoundingClientRect())));
@@ -167,6 +172,18 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
         e.preventDefault();
         if (e.altKey) {
           if (filtering) return;
+          if (pages !== undefined) {
+            // In the rail: within the team, or across its edge into the next one.
+            const step = stepInRail(projects, project, e.key === "ArrowUp" ? -1 : 1, teamOf);
+            if (!step) return setSaid(`${names.get(project) ?? project} is ${e.key === "ArrowUp" ? "first" : "last"} already`);
+            refocus.current = project;
+            if (step.order.join("\n") !== base.join("\n")) onReorder(step.order);
+            if (step.team !== teamName(teamOf(project))) {
+              onTeam?.(project, step.team);
+              return setSaid(`moved ${names.get(project) ?? project} to ${step.team ?? "no team"}`);
+            }
+            return setSaid(movedText(names.get(project) ?? project, step.order, project));
+          }
           const order = moveBy(projects, project, e.key === "ArrowUp" ? -1 : 1);
           if (!order) return setSaid(`${names.get(project) ?? project} is ${e.key === "ArrowUp" ? "first" : "last"} already`);
           refocus.current = project;
@@ -188,10 +205,84 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
     refocus.current = null;
     const el = list.current?.querySelector<HTMLElement>(`a[data-project="${CSS.escape(p)}"]`);
     if (el && document.activeElement !== el) el.focus();
+  }, [projects, rows]);
+
+  // ---- moving a team in the rail, all its projects at once ----
+  const [teamDrag, setTeamDrag] = useState<{ team: string; order: string[] } | null>(null);
+  const teamPress = useRef<{ team: string; el: HTMLElement; id: number; mouse: boolean; y: number; timer: number; on: boolean; order: string[] } | null>(null);
+  const named = () => teamsOf(projects, teamOf).flatMap((g) => (g.name ? [g.name] : []));
+  const liftTeam = () => {
+    const p = teamPress.current;
+    if (!p || p.on) return;
+    clearTimeout(p.timer);
+    p.on = true;
+    try {
+      p.el.setPointerCapture(p.id);
+    } catch {}
+    p.order = named();
+    setTeamDrag({ team: p.team, order: p.order });
+    document.documentElement.setAttribute("data-rail-moving", "");
+  };
+  const dropTeam = (keep: boolean) => {
+    const p = teamPress.current;
+    teamPress.current = null;
+    if (!p) return;
+    clearTimeout(p.timer);
+    if (!p.on) return;
+    setTeamDrag(null);
+    document.documentElement.removeAttribute("data-rail-moving");
+    if (keep && p.order.join("\n") !== named().join("\n")) {
+      onReorder(moveTeam(projects, p.team, p.order.indexOf(p.team), teamOf));
+      setSaid(`moved the team ${p.team} to ${p.order.indexOf(p.team) + 1} of ${p.order.length}`);
+    }
+  };
+  const teamHandlers = (team: string) => ({
+    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 || teamPress.current || press.current) return;
+      const mouse = e.pointerType === "mouse";
+      teamPress.current = { team, el: e.currentTarget, id: e.pointerId, mouse, y: e.clientY, on: false, order: named(), timer: window.setTimeout(liftTeam, LONG_PRESS_MS) };
+      if (mouse) captured(e.currentTarget, e.pointerId);
+    },
+    onPointerMove: (e: PointerEvent<HTMLButtonElement>) => {
+      const p = teamPress.current;
+      if (!p || p.id !== e.pointerId) return;
+      if (!p.on) {
+        const far = Math.abs(e.clientY - p.y);
+        if (!p.mouse && far > 8) return dropTeam(false);
+        if (!p.mouse || far <= DRAG_PX) return;
+        liftTeam();
+      }
+      const others = [...(list.current?.querySelectorAll<HTMLElement>("li[data-team]") ?? [])].filter((g) => g.dataset.team && g.dataset.team !== p.team);
+      const order = moveTo(p.order, p.team, dropIndex(e.clientY, others.map((g) => g.getBoundingClientRect())));
+      if (order.join("\n") === p.order.join("\n")) return;
+      p.order = order;
+      setTeamDrag({ team: p.team, order });
+    },
+    onPointerUp: () => dropTeam(true),
+    onPointerCancel: () => dropTeam(false),
+    onKeyDown: (e: KeyEvent<HTMLButtonElement>) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      const order = named();
+      const to = order.indexOf(team) + (e.key === "ArrowUp" ? -1 : 1);
+      if (to < 0 || to >= order.length) return setSaid(`the team ${team} is ${e.key === "ArrowUp" ? "first" : "last"} already`);
+      refocusTeam.current = team;
+      onReorder(moveTeam(projects, team, to, teamOf));
+      setSaid(`moved the team ${team} to ${to + 1} of ${order.length}`);
+    },
+  });
+  const refocusTeam = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const t = refocusTeam.current;
+    if (!t) return;
+    refocusTeam.current = null;
+    list.current?.querySelector<HTMLElement>(`button[data-team-head="${CSS.escape(t)}"]`)?.focus();
   }, [projects]);
 
   if (pages !== undefined) {
-    const groups = teamsOf(shown, teamOf);
+    const grouping = (p: string) => (drag && p === drag.project ? teamAt(drag.order, p, teamOf) : teamOf(p));
+    let groups = teamsOf(shown, grouping);
+    if (teamDrag) groups = [...teamDrag.order.flatMap((n) => groups.filter((g) => g.name === n)), ...groups.filter((g) => g.name === null)];
     const option = (p: string) => (
       <li key={p}>
         <ProjectOption project={p} name={names.get(p) ?? p} row={rowOf(p)} href={target(p)} current={p === current} moving={drag?.project === p} move={handlers(p)} rail />
@@ -203,8 +294,14 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
         <ul ref={list}>
           {hasTeams(groups)
             ? groups.map((g) => (
-                <li key={g.name ?? ""} data-team={g.name ?? ""}>
-                  <div className="rail-team label-caps folded:hidden" aria-hidden="true">{g.name ?? "other projects"}</div>
+                <li key={g.name ?? ""} data-team={g.name ?? ""} data-moving={teamDrag?.team === g.name || undefined}>
+                  {g.name ? (
+                    <button type="button" className="rail-team label-caps folded:hidden" data-team-head={g.name} aria-label={`team ${g.name}: drag or Alt+arrows to move it`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" {...teamHandlers(g.name)}>
+                      {g.name}
+                    </button>
+                  ) : (
+                    <div className="rail-team label-caps folded:hidden" aria-hidden="true">other projects</div>
+                  )}
                   <ul>{g.projects.map(option)}</ul>
                 </li>
               ))
@@ -293,6 +390,13 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
   );
 }
 
+/** The pointer's moves kept on `el` until it is let go; a canvas without capture (a test's) does without. */
+function captured(el: HTMLElement, id: number) {
+  try {
+    el.setPointerCapture(id);
+  } catch {}
+}
+
 /** What moves a project in the list: its option's pointer and keyboard handlers. */
 type OptionMove = Partial<{ [K in "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onContextMenu" | "onClick" | "onKeyDown"]: (e: never) => void }>;
 
@@ -303,7 +407,7 @@ export function ProjectOption({ project, name, row, href, current, moving = fals
   const state = !row ? null : !started ? "setting up" : live ? "live" : "off";
   const working = row?.runs ?? 0;
   return (
-    <a href={href} className={rail ? "rail-project" : "selector-option"} data-project={project} data-moving={moving || undefined} aria-current={current ? "true" : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={`${project}${state ? `: ${state}` : ""}${working ? `, ${working} working` : ""}`} {...(move as object)}>
+    <a href={href} draggable={false} className={rail ? "rail-project" : "selector-option"} data-project={project} data-moving={moving || undefined} aria-current={current ? "true" : undefined} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={`${project}${state ? `: ${state}` : ""}${working ? `, ${working} working` : ""}`} {...(move as object)}>
       {square(project)}
       <span className="verbatim min-w-0 flex-1 truncate folded:hidden">{name}</span>
       {working > 0 && (

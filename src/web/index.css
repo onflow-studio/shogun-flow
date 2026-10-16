@@ -331,12 +331,19 @@ kbd,
   border-top: 1px solid var(--color-border);
 }
 .rail-team {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   padding: 10px 20px 2px;
   font-size: 10px;
   letter-spacing: 1.2px;
   color: var(--color-muted);
 }
 .rail-project {
+  -webkit-user-drag: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -350,6 +357,20 @@ kbd,
   text-decoration: none;
   -webkit-touch-callout: none;
   user-select: none;
+}
+button.rail-team:hover {
+  color: var(--color-text);
+}
+button.rail-team:focus-visible {
+  outline: none;
+  color: var(--color-text);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+/* A team being moved: lifted, with the light above where it lands. */
+.rail-projects li[data-moving] {
+  position: relative;
+  background: var(--color-top);
+  box-shadow: inset 2px 0 0 var(--color-accent);
 }
 .rail-project:hover {
   background: var(--color-raised);

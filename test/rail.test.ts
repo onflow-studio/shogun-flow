@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, filterProjects, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -77,5 +77,28 @@ describe("the rail's width", () => {
     expect(parseWidth("")).toBe(RAIL_DEFAULT);
     expect(parseWidth("9000")).toBe(RAIL_DEFAULT);
     expect(parseWidth("wide")).toBe(RAIL_DEFAULT);
+  });
+});
+
+describe("the rail's order by team", () => {
+  const teams: Record<string, string> = { "acme/a": "Flow", "acme/b": "Tools", "acme/c": "Flow", "acme/d": "Tools" };
+  const teamOf = (p: string) => teams[p] ?? null;
+  const projects = ["acme/a", "acme/b", "acme/loose", "acme/c", "acme/d"];
+
+  it("groups the projects as the rail shows them, the ones in no team last", () => {
+    expect(railOrder(projects, teamOf)).toEqual(["acme/a", "acme/c", "acme/b", "acme/d", "acme/loose"]);
+  });
+
+  it("steps a project within its team, then across the edge into the next team", () => {
+    expect(stepInRail(projects, "acme/a", 1, teamOf)).toEqual({ order: ["acme/c", "acme/a", "acme/b", "acme/d", "acme/loose"], team: "Flow" });
+    expect(stepInRail(projects, "acme/c", 1, teamOf)).toEqual({ order: ["acme/a", "acme/c", "acme/b", "acme/d", "acme/loose"], team: "Tools" });
+    expect(stepInRail(projects, "acme/loose", -1, teamOf)!.team).toBe("Tools");
+    expect(stepInRail(projects, "acme/a", -1, teamOf)).toBeNull();
+    expect(stepInRail(projects, "acme/loose", 1, teamOf)).toBeNull();
+  });
+
+  it("moves a team with all its projects, the projects in no team staying last", () => {
+    expect(moveTeam(projects, "Tools", 0, teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
+    expect(moveTeam(projects, "Flow", 5, teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
   });
 });
