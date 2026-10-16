@@ -96,6 +96,34 @@ function sendMemory(memo: Memo, lines: Array<{ who: "you" | "jarvis"; text: stri
   void fetch("/api/jarvis/memory", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: memo.id, lines: kept }), keepalive }).catch(() => {});
 }
 /** The microphone needs a secure context: over plain http (the board reached by a private network's address) the browser hides it. */
+/** The microphone the owner picked, kept in this browser; none is the system's default. */
+const MIC_KEY = "shogun.jarvis.mic";
+function readMic(): string {
+  try {
+    return localStorage.getItem(MIC_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+function writeMic(id: string) {
+  try {
+    if (id) localStorage.setItem(MIC_KEY, id);
+    else localStorage.removeItem(MIC_KEY);
+  } catch {}
+}
+
+/** A microphone's name as the browser gives it, without the USB ids: `Razer Kiyo X`. */
+export function micLabel(m: { label: string }, i: number): string {
+  return m.label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)/i, "").trim() || `microphone ${i + 1}`;
+}
+function micName(mics: MediaDeviceInfo[], id: string): string {
+  const i = mics.findIndex((m) => m.deviceId === id);
+  return i >= 0 ? micLabel(mics[i]!, i) : "the microphone";
+}
+
+/** A microphone that hears nothing at all this long while Jarvis listens is said so: a closed lid, a muted device. */
+export const SILENT_MS = 4000;
+
 const NO_MIC = "the microphone needs https: open the board through your private network's https address";
 
 /** The transcript's line ids, unique over every talk on the page. */
@@ -114,6 +142,9 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const voiced = useRef<Spoken>(EMPTY_SPOKEN);
   const [voicing, setVoicing] = useState(false);
   const talk = useRef<Talk | null>(null);
+  const [mic, setMic] = useState(readMic);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [silent, setSilent] = useState(false);
   const brief = useRef("");
   const memo = useRef<Memo>(readMemo());
   /** The transcript's spoken lines now, for the callbacks a talk was started with. */
@@ -126,6 +157,40 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     return () => void talk.current?.endSession();
   }, []);
   useEffect(() => writeKept(lines), [lines]);
+
+  // The microphones the browser offers (named once it allowed one), again when one comes or goes.
+  useEffect(() => {
+    const md = navigator.mediaDevices;
+    if (!md?.enumerateDevices) return;
+    const read = () =>
+      void md
+        .enumerateDevices()
+        .then((all) => setMics(all.filter((d) => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications")))
+        .catch(() => {});
+    read();
+    md.addEventListener?.("devicechange", read);
+    return () => md.removeEventListener?.("devicechange", read);
+  }, []);
+
+  // While Jarvis listens, a microphone giving pure silence (not quiet: nothing) is said, with the picker beside it.
+  useEffect(() => {
+    if (phase !== "listening" || muted) {
+      setSilent(false);
+      return;
+    }
+    let quietFrom = performance.now();
+    const t = setInterval(() => {
+      let v = 1;
+      try {
+        v = talk.current?.getInputVolume() ?? 1;
+      } catch {}
+      if (v > 0) {
+        quietFrom = performance.now();
+        setSilent(false);
+      } else if (performance.now() - quietFrom > SILENT_MS) setSilent(true);
+    }, 250);
+    return () => clearInterval(t);
+  }, [phase, muted]);
 
   // While a talk goes on, the brief again each minute, sent only when the board changed.
   useEffect(() => {
@@ -212,13 +277,15 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       setLines([]);
     }
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop()));
+      await navigator.mediaDevices.getUserMedia({ audio: mic ? { deviceId: { exact: mic } } : true }).then((s) => s.getTracks().forEach((t) => t.stop()));
+      void navigator.mediaDevices.enumerateDevices().then((all) => setMics(all.filter((d) => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications")));
       const [{ Conversation }, session] = await Promise.all([import("@elevenlabs/client"), post<Session>("/api/jarvis/session", { resume })]);
       brief.current = session.brief;
       talk.current = await Conversation.startSession({
         // A websocket, not WebRTC: only it carries the word timings the reply is shown with.
         signedUrl: session.url,
         connectionType: "websocket",
+        ...(mic ? { inputDeviceId: mic } : {}),
         // The agent's tools, each handed to the daemon, which runs it and says what to show (`jarvis-tools/`).
         clientTools: Object.fromEntries(
           session.tools.map((name) => [
@@ -297,6 +364,14 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     }
   };
   const pause = () => void talk.current?.endSession();
+  /** Another microphone: kept for the next talks, and switched to at once in a live one. */
+  const pickMic = (id: string) => {
+    setMic(id);
+    writeMic(id);
+    setSilent(false);
+    const t = talk.current as (Talk & { changeInputDevice?(c: { inputDeviceId?: string }): Promise<void> }) | null;
+    void t?.changeInputDevice?.({ inputDeviceId: id || undefined }).catch((e: Error) => setProblem(`could not switch the microphone: ${e.message}`));
+  };
   const mute = () => {
     talk.current?.setMicMuted(!muted);
     setMuted(!muted);
@@ -381,6 +456,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
               <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
             ))}
           {problem && <p className="text-12 text-danger">{problem}</p>}
+          {silent && !problem && <p className="text-12 text-danger">{micName(mics, mic)} hears nothing at all: pick another microphone below</p>}
           {!missing && (
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-12 text-muted">
               {canMute && (
@@ -392,6 +468,23 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
                 <button type="button" className="rounded-row px-1 hover:text-text focus-visible:text-text" onClick={() => void start(false)}>
                   new talk
                 </button>
+              )}
+              {mics.length > 1 && (
+                <label className="flex items-center gap-1">
+                  <span className="sr-only">microphone</span>
+                  <select
+                    className="field-sizing-content max-w-56 truncate rounded-row bg-transparent px-1 text-12 text-muted hover:text-text focus-visible:text-text"
+                    value={mics.some((m) => m.deviceId === mic) ? mic : ""}
+                    onChange={(e) => pickMic(e.target.value)}
+                  >
+                    <option value="">mic: system default</option>
+                    {mics.map((m, i) => (
+                      <option key={m.deviceId} value={m.deviceId}>
+                        mic: {micLabel(m, i)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
               <span className="max-md:hidden">
                 <kbd className="font-mono">space</kbd> to {live ? "pause" : resumable ? "resume" : "talk"}
