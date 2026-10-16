@@ -420,17 +420,19 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
 
   return (
     <VoiceBeam type="mobile" level={level} active={live && !muted && phase !== "connecting"} colors={GLOW} theme="dark" idle={0.15} className="h-full">
-      <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,1.4fr)] justify-items-center overflow-hidden px-6 max-md:px-4">
-        <div aria-hidden="true" />
-        <JarvisOrb
-          mood={mood}
-          level={level}
-          label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
-          onClick={go}
-          disabled={!!missing || phase === "connecting"}
-          className="size-[clamp(240px,min(62vmin,60vh),860px)] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[clamp(200px,min(86vw,52vh),420px)]"
-        />
-        <div className="flex min-h-0 w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center [scrollbar-width:none]">
+      <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] justify-items-center overflow-hidden px-6 max-md:px-4">
+        {/* The orb takes the room the words leave it: a long reply makes it smaller, never cut off. */}
+        <div className="grid min-h-0 w-full place-items-center [container-type:size]">
+          <JarvisOrb
+            mood={mood}
+            level={level}
+            label={live ? "pause the talk" : resumable ? "resume the talk" : "talk to Jarvis"}
+            onClick={go}
+            disabled={!!missing || phase === "connecting"}
+            className="size-[min(100cqw,100cqh,clamp(240px,min(62vmin,60vh),860px))] rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:size-[min(100cqw,100cqh,clamp(200px,min(86vw,52vh),420px))]"
+          />
+        </div>
+        <div className="flex max-h-[62vh] min-h-[min(32vh,300px)] w-full max-w-2xl flex-col items-center gap-4 overflow-auto pt-5 pb-4 text-center">
           <div className="text-13 text-muted" aria-live="polite">
             {setup ? (
               <>
