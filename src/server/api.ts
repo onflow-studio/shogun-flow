@@ -47,6 +47,8 @@ import { AGENT_ID, signedUrl, createAgent, issueText, syncAgent, jarvisBrief, ja
 import { Confirmations, runTool, TOOLS, toolsHash, type ToolCtx } from "../jarvis-tools/index.ts";
 import { notByVoice, permissionWords } from "../jarvis-tools/types.ts";
 import { jarvisAlerts } from "../jarvis-alerts.ts";
+import { mentionsIn } from "../jarvis-mentions.ts";
+import { plainText } from "../jarvis-tools/issue.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
@@ -694,6 +696,31 @@ export function makeApi(d: ApiDeps): Hono {
     const issue = await p.tracker.issue(id).catch(() => null);
     return c.json({ text: issue ? issueText(issue) : `The tracker of ${p.project} has no issue ${id}, or did not answer.` });
   });
+  /** The issues a reply of Jarvis's names (`mentionsIn`), for the page's floating cards. */
+  app.post("/api/jarvis/mentions", async (c) => {
+    const { text } = z.object({ text: z.string().max(8000) }).parse(await c.req.json());
+    const projects = d.projects().map((p) => ({ project: p.project, linearTeam: p.config.tracker.kind === "linear" ? p.config.tracker.team : undefined }));
+    return c.json({ mentions: mentionsIn(text, projects) });
+  });
+  /** One issue as a floating card shows it: the tracker's issue, its description made plain and cut, and its timeline line when it moves. */
+  app.get("/api/p/:project/issues/:issue/card", async (c) => {
+    const p = served(c);
+    const id = c.req.param("issue");
+    if (!ISSUE_ID.test(id)) throw new Error("an issue id is a number or a key like ENG-123");
+    const issue = await p.tracker.issue(id).catch(() => null);
+    const item = timelineOf(p, Date.now()).days.flatMap((day) => day.items).find((i) => i.issue === id) ?? null;
+    if (!issue && !item) return c.json({ error: `the tracker of ${p.project} has no issue ${id}, or did not answer` }, 404);
+    return c.json({
+      project: p.project,
+      issue: id,
+      title: issue?.title ?? item!.title,
+      url: issue?.url ?? item!.url,
+      state: issue ? (issue.closed ? "closed" : (issue.state ?? "open")) : null,
+      labels: issue?.labels ?? [],
+      summary: issue ? plainText(issue.body, 360) : "",
+      line: item ? { line: item.line, now: item.now, stage: item.stage, pr: item.pr, page: item.page } : null,
+    });
+  });
   /** The brief again, for the page to send while a talk goes on. */
   app.get("/api/jarvis/brief", (c) => {
     // Asked each minute while a talk is live: a tab closed mid-talk still leaves when it was last live.
@@ -838,12 +865,11 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
 
   /** The timeline: the project's issues in motion, one line each, newest first, from the pipeline, the runs, the cards and the pull requests. */
-  app.get("/api/p/:project/timeline", (c) => {
-    const p = served(c);
-    const now = Date.now();
+  app.get("/api/p/:project/timeline", (c) => c.json(timelineOf(served(c), Date.now())));
+  const timelineOf = (p: Served, now: number) => {
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return c.json(timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), pulled: db.pulledIssues(p.project, now - 7 * 86_400_000), now }));
-  });
+    return timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), pulled: db.pulledIssues(p.project, now - 7 * 86_400_000), now });
+  };
 
   /** The issues the owner parked, each with what it waits for; and the owner's "unpark now". */
   app.get("/api/p/:project/parks", (c) => c.json({ parks: served(c).runs.parks(Date.now()) }));

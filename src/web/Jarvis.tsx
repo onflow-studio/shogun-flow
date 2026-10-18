@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { VoiceBeam } from "voice-glow";
 import { historyText, RESUME_GREETING } from "../jarvis-history.ts";
 import { get, type MachineView, post } from "./api.ts";
+import { IssueFloats, type Mention, withMentions } from "./IssueFloat.tsx";
 import { JarvisOrb, type JarvisMood } from "./JarvisOrb.tsx";
 import { addChunk, EMPTY_SPOKEN, type Spoken, wordAt, wordsOf } from "./spoken.ts";
 
@@ -121,6 +122,22 @@ function micName(mics: MediaDeviceInfo[], id: string): string {
   return i >= 0 ? micLabel(mics[i]!, i) : "the microphone";
 }
 
+/** The floating cards shown, kept in this browser so a reload keeps them. */
+const FLOATS_KEY = "shogun.jarvis.floats";
+function readFloats(): Mention[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FLOATS_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((m): m is Mention => !!m && typeof m.project === "string" && typeof m.issue === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function writeFloats(f: Mention[]) {
+  try {
+    localStorage.setItem(FLOATS_KEY, JSON.stringify(f));
+  } catch {}
+}
+
 /** A microphone that hears nothing at all this long while Jarvis listens is said so: a closed lid, a muted device. */
 export const SILENT_MS = 4000;
 
@@ -145,6 +162,13 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   const [mic, setMic] = useState(readMic);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [silent, setSilent] = useState(false);
+  /** The issues Jarvis named, shown beside the orb. */
+  const [floats, setFloats] = useState<Mention[]>(readFloats);
+  useEffect(() => writeFloats(floats), [floats]);
+  const named = (text: string) =>
+    void post<{ mentions: Mention[] }>("/api/jarvis/mentions", { text })
+      .then((r) => r.mentions.length && setFloats((f) => withMentions(f, r.mentions)))
+      .catch(() => {});
   const brief = useRef("");
   const memo = useRef<Memo>(readMemo());
   /** The transcript's spoken lines now, for the callbacks a talk was started with. */
@@ -275,6 +299,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       memo.current = newMemo();
       writeMemo(memo.current);
       setLines([]);
+      setFloats([]);
     }
     try {
       await navigator.mediaDevices.getUserMedia({ audio: mic ? { deviceId: { exact: mic } } : true }).then((s) => s.getTracks().forEach((t) => t.stop()));
@@ -293,6 +318,8 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             async (args: Record<string, unknown>) => {
               // A call with the owner's yes acts; any other looks something up.
               setBusy(typeof args?.confirm === "string" && args.confirm ? "acting" : "looking");
+              // An issue Jarvis looks at is shown beside it as it says so.
+              if (typeof args?.issue === "string" && args.issue) named(`issue ${args.issue}${typeof args.project === "string" && args.project ? ` on ${args.project}` : ""}`);
               const r = await post<{ text: string; mark: string }>(`/api/jarvis/tool/${encodeURIComponent(name)}`, { args: args ?? {} }).catch((e: Error) => ({ text: `The board could not do it: ${e.message}`, mark: `failed: ${name}` }));
               add("mark", r.mark);
               // Forgotten: what this talk said so far is not sent to be remembered either.
@@ -348,6 +375,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
           // The owner finished a sentence: Jarvis thinks until it speaks.
           if (role === "user") setBusy("thinking");
           add(role === "user" ? "you" : "jarvis", message.replace(/\[[a-z][a-z ]{0,30}\]\s*/gi, "").trim());
+          if (role !== "user") named(message);
         },
         // The owner's words while they speak: the client hands events it has no callback for to onDebug.
         onDebug: (event: unknown) => {
@@ -372,8 +400,11 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
     const t = talk.current as (Talk & { changeInputDevice?(c: { inputDeviceId?: string }): Promise<void> }) | null;
     void t?.changeInputDevice?.({ inputDeviceId: id || undefined }).catch((e: Error) => setProblem(`could not switch the microphone: ${e.message}`));
   };
+  /** Muted, Jarvis neither hears the owner nor is heard: the microphone off and its voice silenced at once, mid-sentence too. */
   const mute = () => {
-    talk.current?.setMicMuted(!muted);
+    const t = talk.current as (Talk & { setVolume?(v: { volume: number }): void }) | null;
+    t?.setMicMuted(!muted);
+    t?.setVolume?.({ volume: muted ? 1 : 0 });
     setMuted(!muted);
   };
   const live = phase !== "idle";
@@ -420,7 +451,8 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
 
   return (
     <VoiceBeam type="mobile" level={level} active={live && !muted && phase !== "connecting"} colors={GLOW} theme="dark" idle={0.15} className="h-full">
-      <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] justify-items-center overflow-hidden px-6 max-md:px-4">
+      <div className="relative grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] justify-items-center overflow-hidden px-6 max-md:px-4">
+        <IssueFloats shown={floats} onClose={(m) => setFloats((f) => f.filter((x) => x !== m))} />
         {/* The orb takes the room the words leave it: a long reply makes it smaller, never cut off. */}
         <div className="grid min-h-0 w-full place-items-center [container-type:size]">
           <JarvisOrb
