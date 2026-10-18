@@ -144,10 +144,10 @@ async function stuckCard(project: string, id: string, ctx: ToolCtx): Promise<Stu
   return card;
 }
 
-/** The choice's index on the stuck card; throws when the card does not offer it (no planner, or Linear). */
+/** The choice's index on the stuck card; throws when the card does not offer it (no planner). */
 function choiceOf(card: StuckCard, pick: "queue" | "plan" | "skip"): number {
   const i = card.choices.findIndex((ch) => (pick === "skip" ? ch.label === "skip the wait" : ch.label.startsWith(pick)));
-  if (i < 0) throw new Error(pick === "plan" ? "Its blockers cannot be planned here: no planner, or a tracker it cannot plan for. Queue them to build instead." : "The card does not offer that.");
+  if (i < 0) throw new Error(pick === "plan" ? "Its blockers cannot be planned here: the project has no planner on. Queue them to build instead." : "The card does not offer that.");
   return i;
 }
 

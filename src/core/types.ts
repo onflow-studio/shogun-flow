@@ -105,6 +105,19 @@ export interface Tracker {
   reopen(issue: string, note: string): Promise<void>;
   /** Open issues marked as worked on by an agent, by id: a daemon going live reads them to find another daemon on the project. Left out, it cannot tell. */
   working?(): Promise<string[]>;
+  /**
+   * Replaces the issue's description: the planner's plan, for a tracker its session cannot reach.
+   * Left out, the planner writes the plan into the issue itself (GitHub, through `gh`).
+   */
+  describe?(issue: string, body: string): Promise<void>;
+  /** The issue's comments, oldest first, as plain text (author, date, body), cut to a few; for a planner that cannot read them itself. */
+  comments?(issue: string): Promise<string>;
+  /**
+   * The planner ended: `planned` on `PLAN READY`, `blocked` on `PLAN BLOCKED`. `ready` when the
+   * issue was moved to the ready queue (nothing more to ask), `moved` when it moved elsewhere,
+   * `none` when the tracker moves nothing on a plan's end.
+   */
+  planEnded?(issue: string, as: "planned" | "blocked", note: string): Promise<"ready" | "moved" | "none">;
 }
 
 /** Where the code and its pull requests live. */
