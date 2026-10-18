@@ -3,7 +3,8 @@
 // never from the config file, and never in a message or an error. Work
 // comes from one team; an issue is ready when it carries the ready label, or when it is in the
 // workflow state named as ready. Claim and hand-over move the issue's state and comment on it.
-// Pull requests stay with the code host.
+// The planner's session cannot reach Linear, so the daemon reads the issue's comments for it and
+// writes the plan it gives back into the description. Pull requests stay with the code host.
 import type { Check } from "../checks.ts";
 import type { Issue, Tracker } from "../core/types.ts";
 
@@ -21,6 +22,12 @@ export interface LinearOptions {
   comments: boolean;
   /** The label that queues an issue to be planned, when the board marks one; made in the team when missing. */
   plan?: string;
+  /** The workflow state that queues an issue to be planned, instead of the plan label. */
+  planState?: string;
+  /** The state an issue moves to when its planner ends `PLAN READY`; the ready state queues it to build. */
+  plannedState?: string;
+  /** The state an issue moves to when its planner ends `PLAN BLOCKED`. */
+  needsInputState?: string;
   /** A parked issue: the state it moves to, or the label it carries (made in the team when missing). */
   waiting: { state: string } | { label: string };
   /** The "next" list: a workflow state, or a label, whose issues are pulled into the queue as it empties. */
@@ -140,10 +147,14 @@ export class LinearTracker implements Tracker {
     return state.id;
   }
 
-  /** Where an issue taken off the queue goes when ready is a state: the backlog, else a not started state other than ready. */
+  /**
+   * Where an issue taken off the queue goes when ready is a state: the backlog, else a not started
+   * state other than ready, and never the plan state, which would queue it to plan again.
+   */
   private async offState(ready: string): Promise<string> {
     const team = await this.team();
-    const other = team.states.nodes.filter((s) => s.name.toLowerCase() !== ready.toLowerCase());
+    const queues = [ready, this.opts().planState ?? ""].map((n) => n.toLowerCase());
+    const other = team.states.nodes.filter((s) => !queues.includes(s.name.toLowerCase()));
     const state = other.find((s) => s.type === "backlog") ?? other.find((s) => s.type === "unstarted");
     if (!state) throw new Error(`linear: the team ${team.key} has no backlog state to take an issue off the queue to`);
     return state.name;
@@ -226,38 +237,44 @@ export class LinearTracker implements Tracker {
 
   /**
    * To build: the ready state when ready means one, else the ready label; the plan label goes. To
-   * plan: the plan label, made in the team when missing. The planner works through the GitHub CLI,
-   * so a Linear issue marked to plan waits for that to change. Off: neither label and, when ready
-   * means a state, the team's backlog (or another not started state).
+   * plan: the plan state when one is set (the ready label goes), else the plan label, made in the
+   * team when missing. Off: neither label and, when ready means a state, the team's backlog (or
+   * another not started state). A move that sets no state of its own takes an issue in the plan
+   * state out of it, to the backlog, so it is not planned again.
    */
   async mark(issue: string, as: "ready" | "plan" | "off" | "waiting" | "next" | "later" | "wont-do", note: string): Promise<void> {
     const o = this.opts();
     const plan = o.plan ? [o.plan] : [];
     const waitingLabel = "label" in o.waiting ? [o.waiting.label] : [];
+    const leave = this.leavePlan();
     if (as === "next") {
       const to = o.next ?? { label: "next" };
       if ("label" in to) await this.ensureLabel(to.label, "#D8C8A0", "Lined up: shogun-flow pulls it into the queue as the queue empties");
-      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel] }, note);
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel], leave }, note);
       return;
     }
     if (as === "later" || as === "wont-do") {
       const to = as === "later" ? (o.later ?? { label: "later" }) : (o.wontDo ?? { label: "wont-do" });
       const nextLabel = o.next && "label" in o.next ? [o.next.label] : [];
       if ("label" in to) await this.ensureLabel(to.label, "#3F6674", as === "later" ? "Later: the product manager's move, accepted by the owner" : "Won't do: the product manager's move, accepted by the owner");
-      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...nextLabel] }, note);
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...nextLabel], leave }, note);
       return;
     }
     if (as === "waiting") {
       if ("label" in o.waiting) await this.ensureLabel(o.waiting.label, "#7FB2C2", "Parked: waits for something outside the repository, probed by shogun-flow");
-      await this.update(issue, { ...("state" in o.waiting ? { state: o.waiting.state } : { add: o.waiting.label }), remove: [...this.readyLabel(), ...plan] }, note);
+      await this.update(issue, { ...("state" in o.waiting ? { state: o.waiting.state } : { add: o.waiting.label }), remove: [...this.readyLabel(), ...plan], leave }, note);
       return;
     }
     if (as === "off") {
-      await this.update(issue, { ...("state" in o.ready ? { state: await this.offState(o.ready.state) } : {}), remove: [...this.readyLabel(), ...plan] }, note);
+      await this.update(issue, { ...("state" in o.ready ? { state: await this.offState(o.ready.state) } : {}), remove: [...this.readyLabel(), ...plan], leave }, note);
       return;
     }
     if (as === "ready") {
-      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: [...plan, ...waitingLabel] } : { state: o.ready.state, remove: [...plan, ...waitingLabel] }, note);
+      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: [...plan, ...waitingLabel], leave } : { state: o.ready.state, remove: [...plan, ...waitingLabel] }, note);
+      return;
+    }
+    if (o.planState) {
+      await this.update(issue, { state: o.planState, remove: this.readyLabel() }, note);
       return;
     }
     if (!o.plan) throw new Error("linear: no plan label is set (tracker.planLabel)");
@@ -265,9 +282,65 @@ export class LinearTracker implements Tracker {
     await this.update(issue, { add: o.plan, remove: this.readyLabel() }, note);
   }
 
-  /** The planner writes its plan through the GitHub CLI: with Linear, nothing is planned. */
+  /** With a plan state, how a move that sets no state takes an issue out of it: to the backlog. */
+  private leavePlan(): { state: string; to: () => Promise<string> } | undefined {
+    const o = this.opts();
+    if (!o.planState) return undefined;
+    return { state: o.planState, to: () => this.offState("state" in o.ready ? o.ready.state : "") };
+  }
+
+  /**
+   * The issues to plan, oldest first: those in the plan state when one is set, else the open ones
+   * carrying the plan label; each with what it waits for, read as `ready()` reads it, so an issue a
+   * blocker holds is planned once the blocker is done.
+   */
   async toPlan(): Promise<Issue[]> {
-    return [];
+    const o = this.opts();
+    const filter: Record<string, unknown> = { team: { key: { eq: o.team } } };
+    if (o.planState) filter.state = { name: { eqIgnoreCase: o.planState } };
+    else if (o.plan) Object.assign(filter, { labels: { name: { eqIgnoreCase: o.plan } }, state: OPEN });
+    else return [];
+    const d = await this.gql<{ issues: { nodes: LinearOpenIssue[] } }>(`query ToPlan($filter: IssueFilter) { issues(filter: $filter, first: 50) { nodes { ${ISSUE} ${WITH_STATE} } } }`, { filter });
+    return d.issues.nodes.sort((a, b) => a.number - b.number).map(withLinks);
+  }
+
+  /** The planner's plan as the issue's whole description; no comment, the run's own events say it. */
+  async describe(issue: string, body: string): Promise<void> {
+    const found = await this.find(issue);
+    if (!found) throw new Error(`linear: ${issue} was not found in the team ${this.opts().team}`);
+    await this.gql(`mutation Describe($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id: found.id, input: { description: body } });
+  }
+
+  /**
+   * The issue's comments for a planner, oldest first: the last `COMMENTS_MAX`, each with its author
+   * and day, cut to `COMMENTS_CHARS` from the oldest end; `(no comments)` without any.
+   */
+  async comments(issue: string): Promise<string> {
+    const d = await this.gql<{ issue: { team?: { key: string }; comments: { nodes: Array<{ body: string; createdAt: string; user: { name: string } | null }> } } | null }>(
+      `query Comments($id: String!) { issue(id: $id) { team { key } comments(first: 100) { nodes { body createdAt user { name } } } } }`,
+      { id: issue },
+    );
+    if (!d.issue || d.issue.team?.key !== this.opts().team) throw new Error(`linear: ${issue} was not found in the team ${this.opts().team}`);
+    const all = [...d.issue.comments.nodes].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const kept = all.slice(-COMMENTS_MAX).map((c) => `${c.user?.name ?? "someone"}, ${c.createdAt.slice(0, 10)}:\n${c.body.trim()}`);
+    while (kept.length > 1 && kept.join("\n\n").length > COMMENTS_CHARS) kept.shift();
+    if (!kept.length) return "(no comments)";
+    const left = all.length - kept.length;
+    const text = kept.join("\n\n");
+    return `${left ? `(${left} older comment${left === 1 ? "" : "s"} left out)\n\n` : ""}${text.length > COMMENTS_CHARS ? `${text.slice(0, COMMENTS_CHARS)}…` : text}`;
+  }
+
+  /**
+   * The planner ended: on `PLAN READY` the issue moves to the planned state, and on `PLAN BLOCKED`
+   * to the needs-input state, when set (the plan label and the ready label go). `ready` when the
+   * planned state is the ready state: the issue is queued to build.
+   */
+  async planEnded(issue: string, as: "planned" | "blocked", note: string): Promise<"ready" | "moved" | "none"> {
+    const o = this.opts();
+    const to = as === "planned" ? o.plannedState : o.needsInputState;
+    if (!to) return "none";
+    await this.update(issue, { state: to, remove: [...this.readyLabel(), ...(o.plan ? [o.plan] : [])] }, note);
+    return as === "planned" && "state" in o.ready && o.ready.state.toLowerCase() === to.toLowerCase() ? "ready" : "moved";
   }
 
   /** The "next" list in Linear's own order (the team's ranking in the state, `sortOrder`), oldest first where it says nothing. */
@@ -295,13 +368,16 @@ export class LinearTracker implements Tracker {
     return found ? toIssue(found) : null;
   }
 
-  /** Moves the issue to `state` (when given), adds and removes labels, then comments. */
-  /** `comment`: the note goes on the issue even when comments are off. */
-  private async update(id: string, change: { state?: string; add?: string; remove?: string[] }, note: string, comment = false): Promise<void> {
+  /**
+   * Moves the issue to `state` (when given; else out of `leave.state` when it is there), adds and
+   * removes labels, then comments. `comment`: the note goes on the issue even when comments are off.
+   */
+  private async update(id: string, change: { state?: string; add?: string; remove?: string[]; leave?: { state: string; to: () => Promise<string> } }, note: string, comment = false): Promise<void> {
     const issue = await this.find(id);
     if (!issue) throw new Error(`linear: ${id} was not found in the team ${this.opts().team}`);
     const input: Record<string, unknown> = {};
     if (change.state) input.stateId = await this.stateId(change.state);
+    else if (change.leave && issue.state?.name?.toLowerCase() === change.leave.state.toLowerCase()) input.stateId = await this.stateId(await change.leave.to());
     const remove = new Set((change.remove ?? []).map((n) => n.toLowerCase()));
     const kept = issue.labels.nodes.filter((l) => !remove.has(l.name.toLowerCase())).map((l) => l.id);
     const added = change.add ? await this.labelId(change.add) : null;
@@ -317,8 +393,10 @@ export class LinearTracker implements Tracker {
     return "label" in r ? [r.label] : [];
   }
 
+  /** In progress, off both queues: the ready label and the plan label go. */
   async claim(issue: string, note: string): Promise<void> {
-    await this.update(issue, { state: this.opts().states.working, remove: this.readyLabel() }, note);
+    const plan = this.opts().plan;
+    await this.update(issue, { state: this.opts().states.working, remove: [...this.readyLabel(), ...(plan ? [plan] : [])] }, note);
   }
 
   /** Filed in the configured team, in the state Linear gives a new issue there, with no label. */
@@ -391,12 +469,17 @@ export class LinearTracker implements Tracker {
 
   private async checkStates(): Promise<void> {
     const o = this.opts();
-    for (const name of [o.states.working, o.states.review, ...("state" in o.ready ? [o.ready.state] : [])]) await this.stateId(name);
+    const planning = [o.planState, o.plannedState, o.needsInputState].filter((n): n is string => !!n);
+    for (const name of [o.states.working, o.states.review, ...("state" in o.ready ? [o.ready.state] : []), ...planning]) await this.stateId(name);
   }
 }
 
 /** 20 pages of 50: a backlog beyond 1000 open issues is audited in part. */
 const MAX_PAGES = 20;
+
+/** What a planner is given of an issue's comments: the last 20, at most 8000 characters. */
+const COMMENTS_MAX = 20;
+const COMMENTS_CHARS = 8000;
 
 const KEY_FIX = `create a personal API key in Linear (Settings, Security & access) and set it on the board's settings, or export it as ${LINEAR_API_KEY_ENV}`;
 

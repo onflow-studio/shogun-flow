@@ -1549,6 +1549,122 @@ describe("a planner", () => {
     expect(tracker.log).toEqual(["claim 8"]);
   });
 
+  describe("on a tracker its session cannot reach", () => {
+    /** What the tracker was asked: the description written, the plan's end, and the comments read. */
+    let written: Array<[string, string]>;
+    let ended: Array<[string, string]>;
+    let endsAs: "ready" | "moved" | "none";
+    let read: string[];
+    beforeEach(() => {
+      written = [];
+      ended = [];
+      endsAs = "none";
+      read = [];
+      Object.assign(tracker, {
+        kind: "linear",
+        describe: async (id: string, body: string) => void written.push([id, body]),
+        comments: async (id: string) => {
+          read.push(id);
+          return "Ann, 2026-10-01:\nKeep it to one route.";
+        },
+        planEnded: async (id: string, as: string) => {
+          ended.push([id, as]);
+          return as === "planned" ? endsAs : endsAs === "none" ? "none" : "moved";
+        },
+      });
+    });
+    const PLAN = "Adds GET /version.\n\nPLAN DESCRIPTION\nAdd a version endpoint.\n\n## What to do\n\n1. Add the route.\n\n## Done when\n\n- it answers\nEND PLAN DESCRIPTION\n\nPLAN READY";
+
+    it("hands the planner the issue's comments, and no other role", async () => {
+      extraRoles = [parseRole("planner.md", "---\nname: planner\n---\nPlan {{number}}. {{reading}}", "built-in")];
+      const run = await runs.plan(OTHER, "dispatcher");
+      expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8")).toContain("its comments follow, oldest first. You cannot reach Linear from here, so this is all of it.\n\n   Ann, 2026-10-01:\n   Keep it to one route.");
+      expect(read).toEqual(["8"]);
+      await runs.start(ISSUE, "dispatcher");
+      expect(read).toEqual(["8"]);
+    });
+
+    it("writes the plan's description into the issue, and queues it to build at once when the planned state is the ready state", async () => {
+      endsAs = "ready";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toEqual([["8", "Add a version endpoint.\n\n## What to do\n\n1. Add the route.\n\n## Done when\n\n- it answers"]]);
+      expect(ended).toEqual([["8", "planned"]]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
+      expect(db.openCards()).toEqual([]);
+      expect(tracker.log).toEqual(["claim 8"]);
+      const events = db.runEvents(run.id);
+      expect(events.find((e) => e.type === "plan.queued")!.summary).toBe("#8 queued to build: the plan is written");
+      expect(events.filter((e) => e.type === "tracker").map((e) => e.summary)).toEqual(["moved #8: the plan is written", "wrote the plan into #8", "claimed #8: in progress"]);
+    });
+
+    it("asks to build a plan whose issue moved to a planned state that is not the ready one", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      const [card] = db.openCards();
+      expect(card).toMatchObject({ kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] });
+      // The tracker's own move took the issue off the queue: no release besides.
+      expect(tracker.log).toEqual(["claim 8"]);
+      await runs.answer(card!.id, { option: 0 });
+      expect(tracker.log).toEqual(["claim 8", "markReady 8"]);
+    });
+
+    it("releases the issue and asks, as on GitHub, when the tracker moves nothing at a plan's end", async () => {
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      expect(tracker.log).toEqual(["claim 8", "release 8"]);
+      expect(db.openCards()[0]).toMatchObject({ kind: "plan" });
+    });
+
+    it("holds a PLAN READY without the description on a blocked card, and the issue moves to needs input", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, "The plan adds GET /version.\n\nPLAN READY");
+      expect(written).toEqual([]);
+      expect(ended).toEqual([["8", "blocked"]]);
+      const [card] = db.openCards();
+      expect(card).toMatchObject({ kind: "blocked", question: "the planner said PLAN READY without the new description" });
+      expect(status(run.id)).toBe("idle");
+      // The owner's reply goes to the planner, which can give the description and end again.
+      await runs.answer(card!.id, { text: "give the description between its lines" });
+      expect(sessions.sent).toEqual(["text:give the description between its lines"]);
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      expect(ended).toEqual([["8", "blocked"], ["8", "planned"]]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
+    });
+
+    it("holds a plan the tracker refused to write on a blocked card", async () => {
+      Object.assign(tracker, { describe: async () => { throw new Error("linear: HTTP 500"); } });
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(db.openCards()[0]).toMatchObject({ kind: "blocked", question: expect.stringContaining("the plan could not be written into the issue") });
+      expect(db.runEvents(run.id).find((e) => e.type === "tracker.warn")!.summary).toBe("writing the plan failed: linear: HTTP 500");
+      expect(ended).toEqual([["8", "blocked"]]);
+    });
+
+    it("moves the issue to needs input on PLAN BLOCKED, and the blocked card opens as before", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, "PLAN BLOCKED: the issue does not say who may read the version");
+      expect(ended).toEqual([["8", "blocked"]]);
+      expect(written).toEqual([]);
+      expect(db.openCards()[0]).toMatchObject({ kind: "blocked", question: "the issue does not say who may read the version" });
+      expect(db.runEvents(run.id).filter((e) => e.type === "tracker").map((e) => e.summary)).toContain("moved #8: the planner needs the owner");
+    });
+
+    it("queues a product manager's proposal to plan", async () => {
+      await runs.propose("PROPOSE plan #8: it is one line", null);
+      const [card] = db.suggestionCards("acme/widgets");
+      await runs.acceptProposal(card!.id);
+      expect(tracker.log).toEqual(["mark 8 plan"]);
+      expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "accept" });
+    });
+  });
+
   it("that fails is retried as a planner, never a builder", async () => {
     const run = await runs.plan(OTHER, "dispatcher");
     for (let i = 0; i < 3; i++) {
@@ -3854,7 +3970,7 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: #7 Add a health endpoint: waits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?"]);
   });
 
-  it("offers no plan without a planner, or on a tracker that cannot be planned from", async () => {
+  it("offers no plan without a planner", async () => {
     deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "planner"], merge });
     await twice();
     expect(open()[0]).toMatchObject({ question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, or skip the wait?" });

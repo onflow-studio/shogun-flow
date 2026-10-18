@@ -44,6 +44,30 @@ export function classifyPlan(text: string): Plan | null {
   return m[1] ? { kind: "ready" } : { kind: "blocked", reason: m[2]!.replace(/[\s*_`]+$/, "") };
 }
 
+/** The lines around the issue's new description in a planner's last message, for a tracker its session cannot write. */
+export const PLAN_DESCRIPTION = "PLAN DESCRIPTION";
+export const END_PLAN_DESCRIPTION = "END PLAN DESCRIPTION";
+
+/**
+ * The issue's new description a planner gave between a `PLAN DESCRIPTION` line and an `END PLAN
+ * DESCRIPTION` line (the last such block wins; a code fence around it is dropped); null when there
+ * is none, it is never closed, or it is empty.
+ */
+export function planDescription(text: string): string | null {
+  const lines = text.split("\n");
+  const marker = (line: string, word: string) => line.replace(/^[\W_]+|[\W_]+$/g, "") === word;
+  const end = lines.findLastIndex((l) => marker(l, END_PLAN_DESCRIPTION));
+  if (end < 0) return null;
+  const start = lines.slice(0, end).findLastIndex((l) => marker(l, PLAN_DESCRIPTION));
+  if (start < 0) return null;
+  let body = lines.slice(start + 1, end);
+  while (body.length && !body[0]!.trim()) body.shift();
+  while (body.length && !body.at(-1)!.trim()) body.pop();
+  if (body.length >= 2 && /^\s*(`{3,}|~{3,})[\w-]*\s*$/.test(body[0]!) && /^\s*(`{3,}|~{3,})\s*$/.test(body.at(-1)!)) body = body.slice(1, -1);
+  const description = body.join("\n").trim();
+  return description || null;
+}
+
 /** How an ended run ended, in the one vocabulary History's rows, its filter, a run's header and the Team feed share. */
 export const ENDINGS = ["handed over", "merged", "review ok", "changes asked", "to ci-fixer", "blocked", "failed", "stopped", "lost"] as const;
 export type Ending = (typeof ENDINGS)[number];

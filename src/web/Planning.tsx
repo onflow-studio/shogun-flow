@@ -94,9 +94,7 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
       </Section>
 
       <Section title={view?.planOn && view.planning.length ? `planning · ${view.planning.length}` : "planning"} right={<span className="text-11 text-muted max-md:hidden">issues the planner writes up first, its runs, and plans waiting for your decision in the inbox</span>}>
-        {!view ? reading : !audit!.canPlan ? (
-          <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">issues from linear cannot be planned yet: the planner works through github</div>
-        ) : !view.planOn ? (
+        {!view ? reading : !view.planOn ? (
           <div className="px-[var(--gutter,1.5rem)] py-4 text-muted max-md:px-4">
             the planner is off: turn it on in <a href={link("/settings/roles")}>settings, roles</a>
           </div>

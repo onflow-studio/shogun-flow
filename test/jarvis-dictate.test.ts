@@ -60,11 +60,11 @@ describe("dictating a new issue to Jarvis", () => {
   });
 
   it("says the issue was filed when queuing it fails", async () => {
-    const { ctx } = board({ refuseMark: "issues from linear cannot be planned yet" });
+    const { ctx } = board({ refuseMark: "no plan label is set" });
     const c = new Confirmations();
     const args = { ...ARGS, queue: "plan" };
     const done = await runTool("file_issue", { ...args, confirm: tokenOf((await runTool("file_issue", args, ctx, c)).text) }, ctx, c);
-    expect(done.text).toBe("Filed issue 12 in widgets, but it could not be queued: issues from linear cannot be planned yet.");
+    expect(done.text).toBe("Filed issue 12 in widgets, but it could not be queued: no plan label is set.");
   });
 
   it("files nothing for an unknown project, or without a title", async () => {
