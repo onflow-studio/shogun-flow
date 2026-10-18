@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { eventWords, parseSlots, parseSpan, slotsText, type Slot } from "./schedule.ts";
+import { isTier, type Tier, TIERS } from "./tiers.ts";
 
 /**
  * Where in the pipeline a role runs:
@@ -52,6 +53,8 @@ export interface Role {
   agent: string | null;
   /** The account the role's runs are pinned to (`src/core/accounts.ts`); null = the pool's choice. */
   account: string | null;
+  /** `tier: high`: every run of the role starts on this tier, whatever the issue says (`src/core/tiers.ts`); null = the issue's. */
+  tier: Tier | null;
   /** When the role runs; null when it says nothing it can be run on, or says it wrong (`error`). */
   trigger: Trigger | null;
   /** `also: on issue.opened`: an event the role runs on besides its schedule; null for none. */
@@ -139,6 +142,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
       only = parseOnly(meta.only);
       if (!only) throw new Error(`only: ${meta.only}: written only: { label: "Bug report" } or only: { state: "Backlog" }`);
     }
+    if (meta.tier && !isTier(meta.tier.toLowerCase())) throw new Error(`tier: ${meta.tier}: a tier is one of ${TIERS.join(", ")}`);
   } catch (e) {
     error = `${file}: ${(e as Error).message}`;
   }
@@ -149,6 +153,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     model: meta.model || null,
     agent: meta.agent || null,
     account: meta.account || null,
+    tier: meta.tier && isTier(meta.tier.toLowerCase()) ? (meta.tier.toLowerCase() as Tier) : null,
     trigger,
     also,
     error,

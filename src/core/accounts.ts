@@ -123,11 +123,13 @@ export interface AccountView extends Account {
   heardAt: number | null;
   /** Live runs on it now. */
   runs: number;
+  /** The tiers of the live runs on it (`src/core/tiers.ts`), highest first, one per run with a tier. */
+  tiers: string[];
 }
 
-export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number): AccountView[] {
+export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => []): AccountView[] {
   return accounts.map((a) => {
     const u = usage(a.name);
-    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.resetsAt, heardAt: u.heardAt, runs: runsOn(a.name) };
+    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.resetsAt, heardAt: u.heardAt, runs: runsOn(a.name), tiers: tiersOn(a.name) };
   });
 }

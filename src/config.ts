@@ -4,7 +4,26 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { AGENT_KINDS } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
+import { CLAUDE_EFFORTS, CODEX_EFFORTS, DEFAULT_TIERS, TIERS, type TierTable } from "./core/tiers.ts";
 import { repoPaths } from "./paths.ts";
+
+/** A model's name as an agent's CLI takes it (`opus`, `claude-opus-5-5`, `gpt-5.3-codex`): one word, no shell in it. */
+const ModelName = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/, "a model's name is one word of letters, digits, dots, dashes, colons and slashes");
+
+/**
+ * The tier table (`tiers`): per tier, the Claude model and `--effort`, the Codex model and
+ * `model_reasoning_effort`, and the burn guess. Any field left out keeps its default; `null` or
+ * left out as a whole, runs start on `agent.model` as before and no effort is passed.
+ */
+const TierRow = z.strictObject({
+  claude: z.strictObject({ model: ModelName.optional(), effort: z.enum(CLAUDE_EFFORTS).optional() }).optional(),
+  codex: z.strictObject({ model: ModelName.optional(), effort: z.enum(CODEX_EFFORTS).optional() }).optional(),
+  /** The share of an account's five-hour window one run of the tier spends per hour, as a percentage. */
+  burn: z.number().min(0).max(100).optional(),
+});
+const Tiers = z
+  .strictObject(Object.fromEntries(TIERS.map((t) => [t, TierRow.optional()])) as Record<(typeof TIERS)[number], z.ZodOptional<typeof TierRow>>)
+  .transform((given): TierTable => Object.fromEntries(TIERS.map((t) => [t, { claude: { ...DEFAULT_TIERS[t].claude, ...given[t]?.claude }, codex: { ...DEFAULT_TIERS[t].codex, ...given[t]?.codex }, burn: given[t]?.burn ?? DEFAULT_TIERS[t].burn }])) as TierTable);
 
 /** An MCP server a session may use: a command it starts, or a URL it reaches. */
 const McpServer = z.union([
@@ -136,6 +155,8 @@ export const ConfigSchema = z.object({
       method: z.enum(["squash", "merge", "rebase"]).default("squash"),
     })
     .prefault({}),
+  /** The tier table (`src/core/tiers.ts`): with one, an issue's tier picks each run's model and effort; without, `agent.model` does. */
+  tiers: Tiers.nullable().default(null),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

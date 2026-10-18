@@ -759,6 +759,7 @@ export class ClaudeAgent implements Agent {
     const flags = [
       `--permission-mode ${req.permissions === "auto" ? "bypassPermissions" : "acceptEdits"}`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
+      ...(req.effort ? [`--effort ${shq(req.effort)}`] : []),
       `--name ${shq(req.name)}`,
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
       ...LOADS_NOTHING,

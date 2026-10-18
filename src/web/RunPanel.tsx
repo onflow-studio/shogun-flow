@@ -177,6 +177,11 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               cache {tokens(run.tokens_cache_read)} read · {tokens(run.tokens_cache_write)} written
             </span>
             {run.model && <span className="verbatim text-muted">{run.model}</span>}
+            {run.tier && (
+              <span className="verbatim text-muted" data-tier={run.tier}>
+                tier {run.tier}
+              </span>
+            )}
           </div>
         )}
       </div>
