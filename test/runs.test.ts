@@ -763,6 +763,100 @@ describe("a role on another agent", () => {
   });
 });
 
+describe("the run's tier", () => {
+  const tiers = ConfigSchema.parse({ tiers: {} }).tiers;
+  const startEvent = (id: string) => db.runEvents(id).find((e) => e.type === "run.start")!.summary;
+
+  it("picks the model and effort from the table: the plan's Effort line, else medium; a tier label wins over both", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge, tiers });
+    const low = await runs.start({ ...ISSUE, body: "## Plan\n\nEffort: low\n" }, "dispatcher");
+    expect(low.tier).toBe("low");
+    expect(launchScript(low.id)).toContain("--model 'sonnet' --effort 'low'");
+    expect(startEvent(low.id)).toContain("· tier low, from the plan");
+    await runs.stop(low.id);
+    const medium = await runs.start(OTHER, "dispatcher");
+    expect(medium.tier).toBe("medium");
+    expect(launchScript(medium.id)).toContain("--model 'sonnet' --effort 'medium'");
+    expect(db.runEvents(medium.id).filter((e) => e.type === "run.tier")).toEqual([]);
+    await runs.stop(medium.id);
+    const pinned = await runs.start({ ...ISSUE, body: "Effort: low", labels: ["ready", "tier:xhigh", "size:XS"] }, "dispatcher");
+    expect(pinned.tier).toBe("xhigh");
+    expect(launchScript(pinned.id)).toContain("--model 'opus' --effort 'xhigh'");
+  });
+
+  it("starts on agent.model with no table, the tier still on the run; a role's own model wins over the table's", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge });
+    const run = await runs.start({ ...ISSUE, body: "Effort: low" }, "dispatcher");
+    expect(run.tier).toBe("low");
+    expect(launchScript(run.id)).toContain("--model 'opus'");
+    expect(launchScript(run.id)).not.toContain("--effort");
+    await runs.stop(run.id);
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nmodel: haiku\n---\nWork on #{{number}}", "repository")];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const own = await runs.start(OTHER, "dispatcher");
+    expect(launchScript(own.id)).toContain("--model 'haiku' --effort 'medium'");
+  });
+
+  it("passes Codex its model and reasoning effort", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const run = await runs.start({ ...ISSUE, labels: ["ready", "size:L"] }, "dispatcher");
+    expect(run.tier).toBe("high");
+    expect(launchScript(run.id)).toContain(`--model 'gpt-5.3-codex' -c 'model_reasoning_effort="high"'`);
+  });
+
+  it("goes one tier up when a builder that ended blocked is retried, with a run.tier event; xhigh stays", async () => {
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const first = await runs.start(ISSUE, "dispatcher");
+    expect(first.tier).toBe("medium");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which port" });
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { option: 1 });
+    expect(status(first.id)).toBe("stopped");
+    const second = await runs.start(ISSUE, "retry");
+    expect(second.tier).toBe("high");
+    expect(launchScript(second.id)).toContain("--model 'opus' --effort 'high'");
+    expect(db.runEvents(second.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier high, one up from medium: the last builder run ended blocked"]);
+    // Failed, retried by the owner from its card: one more up.
+    db.updateRun(second.id, { status: "failed", outcome: "the session died", ended_at: Date.now() });
+    const failed = db.openCard({ project: "acme/widgets", run_id: second.id, kind: "failed", question: "the session died", choices: [{ label: "retry" }, { label: "leave it" }] });
+    await runs.answer(failed.id, { option: 0 });
+    const third = db.liveRuns().find((r) => r.issue === "7")!;
+    expect(third.tier).toBe("xhigh");
+    expect(db.runEvents(third.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier xhigh, one up from high: the last builder run ended failed"]);
+    db.updateRun(third.id, { status: "failed", outcome: "the session died", ended_at: Date.now() });
+    const fourth = await runs.start(ISSUE, "retry");
+    expect(fourth.tier).toBe("xhigh");
+    expect(db.runEvents(fourth.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier xhigh, one up from xhigh: the last builder run ended failed"]);
+  });
+
+  it("starts where the issue says after a builder that was handed over, and a reviewer reads a lane's pull request on high", async () => {
+    review = true;
+    lanes = [{ name: "db", paths: ["packages/db/migrations/*"] }];
+    tracker.files = ["packages/db/migrations/0042.sql"];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, lanes, tiers });
+    const builder = await runs.start(ISSUE, "dispatcher");
+    expect(builder.tier).toBe("medium");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+    expect(reviewer.tier).toBe("high");
+    expect(launchScript(reviewer.id)).toContain("--model 'opus' --effort 'high'");
+    expect(startEvent(reviewer.id)).toContain("· tier high, raised for a serial lane (by default: medium)");
+  });
+
+  it("gives a run on a schedule no tier, and the Machine page the tiers of each account's live runs", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge, tiers });
+    extraRoles = [parseRole("gardener.md", "---\nname: gardener\non: every 30m\n---\nTend {{repo}}", "repository")];
+    await runs.monitor();
+    const gardener = db.liveRuns().find((r) => r.role === "gardener");
+    expect(gardener).toBeDefined();
+    expect(gardener!.tier).toBeNull();
+    expect(launchScript(gardener!.id)).toContain("--model 'opus'");
+    expect(launchScript(gardener!.id)).not.toContain("--effort");
+    expect(startEvent(gardener!.id)).not.toContain("tier");
+  });
+});
+
 describe("a network error", () => {
   let online: boolean;
   const API_ERROR = "API Error: Can't reach the API server";

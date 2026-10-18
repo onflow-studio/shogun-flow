@@ -27,6 +27,8 @@ export interface TimelineRun {
   started_at: number;
   ended_at: number | null;
   pr: number | null;
+  /** The tier it started on (`src/core/tiers.ts`); null for a run with none. */
+  tier: Run["tier"] | null;
 }
 
 export interface TimelineCard {
@@ -167,12 +169,14 @@ export function timelineView(i: TimelineInput): TimelineView {
       const own = cardFor.get(r.id) ?? [];
       for (const c of own) cards.push({ id: c.id, kind: c.kind, question: firstLine(c.question), ts: c.ts });
       const liveStage: TimelineStage = LIVE_OF[r.role] ?? "building";
-      steps.push({ text: STARTS[r.role] ?? r.role, at: r.started_at, stage: liveStage });
+      // The start step carries the run's tier, so a retry one tier up reads as such: `building (high)`.
+      const start = STARTS[r.role] ?? r.role;
+      steps.push({ text: `${start}${r.tier ? ` (${r.tier})` : ""}`, at: r.started_at, stage: liveStage });
       if (r.ended_at === null) {
         const open = own.find((c) => c.status === "open");
         const now = liveStep(r, open);
         if (r.pr != null && r.status === "checking") steps.push({ text: `PR #${r.pr}`, at: r.last_event_at, stage: "building" });
-        if (now !== steps.at(-1)!.text) steps.push({ text: now, at: open?.ts ?? r.last_event_at, stage: liveStage });
+        if (now !== start && now !== steps.at(-1)!.text) steps.push({ text: now, at: open?.ts ?? r.last_event_at, stage: liveStage });
         continue;
       }
       const text = endingStep(r, ending ?? "stopped");
@@ -223,7 +227,7 @@ export function timelineView(i: TimelineInput): TimelineView {
       line: `${kept.length < texts.length ? "… → " : ""}${kept.join(" → ")}`,
       now: kept.at(-1)!,
       steps, cards: cards.sort((a, b) => a.ts - b.ts),
-      runs: runs.map((r) => ({ id: r.id, role: r.role, status: r.status, ending: endingOf(r), started_at: r.started_at, ended_at: r.ended_at, pr: r.pr })),
+      runs: runs.map((r) => ({ id: r.id, role: r.role, status: r.status, ending: endingOf(r), started_at: r.started_at, ended_at: r.ended_at, pr: r.pr, tier: r.tier ?? null })),
       at, merged, auto: merged && pr != null && auto.has(pr), live, page: PAGE[stage],
     });
   }

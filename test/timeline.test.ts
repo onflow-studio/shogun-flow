@@ -99,6 +99,15 @@ describe("the timeline", () => {
     expect(v.moving).toBe(3);
   });
 
+  it("says the tier a run started on in its start step, so a retry one tier up reads as such", () => {
+    const blocked = run("590", { status: "stopped", last_message: "BLOCKED: which port?", tier: "medium", started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
+    const again = run("590", { tier: "high", started_at: NOW - 20 * MIN });
+    const checking = run("591", { status: "checking", pr: 610, tier: "low", started_at: NOW - 50 * MIN });
+    const v = view({ live: [again, checking] }, { ended: [blocked] });
+    expect(lines(v)).toEqual(["#590  building (medium) → blocked: which port? → building (high)", "#591  building (low) → PR #610 → waiting on checks"]);
+    expect(v.days[0]!.items[0]!.runs.map((r) => r.tier)).toEqual(["medium", "high"]);
+  });
+
   it("says what a run waits for: a card for the owner, the merge, red checks, its place in the line", () => {
     const asking = run("1", { status: "waiting" });
     const handed = run("2", { status: "done", outcome: "ready", pr: 40, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });
