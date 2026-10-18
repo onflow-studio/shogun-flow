@@ -34,6 +34,17 @@ The project's serial lanes, each a name and the paths it covers (pull requests t
 
 When the change touches a lane's paths, write `lane: <name>` on a line of its own in the plan (several lanes: `lane: db, changelog`). Shogun Flow then builds the issues of a lane one after the other, so their pull requests never conflict.
 
+## Effort
+
+Say how hard the issue is, so the builder starts on a model and effort to match: write `Effort: <tier>` on a line of its own in the plan, one of:
+
+- `low`: a change a careful reader finishes in one sitting from the plan alone: one or two files, no design to work out, a test to copy.
+- `medium`: a change across a few files with its tests, where the plan says what to do and the code says how.
+- `high`: a change that crosses modules or touches a serial lane, a migration, or one where the builder has to work out how, not only what.
+- `xhigh`: a hard one: unfamiliar code, concurrency, a design the plan could only sketch.
+
+When in doubt, `medium`. An issue in a serial lane is built on `high` at least, whatever you write.
+
 ## When it is more than one pull request
 
 If the issue is too big for one pull request, split it rather than writing one long plan. File each part as its own issue (`gh issue create`), written up as above, and attach it to this one as a sub-issue: `gh api -X POST repos/{owner}/{repo}/issues/{{number}}/sub_issues -F sub_issue_id=<id>`, where `<id>` is the new issue's id, not its number (`gh api repos/{owner}/{repo}/issues/<n> --jq .id`). When one part must land before another, link them: `gh api -X POST repos/{owner}/{repo}/issues/<later>/dependencies/blocked_by -F issue_id=<id of the earlier one>`. Shogun Flow builds no issue while an issue blocking it is open, and no parent while its sub-issues are open, so the parts are built in order. Do not label them: the owner decides what is built. Say in this issue's plan which parts you filed.

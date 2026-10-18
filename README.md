@@ -312,7 +312,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "pull": null, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
-  "merge": { "auto": false, "method": "squash" }
+  "merge": { "auto": false, "method": "squash" },
+  "tiers": null
 }
 ```
 
@@ -366,6 +367,19 @@ What Codex does not report, so it works differently from Claude Code:
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
 
+### Tiers
+
+An issue's tier, `low`, `medium`, `high` or `xhigh`, says how hard it is, and with a tier table (`tiers`) it picks the model and the effort each run on the issue starts with, so a typo-sized issue never burns the expensive model and a hard one gets more than a typo's effort. The tier comes from, in order: the plan's `Effort: <tier>` line (the planner writes one); the tracker's estimate (GitHub `size:XS` → low, `size:S` and `size:M` → medium, `size:L` and `size:XL` → high; Linear's estimate 1 → low, 2 and 3 → medium, 5 and up → high); else `medium`. An issue in a serial lane (its plan names one, or its pull request touches a lane's paths) is raised to at least `high`. A role pins a tier for its runs with `tier: high` in its frontmatter, and the issue's own `tier:<name>` label (`tier:xhigh`) overrides everything. A builder that ends blocked or failed and is built again (your retry, the issue queued again) starts one tier up, `xhigh` staying `xhigh`, with a `run.tier` event; a ci-fixer and a session re-homed on another account are not retries. The tier shows on the run page, in the timeline's steps (`building (high)`) and beside each account's live runs on the Machine page.
+
+The table lives in `shogun.config.json` under `tiers`. Without it (`null`, the default), every run starts on `agent.model` and no effort is passed, as before; with it, a field left out keeps its default, so `"tiers": {}` turns the defaults on and `"tiers": { "high": { "claude": { "effort": "max" } } }` changes one thing. Per tier: the Claude Code model and `--effort` (`low`, `medium`, `high`, `xhigh`, `max`), the Codex model and `model_reasoning_effort` (`minimal`, `low`, `medium`, `high`, `xhigh`), and `burn`, the share of an account's five-hour window one run of the tier is expected to spend per hour. A role's own `model:` still wins over the table's. A model name that is not one word is refused at load with its key named.
+
+| Tier | Claude Code | Codex | burn |
+| --- | --- | --- | --- |
+| `low` | sonnet, effort low | gpt-5.1-codex-mini, low | 6 |
+| `medium` | sonnet, medium | gpt-5.1-codex-mini, medium | 10 |
+| `high` | opus, high | gpt-5.3-codex, high | 18 |
+| `xhigh` | opus, xhigh | gpt-5.3-codex, xhigh | 25 |
+
 ### A note to every agent
 
 Sometimes every agent needs to know something now: the staging database is down until noon, nobody touches the billing module today. A note is set on Settings → Notes, on the Team page above the feed, from the terminal (`shogun-flow note <path> "…"`), or by asking HR in its chat. It is typed into every live session of the project at once, as `NOTE FROM THE OWNER: …` (a session waiting on a prompt is skipped and said so: typed there, it would answer the prompt), and every session that starts later is told it with its instructions, until it is cleared (`clear` on the board, `shogun-flow note <path> --clear`). The note is kept on this machine, never in the repository, and every session reached is an event on Activity.
@@ -388,7 +402,7 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent` and, `default` and `paths`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and, `triage`, and thwo reviewers that ship off, `security-reviewer` maintenancd `ux-re vieweroles below`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent`, `tier`, `default` and `paths`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and, `triage`, and thwo reviewers that ship off, `security-reviewer` maintenancd `ux-re vieweroles below`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
 `on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 

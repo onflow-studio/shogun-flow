@@ -19,6 +19,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - Dispatch: ready issues start under a cap per machine, shared fairly between repositories; an issue another open one blocks, or one with open sub-issues, waits.
 - Each run gets its own git worktree and branch, and ends with a pull request handed to you, or a question.
 - Roles: builder, reviewer (one round of changes at most), CI fixer for a red pull request, planner for an issue too large to build at once, and your own in `.shogun/roles/`, each run at a place in the pipeline or on a schedule.
+- Tiers: an issue's size (`low`, `medium`, `high`, `xhigh`, from the plan's `Effort:` line, the tracker's estimate, or `medium`; at least `high` in a serial lane; a role's `tier:` pin or the issue's `tier:<name>` label overrides it) picks each run's model and effort from a table in `shogun.config.json` (`tiers`, off until set; `agent.model` applies without it). A builder retried after ending blocked or failed starts one tier up, with a `run.tier` event. The tier shows on the run page, the timeline and the Machine page's accounts.
 - Working with others: how agents may act and auto-merge are confirmed on each machine, whatever the committed config says, and a daemon refuses to go live on a repository another one works.
 - Opt-in auto-merge through a merge line, one pull request at a time; or merge from the Merge page. Only the daemon merges, never an agent. A merged pull request can be reverted from the board.
 - Trackers: GitHub Issues, and Linear. Agents: Claude Code and Codex.

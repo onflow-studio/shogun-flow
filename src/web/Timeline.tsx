@@ -51,6 +51,7 @@ function Opened({ item, project }: { item: TimelineItem; project: string }) {
                   <RunMark run={{ status: r.status, role: r.role }} />
                   <a href={link(`/${runPage(r)}/${r.id}`, project)} className="min-w-0 flex-1 truncate">
                     {r.role} · {r.ending ?? statusLabel(r)}
+                    {r.tier && <span className="text-muted"> · tier {r.tier}</span>}
                   </a>
                   <span className="flex-none text-11 text-muted"><Ago ts={r.ended_at ?? r.started_at} /> ago</span>
                 </li>

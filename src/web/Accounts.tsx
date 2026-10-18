@@ -42,7 +42,14 @@ export function Ring({ headroom, exhausted, size = 14, label }: { headroom: numb
   return <span className="account-ring" role="img" aria-label={label} style={{ width: size, height: size, "--ring-hue": hue, "--ring-deg": `${deg}deg` } as CSSProperties} data-ring={Math.round(headroom * 100)} />;
 }
 
-/** One account's line: ring, name, agent, headroom and the live runs on it. */
+/** The tiers of an account's live runs in a few words: `high ×2, medium`. */
+export function tiersLine(tiers: string[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tiers) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(", ");
+}
+
+/** One account's line: ring, name, agent, headroom and the live runs on it, with their tiers. */
 function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: React.ReactNode }) {
   const h = headroomText(a, now);
   return (
@@ -53,7 +60,12 @@ function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: R
           <span className="verbatim font-medium text-text">{a.name}</span>
           <span className="text-11 text-muted">{a.agent}</span>
           {a.pinned && <span className="badge" style={{ "--hue": "var(--color-accent)" } as CSSProperties}>pinned</span>}
-          {a.runs > 0 && <span className="text-11 text-accent">{a.runs} {a.runs === 1 ? "run" : "runs"}</span>}
+          {a.runs > 0 && (
+            <span className="text-11 text-accent" data-tiers={a.tiers?.join(",") ?? ""}>
+              {a.runs} {a.runs === 1 ? "run" : "runs"}
+              {a.tiers?.length ? <span className="text-muted"> · {tiersLine(a.tiers)}</span> : null}
+            </span>
+          )}
         </span>
         <span className="verbatim block truncate text-11 text-muted" title={a.configDir ?? a.home ?? ""}>{a.configDir ?? a.home ?? "the owner's own login"}</span>
       </span>

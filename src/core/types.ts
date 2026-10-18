@@ -18,6 +18,8 @@ export interface Issue {
   state?: string;
   /** True when the issue is closed; left out when the tracker does not say. */
   closed?: boolean;
+  /** The tracker's estimate in points (Linear's), read as a tier (`src/core/tiers.ts`); left out where the tracker has none, or none is set. */
+  estimate?: number | null;
 }
 
 export type Checks = "green" | "red" | "pending" | "none";
@@ -222,6 +224,8 @@ export interface LaunchRequest {
   promptFile: string;
   permissions: Permissions;
   model: string | null;
+  /** The effort the session runs at, in the agent's own words (Claude Code's `--effort`, Codex's `model_reasoning_effort`); null or left out, the agent's default. */
+  effort?: string | null;
   env: Record<string, string>;
   /** The shell command that forwards one of the agent's events to the daemon. */
   hookCommand(event: string): string;
@@ -394,6 +398,8 @@ export interface Run {
   account: string | null;
   /** On the owner's revert: the merged pull request its pull request reverts. Never merged on its own. */
   reverts?: number | null;
+  /** The issue's tier the run started on (`src/core/tiers.ts`): what picked its model and effort; null on a run with no issue of its own. */
+  tier?: "low" | "medium" | "high" | "xhigh" | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */
