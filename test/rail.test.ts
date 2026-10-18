@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -100,5 +100,14 @@ describe("the rail's order by team", () => {
   it("moves a team with all its projects, the projects in no team staying last", () => {
     expect(moveTeam(projects, "Tools", 0, teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
     expect(moveTeam(projects, "Flow", 5, teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
+  });
+
+  it("puts the current project's team first, the rest in the owner's order", () => {
+    const teams: Record<string, string> = { "acme/a": "flow", "acme/b": "work", "acme/c": "flow", "acme/d": "work" };
+    const teamOf = (p: string) => teams[p] ?? null;
+    const all = ["acme/a", "acme/b", "acme/c", "acme/d", "acme/loose"];
+    expect(railOrder(teamFirst(all, "acme/d", teamOf), teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
+    expect(teamFirst(all, "acme/a", teamOf)).toEqual(["acme/a", "acme/c", "acme/b", "acme/d", "acme/loose"]);
+    expect(teamFirst(all, "acme/loose", teamOf)).toEqual(all);
   });
 });

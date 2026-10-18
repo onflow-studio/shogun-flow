@@ -1,7 +1,7 @@
 import { type KeyboardEvent as KeyEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ProjectRow, projectIndex } from "./api.ts";
 import { hasTeams, teamAt, teamName, teamsOf } from "../teams.ts";
-import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTeam, moveTo, railNames, railOrder, selectorLine, stepInRail, stepProject, switchTarget } from "./rail.ts";
+import { DRAG_PX, dropIndex, filterProjects, LONG_PRESS_MS, moveBy, movedText, moveTeam, moveTo, railNames, railOrder, selectorLine, stepInRail, stepProject, switchTarget, teamFirst } from "./rail.ts";
 import type { View } from "./route.ts";
 import { HUES, Orb, typing } from "./ui.tsx";
 
@@ -14,18 +14,24 @@ const square = (project: string) => <span aria-hidden="true" className="inline-b
  * by drag (a long press for a finger) or Alt+arrows; the daemon keeps the order. Given `pages`, it is the rail's list
  * instead: every project at once, grouped by team, the current one with its pages under it, and `g j` focuses it.
  */
-export function ProjectSelector({ projects, rows, current, view, id, picking = 0, onReorder, onTeam, pages }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void; /** A project dropped inside another team joins it. */ onTeam?(project: string, team: string | null): void; /** The current project's pages: the list is laid out in the rail, every project shown. */ pages?: ReactNode }) {
+export function ProjectSelector({ projects: saved, rows, current, view, id, picking = 0, onReorder, onTeam, pages }: { projects: string[]; rows: ProjectRow[]; current: string; view: View; id: string | null; /** Moves each time `g j` asks it to open. */ picking?: number; onReorder(order: string[]): void; /** A project dropped inside another team joins it. */ onTeam?(project: string, team: string | null): void; /** The current project's pages: the list is laid out in the rail, every project shown. */ pages?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const filter = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  const names = railNames(projects);
+  const names = railNames(saved);
   const rowOf = (p: string) => rows.find((r) => r.project === p) ?? null;
   const target = (p: string) => switchTarget(p, view, id, rowOf(p)?.started ?? true);
   const row = rowOf(current);
   const line = selectorLine(row);
   const teamOf = (p: string) => rowOf(p)?.team ?? null;
+  // In the rail the current project's team comes first; a move there saves the order as shown.
+  const projects = pages !== undefined ? teamFirst(saved, current, teamOf) : saved;
+  // Another project open: the rail shows its team from the top.
+  useLayoutEffect(() => {
+    if (pages !== undefined) box.current?.scrollTo({ top: 0 });
+  }, [current]);
 
   // ---- opening and closing ----
   const close = (focusButton = false) => {
@@ -68,7 +74,7 @@ export function ProjectSelector({ projects, rows, current, view, id, picking = 0
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || (e.key !== "[" && e.key !== "]")) return;
-      const next = stepProject(projects, current, e.key === "[" ? -1 : 1);
+      const next = stepProject(saved, current, e.key === "[" ? -1 : 1);
       if (!next || next === current) return;
       e.preventDefault();
       location.hash = target(next);

@@ -148,6 +148,17 @@ export function movedText(name: string, order: string[], project: string): strin
   return `moved ${name} to ${order.indexOf(project) + 1} of ${order.length}`;
 }
 
+/**
+ * The rail's list with the current project's team first, its projects in their order, so the project open and its pages
+ * sit at the top; the other teams follow in the owner's order. A current project in no team changes nothing: those stay last.
+ */
+export function teamFirst(projects: string[], current: string, teamOf: (project: string) => string | null): string[] {
+  const team = teamName(teamOf(current));
+  if (!team || !projects.includes(current)) return projects;
+  const mine = projects.filter((p) => teamName(teamOf(p)) === team);
+  return [...mine, ...projects.filter((p) => !mine.includes(p))];
+}
+
 /** The rail's order: the projects as its teams group them, the projects in no team last. */
 export function railOrder(projects: string[], teamOf: (project: string) => string | null): string[] {
   return teamsOf(projects, teamOf).flatMap((g) => g.projects);
