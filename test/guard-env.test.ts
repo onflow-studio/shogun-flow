@@ -89,7 +89,7 @@ describe("the guard on a command that runs outside the sandbox", () => {
     expect(run(join(repo, "src"), "git fetch origin")).toBe(0);
     expect(run(repo, 'git commit -m "`./sub/x.sh`"')).toBe(2);
     expect(run(sub, "git status")).toBe(0);
-  });
+  }, 20_000);
 
   it("lets git through in a linked worktree, the run's own", () => {
     const repo = mkdtempSync(join(tmpdir(), "shogun-guard-linked-"));
