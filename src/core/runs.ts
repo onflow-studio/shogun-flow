@@ -17,12 +17,13 @@ import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
+import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./tiers.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
@@ -52,7 +53,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[] };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -631,13 +632,15 @@ export class RunManager {
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    const run = await this.withIssue(issue.id, async () => {
+    const { run, pick } = await this.withIssue(issue.id, async () => {
       let workdir: string;
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
       let comments: string | undefined;
+      let tier: TierPick | null = null;
       try {
+        tier = await this.tierFor(issue, role, after);
         // A builder in a serial lane is told what it merges after.
         lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
         // A planner whose session cannot reach the tracker is handed the issue's comments.
@@ -647,12 +650,14 @@ export class RunManager {
       } finally {
         this.preparing--;
       }
-      return this.saveRun(id, issue, role, branch, workdir, head, after, lane, comments);
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, after, lane, tier?.tier ?? null, comments), pick: tier };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
     if (placeOf(role) === "build" && !after) for (const name of lanesOf(issue, this.lanes())) this.event(run, "shogun", "lane.hold", name);
-    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}`);
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${pick ? ` · tier ${pick.why}` : ""}`);
+    // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
+    if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
     if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
     try {
@@ -674,8 +679,31 @@ export class RunManager {
     return run;
   }
 
+  /**
+   * The tier a run on an issue starts on (`tierOf`); null for a run on the project or the base
+   * branch. A builder is read against the last builder run on the issue (one up after a blocked or
+   * failed one), and a run with a pull request against its files (a lane raises the floor).
+   */
+  private async tierFor(issue: Issue, role: Role, after?: { pr?: number }): Promise<TierPick | null> {
+    if (this.onProject({ issue: issue.id } as Run)) return null;
+    const previous = placeOf(role) === "build" ? (this.d.db.issueRuns(this.d.project, issue.id).filter((r) => r.ended_at !== null && this.placeOfRun(r) === "build").at(-1) ?? null) : null;
+    const pr = after?.pr ?? previous?.pr ?? null;
+    const files = pr != null && this.lanes().length ? await this.filesOf(pr) : null;
+    return tierOf({ issue, role, lanes: this.lanes(), files, previous: previous ? { tier: previous.tier ?? null, ending: endingOf(previous) ?? "stopped" } : null });
+  }
+
+  /** The files of a pull request's diff, as last read for the lanes (`prFiles`, kept a minute), else read now; null when the code host cannot list them. */
+  private async filesOf(pr: number): Promise<string[] | null> {
+    const kept = this.prFiles.get(pr);
+    if (kept && Date.now() - kept.at < LANE_FILES_MS) return kept.files;
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    const files = state?.files ?? null;
+    this.prFiles.set(pr, { at: Date.now(), files });
+    return files;
+  }
+
   /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", comments?: string): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
@@ -718,6 +746,7 @@ export class RunManager {
       tokens_cache_write: 0,
       model: null,
       account: this.pickAccountFor(role.agent ?? this.d.agent.kind, role)?.name ?? null,
+      tier,
     };
     db.insertRun(run);
     this.launching.add(id);
@@ -736,6 +765,8 @@ export class RunManager {
     if (envFile?.logins?.length) this.d.db.addEvent(this.d.project, run.id, "shogun", "env.logins-dropped", `not passed to the session: ${envFile.logins.join(", ")}, a GitHub login inside the sandbox`);
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
+    // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
+    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier);
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -744,7 +775,8 @@ export class RunManager {
       promptFile,
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
-      model: role?.model ?? (agent === this.d.agent ? settings.model : null),
+      model: role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null),
+      effort: tiered?.effort ?? null,
       env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,

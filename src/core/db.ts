@@ -93,6 +93,7 @@ export class Db {
     for (const column of ["tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write"]) if (!columns.includes(column)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
     if (!columns.includes("account")) this.db.exec("ALTER TABLE runs ADD COLUMN account TEXT");
+    if (!columns.includes("tier")) this.db.exec("ALTER TABLE runs ADD COLUMN tier TEXT");
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
     for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);

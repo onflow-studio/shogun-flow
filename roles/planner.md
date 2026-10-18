@@ -34,6 +34,17 @@ The project's serial lanes, each a name and the paths it covers (pull requests t
 
 When the change touches a lane's paths, write `lane: <name>` on a line of its own in the plan (several lanes: `lane: db, changelog`). Shogun Flow then builds the issues of a lane one after the other, so their pull requests never conflict.
 
+## Effort
+
+Say how hard the issue is, so the builder starts on a model and effort to match: write `Effort: <tier>` on a line of its own in the plan, one of:
+
+- `low`: a change a careful reader finishes in one sitting from the plan alone: one or two files, no design to work out, a test to copy.
+- `medium`: a change across a few files with its tests, where the plan says what to do and the code says how.
+- `high`: a change that crosses modules or touches a serial lane, a migration, or one where the builder has to work out how, not only what.
+- `xhigh`: a hard one: unfamiliar code, concurrency, a design the plan could only sketch.
+
+When in doubt, `medium`. An issue in a serial lane is built on `high` at least, whatever you write.
+
 ## When it is more than one pull request
 
 If the issue is too big for one pull request, split it rather than writing one long plan. {{splitting}}

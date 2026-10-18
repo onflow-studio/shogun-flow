@@ -49,6 +49,8 @@ interface LinearIssue {
   description: string | null;
   url: string;
   labels: { nodes: Array<{ id: string; name: string }> };
+  /** The estimate in points, when the team sets one. */
+  estimate?: number | null;
   team?: { key: string };
   state?: { type: string; name?: string };
 }
@@ -67,7 +69,7 @@ interface LinearTeam {
   states: { nodes: Array<{ id: string; name: string; type: string }> };
 }
 
-const ISSUE = "id identifier number title description url labels { nodes { id name } }";
+const ISSUE = "id identifier number title description url estimate labels { nodes { id name } }";
 /** Issues that are done, cancelled or closed as a duplicate (Linear's own state type) never come back to the queue. */
 const CLOSED_TYPES = ["completed", "canceled", "duplicate"];
 const OPEN = { type: { nin: CLOSED_TYPES } };
@@ -93,7 +95,7 @@ function withLinks(i: LinearOpenIssue): Issue {
 }
 
 function toIssue(i: LinearIssue): Issue {
-  return { id: i.identifier, title: i.title, body: i.description ?? "", url: i.url, labels: i.labels.nodes.map((l) => l.name) };
+  return { id: i.identifier, title: i.title, body: i.description ?? "", url: i.url, labels: i.labels.nodes.map((l) => l.name), ...(typeof i.estimate === "number" ? { estimate: i.estimate } : {}) };
 }
 
 export class LinearTracker implements Tracker {

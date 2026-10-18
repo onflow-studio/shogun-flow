@@ -53,6 +53,7 @@ import { withoutPrompt } from "../jarvis-tools/runs.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
+import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
 import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
@@ -950,7 +951,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/issues/:issue/runs", (c) => {
     const p = served(c);
     const runs = db.issueRuns(p.project, c.req.param("issue").replace(/^#/, "").slice(0, 80));
-    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r), tokens_in: r.tokens_in, tokens_out: r.tokens_out, tokens_cache_read: r.tokens_cache_read, tokens_cache_write: r.tokens_cache_write, model: r.model })) });
+    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r), tokens_in: r.tokens_in, tokens_out: r.tokens_out, tokens_cache_read: r.tokens_cache_read, tokens_cache_write: r.tokens_cache_write, model: r.model, tier: r.tier ?? null })) });
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
@@ -1548,7 +1549,8 @@ export function makeApi(d: ApiDeps): Hono {
     const now = Date.now();
     const usage = (name: string) => readUsage(db.setting(usageKey(name)));
     const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
-    return accountViews(d.home().accounts, usage, runsOn, now);
+    const tiersOn = (name: string) => db.liveRuns().filter((r) => r.account === name && r.tier).map((r) => r.tier!).sort((a, b) => TIERS.indexOf(b) - TIERS.indexOf(a));
+    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn);
   };
   /** The worktrees no live run uses, over every served project, each with the run that left it. */
   const worktreesLeft = async () => {

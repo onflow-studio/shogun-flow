@@ -223,6 +223,7 @@ export class CodexAgent implements Agent {
       `-c ${shq("features.network_proxy=true")}`,
       `-c "$(cat ${shq(`${req.runDir}/permissions.toml`)})"`,
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
+      ...(req.effort ? [`-c ${shq(`model_reasoning_effort=${toml(req.effort)}`)}`] : []),
       `--cd ${shq(req.workdir)}`,
       // A worktree Codex has not seen would otherwise open on a question about trusting it.
       `-c ${shq(`projects.${toml(req.workdir)}.trust_level="trusted"`)}`,
