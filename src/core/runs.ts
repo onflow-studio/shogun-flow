@@ -1505,6 +1505,15 @@ export class RunManager {
   }
 
   /** The last reviewer's verdict on a pull request, as the Merge page says it; `none` when no reviewer read it. */
+  /** The prompt a run's session started with, or null when its folder no longer has it. */
+  promptOf(id: string): string | null {
+    try {
+      return readFileSync(join(this.d.dataDir, "runs", id, "prompt.txt"), "utf8");
+    } catch {
+      return null;
+    }
+  }
+
   reviewOf(pr: number): MergeItem["review"] {
     return this.verdict(pr);
   }

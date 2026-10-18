@@ -10,7 +10,7 @@ import { historyText, RESUME_GREETING } from "../jarvis-history.ts";
 import { get, type MachineView, post } from "./api.ts";
 import { IssueFloats, type Mention, withMentions } from "./IssueFloat.tsx";
 import { JarvisOrb, type JarvisMood } from "./JarvisOrb.tsx";
-import { addChunk, EMPTY_SPOKEN, type Spoken, wordAt, wordsOf } from "./spoken.ts";
+import { addChunk, cardOfWord, EMPTY_SPOKEN, type Spoken, withCardLinks, wordAt, wordsOf } from "./spoken.ts";
 
 type Phase = "idle" | "connecting" | "listening" | "speaking";
 /** A line of the transcript: the owner's, Jarvis's, or a mark between talks (`paused`). */
@@ -90,6 +90,23 @@ function writeMemo(m: Memo): void {
     // Storage refused: the memo lives as long as the page.
   }
 }
+/**
+ * The music around a talk (`POST /api/jarvis/music`). A headset whose microphone opens switches to its call mode and the
+ * sound drops for a moment, and again when it closes: the music pauses before the microphone opens (`HOLD_SETTLE_MS` for
+ * it to stop) and plays again only once the headset is back (`RELEASE_AFTER_MS` after the talk).
+ */
+const HOLD_SETTLE_MS = 300;
+const RELEASE_AFTER_MS = 1500;
+
+async function holdMusic(hold: boolean, keepalive = false): Promise<boolean> {
+  try {
+    const r = await fetch("/api/jarvis/music", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hold }), keepalive });
+    return ((await r.json()) as { held?: boolean }).held === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Sends a talk's lines for Jarvis to remember; `keepalive` when the tab is closing. */
 function sendMemory(memo: Memo, lines: Array<{ who: "you" | "jarvis"; text: string }>, keepalive = false): void {
   const kept = lines.slice(memo.from).slice(-400).map(({ who, text }) => ({ who, text: text.slice(0, 4000) }));
@@ -275,10 +292,21 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
 
   const said = lines.filter((l): l is Line & { who: "you" | "jarvis" } => l.who !== "mark");
   spoken.current = said;
-  // A tab closed mid-talk: what was said is still kept.
+  // Whether the music is held for a talk, and the release waiting for the headset to come back.
+  const held = useRef(false);
+  const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const letGo = () => {
+    clearTimeout(release.current);
+    release.current = setTimeout(() => {
+      held.current = false;
+      void holdMusic(false);
+    }, RELEASE_AFTER_MS);
+  };
+  // A tab closed mid-talk: what was said is still kept, and the music plays again.
   useEffect(() => {
     const away = () => {
       if (talk.current) sendMemory(memo.current, spoken.current, true);
+      if (held.current) void holdMusic(false, true);
     };
     window.addEventListener("pagehide", away);
     return () => window.removeEventListener("pagehide", away);
@@ -300,6 +328,12 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       writeMemo(memo.current);
       setLines([]);
       setFloats([]);
+    }
+    // The music stops before the microphone opens; a talk resumed before the release keeps it held.
+    clearTimeout(release.current);
+    if (!held.current) {
+      held.current = true;
+      if (await holdMusic(true)) await new Promise((r) => setTimeout(r, HOLD_SETTLE_MS));
     }
     try {
       await navigator.mediaDevices.getUserMedia({ audio: mic ? { deviceId: { exact: mic } } : true }).then((s) => s.getTracks().forEach((t) => t.stop()));
@@ -340,6 +374,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
           setBusy(null);
           // The daemon is told the talk ended (the next new talk's catch-up starts here) and keeps what was said.
           void post("/api/jarvis/ended", {}).catch(() => {});
+          letGo();
           sendMemory(memo.current, spoken.current);
           // Said when the talk did not end by the owner's hand.
           if (details.reason === "error") setProblem(`the talk dropped: ${details.message}`);
@@ -385,6 +420,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
       });
     } catch (e) {
       talk.current = null;
+      letGo();
       setPhase("idle");
       setBusy(null);
       const msg = (e as Error).message;
@@ -484,7 +520,7 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
             (lastYou || lastJarvis ? (
               <div className="grid gap-3">
                 {lastYou && <p className="line-clamp-3 text-13 leading-relaxed text-muted">{lastYou}</p>}
-                {phase === "speaking" ? voicing && <SaidNow spoken={voiced} /> : lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{lastJarvis}</p>}
+                {phase === "speaking" ? voicing && <SaidNow spoken={voiced} /> : lastJarvis && <p className="line-clamp-6 text-15 leading-relaxed text-text">{linked(lastJarvis)}</p>}
               </div>
             ) : (
               <p className="text-13 text-muted">ask what needs you, what is stuck, or how a project is doing</p>
@@ -536,6 +572,21 @@ export function Jarvis({ onError }: { onError(e: string): void }) {
   );
 }
 
+const CARD_LINK = "text-inherit underline decoration-dim underline-offset-4 hover:decoration-accent";
+
+/** A reply with each card it names a link to that card in the inbox, to check what Jarvis read out. */
+function linked(text: string) {
+  return withCardLinks(text).map((p, k) =>
+    typeof p === "string" ? (
+      p
+    ) : (
+      <a key={k} href={p.href} className={CARD_LINK}>
+        {p.text}
+      </a>
+    ),
+  );
+}
+
 /**
  * Jarvis's reply as it is said: only the words said so far, the one being said in bold, so the text never runs ahead
  * of the voice; a long reply keeps its latest `SAID_TAIL` words. It follows its own clock (one frame at a time while
@@ -560,12 +611,23 @@ function SaidNow({ spoken }: { spoken: { current: Spoken } }) {
   return (
     <p className="text-15 leading-relaxed text-text" aria-live="off">
       {from > 0 && <span className="text-muted">… </span>}
-      {words.slice(from, at + 1).map((w, k) => (
-        <span key={from + k} className={from + k === at ? "font-semibold" : undefined}>
-          {w.text}
-          {from + k < at ? " " : ""}
-        </span>
-      ))}
+      {words.slice(from, at + 1).map((w, k) => {
+        const i = from + k;
+        // The number is said once the card's address is known: the word after `card` may not be said yet.
+        const href = cardOfWord(words[i - 1]?.text, w.text, i < at ? words[i + 1]?.text : undefined);
+        return (
+          <span key={i} className={i === at ? "font-semibold" : undefined}>
+            {href ? (
+              <a href={href} className={CARD_LINK}>
+                {w.text}
+              </a>
+            ) : (
+              w.text
+            )}
+            {i < at ? " " : ""}
+          </span>
+        );
+      })}
     </p>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Confirmations, runTool, TOOLS, type ToolCtx } from "../src/jarvis-tools/index.ts";
-import { screenLines } from "../src/jarvis-tools/runs.ts";
+import { screenLines, withoutPrompt } from "../src/jarvis-tools/runs.ts";
 import type { Card, Run } from "../src/core/types.ts";
 
 const run = (over: Partial<Run> = {}): Run =>
@@ -37,7 +37,7 @@ function board(opts: { runs?: Run[]; cards?: Record<string, Card[]>; screen?: st
     async call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
       sent.push({ method, path, ...(body !== undefined ? { body } : {}) });
       if (method === "GET" && /\/issues\/[^/]+\/runs$/.test(path)) return { runs: runs.map((r) => ({ ...r, ending: r.ended_at == null ? null : "stopped" })) } as T;
-      const m = path.match(/\/runs\/([^/]+)$/);
+      const m = path.match(/\/runs\/([^/?]+)(\?bare=1)?$/);
       if (method === "GET" && m) {
         const r = runs.find((x) => x.id === m[1]);
         if (!r) throw new Error("no such run");
@@ -169,6 +169,16 @@ describe("Jarvis's run tools", () => {
     expect(r.text).not.toContain("tmux");
     expect(screenLines(screen)).toHaveLength(12);
     expect(b.posts()).toEqual([]);
+  });
+
+  it("reads a screen without the lines that echo the session's prompt, its examples among them", async () => {
+    const prompt = "You are the PRODUCT MANAGER.\n\n## How to end\n\nEnd with one line per proposal:\n\n```\nPROPOSE build #10: written up and small, and the goal needs it\nPROPOSE plan #11: the goal needs it, but it says nothing about when it is done\n```\n";
+    const screen = ["  How to end", "  End with one line per proposal:", "  PROPOSE build #10: written up and small, and the goal needs it", "  PROPOSE plan #11: the goal needs it, but it says", "  nothing about when it is done", "⏺ Login expired · Please run /login", "  Not logged in · Run /login", "❯ "].join("\n");
+    expect(screenLines(withoutPrompt(screen, prompt))).toEqual(["⏺ Login expired · Please run /login", "Not logged in · Run /login", "❯"]);
+    expect(withoutPrompt(screen, null)).toBe(screen);
+    const b = board({ screen });
+    await runTool("read_screen", { project: "widgets", issue: "42" }, b.ctx, new Confirmations());
+    expect(b.sent.some((s) => s.method === "GET" && s.path.endsWith("/runs/r2?bare=1"))).toBe(true);
   });
 
   it("looks now and says what the pass starts, or why nothing", async () => {

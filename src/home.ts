@@ -95,6 +95,8 @@ export const HomeConfigSchema = z.object({
       tools: z.string().max(64).optional(),
       /** Whether Jarvis speaks up in a live talk when something needs the owner (`src/jarvis-alerts.ts`); on unless false. */
       interrupt: z.boolean().optional(),
+      /** Whether Radio Flow pauses while the owner talks to Jarvis on this machine (`src/music.ts`); on unless false. */
+      music: z.boolean().optional(),
     })
     .prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */

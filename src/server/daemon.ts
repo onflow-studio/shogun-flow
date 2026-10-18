@@ -43,6 +43,7 @@ import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
 import { daemonToken, runSecret, TOKEN_HEADER } from "../token.ts";
 import { makeApi, type Served } from "./api.ts";
+import { holdMusic } from "../music.ts";
 
 const MONITOR_SEC = 15;
 /** How often the machine is measured between dispatches. */
@@ -659,6 +660,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   // ---- API ----
   const app = makeApi({
     db,
+    music: (hold) =>
+      holdMusic(hold).catch((e: Error) => {
+        log.error(`Radio Flow ${hold ? "hold" : "release"}`, e);
+        return false;
+      }),
     token,
     woke: () => woke,
     limit: limitOf,

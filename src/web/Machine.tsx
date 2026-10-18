@@ -481,6 +481,9 @@ export function JarvisPanel({ view, onChanged, onError }: { view: MachineView; o
       <Line label="speaks up" hint={<>in a talk, Jarvis says when something needs you: a new card, a pull request turning red, a failed deploy, the usage limit, a merge you queued. never while it speaks, at most once in 30 seconds <Def value="on" /></>}>
         <OnOff label="speaks up" on={view.jarvis.interrupt} onChange={(interrupt) => send("/api/machine", { jarvis: { interrupt } })} />
       </Line>
+      <Line label="pauses radio flow" hint={<>a talk from this machine pauses Radio Flow while it plays, and plays it again when the talk pauses or ends. never from the phone <Def value="on" /></>}>
+        <OnOff label="pauses radio flow" on={view.jarvis.music} onChange={(music) => send("/api/machine", { jarvis: { music } })} />
+      </Line>
       <Line label="your name" hint="what Jarvis calls you when it says hello; kept on this machine only. empty, it names no one">
         <input className="field w-56 max-md:w-full" aria-label="your name" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && nameDirty && send("/api/machine", { jarvis: { name: name.trim() } })} />
         {nameDirty && (

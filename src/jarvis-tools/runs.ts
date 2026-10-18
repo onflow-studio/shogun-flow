@@ -38,7 +38,7 @@ function projectFrom(args: ToolArgs, ctx: ToolCtx): { project: string; name: str
 }
 
 /** The run a call names: by id, or the live run on its issue; with `live`, an ended one is refused. */
-async function findRun(args: ToolArgs, ctx: ToolCtx, opts: { live: boolean }): Promise<{ project: string; name: string; page: RunPage }> {
+async function findRun(args: ToolArgs, ctx: ToolCtx, opts: { live: boolean; bare?: boolean }): Promise<{ project: string; name: string; page: RunPage }> {
   const { project, name } = projectFrom(args, ctx);
   let id = text(args, "run", 80);
   if (!id) {
@@ -50,7 +50,7 @@ async function findRun(args: ToolArgs, ctx: ToolCtx, opts: { live: boolean }): P
     if (!pick) throw new Error(runs.length ? `No run is at work on issue ${issue} in ${name}: its last run ended.` : `No run on issue ${issue} in ${name} yet.`);
     id = pick.id;
   }
-  const page = await ctx.call<RunPage>("GET", `${base(project)}/runs/${encodeURIComponent(id)}`);
+  const page = await ctx.call<RunPage>("GET", `${base(project)}/runs/${encodeURIComponent(id)}${opts.bare ? "?bare=1" : ""}`);
   if (opts.live && !isLive(page.run)) throw new Error(`The ${page.run.role} run on issue ${page.run.issue} in ${name} has ended, so there is no session to reach.`);
   return { project, name, page };
 }
@@ -178,6 +178,28 @@ export function screenLines(screen: string, n = SCREEN_LINES): string[] {
     .slice(-n);
 }
 
+/** Words as a terminal shows them: markdown marks gone, spaces collapsed. */
+const flat = (s: string) => s.replace(/[*`_#>|]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * A screen without the lines that echo the session's prompt: the role's instructions, its examples
+ * among them, scrolled up the screen read as if the agent had said them. A line of the agent's own
+ * (`⏺`, `✻`) or the owner's (`❯`) is always kept, and a short one only goes when it is a whole line of the prompt.
+ */
+export function withoutPrompt(screen: string, prompt: string | null): string {
+  if (!prompt) return screen;
+  const said = flat(prompt);
+  const lines = new Set(prompt.split("\n").map(flat));
+  return screen
+    .split("\n")
+    .filter((line) => {
+      const words = flat(line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""));
+      if (!words || /^\s*[⏺✻❯●]/.test(line)) return true;
+      return words.length < 12 ? !lines.has(words) : !said.includes(words);
+    })
+    .join("\n");
+}
+
 export const readScreen: JarvisTool = {
   name: "read_screen",
   description: "Reads the last lines of a run's terminal screen: the live run on an issue, or a run by id. Use it when the owner asks what an agent's screen shows right now.",
@@ -185,7 +207,7 @@ export const readScreen: JarvisTool = {
   mark: (args) => `reading the screen on ${issueArg(args) || text(args, "run", 20) || "a run"}`,
   async run(args, ctx) {
     try {
-      const { name, page } = await findRun(args, ctx, { live: false });
+      const { name, page } = await findRun(args, ctx, { live: false, bare: true });
       const lines = screenLines(page.screen ?? "");
       if (!lines.length) return spoken(`The screen of ${who(page.run, name)} is empty${isLive(page.run) ? "" : ": the run has ended"}.`);
       return `Its screen shows:\n${lines.map((l) => (l.length > 200 ? `${l.slice(0, 200)}…` : l)).join("\n")}`;

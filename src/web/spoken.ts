@@ -58,3 +58,30 @@ export function wordAt(words: SpokenWord[], now: number): number {
   for (let k = 0; k < words.length && words[k]!.at <= now; k++) i = k;
   return i;
 }
+
+/** A piece of a reply: words as they are, or words naming an inbox card with the card's address. */
+export type Piece = string | { text: string; href: string };
+
+const CARD = /\bcard\s+#?(\d{1,7})\b/gi;
+const NUMBER = /^#?(\d{1,7})[.,;:!?)]*$/;
+
+/** A reply with each card it names (`card 185`) made a link to that card in the inbox. */
+export function withCardLinks(text: string): Piece[] {
+  const out: Piece[] = [];
+  let last = 0;
+  for (const m of text.matchAll(CARD)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push({ text: m[0], href: `#/inbox/${m[1]}` });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/** The card a word of a reply said word by word names, with the word before and after it: `card` and its number. */
+export function cardOfWord(prev: string | undefined, word: string, next: string | undefined): string | null {
+  const number = (w: string | undefined) => (w ? NUMBER.exec(w)?.[1] : undefined);
+  if (/^card$/i.test(word) && number(next)) return `#/inbox/${number(next)}`;
+  if (prev && /^card$/i.test(prev) && number(word)) return `#/inbox/${number(word)}`;
+  return null;
+}

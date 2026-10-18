@@ -49,6 +49,7 @@ import { notByVoice, permissionWords } from "../jarvis-tools/types.ts";
 import { jarvisAlerts } from "../jarvis-alerts.ts";
 import { mentionsIn } from "../jarvis-mentions.ts";
 import { plainText } from "../jarvis-tools/issue.ts";
+import { withoutPrompt } from "../jarvis-tools/runs.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
@@ -143,6 +144,8 @@ export interface ApiDeps {
   limit?(project: Served): LimitState | null;
   /** The daemon's loops with their last tick (`src/core/loops.ts`), for the Machine page and `shogun-flow status`. */
   loops?(): LoopState[];
+  /** Holds the owner's music for a talk with Jarvis (`holdMusic`), or lets it play again. */
+  music?(hold: boolean): Promise<boolean>;
 }
 
 export function makeApi(d: ApiDeps): Hono {
@@ -638,6 +641,16 @@ export function makeApi(d: ApiDeps): Hono {
     if (projects[0]) db.addEvent(projects[0].project, null, "owner", "jarvis.talk", resume ? "a talk with Jarvis resumed" : "a talk with Jarvis started");
     return c.json({ url, instructions: jarvisInstructions(d.home().jarvis.name ?? null), tools: TOOLS.map((t) => t.name), memory: memoryText(readMemory(db.setting(MEMORY_SETTING))), ...jarvisBriefNow() });
   });
+  /**
+   * The music on this machine held for a talk (`hold`), or let go after it. The page asks before it opens the microphone and
+   * a moment after it closed it, so the music is never cut by a headset switching to its call mode. Only for a talk from
+   * this machine, never one over the private network. `held`: whether Radio Flow was there to be told.
+   */
+  app.post("/api/jarvis/music", async (c) => {
+    const { hold } = z.object({ hold: z.boolean() }).parse(await c.req.json().catch(() => ({})));
+    if (d.home().jarvis.music === false || !LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ held: false });
+    return c.json({ held: (await d.music?.(hold).catch(() => false)) ?? false });
+  });
   /** The page's talk ended (paused or dropped): the next catch-up starts here. */
   app.post("/api/jarvis/ended", (c) => {
     talkLive();
@@ -943,8 +956,12 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
-    const run = runOf(served(c), c.req.param("id"));
-    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id, undefined, true), screen: await d.sessions.capture(run.session, 200), attach: d.sessions.attachCommand(run.session) });
+    const p = served(c);
+    const run = runOf(p, c.req.param("id"));
+    const captured = await d.sessions.capture(run.session, 200);
+    // `bare`: without the lines that echo the session's own prompt, which a reader would take for the agent's words.
+    const screen = c.req.query("bare") && captured ? withoutPrompt(captured, p.runs.promptOf(run.id)) : captured;
+    return c.json({ run, revertedBy: run.pr != null && run.merged_at != null ? db.revertOf(run.project, run.pr) : null, events: db.runEvents(run.id).map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, served(c).repo, d.userHome ?? homedir()) })), cards: db.openCards(run.id, undefined, true), screen, attach: d.sessions.attachCommand(run.session) });
   });
 
   app.post("/api/p/:project/runs", async (c) => {
@@ -1548,7 +1565,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {
@@ -1664,7 +1681,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/machine", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), interrupt: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), interrupt: z.boolean(), music: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
       .partial()
       .parse(await c.req.json());
     const home = d.home();
@@ -1691,6 +1708,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (next.digest.at !== home.digest.at) said.push(`the digest at ${next.digest.at}`);
     if (next.jarvis.on !== home.jarvis.on) said.push(`Jarvis ${next.jarvis.on ? "on" : "off"}`);
     if ((next.jarvis.interrupt !== false) !== (home.jarvis.interrupt !== false)) said.push(`Jarvis ${next.jarvis.interrupt !== false ? "speaks up" : "stays quiet"} in a talk when something needs you`);
+    if ((next.jarvis.music !== false) !== (home.jarvis.music !== false)) said.push(`Radio Flow ${next.jarvis.music !== false ? "pauses" : "keeps playing"} while you talk to Jarvis`);
     // The name itself stays out of the event log.
     if (next.jarvis.name !== home.jarvis.name) said.push(next.jarvis.name ? "the name Jarvis calls you" : "Jarvis's name for you cleared");
     if (said.length) for (const p of d.projects()) db.addEvent(p.project, null, "owner", "machine", `${said.join(", ")} for every project`);

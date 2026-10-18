@@ -78,6 +78,7 @@ describe("Jarvis's catch-up", () => {
 /** The API over one project, Jarvis on, ElevenLabs answered from memory. */
 function setup() {
   const db = new Db(":memory:");
+  const music: boolean[] = [];
   let home: HomeConfig = { maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: true, agentId: "agent_test_123" }, phone: { on: false, server: "https://ntfy.sh" } };
   const project: Served = {
     project: "acme/widgets",
@@ -112,12 +113,30 @@ function setup() {
     changed: () => {},
     listeners: new Set(),
     elevenFetch: eleven,
+    music: async (hold) => (music.push(hold), true),
   });
   const headers = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
   const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
   const get = (path: string) => app.request(path, { headers });
-  return { db, post, get };
+  return { db, post, get, music, app, setHome: (h: Partial<HomeConfig["jarvis"]>) => void (home = { ...home, jarvis: { ...home.jarvis, ...h } }) };
 }
+
+describe("the music held for a talk", () => {
+  it("holds it and lets it go for a talk from this machine, never from afar or once off", async () => {
+    const { post, music, app, setHome } = setup();
+    expect(await (await post("/api/jarvis/music", { hold: true })).json()).toEqual({ held: true });
+    await post("/api/jarvis/music", { hold: false });
+    expect(music).toEqual([true, false]);
+    // A talk starting or ending says nothing to the music: the page asks around the microphone.
+    await post("/api/jarvis/session", {});
+    await post("/api/jarvis/ended", {});
+    expect(music).toEqual([true, false]);
+    await app.request("/api/jarvis/music", { method: "POST", headers: { host: "mac.example.com", "x-shogun-token": "test-token", "content-type": "application/json" }, body: JSON.stringify({ hold: true }) });
+    setHome({ music: false });
+    expect(await (await post("/api/jarvis/music", { hold: true })).json()).toEqual({ held: false });
+    expect(music).toEqual([true, false]);
+  });
+});
 
 describe("the catch-up through the API", () => {
   it("records when a talk was live and opens the next new talk with what changed since", async () => {
