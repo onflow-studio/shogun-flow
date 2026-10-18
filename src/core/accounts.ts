@@ -279,50 +279,70 @@ export const OPEN: Verdict[] = ["ok", "pacing"];
 
 /**
  * The accounts of `agent` scored and ranked for a new run of `tier`: the open ones first (`ok` before
- * `pacing`), by score, then fewer live runs, then the list's order; the skipped ones after, in the
+ * `pacing`), then the `full` and `busy` ones (the least bad first, for a run that must start anyway),
+ * each group by score, then fewer live runs, then the list's order; the `held` ones last, in the
  * list's order. `avoid` (the account a run just left) is left out.
  */
 export function rankAccounts(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE, avoid: string[] = []): AccountScore[] {
   const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
   const order = new Map(mine.map((a, i) => [a.name, i]));
   const scored = mine.map((a) => scoreAccount(a, state(a.name), now, tier, balance));
-  const rank = (v: Verdict) => (v === "ok" ? 0 : v === "pacing" ? 1 : 2);
-  return scored.sort((a, b) => rank(a.verdict) - rank(b.verdict) || (rank(a.verdict) < 2 ? a.score - b.score || a.live - b.live : 0) || order.get(a.name)! - order.get(b.name)!);
+  const rank = (v: Verdict) => (v === "ok" ? 0 : v === "pacing" ? 1 : v === "held" ? 3 : 2);
+  return scored.sort((a, b) => rank(a.verdict) - rank(b.verdict) || (rank(a.verdict) < 3 ? a.score - b.score || a.live - b.live : 0) || order.get(a.name)! - order.get(b.name)!);
 }
 
-/** The pick: the account a run takes (null when none is open, or the agent has none), and every account ranked with its verdict. */
+/** The pick: the account a run takes, every account ranked with its verdict, and whether the account was taken though no account is open. */
 export interface AccountPick {
+  /** Null when the agent has no account, or every one of them is held. */
   account: Account | null;
   ranked: AccountScore[];
+  /** True when no account is open and `account` is the least bad `full` or `busy` one: a run that must start takes it, one that can wait does not. */
+  taken: boolean;
 }
 
 /**
  * The account a new run of `agent` takes: the pinned one while its verdict is `ok`, else the best
- * ranked open one, skipping `avoid` (the one a run just left). The account is null when the agent has
- * no open account; with no account configured for the agent, null too: the run goes on the owner's own
- * login as it always did.
+ * ranked open one, skipping `avoid` (the one a run just left). When no account is open, the least bad
+ * one that is not held (`taken`): a run that must start (a reviewer after a push, a role on a clock, the
+ * owner's click) never leaves the pool for the owner's own login, whose limit nobody tracks; a run that
+ * can wait (`rehome`) reads `taken` and waits. The account is null only when every account is held, or
+ * the agent has none configured: then the run goes on the owner's own login as it always did.
  */
 export function pickAccount(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE, avoid: string[] = []): AccountPick {
   const ranked = rankAccounts(accounts, state, agent, now, tier, balance, avoid);
   const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
   const byName = (name: string) => mine.find((a) => a.name === name) ?? null;
   const pinned = mine.find((a) => a.pinned);
-  if (pinned && ranked.find((s) => s.name === pinned.name)?.verdict === "ok") return { account: pinned, ranked };
+  if (pinned && ranked.find((s) => s.name === pinned.name)?.verdict === "ok") return { account: pinned, ranked, taken: false };
   const best = ranked.find((s) => OPEN.includes(s.verdict));
-  return { account: best ? byName(best.name) : null, ranked };
+  if (best) return { account: byName(best.name), ranked, taken: false };
+  const least = ranked.find((s) => s.verdict !== "held");
+  return { account: least ? byName(least.name) : null, ranked, taken: least != null };
 }
 
-/** One line on the pick, for the run's `run.start` event: the account and why, and the accounts passed over. */
+/** One line on the pick, for the run's `run.start` event: the account and why (taken though none is open, when so), and the accounts passed over. */
 export function pickLine(pick: AccountPick): string {
   const chosen = pick.account ? pick.ranked.find((s) => s.name === pick.account!.name) : null;
   if (!chosen) return pick.ranked.length ? `no open account: ${pick.ranked.map((s) => `${s.name} ${s.verdict}`).join(", ")}` : "the owner's own login";
-  const others = pick.ranked.filter((s) => s.name !== chosen.name).map((s) => `${s.name} ${s.verdict}${OPEN.includes(s.verdict) ? ` ${s.score}` : ""}`);
-  return `account ${chosen.name} (${chosen.verdict}${pick.account?.pinned ? ", pinned" : ""}, score ${chosen.score}: ${chosen.reason})${others.length ? ` over ${others.join(", ")}` : ""}`;
+  const others = pick.ranked.filter((s) => s.name !== chosen.name).map((s) => `${s.name} ${s.verdict}${s.verdict === "held" ? "" : ` ${s.score}`}`);
+  const how = pick.taken ? `${chosen.verdict}, taken: no account is open` : `${chosen.verdict}${pick.account?.pinned ? ", pinned" : ""}`;
+  return `account ${chosen.name} (${how}, score ${chosen.score}: ${chosen.reason})${others.length ? ` over ${others.join(", ")}` : ""}`;
 }
 
 /** Whether the agent has any account a run may start on (`ok` or `pacing`): when none, dispatch pauses as it does without a pool. */
 export function anyOpen(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, balance: Balance = BALANCE): boolean {
   return rankAccounts(accounts, state, agent, now, DEFAULT_TIER, balance).some((s) => OPEN.includes(s.verdict));
+}
+
+/**
+ * Whether the agent's pool is at its cap of live runs: no account open, at least one merely `busy`
+ * and none `held`. Dispatch holds, but nothing has stalled: every account works. Raising a `weight`
+ * takes more. False with an open account, and false once an account is full or held, when the hold
+ * is the limit's (`nextReset` says until when).
+ */
+export function atCap(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, balance: Balance = BALANCE): boolean {
+  const ranked = rankAccounts(accounts, state, agent, now, DEFAULT_TIER, balance);
+  return ranked.length > 0 && !ranked.some((s) => OPEN.includes(s.verdict) || s.verdict === "held") && ranked.some((s) => s.verdict === "busy");
 }
 
 /** The earliest reset among the agent's accounts that are not open; null when none says. */
@@ -331,11 +351,6 @@ export function nextReset(accounts: Account[], state: (name: string) => AccountS
     .filter((s) => !OPEN.includes(s.verdict) && s.resetsAt != null)
     .map((s) => s.resetsAt!);
   return resets.length ? Math.min(...resets) : null;
-}
-
-/** Whether the agent has any account with headroom (its window not exhausted). */
-export function anyHeadroom(accounts: Account[], usage: (name: string) => AccountUsage, agent: string, now: number): boolean {
-  return accountsOf(accounts, agent).some((a) => headroomOf(usage(a.name), now) > 0);
 }
 
 /** The usage after the account hit its limit: exhausted from now, with the reset time when one was said. */

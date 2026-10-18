@@ -1,5 +1,5 @@
 // The agents' accounts on this machine: a ring per account showing its headroom (the share of its
-// window left), the Machine page's panel to add, remove and pin them, and the rail's compact list.
+// window left), the Machine page's panel to add, remove, pin and weight them, and the rail's compact list.
 // An account is a name and where its login lives; the login itself happens in a terminal the panel
 // tells the owner how to open. Nothing here ever shows a token.
 import { useEffect, useState, type CSSProperties } from "react";
@@ -8,6 +8,8 @@ import { Button } from "./ui.tsx";
 import { Line, Panel } from "./Settings.tsx";
 
 const two = (n: number) => String(n).padStart(2, "0");
+/** The weights the panel offers; the config takes any between 0.5 and 10. */
+const WEIGHTS = [0.5, 1, 2, 3, 4];
 /** `resets ~11:00`, with `tomorrow` when it is not today's. */
 export function resetsText(resetsAt: number | null, now: number): string | null {
   if (resetsAt == null) return null;
@@ -62,8 +64,10 @@ function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: R
 
 /**
  * The Machine page's accounts: the list with each one's headroom, add (a name, the agent, where its
- * login lives, left empty for a folder under `~/.shogun/accounts/`), remove, pin. Adding says the
- * terminal command that logs the account in; shogun-flow never logs in itself.
+ * login lives, left empty for a folder under `~/.shogun/accounts/`), remove, pin, and each one's
+ * weight (how many live runs it takes at once, in units of the pool's cap: the first thing to tune
+ * when the pool is busy). Adding says the terminal command that logs the account in; shogun-flow
+ * never logs in itself.
  */
 export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { accounts: AccountView[]; accountsDir: string; onChanged(list: AccountView[]): void; onError(e: string): void }) {
   const now = useNow();
@@ -97,14 +101,15 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
       .then((r) => onChanged(r.accounts))
       .catch((e: Error) => onError(e.message));
   };
-  const pin = (a: AccountView, pinned: boolean) => {
-    post<{ accounts: AccountView[] }>(`/api/machine/accounts/${encodeURIComponent(a.name)}`, { pinned })
+  const change = (a: AccountView, patch: { pinned?: boolean; weight?: number }) => {
+    post<{ accounts: AccountView[] }>(`/api/machine/accounts/${encodeURIComponent(a.name)}`, patch)
       .then((r) => onChanged(r.accounts))
       .catch((e: Error) => onError(e.message));
   };
+  const pin = (a: AccountView, pinned: boolean) => change(a, { pinned });
 
   return (
-    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a new run takes the one whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit), and moves to another when it hits its usage limit. a full, busy or held account is skipped; one spending its week ahead of pace is the last resort">
+    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a new run takes the one whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit), and moves to another when it hits its usage limit. A full, busy or held account is skipped; one spending its week ahead of pace is the last resort. The weight is how many runs an account takes at once, in units of the pool's cap">
       <div className="px-6 max-md:px-4" data-accounts-list>
         {accounts.length ? (
           accounts.map((a) => (
@@ -114,6 +119,13 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
               now={now}
               right={
                 <span className="flex flex-none items-center gap-1">
+                  <select className="field w-20 text-12" aria-label={`weight of ${a.name}`} title="weight: how many live runs it takes at once, in units of the pool's cap" value={String(a.weight ?? 1)} onChange={(e) => change(a, { weight: Number(e.target.value) })} data-weight>
+                    {(WEIGHTS.includes(a.weight ?? 1) ? WEIGHTS : [...WEIGHTS, a.weight!].sort((x, y) => x - y)).map((w) => (
+                      <option key={w} value={String(w)}>
+                        ×{w}
+                      </option>
+                    ))}
+                  </select>
                   <Button variant="ghost" onClick={() => pin(a, !a.pinned)} title={a.pinned ? "unpin: the pool picks by score again" : "pin: every run of this agent takes it while it is ok"}>
                     {a.pinned ? "unpin" : "pin"}
                   </Button>

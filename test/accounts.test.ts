@@ -4,8 +4,8 @@ import {
   type AccountState,
   type AccountUsage,
   accountViews,
-  anyHeadroom,
   anyOpen,
+  atCap,
   BALANCE,
   EXHAUSTED_FOR_MS,
   exhausted,
@@ -117,8 +117,8 @@ describe("the pool of accounts", () => {
     // The one a run just left is never picked again, and an agent with no account has no pick.
     expect(pickAccount(pool, even, "claude", NOW, undefined, undefined, ["main"]).account?.name).toBe("spare");
     expect(pickAccount(pool, even, "codex", NOW).account?.name).toBe("codex-one");
-    expect(pickAccount(pool, even, "other", NOW)).toEqual({ account: null, ranked: [] });
-    expect(pickLine({ account: null, ranked: [] })).toBe("the owner's own login");
+    expect(pickAccount(pool, even, "other", NOW)).toEqual({ account: null, ranked: [], taken: false });
+    expect(pickLine({ account: null, ranked: [], taken: false })).toBe("the owner's own login");
   });
 
   it("an account near its reset beats a fresh one with runs on it", () => {
@@ -155,25 +155,54 @@ describe("the pool of accounts", () => {
       wide: { ...win(0.1, 30 * 60_000), live: 3 }, // three on weight 2: room for six
     });
     const ranked = rankAccounts(four, state, "claude", NOW);
-    expect(ranked.map((s) => [s.name, s.verdict])).toEqual([
-      ["wide", "ok"],
-      ["main", "full"],
-      ["spare", "full"],
-      ["third", "busy"],
+    // The skipped ones rank by score too, the least bad first, for a run that must start anyway.
+    expect(ranked.map((s) => [s.name, s.verdict, s.score])).toEqual([
+      ["wide", "ok", 80],
+      ["third", "busy", 80],
+      ["main", "full", 90],
+      ["spare", "full", 134],
     ]);
     expect(ranked.find((s) => s.name === "third")?.reason).toBe("5h 10% now, ~30% in 30 min, resets 12:30 · 3 live, its cap");
-    expect(pickAccount(four, state, "claude", NOW).account?.name).toBe("wide");
+    expect(pickAccount(four, state, "claude", NOW)).toMatchObject({ account: { name: "wide" }, taken: false });
     // Held: at its limit until the reset.
     const held = stateOf({ main: hit(NO_USAGE, NOW, NOW + HOUR), spare: hit(NO_USAGE, NOW, null) });
     const none = pickAccount(pool, held, "claude", NOW);
-    expect(none.account).toBeNull();
+    expect(none).toMatchObject({ account: null, taken: false });
     expect(none.ranked.map((s) => s.verdict)).toEqual(["held", "held"]);
     expect(none.ranked[0]!.reason).toBe("at its limit, resets 13:00");
     expect(pickLine(none)).toBe("no open account: main held, spare held");
     expect(anyOpen(pool, held, "claude", NOW)).toBe(false);
     expect(nextReset(pool, held, "claude", NOW)).toBe(NOW + HOUR);
     expect(anyOpen(pool, held, "claude", NOW + 2 * HOUR)).toBe(true); // main resets after an hour
-    expect(anyHeadroom(pool, usageOf({ main: hit(NO_USAGE, NOW, NOW + HOUR), spare: hit(NO_USAGE, NOW, null) }), "claude", NOW)).toBe(false);
+  });
+
+  it("a run that must start while no account is open takes the least bad one that is not held, and says so", () => {
+    const three = [...pool, { name: "third", agent: "claude", configDir: "/x/third" }];
+    const state = stateOf({
+      main: win(0.7, 4 * HOUR), // full, 90
+      spare: { ...win(0.1, 30 * 60_000), live: 3 }, // busy, 80: the least bad
+      third: hit(NO_USAGE, NOW, NOW + HOUR), // held: never
+    });
+    const pick = pickAccount(three, state, "claude", NOW);
+    expect(pick).toMatchObject({ account: { name: "spare" }, taken: true });
+    expect(pick.ranked.map((s) => [s.name, s.verdict])).toEqual([
+      ["spare", "busy"],
+      ["main", "full"],
+      ["third", "held"],
+    ]);
+    expect(pickLine(pick)).toBe("account spare (busy, taken: no account is open, score 80: 5h 10% now, ~30% in 30 min, resets 12:30 · 3 live, its cap) over main full 90, third held");
+    // The pool is not open, and not at its cap either while an account is full or held.
+    expect(anyOpen(three, state, "claude", NOW)).toBe(false);
+    expect(atCap(three, state, "claude", NOW)).toBe(false);
+    // A full one is taken over the owner's own login too; the pin is no order.
+    const pinned = pool.map((a) => (a.name === "main" ? { ...a, pinned: true } : a));
+    expect(pickAccount(pinned, stateOf({ main: win(0.9, 4 * HOUR), spare: win(0.7, 4 * HOUR) }), "claude", NOW)).toMatchObject({ account: { name: "spare" }, taken: true });
+    // Every account merely busy: the pool is at its cap, at work and not stalled; a weight takes more.
+    const busy = stateOf({ main: { ...win(0.1, HOUR), live: 3 }, spare: { ...win(0.2, HOUR), live: 3 } });
+    expect(atCap(pool, busy, "claude", NOW)).toBe(true);
+    expect(atCap(pool.map((a) => ({ ...a, weight: 2 })), busy, "claude", NOW)).toBe(false);
+    expect(atCap(pool, busy, "codex", NOW)).toBe(false);
+    expect(atCap(pool, busy, "other", NOW)).toBe(false);
   });
 
   it("takes the pinned account while it is ok, and the best other one when it is not", () => {

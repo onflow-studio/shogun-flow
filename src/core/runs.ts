@@ -466,24 +466,25 @@ export class RunManager {
 
   /**
    * The account a new run of `agent` takes (`pickAccount`): the role's named one while a run may start
-   * on it, else the pool's choice by score, with every account ranked and why. The account is null on
-   * the owner's own login, or when none is open.
+   * on it, else the pool's choice by score, with every account ranked and why. With no account open,
+   * the least bad one that is not held (`taken`): a run that starts anyway stays in the pool. The
+   * account is null on the owner's own login, or when every account is held.
    */
   private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, avoid: string[] = []): AccountPick {
     const pool = this.accountsFor(agent);
-    if (!pool.length) return { account: null, ranked: [] };
+    if (!pool.length) return { account: null, ranked: [], taken: false };
     const now = Date.now();
     const balance = this.d.balance?.() ?? BALANCE;
     const pick = pickAccount(pool, (n) => this.accountState(n), agent, now, undefined, balance, avoid);
     if (role?.account) {
       const named = pool.find((a) => a.name === role.account && !avoid.includes(a.name));
       const score = named ? pick.ranked.find((s) => s.name === named.name) : null;
-      if (named && score && OPEN.includes(score.verdict)) return { account: named, ranked: pick.ranked };
+      if (named && score && OPEN.includes(score.verdict)) return { account: named, ranked: pick.ranked, taken: false };
     }
     return pick;
   }
 
-  /** Why each run went on its account, kept from the pick until its `run.start` event. */
+  /** Why each run went on its account, kept from the pick until its `run.start` event: `saveRun` sets it, `launch` (its one caller) reads and drops it, so nothing stays. */
   private accountWhy = new Map<string, string>();
 
   /** The account a run is on, as the pool has it now; null on the owner's own login or when it was removed. */
@@ -492,16 +493,17 @@ export class RunManager {
   }
 
   /**
-   * A run stopped on its account's usage limit, while another account of the agent has headroom: the
+   * A run stopped on its account's usage limit, while another account of the agent is open: the
    * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
-   * account, in the same worktree, told where it was. False when there is nowhere to go.
+   * account, in the same worktree, told where it was. False when there is nowhere to go: a full or busy
+   * account is not taken (`taken`), the run can wait for the reset as it does without a pool.
    */
   private async rehome(run: Run, limit: AgentLimit, now: number): Promise<boolean> {
     const agent = this.agentOf(run.agent).kind;
     const from = run.account;
     if (from) this.setUsage(from, usageHit(this.usageOf(from), now, limit.resetsAt));
     const pick = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, from ? [from] : []);
-    const next = pick.account;
+    const next = pick.taken ? null : pick.account;
     if (!next) return false;
     const runDir = join(this.d.dataDir, "runs", run.id);
     this.limited.delete(run.id);

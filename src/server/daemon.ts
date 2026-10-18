@@ -20,7 +20,7 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { type AccountState, accountsOf, accountViews, anyOpen, headroomOf, nextReset, readSamples, readUsage, samplesKey, used5Of, used7Of, usageKey, withSample } from "../core/accounts.ts";
+import { type AccountState, accountsOf, accountViews, anyOpen, atCap, headroomOf, nextReset, readSamples, readUsage, samplesKey, used5Of, used7Of, usageKey, withSample } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
@@ -172,17 +172,16 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
-  /**
-   * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
-   * account's, so one project's sessions hitting it holds every project on that agent. Null when none.
-   */
-  /**
-   * With a pool of accounts for the agent, the verdicts (`ok`, `pacing`, `full`, `busy`, `held`) say it:
-   * dispatch pauses only while no account of the agent is open, a limit hit or not (a run that hit it
-   * moved on, and new runs take the account the score picks). Without a pool, the limit is the one login's.
-   */
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
   const accountState = (name: string): AccountState => ({ usage: readUsage(db.setting(usageKey(name))), live: db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(db.setting(samplesKey(name))) });
+  /**
+   * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
+   * account's, so one project's sessions hitting it holds every project on that agent. With a pool of
+   * accounts for the agent, the verdicts (`ok`, `pacing`, `full`, `busy`, `held`) say it instead: a run
+   * that hit the limit moved on and new runs take the account the score picks, so the agent is stopped
+   * only while no account is open and none is merely busy (every one full or held), with the earliest
+   * reset among them; a pool at its cap of live runs is at work, not stalled (`dispatchHold`). Null when none.
+   */
   const limitOf = (p: Served): LimitState | null => {
     const kind = p.config.agent.kind;
     const l = limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(kind) ?? null;
@@ -190,12 +189,16 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     if (!pool.length) return l;
     const now = Date.now();
     const balance = balanceOf(home());
-    if (anyOpen(pool, accountState, kind, now, balance)) return null;
-    return l ?? { agent: kind, what: `every ${kind} account is full, busy or at its limit`, resetsAt: nextReset(pool, accountState, kind, now, balance), account: null, since: now, runs: 0 };
+    if (anyOpen(pool, accountState, kind, now, balance) || atCap(pool, accountState, kind, now, balance)) return null;
+    return l ?? { agent: kind, what: `every ${kind} account is full or at its limit`, resetsAt: nextReset(pool, accountState, kind, now, balance), account: null, since: now, runs: 0 };
   };
-  const limitLineOf = (p: Served, now: number): string | null => {
+  /** Why nothing new starts for the project's agent: its limit's line, or a pool whose every account is at its cap of live runs. Null when something may. */
+  const dispatchHold = (p: Served, now: number): string | null => {
     const l = limitOf(p);
-    return l ? limitLine(l, now) : null;
+    if (l) return limitLine(l, now);
+    const kind = p.config.agent.kind;
+    const pool = accountsOf(home().accounts, kind);
+    return pool.length && atCap(pool, accountState, kind, now, balanceOf(home())) ? `every ${kind} account is at its cap of live runs (a weight on the Machine page takes more)` : null;
   };
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
@@ -446,7 +449,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const starting = p.runs.startsInProgress();
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: limitLineOf(p, now), lanes });
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
           // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
           if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
@@ -573,8 +576,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const names = projects.map((p) => p.project);
     const stalls: DigestStall[] = [];
     for (const p of projects) {
-      const limit = limitLineOf(p, now);
-      if (limit) stalls.push({ project: p.project, reason: limit });
+      const limit = limitOf(p);
+      if (limit) stalls.push({ project: p.project, reason: limitLine(limit, now) });
       if (p.plan?.held) stalls.push({ project: p.project, reason: p.plan.held });
       for (const park of p.runs.parks(now)) stalls.push({ project: p.project, reason: park.line });
     }

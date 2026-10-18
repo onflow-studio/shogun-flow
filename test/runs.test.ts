@@ -957,8 +957,28 @@ describe("a pool of accounts", () => {
     expect(db.getRun(other.id)!.account).toBe("spare");
     expect(launchScript(other.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
     // The first account, with a run on it and 80% of a window that resets in four hours, is full by then.
-    expect(db.runEvents(other.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (ok, score 70: 5h 50%? now, ~70% in 2 h) over main full");
+    expect(db.runEvents(other.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (ok, score 70: 5h 50%? now, ~70% in 2 h) over main full 110");
     vi.useRealTimers();
+  });
+
+  it("a run that must start while every account is full or busy stays in the pool, on the least bad one, and a run on its limit then waits", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify({ used: 0.9, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.7, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      const run = await runs.start(ISSUE, "owner");
+      // Never the owner's own login: the full account projected lowest, said so.
+      expect(db.getRun(run.id)!.account).toBe("spare");
+      expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (full, taken: no account is open, score 90: 5h 70% now, ~90% in 2 h, resets 16:00) over main full 100");
+      // It hits the limit: the other account is full, not held, so the run waits for the reset rather than pile on.
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", status: "idle" });
+      expect(types(run.id)).toContain("limit.hit");
+      expect(types(run.id)).not.toContain("run.rehome");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves a run that hit its account's limit to the other account, in the same worktree, and marks the first exhausted until its reset", async () => {
