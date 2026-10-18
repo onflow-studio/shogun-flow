@@ -16,7 +16,7 @@ const allowed = [
   /^examples\/roles\/[\w-]+\.md$/,
   /^prompts\/[\w-]+\.md$/,
 ];
-const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist/cli.js", "dist/main.js", "dist/web/index.html", "bin/shogun-hook.mjs", "bin/shogun-guard.mjs", "bin/shogun-probe.sh", "roles/builder.md", "roles/reviewer.md", "examples/roles/on-call.md", "prompts/hr.md", "prompts/pm.md"];
+const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist/cli.js", "dist/main.js", "dist/web/index.html", "bin/shogun-hook.mjs", "bin/shogun-status.mjs", "bin/shogun-guard.mjs", "bin/shogun-probe.sh", "roles/builder.md", "roles/reviewer.md", "examples/roles/on-call.md", "prompts/hr.md", "prompts/pm.md"];
 
 const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--loglevel=error"], { encoding: "utf8" }));
 const files = pack.files.map((f) => f.path).sort();

@@ -971,7 +971,7 @@ describe("a pool of accounts", () => {
       expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare");
       expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
       expect(readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8")).toContain("stopped on its account's usage limit");
-      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, resetsAt: new Date(2026, 9, 10, 15).getTime() });
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1, resetsAt: new Date(2026, 9, 10, 15).getTime() }, source: "limit" });
       expect(runs.limits()).toEqual([]);
       expect(db.openCards()).toEqual([]);
       // The second account hits it too: nowhere to go, the run waits as it does without a pool.
@@ -994,6 +994,77 @@ describe("a pool of accounts", () => {
     const other = await runs.start(OTHER, "dispatcher");
     expect(db.getRun(other.id)!.account).toBe("main");
     vi.useRealTimers();
+  });
+
+  it("measures the account's windows from the session's status line after each turn, and keeps one sample a minute", async () => {
+    try {
+      deps.statusCommand = "node /x/bin/shogun-status.mjs";
+      let changes = 0;
+      deps.changed = () => changes++;
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      // The session knows its account's name for the report, and its settings run the status line.
+      expect(launchScript(run.id)).toContain("SHOGUN_ACCOUNT='main'");
+      expect(JSON.parse(readFileSync(join(deps.dataDir, "runs", run.id, "settings.json"), "utf8")).statusLine).toEqual({ type: "command", command: "node /x/bin/shogun-status.mjs", padding: 0 });
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      changes = 0;
+      const resets = Math.floor((NOON + 3 * 3_600_000) / 1000);
+      await runs.onHook(run.id, "Status", { hook_event_name: "Status", account: "main", model: { display_name: "Opus" }, rate_limits: { five_hour: { used_percentage: 42, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(runs.usageOf("main")).toEqual({ fiveHour: { used: 0.42, resetsAt: resets * 1000 }, sevenDay: { used: 0.18, resetsAt: (resets + 86_400) * 1000 }, has5h: true, exhaustedAt: null, heardAt: NOON, source: "statusline" });
+      expect(db.usageSamples("main", 0)).toEqual([{ account: "main", at: NOON, fiveHour: 0.42, sevenDay: 0.18 }]);
+      expect(changes).toBe(1);
+      // The same percent again: no reload of the board; a new one, yes.
+      await runs.onHook(run.id, "Status", { rate_limits: { five_hour: { used_percentage: 42.3, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(changes).toBe(1);
+      await runs.onHook(run.id, "Status", { rate_limits: { five_hour: { used_percentage: 45, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(changes).toBe(2);
+      expect(db.usageSamples("main", 0)).toHaveLength(1); // the same minute
+      // A report tagged with another account than the run's (a session that stayed up after the run moved) is dropped.
+      await runs.onHook(run.id, "Status", { account: "spare", rate_limits: { five_hour: { used_percentage: 99, resets_at: resets } } });
+      expect(runs.usageOf("main").fiveHour.used).toBe(0.45);
+      expect(runs.usageOf("spare")).toMatchObject({ heardAt: null });
+      // The five-hour window read full: the account is exhausted as a limit hit leaves it, and the next run takes the other.
+      await runs.onHook(run.id, "Status", { account: "main", rate_limits: { five_hour: { used_percentage: 100, resets_at: resets }, seven_day: { used_percentage: 19, resets_at: resets + 86_400 } } });
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1 } });
+      const other = await runs.start(OTHER, "dispatcher");
+      expect(db.getRun(other.id)!.account).toBe("spare");
+      // Nothing readable: nothing changes.
+      await runs.onHook(run.id, "Status", { model: { display_name: "Opus" } });
+      expect(runs.usageOf("main").heardAt).toBe(NOON);
+    } finally {
+      delete deps.statusCommand;
+      deps.changed = () => {};
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the daemon after each turn, so an account whose agent can be asked (Codex) is read at once", async () => {
+    try {
+      const turns: Array<string | null> = [];
+      deps.afterTurn = (run) => turns.push(run.account);
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "Looking at the tests first." });
+      expect(turns).toEqual(["main"]);
+    } finally {
+      delete deps.afterTurn;
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a status line's report from a run on the owner's own login, which the pool does not list", async () => {
+    try {
+      deps.accounts = () => [];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(launchScript(run.id)).not.toContain("SHOGUN_ACCOUNT");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      expect(runs.windowsReported(db.getRun(run.id)!, { fiveHour: { used: 0.5, resetsAt: null }, sevenDay: null, has5h: true }, null, NOON)).toBe(false);
+      expect(db.setting("account:own:usage")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

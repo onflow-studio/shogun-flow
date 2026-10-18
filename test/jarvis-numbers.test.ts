@@ -118,8 +118,8 @@ describe("Jarvis's numbers", () => {
 
   it("says the accounts' headroom and the usage limit", async () => {
     const accounts: AccountView[] = [
-      { name: "personal", agent: "claude", headroom: 0.62, exhausted: false, resetsAt: null, heardAt: NOW, runs: 2 },
-      { name: "work1", agent: "claude", headroom: 0, exhausted: true, resetsAt: NOW + 2 * HOUR, heardAt: NOW, runs: 0, pinned: true },
+      { name: "personal", agent: "claude", headroom: 0.62, exhausted: false, resetsAt: null, heardAt: NOW, fiveHour: { used: 0.38, resetsAt: null }, sevenDay: { used: 0.2, resetsAt: null }, has5h: true, source: "statusline", runs: 2 },
+      { name: "work1", agent: "claude", headroom: 0, exhausted: true, resetsAt: NOW + 2 * HOUR, heardAt: NOW, fiveHour: { used: 1, resetsAt: NOW + 2 * HOUR }, sevenDay: { used: null, resetsAt: null }, has5h: true, source: "limit", runs: 0, pinned: true },
     ];
     const ctx = fake({ "/api/accounts": { accounts }, "/api/overview": { limit: "Claude's usage limit, resumes ~20:00" } });
     const said = await listAccounts.run({}, ctx);

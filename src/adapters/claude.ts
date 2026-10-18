@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFile } from "../../bin/shogun-env.mjs";
+import { readStatusLine } from "../core/accounts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -741,6 +742,8 @@ export class ClaudeAgent implements Agent {
     const settings = {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
+      // The status line after each turn: Claude Code pipes it the account's windows (`rate_limits`), which it reports to the daemon and prints.
+      ...(req.statusCommand ? { statusLine: { type: "command", command: req.statusCommand, padding: 0 } } : {}),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
@@ -900,6 +903,11 @@ export class ClaudeAgent implements Agent {
         return [{ kind: "turn-end", message: turnEndText(p.last_assistant_message, p.transcript_path) }];
       case "SessionEnd":
         return [{ kind: "ended", reason: String(p.reason ?? "") }];
+      case "Status": {
+        // The status line's report (`bin/shogun-status.mjs`): the account's windows after a turn, nothing else is read from it.
+        const report = readStatusLine(p);
+        return report ? [{ kind: "usage", report, account: typeof p.account === "string" && p.account ? p.account : null }] : [];
+      }
       default:
         return [];
     }

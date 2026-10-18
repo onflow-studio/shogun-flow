@@ -14,8 +14,10 @@
 // - progress: there is no hook for its plan, so a run shows no stage;
 // - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { codexReport, type UsageReport } from "../core/accounts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -111,6 +113,64 @@ export function hooksConfig(hooks: Record<string, Hook[]>): string {
 export function commandOf(input: Record<string, unknown>): string {
   const c = input.command ?? input.cmd;
   return Array.isArray(c) ? c.map(String).join(" ") : typeof c === "string" ? c : "";
+}
+
+/** How long the app-server gets to answer a rate-limits read before it is given up on and ended. */
+export const RATE_LIMITS_TIMEOUT_MS = 15_000;
+
+/**
+ * The account's windows as `codex app-server` answers `account/rateLimits/read` over stdio: the
+ * handshake (`initialize`, `initialized`), the one request, the answer's `rateLimits` read by
+ * `codexReport`, and the process ended. `CODEX_HOME` names the account's folder, which Codex reads,
+ * not the daemon: nothing of the login is read here. Null when Codex is not there, is not logged in
+ * on that folder, or does not answer in time. `bin` and `env` are for tests.
+ */
+export function codexRateLimits(home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; version?: string } = {}): Promise<UsageReport | null> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(o.bin ?? "codex", ["app-server"], { env: { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}) }, stdio: ["pipe", "pipe", "ignore"] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let done = false;
+    const finish = (r: UsageReport | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        child.kill();
+      } catch {
+        /* gone already */
+      }
+      resolve(r);
+    };
+    const timer = setTimeout(() => finish(null), o.timeoutMs ?? RATE_LIMITS_TIMEOUT_MS);
+    const send = (m: Record<string, unknown>) => child.stdin?.write(`${JSON.stringify(m)}\n`);
+    child.on("error", () => finish(null));
+    child.on("exit", () => finish(null));
+    let buffer = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        let m: Record<string, unknown>;
+        try {
+          m = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (m.id === 1 && "result" in m) {
+          send({ method: "initialized" });
+          send({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } });
+        } else if (m.id === 2) finish("result" in m ? codexReport(m.result) : null);
+      }
+    });
+    // No `jsonrpc` field: the app-server's protocol is JSON-RPC's shape without it.
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "shogun-flow", title: "Shogun Flow", version: o.version ?? "0" }, capabilities: null } });
+  });
 }
 
 /** One line saying what a tool call is about to do. */
@@ -305,6 +365,11 @@ export class CodexAgent implements Agent {
   /** Codex says a usage limit in its own words (`You've hit your usage limit`); best effort, the same lines as Claude Code's. */
   limit(text: string, now: number): AgentLimit | null {
     return readLimit(text, now, "Codex's usage limit");
+  }
+
+  /** The account's windows from `codex app-server` with its `CODEX_HOME`, without a session. */
+  rateLimits(account: { home?: string }): Promise<UsageReport | null> {
+    return codexRateLimits(account.home || undefined);
   }
 
   /** Any answer from the API's host counts. */

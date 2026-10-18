@@ -9,6 +9,8 @@ export const BUILT_IN_ROLES = join(PKG_ROOT, "roles");
 export const EXAMPLE_ROLES = join(PKG_ROOT, "examples", "roles");
 export const WEB_DIR = join(PKG_ROOT, "dist", "web");
 export const HOOK_BIN = join(PKG_ROOT, "bin", "shogun-hook.mjs");
+/** Claude Code's status line: reports the account's windows after each turn and prints one line. */
+export const STATUS_BIN = join(PKG_ROOT, "bin", "shogun-status.mjs");
 export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");
 export const SECRET_BIN = join(PKG_ROOT, "bin", "shogun-secret.mjs");
 export const ENV_BIN = join(PKG_ROOT, "bin", "shogun-env.mjs");

@@ -14,7 +14,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
+import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, KEEP_USAGE_MS, lifted as usageLifted, pickAccount, readUsage, reported as usageReported, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
@@ -63,6 +63,10 @@ export interface RunDeps {
   idle?(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
+  /** The agent's status line after each turn, which reports the account's windows (`bin/shogun-status.mjs`); none, and no window is measured from sessions. */
+  statusCommand?: string;
+  /** Told after each turn of a run: the daemon reads the account's windows from the agent's own CLI when it can (Codex). */
+  afterTurn?(run: Pick<Run, "account" | "agent">): void;
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
   secretCommand?(name: string): string;
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
@@ -198,12 +202,13 @@ const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do 
 /** What a session moved to another account is told first: where the run was. */
 const REHOMED = "This session continues a run that stopped on its account's usage limit; it now runs on another account. Work on this branch is already in progress: check `git log`, `git status` and the open pull request, then carry on from there. Do not repeat work that is already done.";
 
-/** The environment an account's session runs with: where its login lives, for the agent that reads it. */
+/** The environment an account's session runs with: where its login lives, for the agent that reads it, and the account's name, for the status line's report. */
 function accountEnv(account: Account | null): Record<string, string> {
   if (!account) return {};
-  if (account.agent === "claude" && account.configDir) return { CLAUDE_CONFIG_DIR: account.configDir };
-  if (account.agent === "codex" && account.home) return { CODEX_HOME: account.home };
-  return {};
+  const name = { SHOGUN_ACCOUNT: account.name };
+  if (account.agent === "claude" && account.configDir) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
+  if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
+  return name;
 }
 
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
@@ -475,6 +480,23 @@ export class RunManager {
   }
 
   /**
+   * The account's windows as the session's own status line reported them after a turn: the usage kept
+   * for the run's account is updated and one sample a minute kept for the burn rate. A report tagged
+   * with another account than the run's (a session that stayed up after the run moved) is dropped, and
+   * so is one from a run on the owner's own login, which the pool does not list. The board is told
+   * only when a whole percent changed.
+   */
+  windowsReported(run: Pick<Run, "account" | "agent">, report: UsageReport, account: string | null, now: number): boolean {
+    if (!run.account || (account && account !== run.account)) return false;
+    const before = this.usageOf(run.account);
+    const after = usageReported(before, now, report, "statusline");
+    this.setUsage(run.account, after);
+    this.d.db.usageSample(run.account, now, after.fiveHour.used, after.sevenDay.used);
+    if (usageChanged(before, after)) this.d.changed();
+    return true;
+  }
+
+  /**
    * A run stopped on its account's usage limit, while another account of the agent has headroom: the
    * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
    * account, in the same worktree, told where it was. False when there is nowhere to go.
@@ -742,6 +764,7 @@ export class RunManager {
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
+      ...(this.d.statusCommand ? { statusCommand: this.d.statusCommand } : {}),
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
       readOnly,
@@ -992,7 +1015,12 @@ export class RunManager {
         break;
 
       case "turn-end":
+        this.d.afterTurn?.(run);
         await this.onTurnEnd(run, s.message);
+        break;
+
+      case "usage":
+        this.windowsReported(run, s.report, s.account, Date.now());
         break;
 
       case "ended":
@@ -2137,8 +2165,9 @@ export class RunManager {
       }
     }
     const events = this.d.db.pruneEvents(this.d.project, now - KEEP_EVENTS_DAYS * 86_400_000, KEPT_EVENTS);
-    // The machine's samples are everyone's: whichever project sweeps first drops the week-old ones.
+    // The machine's samples are everyone's: whichever project sweeps first drops the week-old ones, and the accounts' readings older than `KEEP_USAGE_MS`.
     const samples = this.d.db.pruneMetrics(now - KEEP_METRICS_MS);
+    this.d.db.pruneUsageSamples(now - KEEP_USAGE_MS);
     const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
     this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}${samples ? `, ${plural(samples, "sample")} older than a week` : ""}`);
     // Written once the work is done: a sweep that failed is tried again on the next pass.

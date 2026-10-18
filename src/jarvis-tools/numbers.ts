@@ -240,7 +240,7 @@ export function accountsText(accounts: AccountView[], limit: string | null, now:
   }
   out.push(`${plural(accounts.length, "account", "accounts")}.`);
   for (const a of accounts) {
-    const head = a.exhausted ? `exhausted${a.resetsAt ? `, back ${whenSaid(a.resetsAt, now)}` : ""}` : `about ${Math.round(a.headroom * 100)} percent headroom`;
+    const head = a.exhausted ? `exhausted${a.resetsAt ? `, back ${whenSaid(a.resetsAt, now)}` : ""}` : a.heardAt == null ? "no reading yet" : `about ${Math.round(a.headroom * 100)} percent headroom`;
     out.push(`${a.name}, ${a.agent}${a.pinned ? ", pinned" : ""}: ${head}${a.runs ? `, ${plural(a.runs, "run", "runs")} on it now` : ""}.`);
   }
   return out.join(" ");

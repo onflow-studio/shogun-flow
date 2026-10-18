@@ -158,9 +158,17 @@ describe("the expectations scripts/session-check.ts asks of a real run's files",
     writeFileSync(join(dir, "CLAUDE.md"), "Sentence case.\n");
     const closedDirs = ["/tmp/runs", "/tmp/hr"];
     for (const readOnly of [false, true]) {
-      const launch = new ClaudeAgent().launch(req({ workdir: dir, readOnly, closedDirs, env: { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" } }));
-      expect(sessionProblems({ script: launch.script, settings: launch.files["settings.json"]!, runDir: "/tmp/r1", workdir: dir, readOnly, instructions: true, closedDirs, secret: "s3cret", hook: "hook " })).toEqual([]);
+      const launch = new ClaudeAgent().launch(req({ workdir: dir, readOnly, closedDirs, statusCommand: "status", env: { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" } }));
+      expect(sessionProblems({ script: launch.script, settings: launch.files["settings.json"]!, runDir: "/tmp/r1", workdir: dir, readOnly, instructions: true, closedDirs, secret: "s3cret", hook: "hook ", status: "status" })).toEqual([]);
     }
+  });
+
+  it("put the status line, which reports the account's windows after each turn, in settings.json when the daemon gives one", () => {
+    const launch = new ClaudeAgent().launch(req({ statusCommand: "node /x/bin/shogun-status.mjs" }));
+    expect(JSON.parse(launch.files["settings.json"]!).statusLine).toEqual({ type: "command", command: "node /x/bin/shogun-status.mjs", padding: 0 });
+    expect(JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!).statusLine).toBeUndefined();
+    const problems = sessionProblems({ script: launch.script, settings: JSON.stringify({ ...JSON.parse(launch.files["settings.json"]!), statusLine: undefined }), runDir: "/tmp/r1", workdir: "/tmp/w", readOnly: false, instructions: false, status: "shogun-status" });
+    expect(problems).toContain("settings.json has no status line to the usage script");
   });
 
   it("name what a hollow launch lacks", () => {

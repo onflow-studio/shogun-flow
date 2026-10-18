@@ -20,11 +20,11 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { accountsOf, accountViews, anyHeadroom, headroomOf, readUsage, usageKey } from "../core/accounts.ts";
+import { type Account, accountsOf, accountViews, anyHeadroom, headroomOf, readUsage, reported, usageChanged, usageKey } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
-import type { Issue } from "../core/types.ts";
+import type { Agent, Issue } from "../core/types.ts";
 import { auditIssues, issueFlags, newIssue } from "../audit.ts";
 import { pmBrief } from "../whatsnext.ts";
 import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
@@ -36,7 +36,7 @@ import { aliveDaemon, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
@@ -50,6 +50,8 @@ const MONITOR_SEC = 15;
 const MEASURE_SEC = 10;
 /** How often the dispatcher asks whether a project's interval has passed. */
 const TICK_SEC = 5;
+/** How often an account's windows are read from its agent's CLI (Codex) between turns. */
+const WINDOWS_EVERY_MS = 5 * 60_000;
 /** The tmux socket sessions live on; tests point it elsewhere. */
 const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 
@@ -192,6 +194,35 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const l = limitOf(p);
     return l ? limitLine(l, now) : null;
   };
+  /**
+   * An account's windows read from its agent's own CLI (Codex's app-server, with the account's home;
+   * an agent without `rateLimits` is measured from its sessions' status lines alone): from the monitor
+   * loop every `WINDOWS_EVERY_MS`, and at once after each turn of a run on it (`force`). One read at a
+   * time per account. The reading replaces the usage kept and leaves one sample for the burn rate.
+   */
+  const windowsReadAt = new Map<string, number>();
+  const windowsReading = new Set<string>();
+  const readWindows = async (a: Account, now: number, force = false): Promise<void> => {
+    const agent = (agents as Record<string, Agent | undefined>)[a.agent];
+    if (!agent?.rateLimits || windowsReading.has(a.name)) return;
+    if (!force && now - (windowsReadAt.get(a.name) ?? 0) < WINDOWS_EVERY_MS) return;
+    windowsReading.add(a.name);
+    windowsReadAt.set(a.name, now);
+    try {
+      const report = await agent.rateLimits(a);
+      if (!report) return;
+      const at = Date.now();
+      const before = readUsage(db.setting(usageKey(a.name)));
+      const after = reported(before, at, report, "agent");
+      db.setSetting(usageKey(a.name), JSON.stringify(after));
+      db.usageSample(a.name, at, after.fiveHour.used, after.sevenDay.used);
+      if (usageChanged(before, after)) changed();
+    } catch (e) {
+      log.error(`account ${a.name}: its windows could not be read`, e);
+    } finally {
+      windowsReading.delete(a.name);
+    }
+  };
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
@@ -227,6 +258,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const phone = new Phone(() => phoneConfig(home().phone, config.notify.ntfy.enabled), secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
+    const statusCommand = `${node} ${shq(STATUS_BIN)}`;
     // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
     const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
     const hookSecret = (id: string) => runSecret(token, id);
@@ -270,6 +302,12 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
         hookCommand,
         guardCommand,
+        statusCommand,
+        // A turn ended on an account: its windows are read from the agent's CLI at once, when the agent has one to ask.
+        afterTurn: (run) => {
+          const a = run.account ? home().accounts.find((x) => x.name === run.account) : null;
+          if (a) void readWindows(a, Date.now(), true);
+        },
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
@@ -608,6 +646,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       }
       await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
       for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
+      // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
+      for (const a of home().accounts) void readWindows(a, now);
       probe.collect();
       probeEagerly();
     },

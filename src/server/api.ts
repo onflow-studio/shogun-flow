@@ -1659,6 +1659,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (!home.accounts.some((a) => a.name === name)) throw new NotFound(`no account ${name}`);
     d.saveHome({ ...home, accounts: home.accounts.filter((a) => a.name !== name) });
     db.deleteSetting(usageKey(name));
+    db.deleteUsageSamples(name);
     for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.remove", `account ${name} removed from the list`);
     d.changed();
     return c.json({ accounts: accountsView() });
