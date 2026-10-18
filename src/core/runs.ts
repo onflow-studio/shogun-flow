@@ -17,9 +17,10 @@ import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, lifted as usageLifted, pickAccount, readUsage, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
@@ -161,6 +162,9 @@ interface StuckState {
 }
 /** How the outcome of a run whose session never started begins. */
 const NOT_STARTED = "the session did not start";
+/** A planner on a tracker its session cannot write that ended `PLAN READY` without the description, or whose description the tracker refused. */
+const NO_DESCRIPTION = "the planner said PLAN READY without the new description";
+const NOT_DESCRIBED = "the plan could not be written into the issue: the tracker refused it, see the run's events";
 /** Why a session is not started: it would start somewhere else. */
 const WORKTREE_MISSING = "its worktree is missing";
 /** A session asking whether to trust a folder is never answered: yes could hand the agent a folder outside its worktree. */
@@ -632,15 +636,18 @@ export class RunManager {
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
+      let comments: string | undefined;
       try {
         // A builder in a serial lane is told what it merges after.
         lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
+        // A planner whose session cannot reach the tracker is handed the issue's comments.
+        if (placeOf(role) === "plan" && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
       } finally {
         this.preparing--;
       }
-      return this.saveRun(id, issue, role, branch, workdir, head, after, lane);
+      return this.saveRun(id, issue, role, branch, workdir, head, after, lane, comments);
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
@@ -668,13 +675,13 @@ export class RunManager {
   }
 
   /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = ""): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", comments?: string): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -1866,19 +1873,47 @@ export class RunManager {
 
   /**
    * The planner's verdict. A blocked plan waits on the owner like a blocked builder. A ready one
-   * ends the run on a card: nothing is built from a plan until the owner chooses to.
+   * ends the run on a card: nothing is built from a plan until the owner chooses to, unless the
+   * tracker's planned state is its ready state (`Tracker.planEnded` says `ready`). On a tracker the
+   * session cannot write (`Tracker.describe`), the plan is the description its last message gives,
+   * which shogun-flow writes into the issue; without one, the plan is blocked.
    */
   private async planned(run: Run, plan: Plan, message: string): Promise<void> {
+    const t = this.d.tracker;
+    if (plan.kind === "ready" && t.describe) {
+      const body = planDescription(message);
+      if (!body) plan = { kind: "blocked", reason: NO_DESCRIPTION };
+      else if (!(await this.track(run, t.describe(run.issue, body), `wrote the plan into ${issueRef(run.issue)}`, "writing the plan failed"))) plan = { kind: "blocked", reason: NOT_DESCRIBED };
+    }
     if (plan.kind === "blocked") {
       this.setStatus(run, "idle");
+      await this.planEnd(run, "blocked", `shogun-flow's planner needs the owner on this issue (run ${run.id}): ${plan.reason}`);
       await this.openCard(run, "blocked", plan.reason, { detail: messageTail(message) });
       return;
     }
+    const ended = await this.planEnd(run, "planned", `shogun-flow's planner wrote the plan into this issue (run ${run.id}).`);
     this.setStatus(run, "done", { outcome: "plan" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
+    if (ended === "ready") {
+      // The planned state is the ready state: the issue is queued to build, and there is nothing to ask.
+      this.event(run, "shogun", "plan.queued", `${issueRef(run.issue)} queued to build: the plan is written`);
+      this.cleanup(run);
+      return;
+    }
+    if (ended === "none") await this.track(run, t.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
     await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message}`.trim(), choices: PLAN_CHOICES });
     this.cleanup(run);
+  }
+
+  /** The tracker's own move at a plan's end (`Tracker.planEnded`), with its event; `none` when it has none or refused. */
+  private async planEnd(run: Run, as: "planned" | "blocked", note: string): Promise<"ready" | "moved" | "none"> {
+    const t = this.d.tracker;
+    if (!t.planEnded) return "none";
+    let ended: "ready" | "moved" | "none" = "none";
+    const write = t.planEnded(run.issue, as, note).then((r) => void (ended = r));
+    const words = as === "planned" ? "the plan is written" : "the planner needs the owner";
+    await this.track(run, write, `moved ${issueRef(run.issue)}: ${words}`, "moving the issue failed");
+    return ended;
   }
 
   /**
@@ -1973,7 +2008,6 @@ export class RunManager {
     const note = `${by === "owner" ? "The owner accepted" : "shogun-flow accepted, after two hours without a word from the owner,"} the product manager's proposal to ${p.what}: ${p.why}`;
     const t = this.d.tracker;
     if (p.move === "build" || p.move === "plan") {
-      if (p.move === "plan" && t.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then build it");
       await t.mark(p.issue, p.move === "build" ? "ready" : "plan", note);
       this.d.db.addEvent(this.d.project, card.run_id, by, "issues.mark", `queued ${issueRef(p.issue)} to ${p.move}: the product manager's proposal`);
     } else if (p.move === "next") {
@@ -3305,14 +3339,16 @@ export class RunManager {
 
   /**
    * A write to the tracker (a label or a state): an event when it is done, so the activity feed shows it;
-   * a warning when it fails, or nothing when `failed` is null (a write the run can do without).
+   * a warning when it fails, or nothing when `failed` is null (a write the run can do without). True when it went through.
    */
-  private async track(run: Run, write: Promise<void>, done: string, failed: string | null = null, actor = "shogun"): Promise<void> {
+  private async track(run: Run, write: Promise<void>, done: string, failed: string | null = null, actor = "shogun"): Promise<boolean> {
     try {
       await write;
       this.event(run, actor, "tracker", done);
+      return true;
     } catch (e) {
       if (failed !== null) this.event(run, "tracker", "tracker.warn", `${failed}: ${(e as Error).message}`);
+      return false;
     }
   }
 
@@ -3417,6 +3453,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      ...planWords(this.d.tracker.kind, run.issue),
       number: run.issue,
       issue: issueRef(run.issue),
       title: issue?.title ?? run.title,
@@ -3582,7 +3619,7 @@ export class RunManager {
     const them = one ? "it" : "them";
     const about = await Promise.all(blockers.map((id) => this.d.tracker.issue(id).catch(() => null)));
     const detail = `${issue.url}\n\n${blockers.map((id, i) => (about[i] ? `${issueRef(id)} ${about[i]!.title}\n${about[i]!.url}` : issueRef(id))).join("\n\n")}`;
-    const canPlan = !!this.roleAt("plan") && this.d.tracker.kind !== "linear";
+    const canPlan = !!this.roleAt("plan");
     const choices: Choice[] = [
       { label: `queue ${refs} too`, description: `${refs} ${one ? "is" : "are"} queued to build; ${issueRef(issue.id)} starts once ${one ? "it is" : "they are"} done` },
       ...(canPlan ? [{ label: `plan ${them} first`, description: `a planner writes ${refs} up first; the plan comes back to you to build` }] : []),

@@ -19,9 +19,9 @@ You are in a git worktree of the repository, at the tip of `{{base}}`. You chang
 ## What to do
 
 1. Read the repository's own instructions first (CLAUDE.md, AGENTS.md, README, CONTRIBUTING): the plan follows them.
-2. Read the issue (`gh issue view {{number}} --comments`), then the code it touches. Find where the change goes, what already exists that it can use, and how the repository tests that kind of change.
+2. {{reading}} Find where the change goes, what already exists that it can use, and how the repository tests that kind of change.
 3. Decide what you can from the code and the repository's conventions. Ask the owner only what the owner alone can answer (what the product should do, a trade only they can weigh): {{ask}}
-4. Write the plan into the issue's description, keeping what the owner wrote at the top. Write the new description to a file outside the worktree (for example with a heredoc into `$TMPDIR`), then `gh issue edit {{number}} --body-file <file>`. The plan has three parts:
+4. Write the plan into the issue's description, keeping what the owner wrote at the top. {{writing}} The plan has three parts:
    - `## What to do`: the change, in steps a builder can follow, naming the files and functions it touches.
    - `## Decisions`: each decision taken, by you or the owner, with its reason.
    - `## Done when`: what must be true, tests included, for the issue to be finished.
@@ -36,7 +36,7 @@ When the change touches a lane's paths, write `lane: <name>` on a line of its ow
 
 ## When it is more than one pull request
 
-If the issue is too big for one pull request, split it rather than writing one long plan. File each part as its own issue (`gh issue create`), written up as above, and attach it to this one as a sub-issue: `gh api -X POST repos/{owner}/{repo}/issues/{{number}}/sub_issues -F sub_issue_id=<id>`, where `<id>` is the new issue's id, not its number (`gh api repos/{owner}/{repo}/issues/<n> --jq .id`). When one part must land before another, link them: `gh api -X POST repos/{owner}/{repo}/issues/<later>/dependencies/blocked_by -F issue_id=<id of the earlier one>`. Shogun Flow builds no issue while an issue blocking it is open, and no parent while its sub-issues are open, so the parts are built in order. Do not label them: the owner decides what is built. Say in this issue's plan which parts you filed.
+If the issue is too big for one pull request, split it rather than writing one long plan. {{splitting}}
 
 ## Rules
 

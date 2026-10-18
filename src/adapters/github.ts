@@ -111,7 +111,7 @@ export class GithubTracker extends Gh implements Tracker {
   constructor(
     repo: string,
     private labels: () => GithubLabels,
-    private comments: () => boolean,
+    private commentsOn: () => boolean,
     run: Run = ghRun,
   ) {
     super(repo, run);
@@ -196,7 +196,7 @@ export class GithubTracker extends Gh implements Tracker {
     if (add) args.push("--add-label", add);
     for (const r of remove) args.push("--remove-label", r);
     await this.gh(args);
-    if (comment || this.comments()) await this.gh(["issue", "comment", issue, "--body", note]);
+    if (comment || this.commentsOn()) await this.gh(["issue", "comment", issue, "--body", note]);
   }
 
   async claim(issue: string, note: string): Promise<void> {

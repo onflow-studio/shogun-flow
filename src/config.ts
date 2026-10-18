@@ -50,6 +50,12 @@ export const ConfigSchema = z.object({
       /** Linear: the states the product manager's accepted moves go to, instead of the later and won't-do labels. */
       laterState: z.string().min(1).optional(),
       wontDoState: z.string().min(1).optional(),
+      /** Linear: the workflow state that queues an issue to be planned, instead of the plan label. */
+      planState: z.string().min(1).optional(),
+      /** Linear: the state an issue moves to when its planner ends `PLAN READY`; the ready state queues it to build at once, with no card. Unset: it stays where it is and a card asks. */
+      plannedState: z.string().min(1).optional(),
+      /** Linear: the state an issue moves to when its planner ends `PLAN BLOCKED`; the card opens all the same. */
+      needsInputState: z.string().min(1).optional(),
     })
     .prefault({})
     .refine((t) => t.kind !== "linear" || !!t.team, { message: "a Linear tracker needs tracker.team, the team's key", path: ["team"] }),

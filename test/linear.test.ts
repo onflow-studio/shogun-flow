@@ -37,6 +37,9 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
     { id: "s-progress", name: "In Progress", type: "started" },
     { id: "s-review", name: "In Review", type: "started" },
     { id: "s-done", name: "Done", type: "completed" },
+    { id: "s-plan", name: "To Plan", type: "unstarted" },
+    { id: "s-input", name: "Needs Input", type: "unstarted" },
+    { id: "s-planned", name: "Planned", type: "unstarted" },
   ];
   const labels = [
     { id: "l-ready", name: opts.readyLabel ?? "ready", team: { id: "t-wid" } },
@@ -57,6 +60,8 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
   const ready = opts.readyLabel ?? "ready";
   const issues = [issue(12, "Add a version endpoint", "Todo", [ready, "bug"]), issue(3, "Add a health endpoint", "Todo", [ready]), issue(5, "Write the docs", "Todo", []), issue(7, "Elsewhere", "Todo", ["ready"], "OPS")];
   const calls: Array<{ op: string; variables: Record<string, unknown> }> = [];
+  /** Comments on issues, by identifier, in the order Linear gives them (not by date). */
+  const comments = new Map<string, Array<{ body: string; createdAt: string; user: { name: string } | null }>>();
   /** "blocks" relations between issues, by identifier: `from` blocks `to`. */
   const relations: Array<{ type: string; from: string; to: string }> = [];
   const stateType = (name: string) => (name === "Done" ? "completed" : name === "Canceled" ? "canceled" : name === "Duplicate" ? "duplicate" : name === "Todo" ? "unstarted" : "started");
@@ -102,7 +107,8 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           labels.push(made);
           return { issueLabelCreate: { success: true, issueLabel: { id: made.id } } };
         }
-        case "Ready": {
+        case "Ready":
+        case "ToPlan": {
           const f = variables.filter as { team: { key: { eq: string } }; labels?: { name: { eq?: string; eqIgnoreCase?: string } }; state: { name?: { eqIgnoreCase: string }; type?: unknown } };
           const found = issues.filter((i) => i.team === f.team.key.eq && (f.labels ? i.labels.some((l) => (f.labels!.name.eq !== undefined ? l === f.labels!.name.eq : l.toLowerCase() === f.labels!.name.eqIgnoreCase!.toLowerCase())) : true) && (f.state.name ? i.state.toLowerCase() === f.state.name.eqIgnoreCase.toLowerCase() : i.state !== "Done"));
           return { issues: { nodes: found.map(withLinks) } };
@@ -127,9 +133,16 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           if (!found) return null;
           return { issue: { ...view(found), state: { type: stateType(found.state), name: found.state } } };
         }
-        case "Update": {
+        case "Comments": {
+          const found = issues.find((i) => i.identifier === variables.id);
+          if (!found) return null;
+          return { issue: { team: { key: found.team }, comments: { nodes: comments.get(found.identifier) ?? [] } } };
+        }
+        case "Update":
+        case "Describe": {
           const found = issues.find((i) => i.id === variables.id)!;
-          const input = variables.input as { stateId?: string; labelIds?: string[] };
+          const input = variables.input as { stateId?: string; labelIds?: string[]; description?: string };
+          if (input.description !== undefined) found.description = input.description;
           if (input.stateId) found.state = states.find((s) => s.id === input.stateId)!.name;
           if (input.labelIds) found.labels = input.labelIds.map((id) => labels.find((l) => l.id === id)!.name);
           return { issueUpdate: { success: true } };
@@ -150,10 +163,17 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
     if (data === null) return Response.json({ errors: [{ message: "Entity not found: Issue" }] });
     return Response.json({ data });
   };
-  return { fetch, calls, issues, labels, relations, issue };
+  return { fetch, calls, issues, labels, relations, issue, comments };
 }
 
 const OPTIONS: LinearOptions = { team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: true, waiting: { label: "waiting" } };
+
+/** The fake with the team's plan label already made. */
+function withPlanLabel() {
+  const fake = fakeLinear();
+  fake.labels.push({ id: "l-plan", name: "shogun:plan", team: { id: "t-wid" } });
+  return fake;
+}
 
 function linear(over: Partial<LinearOptions> = {}, fake = fakeLinear()) {
   const t = new LinearTracker(KEY, () => ({ ...OPTIONS, ...over }), fake.fetch, ENDPOINT);
@@ -311,8 +331,111 @@ describe("the Linear tracker", () => {
     expect(byState.issues.find((i) => i.identifier === "WID-5")!.state).toBe("Backlog");
   });
 
-  it("plans nothing: the planner works through GitHub", async () => {
+  it("lists the issues to plan by the plan label, oldest first, with what holds them, or nothing without a label", async () => {
+    // Linear's labels ignore case: the label named "Shogun:Plan" in the config is the team's "shogun:plan".
+    const { t, issues, relations } = linear({ plan: "Shogun:Plan" }, withPlanLabel());
+    issues.find((i) => i.identifier === "WID-12")!.labels = ["shogun:plan"];
+    issues.find((i) => i.identifier === "WID-5")!.labels = ["shogun:plan"];
+    issues.find((i) => i.identifier === "OPS-7")!.labels = ["shogun:plan"];
+    relations.push({ type: "blocks", from: "WID-3", to: "WID-12" });
+    expect((await t.toPlan()).map((i) => [i.id, i.blockedBy])).toEqual([["WID-5", []], ["WID-12", ["WID-3"]]]);
     expect(await linear().t.toPlan()).toEqual([]);
+  });
+
+  it("lists the issues to plan by the plan state when one is set, whatever their labels", async () => {
+    const { t, issues } = linear({ plan: "shogun:plan", planState: "to plan" }, withPlanLabel());
+    issues.find((i) => i.identifier === "WID-12")!.state = "To Plan";
+    issues.find((i) => i.identifier === "WID-3")!.labels = ["shogun:plan"];
+    expect((await t.toPlan()).map((i) => i.id)).toEqual(["WID-12"]);
+  });
+
+  it("marks an issue to plan with the plan state: it moves there and loses the ready label", async () => {
+    const { t, issues, calls } = linear({ plan: "shogun:plan", planState: "To Plan" });
+    await t.mark("WID-12", "plan", "queued to plan");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "To Plan", labels: ["bug"] });
+    expect(calls.filter((c) => c.op === "Label")).toHaveLength(0);
+  });
+
+  it("takes an issue out of the plan state on any other move, never back into it", async () => {
+    const at = (fake: ReturnType<typeof linear>, id: string) => fake.issues.find((i) => i.identifier === id)!;
+    const byLabel = linear({ plan: "shogun:plan", planState: "To Plan" });
+    at(byLabel, "WID-5").state = "To Plan";
+    await byLabel.t.mark("WID-5", "ready", "queued to build");
+    expect(at(byLabel, "WID-5")).toMatchObject({ state: "Backlog", labels: ["ready"] });
+    at(byLabel, "WID-12").state = "To Plan";
+    await byLabel.t.mark("WID-12", "off", "taken off");
+    expect(at(byLabel, "WID-12")).toMatchObject({ state: "Backlog", labels: ["bug"] });
+    // An issue elsewhere stays where it is.
+    await byLabel.t.mark("WID-3", "off", "taken off");
+    expect(at(byLabel, "WID-3").state).toBe("Todo");
+    // With ready a state, the plan state is never the backlog an issue taken off goes to.
+    const byState = linear({ ready: { state: "Todo" }, planState: "Backlog" });
+    at(byState, "WID-5").state = "Backlog";
+    await byState.t.mark("WID-5", "off", "taken off");
+    expect(at(byState, "WID-5").state).toBe("To Plan");
+    await byState.t.mark("WID-12", "ready", "queued to build");
+    expect(at(byState, "WID-12").state).toBe("Todo");
+  });
+
+  it("takes the plan label off when a run claims the issue", async () => {
+    const { t, issues } = linear({ plan: "shogun:plan" }, withPlanLabel());
+    issues.find((i) => i.identifier === "WID-5")!.labels = ["shogun:plan", "bug"];
+    await t.claim("WID-5", "started");
+    expect(issues.find((i) => i.identifier === "WID-5")).toMatchObject({ state: "In Progress", labels: ["bug"] });
+  });
+
+  it("writes the planner's plan as the issue's description, with no comment", async () => {
+    const { t, issues, calls } = linear();
+    await t.describe("WID-12", "Add it.\n\n## What to do\n\n1. Add the route.");
+    expect(issues.find((i) => i.identifier === "WID-12")!.description).toBe("Add it.\n\n## What to do\n\n1. Add the route.");
+    expect(calls.find((c) => c.op === "Describe")!.variables).toEqual({ id: "uuid-WID-12", input: { description: "Add it.\n\n## What to do\n\n1. Add the route." } });
+    expect(calls.map((c) => c.op)).not.toContain("Comment");
+    await expect(t.describe("OPS-7", "x")).rejects.toThrow("OPS-7 was not found in the team WID");
+  });
+
+  it("reads an issue's comments oldest first, with their author and day, the last 20 under 8000 characters", async () => {
+    const { t, comments } = linear();
+    expect(await t.comments("WID-12")).toBe("(no comments)");
+    comments.set("WID-12", [
+      { body: "Keep it to one route. ", createdAt: "2026-10-02T09:00:00.000Z", user: { name: "Ann" } },
+      { body: "Which path?", createdAt: "2026-10-01T09:00:00.000Z", user: null },
+    ]);
+    expect(await t.comments("WID-12")).toBe("someone, 2026-10-01:\nWhich path?\n\nAnn, 2026-10-02:\nKeep it to one route.");
+    comments.set("WID-3", Array.from({ length: 25 }, (_, i) => ({ body: `comment ${i}`, createdAt: `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00.000Z`, user: { name: "Ann" } })));
+    const many = await t.comments("WID-3");
+    expect(many.startsWith("(5 older comments left out)\n\nAnn, 2026-10-06:\ncomment 5")).toBe(true);
+    expect(many.endsWith("comment 24")).toBe(true);
+    comments.set("WID-5", Array.from({ length: 4 }, (_, i) => ({ body: `${i}`.repeat(3000), createdAt: `2026-10-0${i + 1}T00:00:00.000Z`, user: { name: "Ann" } })));
+    const long = await t.comments("WID-5");
+    expect(long.length).toBeLessThan(8100);
+    expect(long.startsWith("(2 older comments left out)")).toBe(true);
+    await expect(t.comments("OPS-7")).rejects.toThrow("OPS-7 was not found in the team WID");
+  });
+
+  it("moves an issue at its plan's end: planned to the planned state, blocked to needs input, nothing when unset", async () => {
+    const at = (fake: ReturnType<typeof linear>, id: string) => fake.issues.find((i) => i.identifier === id)!;
+    const plain = linear({ plan: "shogun:plan" });
+    expect(await plain.t.planEnded("WID-12", "planned", "x")).toBe("none");
+    expect(await plain.t.planEnded("WID-12", "blocked", "x")).toBe("none");
+    expect(plain.calls.map((c) => c.op)).not.toContain("Update");
+    const moved = linear({ plan: "shogun:plan", plannedState: "Planned", needsInputState: "Needs Input" }, withPlanLabel());
+    at(moved, "WID-12").labels = ["ready", "shogun:plan"];
+    expect(await moved.t.planEnded("WID-12", "planned", "the plan is written")).toBe("moved");
+    expect(at(moved, "WID-12")).toMatchObject({ state: "Planned", labels: [] });
+    expect(await moved.t.planEnded("WID-5", "blocked", "the planner needs you")).toBe("moved");
+    expect(at(moved, "WID-5").state).toBe("Needs Input");
+    const queued = linear({ ready: { state: "Todo" }, plannedState: "todo" });
+    at(queued, "WID-5").state = "In Progress";
+    expect(await queued.t.planEnded("WID-5", "planned", "the plan is written")).toBe("ready");
+    expect(at(queued, "WID-5").state).toBe("Todo");
+  });
+
+  it("checks the planning states exist when they are set", async () => {
+    await expect(linear({ planState: "To Plan", plannedState: "Planned", needsInputState: "Needs Input" }).t.setup()).resolves.toEqual([]);
+    await expect(linear({ planState: "Planning" }).t.setup()).rejects.toThrow('the team WID has no state "Planning"');
+    await expect(linear({ needsInputState: "Waiting on you" }).t.setup()).rejects.toThrow('no state "Waiting on you"');
+    const [, team] = await linear({ plannedState: "Specced" }).t.checks();
+    expect(team).toMatchObject({ name: "linear team", ok: false, detail: expect.stringContaining('no state "Specced"') });
   });
 
   it("makes the ready label once, in the team, and checks the states exist", async () => {
@@ -366,6 +489,16 @@ describe("a Linear setup", () => {
     expect(ConfigSchema.safeParse({ tracker: { kind: "linear" } }).success).toBe(false);
     expect(ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }).tracker).toMatchObject({ kind: "linear", team: "WID", readyLabel: "ready" });
     expect(ConfigSchema.parse({}).tracker).not.toHaveProperty("team");
+  });
+
+  it("takes the planning states from the config", async () => {
+    const config = ConfigSchema.parse({ tracker: { kind: "linear", team: "WID", planState: "To Plan", plannedState: "Todo", needsInputState: "Needs Input" } });
+    expect(config.tracker).toMatchObject({ planState: "To Plan", plannedState: "Todo", needsInputState: "Needs Input" });
+    const fake = fakeLinear();
+    fake.issues.find((i) => i.identifier === "WID-5")!.state = "To Plan";
+    const tracker = new LinearTracker(KEY, () => ({ ...OPTIONS, planState: config.tracker.planState }), fake.fetch, ENDPOINT);
+    expect((await tracker.toPlan()).map((i) => i.id)).toEqual(["WID-5"]);
+    expect(ConfigSchema.parse({ tracker: { kind: "linear", team: "WID" } }).tracker).not.toHaveProperty("planState");
   });
 
   it("is made without a key, and says the key is missing when it is used", async () => {
