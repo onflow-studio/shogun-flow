@@ -43,9 +43,16 @@ function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: R
           <span className="verbatim font-medium text-text">{a.name}</span>
           <span className="text-11 text-muted">{a.agent}</span>
           {a.pinned && <span className="badge" style={{ "--hue": "var(--color-accent)" } as CSSProperties}>pinned</span>}
+          {a.weight != null && a.weight !== 1 && <span className="text-11 text-muted">weight {a.weight}</span>}
+          {a.verdict !== "ok" && (
+            <span className="badge" style={{ "--hue": a.verdict === "pacing" ? "var(--color-accent)" : "var(--color-warning)" } as CSSProperties} data-verdict={a.verdict}>
+              {a.verdict}
+            </span>
+          )}
           {a.runs > 0 && <span className="text-11 text-accent">{a.runs} {a.runs === 1 ? "run" : "runs"}</span>}
         </span>
         <span className="verbatim block truncate text-11 text-muted" title={a.configDir ?? a.home ?? ""}>{a.configDir ?? a.home ?? "the owner's own login"}</span>
+        <span className="block truncate text-11 text-muted" data-reason>{a.reason}</span>
       </span>
       <span className={`flex-none text-12 ${h.tone === "warn" ? "text-warning" : h.tone === "ok" ? "text-stage-merged" : "text-muted"}`} data-headroom>{h.text}</span>
       {right}
@@ -97,7 +104,7 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
   };
 
   return (
-    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a run takes the one with the most headroom, and moves to another when it hits its usage limit">
+    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a new run takes the one whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit), and moves to another when it hits its usage limit. a full, busy or held account is skipped; one spending its week ahead of pace is the last resort">
       <div className="px-6 max-md:px-4" data-accounts-list>
         {accounts.length ? (
           accounts.map((a) => (
@@ -107,7 +114,7 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
               now={now}
               right={
                 <span className="flex flex-none items-center gap-1">
-                  <Button variant="ghost" onClick={() => pin(a, !a.pinned)} title={a.pinned ? "unpin: the pool picks by headroom again" : "pin: every run of this agent takes it while it has headroom"}>
+                  <Button variant="ghost" onClick={() => pin(a, !a.pinned)} title={a.pinned ? "unpin: the pool picks by score again" : "pin: every run of this agent takes it while it is ok"}>
                     {a.pinned ? "unpin" : "pin"}
                   </Button>
                   <Button variant="ghost" onClick={() => remove(a)} title="take it off the list; its login stays where it is">

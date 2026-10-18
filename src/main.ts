@@ -396,7 +396,7 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     const running = runningDaemon();
-    let views: Array<{ name: string; agent: string; headroom: number; exhausted: boolean; resetsAt: number | null; heardAt: number | null; runs: number; pinned?: boolean; configDir?: string; home?: string }> = home.accounts.map((a) => ({ ...a, headroom: 1, exhausted: false, resetsAt: null, heardAt: null, runs: 0 }));
+    let views: Array<{ name: string; agent: string; headroom: number; exhausted: boolean; resetsAt: number | null; heardAt: number | null; runs: number; pinned?: boolean; configDir?: string; home?: string; verdict?: string; reason?: string }> = home.accounts.map((a) => ({ ...a, headroom: 1, exhausted: false, resetsAt: null, heardAt: null, runs: 0 }));
     if (running?.token) {
       try {
         const r = await fetch(`http://127.0.0.1:${running.port}/api/accounts`, { headers: { [TOKEN_HEADER]: running.token } });
@@ -407,7 +407,7 @@ export async function main(args: string[]): Promise<void> {
     }
     for (const a of views) {
       const state = a.exhausted ? `at its limit${a.resetsAt ? `, resets ${new Date(a.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : a.heardAt == null ? "ok" : `${Math.round(a.headroom * 100)}% left`;
-      console.log(`${a.name.padEnd(16)} ${a.agent.padEnd(7)} ${state.padEnd(24)} ${a.runs} live${a.pinned ? "  pinned" : ""}  ${a.configDir ?? a.home ?? ""}`);
+      console.log(`${a.name.padEnd(16)} ${a.agent.padEnd(7)} ${state.padEnd(24)} ${a.runs} live${a.pinned ? "  pinned" : ""}  ${a.configDir ?? a.home ?? ""}${a.verdict ? `\n${"".padEnd(25)}${a.verdict}: ${a.reason}` : ""}`);
     }
     if (!running) console.log("(the daemon is not running: headroom unknown)");
     return;
