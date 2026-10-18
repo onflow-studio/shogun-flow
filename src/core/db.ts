@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
+import { sampleMinute, type UsageSample } from "./accounts.ts";
 import { type Sample, thin } from "./metrics.ts";
 import { HELD, LIVE, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
@@ -51,6 +52,10 @@ CREATE TABLE IF NOT EXISTS shipped (
 CREATE TABLE IF NOT EXISTS metrics (
   ts INTEGER PRIMARY KEY, agents INTEGER NOT NULL, merges INTEGER NOT NULL, opened INTEGER NOT NULL, answered INTEGER NOT NULL,
   load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS account_usage (
+  account TEXT NOT NULL, at INTEGER NOT NULL, five_hour REAL, seven_day REAL,
+  PRIMARY KEY (account, at)
 );
 `;
 
@@ -446,6 +451,28 @@ export class Db {
   /** Drops the samples older than `before`; answers how many went. The sweep calls it. */
   pruneMetrics(before: number): number {
     return Number(this.db.prepare("DELETE FROM metrics WHERE ts < ?").run(before).changes);
+  }
+
+  // ---- the accounts' windows over time (`src/core/accounts.ts`) ----
+
+  /** Keeps one reading of an account's windows (shares used, 0 to 1, or null when not said); one per account and minute, the latest wins. */
+  usageSample(account: string, at: number, fiveHour: number | null, sevenDay: number | null): void {
+    this.db.prepare("INSERT OR REPLACE INTO account_usage (account, at, five_hour, seven_day) VALUES (?, ?, ?, ?)").run(account, sampleMinute(at), fiveHour, sevenDay);
+  }
+
+  /** An account's readings since `since`, oldest first. */
+  usageSamples(account: string, since: number): UsageSample[] {
+    return (this.db.prepare("SELECT account, at, five_hour, seven_day FROM account_usage WHERE account = ? AND at >= ? ORDER BY at").all(account, since) as Array<{ account: string; at: number; five_hour: number | null; seven_day: number | null }>).map((r) => ({ account: r.account, at: Number(r.at), fiveHour: r.five_hour == null ? null : Number(r.five_hour), sevenDay: r.seven_day == null ? null : Number(r.seven_day) }));
+  }
+
+  /** Drops the readings older than `before`, every account's; answers how many went. The sweep calls it. */
+  pruneUsageSamples(before: number): number {
+    return Number(this.db.prepare("DELETE FROM account_usage WHERE at < ?").run(before).changes);
+  }
+
+  /** Forgets an account's readings, when it leaves the list. */
+  deleteUsageSamples(account: string): void {
+    this.db.prepare("DELETE FROM account_usage WHERE account = ?").run(account);
   }
 
   /** What the sampler counts off the events: merges, cards opened, cards answered or dismissed, in `[since, until]`, over every project. */

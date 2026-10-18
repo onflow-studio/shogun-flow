@@ -1,5 +1,6 @@
 // The interfaces the core works through. The core never names a tracker, a code host, an agent
 // or a vendor: everything that differs between setups sits behind one of these.
+import type { UsageReport } from "./accounts.ts";
 import type { AgentLimit } from "./limit.ts";
 
 export interface Issue {
@@ -203,6 +204,8 @@ export type AgentSignal =
   | { kind: "progress"; stage: string }
   | { kind: "pr"; number: number }
   | { kind: "turn-end"; message: string }
+  /** The account's windows as the agent's own status line reports them after a turn; `account` is the one the session was launched on, when the pool names one. */
+  | { kind: "usage"; report: UsageReport; account: string | null }
   | { kind: "ended"; reason: string };
 
 export type Permissions = "auto" | "ask";
@@ -241,6 +244,8 @@ export interface LaunchRequest {
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
   guardCommand: string;
+  /** The shell command the agent's status line runs after each turn, when it has one: it reports the account's windows to the daemon and prints one line. */
+  statusCommand?: string;
   /** The shell command that prints a secret set on the board for sessions (`OPENAI_API_KEY`), or nothing. */
   secretCommand?(name: string): string;
   /**
@@ -326,6 +331,11 @@ export interface Agent {
    * without it runs no triage.
    */
   oneShotLaunch?(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string };
+  /**
+   * The account's usage windows, asked of the agent's own CLI without a session (Codex's app-server);
+   * null when it cannot say. An agent without it is measured from its sessions' status lines alone.
+   */
+  rateLimits?(account: { configDir?: string; home?: string }): Promise<UsageReport | null>;
 }
 
 /** Where sessions live, so they outlive the daemon. */

@@ -35,7 +35,7 @@ export interface DigestInput {
   /** The open cards, across projects, oldest first. */
   cards: Array<Pick<Card, "id" | "project" | "kind" | "question" | "ts">>;
   stalls: DigestStall[];
-  accounts: Array<Pick<AccountView, "name" | "agent" | "headroom" | "exhausted" | "resetsAt">>;
+  accounts: Array<Pick<AccountView, "name" | "agent" | "headroom" | "exhausted" | "resetsAt"> & Partial<Pick<AccountView, "heardAt">>>;
   /** A project's short name on the board. */
   name: (project: string) => string;
 }
@@ -114,7 +114,8 @@ export function digestView(input: DigestInput): Digest | null {
   }
 
   if (input.accounts.length) {
-    const words = input.accounts.map((a) => (a.exhausted ? `${a.name} out${a.resetsAt ? ` until ${clock(a.resetsAt)}` : ""}` : `${a.name} ${Math.round(a.headroom * 100)}% left`));
+    // An account nobody measured yet counts as half for the pool, but the digest says so rather than a number.
+    const words = input.accounts.map((a) => (a.exhausted ? `${a.name} out${a.resetsAt ? ` until ${clock(a.resetsAt)}` : ""}` : a.heardAt === null ? `${a.name} not measured yet` : `${a.name} ${Math.round(a.headroom * 100)}% left`));
     lines.push({ text: `Headroom: ${words.join(", ")}` });
   }
   return { at: input.now, lines: lines.slice(0, DIGEST_LINES) };

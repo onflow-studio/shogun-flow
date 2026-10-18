@@ -313,7 +313,8 @@ describe("settings through the API", () => {
     const addedRes = await post("/api/machine/accounts", { name: "spare", agent: "claude" });
     expect(addedRes.status).toBe(200);
     const added = (await addedRes.json()) as View;
-    expect(added.accounts).toMatchObject([{ name: "spare", agent: "claude", configDir: join(home, "accounts", "spare"), headroom: 1, exhausted: false, runs: 0 }]);
+    // Nobody measured the new account yet: half used, neither first nor last in line.
+    expect(added.accounts).toMatchObject([{ name: "spare", agent: "claude", configDir: join(home, "accounts", "spare"), headroom: 0.5, exhausted: false, heardAt: null, runs: 0 }]);
     expect(added.login).toBe(`CLAUDE_CONFIG_DIR=${JSON.stringify(join(home, "accounts", "spare"))} claude /login`);
     expect(existsSync(join(home, "accounts", "spare"))).toBe(true);
     expect((await post("/api/machine/accounts", { name: "spare", agent: "codex" })).status).toBe(400);

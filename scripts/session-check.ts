@@ -26,7 +26,7 @@ import { loadRoles } from "../src/core/roles.ts";
 import { SECRET_FILE } from "../src/core/rundir.ts";
 import { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths } from "../src/paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, STATUS_BIN } from "../src/paths.ts";
 import { guardLabels } from "../src/server/daemon.ts";
 import { runSecret } from "../src/token.ts";
 import { sessionProblems } from "./session-expect.ts";
@@ -114,6 +114,7 @@ const agents = makeAgents();
 const node = shq(process.execPath);
 const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
 const guardCommand = `${node} ${shq(GUARD_BIN)}`;
+const statusCommand = `${node} ${shq(STATUS_BIN)}`;
 const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: join(home, "port.json"), SHOGUN_BASE_BRANCH: "main", SHOGUN_PROJECT: PROJECT, SHOGUN_LABELS: guardLabels(config.tracker) });
 const db = new Db(join(home, "shogun.db"));
 const runs = new RunManager({
@@ -133,6 +134,7 @@ const runs = new RunManager({
   mayStart: () => true,
   hookCommand,
   guardCommand,
+  statusCommand,
   env,
   hookSecret: (id) => runSecret(token, id),
   changed: () => {},
@@ -155,7 +157,7 @@ step("check launch.sh and settings.json against test/session-loads.test.ts");
 const script = readFileSync(join(runDir, "launch.sh"), "utf8");
 const settings = readFileSync(join(runDir, "settings.json"), "utf8");
 const secret = readFileSync(join(runDir, SECRET_FILE), "utf8").trim();
-const problems = sessionProblems({ script, settings, runDir, workdir: run.workdir, readOnly: false, instructions: true, closedDirs, secret, hook: "shogun-hook.mjs" });
+const problems = sessionProblems({ script, settings, runDir, workdir: run.workdir, readOnly: false, instructions: true, closedDirs, secret, hook: "shogun-hook.mjs", status: "shogun-status.mjs" });
 const prompt = readFileSync(join(runDir, "prompt.txt"), "utf8");
 if (!prompt.includes(`#${ISSUE.id}`) || !prompt.includes(ISSUE.title) || !prompt.includes(run.branch)) problems.push("prompt.txt does not name the issue and the branch");
 if (!readFileSync(join(runDir, "instructions.md"), "utf8").includes("# CLAUDE.md\n\nReply OK.")) problems.push("instructions.md does not carry the repository's CLAUDE.md");
