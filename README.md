@@ -314,7 +314,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "pull": null, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
-  "merge": { "auto": false, "method": "squash" },
+  "merge": { "auto": false, "method": "squash", "allowSetup": [] },
   "tiers": null
 }
 ```
@@ -493,7 +493,7 @@ Some roles belong to one product, not to the package: a watch over production, a
 
 `shogun-flow roles` lists the built-in roles and the examples; `shogun-flow roles add <example>`, inside the repository, copies one into `.shogun/roles/` (never over a file that exists). The Team page's `add a role` does the same with a click. Open the copy, fill in its setup section, commit it: from then on it is the repository's own role, listed and run like any other.
 
-On a pull request that changes the agents' instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/`) the reviewer only advises and you decide: auto-merge holds it for you, with the reviewer's findings on its card. A `.claude/` change is always held; a `CLAUDE.md` or `AGENTS.md` change merges on its own only when the reviewer says it just keeps a description in step (`SETUP DOCS ONLY`, see [auto-merge](#auto-merge)).
+On a pull request that changes the agents' instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/`) the reviewer only advises and you decide: auto-merge holds it for you, with the reviewer's findings on its card. A `.claude/` change is always held, but what the project allows in `merge.allowSetup`; a `CLAUDE.md` or `AGENTS.md` change merges on its own only when the reviewer says it just keeps a description in step (`SETUP DOCS ONLY`, see [auto-merge](#auto-merge)).
 
 The CI fixer works on the pull request's own branch: it first takes in whatever was pushed to it since, then merges the base, and it never force-pushes. A pull request red on its builder's push gets one at once, in the place the issue holds, and a reviewer reads what it pushes as it would have read the builder's. On a handed-over pull request it is a new start like any other, so it waits for a free place under `dispatch.maxAgents` and for the machine to have room, and the pull request gets one CI fixer run a day at most: if it turns red again the same day, you get a card instead of another run. A pull request the CI fixer brought back is handed to you; it is not merged on its own. Set `roles.ciFixer` to `false` to leave red pull requests alone.
 
@@ -532,6 +532,7 @@ Off by default, and setup does not ask. It is honoured only on a machine where i
 - it merges cleanly;
 - it does not carry the label `shogun:hold`. Put that label on a pull request to keep it for yourself;
 - it does not change the agents' own setup: `.shogun/`, `shogun.config.json`, `.github/workflows/`, `.claude/` or `.codex/`, whatever the reviewer says. An agent could otherwise pass its own reviewer or loosen its own checks; the Merge page names the files, and the reviewer calls them out;
+- unless the project lets it: `merge.allowSetup` lists the setup a pull request may change and still merge on its own, as path patterns in the syntax of the serial lanes (`*` within a segment, `**` across), say `[".claude/learnings/**", ".claude/rules/**"]` for a repository whose builders add a learnings note and edit a rule in most pull requests. Empty, the default, keeps every setup change for you. A floor stays held whatever a pattern matches: `shogun.config.json`, `.shogun/`, `.github/workflows/`, `.claude/settings*.json`, `.claude/commands/`, `.claude/agents/`, `.claude/hooks/`, `.codex/*.toml` and any hook script (a `hooks`, `githooks` or `.husky` folder, or a script or config file whose name holds `hook`). It is set in `shogun.config.json` only, which itself is never merged on its own, so an agent cannot widen it;
 - a change to a `CLAUDE.md` or `AGENTS.md` only describes the code: the reviewer reads those files and adds `SETUP DOCS ONLY` after its verdict when the change keeps a description in step (a layout table, a page's description), or `SETUP CHANGES: <what>` when it changes what agents are told to do (a rule, a step, a permission). Without `SETUP DOCS ONLY` the pull request is left to you, and its card says what changes.
 
 The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.

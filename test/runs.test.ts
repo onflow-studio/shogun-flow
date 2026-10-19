@@ -155,7 +155,7 @@ let deps: RunDeps;
 let runs: RunManager;
 /** Off for the tests of a single run; the review's own tests turn it on. */
 let review: boolean;
-let merge: { auto: boolean; method: MergeMethod };
+let merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] };
 /** The project's serial lanes; none unless a test sets them. */
 let lanes: Array<{ name: string; paths: string[] }> = [];
 let ciFixer: boolean;
@@ -1934,7 +1934,7 @@ describe("auto-merge", () => {
 
   it("is off by default: a reviewed, green pull request is handed over", async () => {
     merge = ConfigSchema.parse({}).merge;
-    expect(merge).toEqual({ auto: false, method: "squash" });
+    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [] });
     const run = await reviewed();
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
@@ -2051,6 +2051,40 @@ describe("auto-merge", () => {
     await reviewed("REVIEW OK\nSETUP DOCS ONLY");
     expect(merges()).toEqual([]);
     expect(db.openCards()[0]!.question).toContain("it changes the agents' own setup: CLAUDE.md, .shogun/roles/reviewer.md");
+  });
+
+  it("merges a pull request that changes only the setup the project allows (merge.allowSetup)", async () => {
+    merge = { ...merge, allowSetup: [".claude/learnings/**", ".claude/rules/**"] };
+    tracker.files = ["src/health.ts", ".claude/learnings/pending/7.md", ".claude/rules/db.md"];
+    const run = await reviewed();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(run.merged_at).toBeTypeOf("number");
+  });
+
+  it("keeps a pull request that also changes setup outside merge.allowSetup for the owner", async () => {
+    merge = { ...merge, allowSetup: [".claude/**"] };
+    tracker.files = [".claude/learnings/pending/7.md", ".claude/settings.json"];
+    const run = await reviewed();
+    const why = "it changes the agents' own setup: .claude/settings.json";
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, auto: `auto-merge leaves it to you: ${why}` }]);
+  });
+
+  it("lets merge.allowSetup take setup files off the held list, never below the floor", () => {
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: null };
+    const allow = [".claude/learnings/**", ".claude/rules/**"];
+    const learnings = { ...pr, files: ["src/a.ts", ".claude/learnings/x.md"] };
+    expect(keptForOwner(learnings, "1f3a9c0")).toBe("it changes the agents' own setup: .claude/learnings/x.md");
+    expect(agentSetupFiles([".claude/learnings/x.md"])).toEqual([".claude/learnings/x.md"]);
+    const only = { ...pr, files: [".claude/learnings/pending/SKL-7.md", ".claude/rules/db.md"] };
+    expect(agentSetupFiles(only.files, allow)).toEqual([]);
+    expect(keptForOwner(only, "1f3a9c0", null, null, undefined, allow)).toBeNull();
+    expect(keptForOwner({ ...only, files: [...only.files, ".claude/settings.json"] }, "1f3a9c0", null, null, undefined, allow)).toBe("it changes the agents' own setup: .claude/settings.json");
+    expect(keptForOwner({ ...only, files: [...only.files, "shogun.config.json"] }, "1f3a9c0", null, null, undefined, allow)).toBe("it changes the agents' own setup: shogun.config.json");
+    const floor = ["shogun.config.json", ".shogun/roles/x.md", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/settings.local.json", ".claude/commands/do.md", ".claude/agents/r.md", ".claude/hooks/guard.sh", ".claude/rules/hooks/x.md", ".claude/scripts/pre-push-hook.sh", ".codex/config.toml"];
+    expect(agentSetupFiles(floor, ["**", "*", ".claude/**", ".shogun/**", "shogun.config.json", ".github/**", ".codex/**"])).toEqual(floor);
+    expect(agentSetupFiles(["CLAUDE.md", "docs/AGENTS.md", ".claude/rules/webhooks.md"], ["CLAUDE.md", ".claude/rules/**"])).toEqual(["docs/AGENTS.md"]);
   });
 
   it("knows the agents' own setup by its paths", () => {
