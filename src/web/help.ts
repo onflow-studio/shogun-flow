@@ -153,7 +153,7 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
   { kind: "blocked", answer: "the agent cannot go on: answer it, or acknowledge it" },
   { kind: "ready for review", answer: "a pull request handed to you: acknowledge it, merge it on Merge" },
   { kind: "plan ready", answer: "a planner wrote the plan: build it, or not yet" },
-  { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait" },
+  { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait; or a run moved between accounts twice in an hour and hit its usage limit again: wait for the reset, or stop it" },
   { kind: "failed", answer: "the run failed: retry it, or leave it" },
 ];
 

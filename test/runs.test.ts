@@ -1187,6 +1187,41 @@ describe("a pool of accounts", () => {
     }
   });
 
+  it("the move the monitor makes once the hour has passed closes the stuck card the owner left open", async () => {
+    try {
+      deps.accounts = () => [...accounts(), { name: "third", agent: "claude", configDir: "/home/sample/.shogun/accounts/third" }];
+      runs = new RunManager(deps);
+      const open = { used: 0.1, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON };
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      vi.setSystemTime(NOON + 10 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      db.setSetting("account:main:usage", JSON.stringify(open));
+      vi.setSystemTime(NOON + 20 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      const [card] = db.openCards(run.id);
+      expect(card).toMatchObject({ kind: "stuck", run_id: run.id });
+      // The owner never answered. An hour after the first move the monitor moves the run: the question is moot and the card closes with it.
+      vi.setSystemTime(NOON + 61 * 60_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ account: "main", status: "starting" });
+      expect(db.openCards()).toEqual([]);
+      expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "the run moved to another account" });
+      // Moved too often again later: a fresh card opens, naming the account the run is on now.
+      vi.setSystemTime(NOON + 62 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      vi.setSystemTime(NOON + 63 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      const again = db.openCards(run.id);
+      expect(again).toHaveLength(1);
+      expect(again[0]!.id).not.toBe(card!.id);
+      expect(again[0]!.question).toContain(`on account ${db.getRun(run.id)!.account}`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops a run that moved too often on the owner's word", async () => {
     try {
       deps.accounts = () => [...accounts(), { name: "third", agent: "claude", configDir: "/home/sample/.shogun/accounts/third" }];
@@ -4478,6 +4513,30 @@ describe("a mixed pool: agent auto", () => {
       await runs.onHook(run.id, "Stop", { transcript_path: rollout });
       expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41, agent: "codex", account: "cx" });
       expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a Codex session that dies after a move from Claude is started again with the Codex prompt", async () => {
+    try {
+      const LIMIT = "You've hit your limit · resets 3pm (Europe/Madrid)";
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex", account: "cx", status: "starting" });
+      // The Codex session dies before it reported a conversation: a fresh start, from the prompt of the agent the run runs as now.
+      sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex", account: "cx", status: "starting", resumes: 1, workdir: run.workdir });
+      expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toContain("fresh start, no conversation to resume");
+      expect(launchScript(run.id)).toContain("exec codex ");
+      expect(launchScript(run.id)).not.toContain("codex resume");
+      expect(launchScript(run.id)).toContain("resume.txt");
+      const resume = readFileSync(join(deps.dataDir, "runs", run.id, "resume.txt"), "utf8");
+      expect(resume).toContain("Work on #7 the Codex way.");
+      expect(resume).not.toContain("with care");
+      expect(resume).toContain("already in progress");
     } finally {
       vi.useRealTimers();
     }

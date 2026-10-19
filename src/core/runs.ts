@@ -601,14 +601,13 @@ export class RunManager {
     run.agent = toKind;
     this.event(run, "shogun", "run.rehome", `${fromKind} on ${from ?? "its own login"} hit its limit (${limitLine(limit, now)}): goes on as ${toKind} on ${pickLine(pick)}`);
     if (picked.warn) this.event(run, "shogun", "run.warn", picked.warn);
-    this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the run moved to another account");
+    // The "moved too often" card too: the run is at work on another account, its question is moot, and a later one must open fresh.
+    this.closeCards(run, ["idle", "screen", "ask", "permission", "stuck"], "dismissed", "the run moved to another account");
     this.resuming.add(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "rehome.txt");
-      // The role's prompt for the agent the run lands on, when it differs from the one it started with (a Claude run going on as Codex, or back).
-      const own = join(runDir, `prompt.${toKind}.txt`);
-      writePrivate(promptFile, `${readFileSync(existsSync(own) ? own : join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${REHOMED}\n`);
+      writePrivate(promptFile, `${this.rolePrompt(runDir, toKind).trimEnd()}\n\n${REHOMED}\n`);
       const script = this.launchScript(run, promptFile, { sessionId: null });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
@@ -960,7 +959,17 @@ export class RunManager {
     return { ...run, workdir };
   }
 
-  /** The run's session died: a new one takes over in the same workspace, on the same branch. */
+  /**
+   * The role's prompt for the agent a run's session runs as: `prompt.<kind>.txt` when `saveRun` wrote
+   * one for that kind (the run started on another agent and moved, `rehome`), else `prompt.txt`. A
+   * resume after a move across agents reads the same one the move did.
+   */
+  private rolePrompt(runDir: string, kind: string): string {
+    const own = join(runDir, `prompt.${kind}.txt`);
+    return readFileSync(existsSync(own) ? own : join(runDir, "prompt.txt"), "utf8");
+  }
+
+  /** The run's session died: a new one takes over in the same workspace, on the same branch, with the prompt of the agent it runs as. */
   private async resume(run: Run, why: string): Promise<void> {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const n = run.resumes + 1;
@@ -976,7 +985,7 @@ export class RunManager {
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
-      writePrivate(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${IN_PROGRESS}\n`);
+      writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n`);
       const script = this.launchScript(run, promptFile, { sessionId });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
