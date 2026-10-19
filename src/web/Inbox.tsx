@@ -383,7 +383,12 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
             setText("");
           }}
         >
-          <textarea ref={field} rows={2} className="field min-w-0 flex-1 resize-y" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.some((c) => c.takesText) ? "or wait: wait until 2026-10-20 · wait for https://… · pkg@1.2.3 · owner/repo#12" : card.choices.length ? "or answer in your own words" : "reply to the agent"} title={card.choices.find((c) => c.takesText)?.description} aria-label="reply to the agent" />
+          <textarea ref={field} rows={2} className="field min-w-0 flex-1 resize-y" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }} placeholder={card.choices.some((c) => c.takesText) ? "or wait: wait until 2026-10-20 · wait for https://… · pkg@1.2.3 · owner/repo#12" : card.choices.length ? "or answer in your own words" : "reply to the agent"} title={card.choices.find((c) => c.takesText)?.description} aria-label="reply to the agent" />
           <MicButton field={field} value={text} onChange={setText} />
           <Button type="submit" disabled={busy || !text.trim()}>
             send

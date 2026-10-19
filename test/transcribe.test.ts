@@ -28,10 +28,13 @@ describe("board transcription", () => {
   it("hides availability and refuses without the key, then sees one set while running", async () => {
     const t = setup();
     expect((await (await t.app.request("/api/machine", { headers: t.headers })).json() as { transcribe: { available: boolean } }).transcribe.available).toBe(false);
-    expect((await (await t.send()).json() as { error: string }).error).toContain("OPENAI_API_KEY");
+    const refusal = (await (await t.send()).json() as { error: string }).error;
+    expect(refusal).toContain("OPENAI_API_KEY");
+    expect(refusal).toContain("Settings → Agent");
     t.secrets.set("OPENAI_API_KEY", "sample-key");
     expect((await (await t.app.request("/api/machine", { headers: t.headers })).json() as { transcribe: { available: boolean } }).transcribe.available).toBe(true);
     expect((await t.send()).status).toBe(200);
+    expect(t.sentModel()).toBe("gpt-4o-transcribe");
   });
 
   it("checks type, duration, size and the guard before sending audio upstream", async () => {

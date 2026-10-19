@@ -654,7 +654,7 @@ export function makeApi(d: ApiDeps): Hono {
   });
   app.post("/api/transcribe", async (c) => {
     const key = d.secrets.get("OPENAI_API_KEY");
-    if (!key) return c.json({ error: "OPENAI_API_KEY is not set. Set it on the Machine page, then retry." }, 400);
+    if (!key) return c.json({ error: "OPENAI_API_KEY is not set. Set it in Settings → Agent or export it in the daemon's environment, then retry." }, 400);
     const type = (c.req.header("content-type") ?? "").split(";")[0]!.toLowerCase();
     const ext = ({ "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav" } as Record<string, string>)[type];
     if (!ext) return c.json({ error: "use webm, ogg, mp4, mp3 or wav audio" }, 415);
@@ -675,7 +675,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     if (!size) return c.json({ error: "no audio was sent" }, 400);
     const form = new FormData();
-    form.set("model", d.home().transcribe?.model ?? "gpt-transcribe");
+    form.set("model", d.home().transcribe?.model ?? "gpt-4o-transcribe");
     form.set("file", new Blob(chunks.map((chunk) => new Uint8Array(chunk)), { type }), `recording.${ext}`);
     try {
       const response = await (d.transcribeFetch ?? fetch)("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
@@ -1618,7 +1618,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, transcribe: { available: !!d.secrets.get("OPENAI_API_KEY"), model: home.transcribe?.model ?? "gpt-transcribe" }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, transcribe: { available: !!d.secrets.get("OPENAI_API_KEY"), model: home.transcribe?.model ?? "gpt-4o-transcribe" }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {

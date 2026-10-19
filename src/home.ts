@@ -121,7 +121,7 @@ export const HomeConfigSchema = z.object({
     })
     .prefault({}),
   /** Model for the board's speech-to-text button; the API key stays in the secret store. */
-  transcribe: z.object({ model: z.string().trim().min(1).default("gpt-transcribe") }).prefault({}),
+  transcribe: z.object({ model: z.string().trim().min(1).default("gpt-4o-transcribe") }).prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({
