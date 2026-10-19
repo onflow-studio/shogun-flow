@@ -17,6 +17,7 @@ import { NextRow, StagePane } from "../src/web/Home.tsx";
 import { DOT, Pill } from "../src/web/ui.tsx";
 import { PULSES } from "../src/web/ProjectsStrip.tsx";
 import { VERDICTS } from "../src/web/Accounts.tsx";
+import { NOW_WORDS } from "../src/whatsnext.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,6 +44,8 @@ function rendered(): ChipKind[] {
     ...ISSUE_STATES.map((s) => `state:${s}` as const),
     ...Object.keys(VERB_HUES).map((v) => `verb:${v}` as ChipKind),
     ...Object.keys(STAGES).map((s) => `stage:${s}` as ChipKind),
+    // What's next's "now" block: a live run's stage in the pipeline's words.
+    ...Object.keys(NOW_WORDS).map((s) => `now:${s}` as ChipKind),
     ...Object.keys(DOT).map((s) => `status:${s}` as ChipKind),
     ...Object.keys(FLAG).map((f) => `flag:${f}` as ChipKind),
     ...Object.entries(STATE)

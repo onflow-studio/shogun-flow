@@ -10,6 +10,7 @@ import type { HelpSection } from "./help.ts";
 import type { IssueState } from "./history.ts";
 import type { Run } from "../core/types.ts";
 import type { Verdict } from "../core/accounts.ts";
+import type { NowStage } from "../whatsnext.ts";
 
 /** A project's pulse on the header's strip, by name: the same strings `PULSES` in ProjectsStrip.tsx lists. */
 type Pulse = "moving" | "working" | "questions" | "stalled" | "off" | "setting-up";
@@ -50,6 +51,7 @@ export type ChipKind =
   | `state:${IssueState}`
   | `verb:${Verb}`
   | `stage:${StageKey}`
+  | `now:${NowStage}`
   | `status:${Run["status"]}`
   | `flag:${AuditIssue["flags"][number]}`
   | `audit:${Exclude<AuditIssue["state"], "open">}`
@@ -143,6 +145,14 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "stage:reviewing": { means: sentence(STAGE_MEANS.reviewing), next: `${NOTHING}a passed one moves to ready to merge.`, help: "roles" },
   "stage:ready": { means: sentence(STAGE_MEANS.ready), next: `${YOURS}merge them on Merge, unless auto-merge takes them.`, help: "merging-from-the-board" },
   "stage:merged": { means: sentence(STAGE_MEANS.merged), next: "Nothing to do.", help: "the-board" },
+
+  // What's next's "now" block: where a live run is, in the pipeline's words.
+  "now:planning": { means: "A planner is writing the issue up.", next: "Its plan waits for you in the inbox when it is ready.", help: "roles" },
+  "now:building": { means: "A builder is at work on the issue in its worktree.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "what-it-does" },
+  "now:reviewing": { means: "A reviewer is reading the issue's pull request.", next: `${NOTHING}a passed one moves to ready to merge.`, help: "roles" },
+  "now:checks": { means: "The pull request is open and its checks are running.", next: `${NOTHING}green goes to review, red to a ci-fixer.`, help: "the-board" },
+  "now:fixing": { means: "A ci-fixer is at work on the pull request's red checks.", next: `${NOTHING}a reviewer reads what it pushes.`, help: "roles" },
+  "now:line": { means: "The pull request passed review and waits in the merge line, which merges one at a time.", next: `${NOTHING}it merges when its turn comes and it is green.`, help: "merging-from-the-board" },
 
   "status:starting": { means: "The run's session is starting in its worktree.", next: `${NOTHING}it gets to work in a moment.`, help: "the-board" },
   "status:working": { means: "The agent is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },

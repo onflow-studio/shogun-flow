@@ -14,7 +14,7 @@ import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, Tok
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
-export type { LinedUp, LinedUpIssue, Suggestion, WhatsNextView } from "../whatsnext.ts";
+export type { LinedUp, LinedUpIssue, NowItem, NowStage, Suggestion, WhatsNextView } from "../whatsnext.ts";
 export type { AccountSeries, Sample, Slice } from "../core/metrics.ts";
 import type { LoginFolder } from "../home.ts";
 export type { LoginFolder };

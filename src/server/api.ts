@@ -1857,7 +1857,11 @@ export function makeApi(d: ApiDeps): Hono {
       error = `could not read the issues: ${(e as Error).message}`;
     }
     const empty = { status: "none" as const, messages: [], attach: null, quietSince: null };
-    return whatsNextView({ goal: goalOf(p.project), role: pmRole(p), proposals: typeof p.runs.proposals === "function" ? p.runs.proposals() : [], issues, next, error, chat: p.pm ? await p.pm.view() : empty });
+    // A harness may serve a project with no run manager: then there is no pipeline and nothing is parked.
+    const now = Date.now();
+    const whole = typeof p.runs.mergeLineView === "function" ? pipelineOf(p, now) : null;
+    const parks = typeof p.runs.parks === "function" ? p.runs.parks(now) : [];
+    return whatsNextView({ goal: goalOf(p.project), role: pmRole(p), proposals: typeof p.runs.proposals === "function" ? p.runs.proposals() : [], issues, next, pipeline: whole?.view ?? null, live: whole?.live ?? db.liveRuns(p.project), plan: p.plan, parks, error, chat: p.pm ? await p.pm.view() : empty });
   };
   app.get("/api/p/:project/whats-next", async (c) => c.json(await whatsNext(served(c))));
   /** The owner accepts or rejects one of the product manager's suggestions: the move through the tracker (accept), an event either way. */

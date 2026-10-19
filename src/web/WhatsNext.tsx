@@ -1,14 +1,20 @@
 // What's next: the owner talks to the project's product manager and sees what it suggests. Calm by
-// design, one idea per block: the goal, the suggestions to accept or reject, what is lined up; the
-// chat at the right (under the blocks on a narrow screen), resizable from its edge.
+// design, one idea per block: the goal, the suggestions to accept or reject, what is being worked on
+// now (one line per live run, its stage and how long), what is lined up after it (each with what it
+// waits for); the chat at the right (under the blocks on a narrow screen), resizable from its edge.
 import { type CSSProperties, useState } from "react";
-import { get, issueRef, type LinedUp, type LinedUpIssue, link, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
+import { get, issueRef, type LinedUp, type LinedUpIssue, link, type NowItem, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
 import { PmChat } from "./Chat.tsx";
+import { Explain } from "./Explain.tsx";
 import { GoalEditor } from "./Goal.tsx";
 import { RoleSwitch } from "./RoleSwitch.tsx";
 import { stageHue } from "./hues.ts";
 import { usePoll } from "./poll.ts";
-import { Ago, Button, Empty, PanelEdge, Section, usePanelWidth } from "./ui.tsx";
+import { Ago, Button, Elapsed, Empty, PanelEdge, Section, usePanelWidth } from "./ui.tsx";
+import { NEXT_FREE, type NowStage } from "../whatsnext.ts";
+
+/** A now row's hue: the pipeline stage's it is in. */
+const NOW_HUES: Record<NowStage, string> = { planning: stageHue("planning"), building: stageHue("building"), reviewing: stageHue("reviewing"), checks: stageHue("reviewing"), fixing: stageHue("reviewing"), line: stageHue("ready") };
 
 const CHAT_BOUNDS = { min: 320, max: 720 };
 const CHAT_DEFAULT = 400;
@@ -49,28 +55,79 @@ function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; on
   );
 }
 
-/** A group of what is lined up: a small stage word in its hue before each title. */
+/** The stage word at a now row's left: the pipeline stage the run is in, as the Timeline says it; the finer state goes at the right. */
+const STAGE_WORD: Record<NowStage, string> = { planning: "planning", building: "building", reviewing: "reviewing", checks: "reviewing", fixing: "reviewing", line: "ready" };
+
+/** The meta at a row's right: on a phone it drops to a line of its own under the title. */
+const META = "max-md:basis-full";
+
+/** What is being worked on now: one line per live run, its stage in the pipeline's words, the issue, the role when it is not the builder, how long; a click opens the run. */
+function NowRows({ items }: { items: NowItem[] }) {
+  return (
+    <ul aria-label="now">
+      {items.map((x) => (
+        <li key={x.run} className="flex min-h-8 items-baseline gap-3 border-b border-border px-page py-1.5 text-13 last:border-b-0 max-md:flex-wrap" data-now={x.run} data-now-stage={x.stage}>
+          <Explain kind={`now:${x.stage}`} facts={[x.word, ...(x.held ? [x.held] : [])]} className="w-16 flex-none text-11 max-md:w-auto" style={{ color: NOW_HUES[x.stage] }}>
+            {STAGE_WORD[x.stage]}
+          </Explain>
+          <span className="verbatim w-20 flex-none whitespace-nowrap text-12 text-muted max-md:w-auto">{issueRef(x.issue)}</span>
+          <a href={link(`/development/${x.run}`)} className="verbatim min-w-0 flex-1 truncate text-text no-underline hover:underline" title={x.title}>
+            {x.title}
+          </a>
+          <span className={`flex max-w-[50%] flex-none items-baseline gap-2 text-12 ${META} max-md:max-w-none`}>
+            {x.role !== "builder" && (
+              <span className="flex-none text-muted" data-role={x.role}>
+                {x.role}
+              </span>
+            )}
+            {x.word !== STAGE_WORD[x.stage] && (
+              <span className="verbatim min-w-0 truncate text-muted" data-now-word>
+                {x.word}
+              </span>
+            )}
+            {x.held && (
+              <a href={link("/inbox")} className="flex-none text-signal no-underline hover:underline" title={x.held} data-held>
+                waits for you
+              </a>
+            )}
+            <span className="flex-none tabular-nums text-muted" data-elapsed>
+              <Elapsed since={x.since} />
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A group of what is lined up: a small stage word in its hue before each title, and what each waits for at the right. */
 function LinedUpRows({ word, hue, issues, ranked = false }: { word: string; hue: string; issues: LinedUpIssue[]; ranked?: boolean }) {
   return (
     <>
       {issues.map((i, k) => (
-        <li key={`${word}:${i.id}`} className="flex min-h-8 items-baseline gap-3 border-b border-border px-page py-1.5 text-13 last:border-b-0" data-lined-up={word}>
-          <span className="w-16 flex-none text-11" style={{ color: hue }}>
+        <li key={`${word}:${i.id}`} className="flex min-h-8 items-baseline gap-3 border-b border-border px-page py-1.5 text-13 last:border-b-0 max-md:flex-wrap" data-lined-up={word}>
+          <span className="w-16 flex-none text-11 max-md:w-auto" style={{ color: hue }}>
             {ranked ? `${word} ${k + 1}` : word}
           </span>
-          <span className="verbatim w-20 flex-none whitespace-nowrap text-12 text-muted">{issueRef(i.id)}</span>
+          <span className="verbatim w-20 flex-none whitespace-nowrap text-12 text-muted max-md:w-auto">{issueRef(i.id)}</span>
           <a href={i.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 flex-1 truncate text-text no-underline hover:underline" title={i.title}>
             {i.title}
           </a>
+          {i.waits && (
+            <span className={`verbatim max-w-[40%] flex-none truncate text-12 ${i.waits === NEXT_FREE ? "text-muted" : "text-warning"} ${META} max-md:max-w-none`} title={i.waits} data-waits>
+              {i.waits}
+            </span>
+          )}
         </li>
       ))}
     </>
   );
 }
 
-function LinedUpList({ lined }: { lined: LinedUp }) {
+/** `after`: something is in motion, so an empty list says so. */
+function LinedUpList({ lined, after }: { lined: LinedUp; after: boolean }) {
   if (!lined.build.length && !lined.plan.length && !lined.next.length) {
-    return <p className="px-page py-3 text-13 text-muted">nothing lined up: accept a suggestion, or queue issues on Planning.</p>;
+    return <p className="px-page py-3 text-13 text-muted">{after ? "nothing lined up after these." : "nothing lined up: accept a suggestion, or queue issues on Planning."}</p>;
   }
   return (
     <ul aria-label="lined up">
@@ -81,9 +138,12 @@ function LinedUpList({ lined }: { lined: LinedUp }) {
   );
 }
 
-/** The page's blocks from its view: the goal, the suggestions, what is lined up. Pure, for the page and its tests. */
+/** The page's blocks from its view: the goal, the suggestions, what is being worked on now, what is lined up. Pure, for the page and its tests. */
 export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { project: string; view: WhatsNextView; busy: number | null; onAnswer(card: number, accept: boolean): void; onError(e: string): void }) {
   const n = view.suggestions.length;
+  const live = view.now.length;
+  const lined = view.linedUp;
+  const nothingLined = lined != null && !lined.build.length && !lined.plan.length && !lined.next.length;
   return (
     <>
       <Section title="goal">
@@ -116,7 +176,17 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
           </div>
         )}
       </Section>
-      <Section title="lined up">{view.linedUp ? <LinedUpList lined={view.linedUp} /> : <p className="verbatim px-page py-3 text-13 text-warning">{view.error ?? "could not read the issues"}</p>}</Section>
+      <Section title={live ? `now · ${live}` : "now"}>
+        {live ? (
+          <NowRows items={view.now} />
+        ) : (
+          <p className="px-page py-3 text-13 text-muted" data-nothing-now>
+            {nothingLined ? "nothing in motion and nothing lined up: accept a suggestion, or queue issues on Planning." : "nothing in motion."}
+          </p>
+        )}
+      </Section>
+      {/* With nothing in motion and nothing lined up, the line above said both. */}
+      {(live > 0 || !nothingLined) && <Section title="lined up">{lined ? <LinedUpList lined={lined} after={live > 0} /> : <p className="verbatim px-page py-3 text-13 text-warning">{view.error ?? "could not read the issues"}</p>}</Section>}
     </>
   );
 }

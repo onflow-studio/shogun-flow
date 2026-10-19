@@ -1,14 +1,19 @@
 // What's next (pure): the page where the owner talks to the product manager and sees its suggestions.
 // `whatsNextView` is the page: the goal, the open suggestions with the issue's title and the move in
-// plain words, and what is lined up (queued to build, queued to plan, the next list in rank order).
+// plain words, what is being worked on now (one line per live run on an issue, with its stage in the
+// pipeline's words) and what is lined up (queued to build in the order the dispatcher would start
+// them, queued to plan, the next list in rank order), each with what it waits for.
 // `pmBrief` is what the product manager's chat session is told when it starts: the goal, the open
 // issues as the daemon knows them through `Tracker.open()` (so GitHub and Linear read alike) and the
 // suggestions already open. It lives outside the core because it reads the issues audit.
 import type { AuditIssue } from "./audit.ts";
+import type { DispatchPlan } from "./core/dispatcher.ts";
 import type { HrView } from "./core/hr.ts";
-import { issueRef } from "./core/outcome.ts";
+import { issueRef, SCHEDULED } from "./core/outcome.ts";
+import type { ParkView } from "./core/park.ts";
 import { AUTO_ACCEPT_MS, HARMLESS, type IssueProposal, type Move, moveLine, moveWords } from "./core/proposals.ts";
-import type { Card, Issue } from "./core/types.ts";
+import type { Card, Issue, Run } from "./core/types.ts";
+import type { PipelineItem, PipelineView } from "./pipeline.ts";
 
 /** How much of each issue's body the product manager is told. */
 export const BODY_CHARS = 400;
@@ -38,6 +43,38 @@ export interface LinedUpIssue {
   id: string;
   title: string;
   url: string;
+  /** What it waits for, in the dispatcher's words (`waits for #379`, `waits for the db lane (#41)`), `next free place` when only a place; null when the next pass takes it. */
+  waits: string | null;
+}
+
+/** Where a live run is, in the pipeline's words: the key names its chip (`now:<stage>`), `NOW_WORDS` what each says. */
+export type NowStage = "planning" | "building" | "reviewing" | "checks" | "fixing" | "line";
+
+export const NOW_WORDS: Record<NowStage, string> = {
+  planning: "planning",
+  building: "building",
+  reviewing: "reviewing",
+  checks: "waiting on checks",
+  fixing: "fixing checks",
+  line: "in the merge line",
+};
+
+/** One live run on an issue, as the page's "now" block shows it. */
+export interface NowItem {
+  issue: string;
+  title: string;
+  url: string;
+  run: string;
+  role: string;
+  stage: NowStage;
+  /** The stage in words: `building`, `waiting on checks`, `in the merge line at place 2`. */
+  word: string;
+  /** Its place in the merge line, when it is in it. */
+  place: number | null;
+  /** When the run started: how long it has been at it. */
+  since: number;
+  /** What holds it on the owner (`waits for you: which port?`), or null. */
+  held: string | null;
 }
 
 export interface LinedUp {
@@ -53,6 +90,8 @@ export interface WhatsNextView {
   /** The product-manager role: whether the project has it, and whether it runs on its schedule. */
   role: { exists: boolean; on: boolean };
   suggestions: Suggestion[];
+  /** What is being worked on now: one line per live run on an issue, in the pipeline's order. */
+  now: NowItem[];
   /** Null when the issues could not be read; `error` says why. */
   linedUp: LinedUp | null;
   error: string | null;
@@ -67,8 +106,75 @@ export interface WhatsNextInput {
   issues: AuditIssue[] | null;
   /** The next list's ids in rank order, when the tracker has one. */
   next: string[] | null;
+  /** The pipeline view, for where each live run is and why each queued issue waits; null before the first dispatch pass. */
+  pipeline?: PipelineView | null;
+  /** The project's live runs. */
+  live?: LiveRun[];
+  /** The latest dispatch plan, for an issue the pipeline does not list yet. */
+  plan?: Pick<DispatchPlan, "start" | "waiting" | "free" | "held"> | null;
+  /** The parked issues. */
+  parks?: ParkView[];
   error: string | null;
   chat: HrView;
+}
+
+type LiveRun = Pick<Run, "id" | "issue" | "title" | "url" | "role" | "status" | "started_at">;
+
+/** What a lined-up row says while only a place holds it. */
+export const NEXT_FREE = "next free place";
+const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
+const placeOr = (reason: string) => (forAPlace(reason) ? NEXT_FREE : reason);
+
+/**
+ * What a queued issue waits for, in the words Planning uses: the pipeline's hold on it (a stuck one named as
+ * such), else the dispatcher's reason, else the audit's blockers, else its park; `next free place` when only
+ * a place holds it, and null when the next pass takes it.
+ */
+function waitOf(i: AuditIssue, item: PipelineItem | undefined, plan: WhatsNextInput["plan"], park: ParkView | undefined): string | null {
+  if (item) return item.held ? placeOr(item.held) : null;
+  const own = plan?.waiting.find((w) => w.issue.id === i.id && w.reason !== "already has a run");
+  if (own) return placeOr(own.reason);
+  if (plan?.start.some((s) => s.id === i.id)) return null;
+  if (i.waits) return i.waits;
+  if (park) return park.line;
+  if (plan?.held) return plan.held;
+  if (plan && plan.free - plan.start.length <= 0) return NEXT_FREE;
+  return null;
+}
+
+/** Where the pipeline put a live run: its stage, its item there and its place in the merge line. */
+interface Placed {
+  stage: string;
+  item: PipelineItem;
+  place: number | null;
+}
+
+/** The stage a live run is in, in the words every surface shares. */
+function nowOf(r: LiveRun, where: Placed | undefined): Pick<NowItem, "stage" | "word" | "place"> {
+  if (where?.place != null) return { stage: "line", word: `${NOW_WORDS.line} at place ${where.place}`, place: where.place };
+  const stage: NowStage = where?.stage === "planning" || r.role === "planner" ? "planning" : r.status === "checking" ? "checks" : r.role === "ci-fixer" ? "fixing" : where?.stage === "reviewing" || r.role === "reviewer" ? "reviewing" : "building";
+  return { stage, word: NOW_WORDS[stage], place: null };
+}
+
+/** The live runs on an issue (never a role on a schedule), in the pipeline's order: planning, building, reviewing, the merge line. */
+export function nowView(pipeline: PipelineView | null | undefined, live: LiveRun[]): NowItem[] {
+  const where = new Map<string, Placed>();
+  const order = new Map<string, number>();
+  for (const s of pipeline?.stages ?? []) {
+    let place = 0;
+    for (const x of s.items) {
+      if (!x.run || where.has(x.run)) continue;
+      where.set(x.run, { stage: s.key, item: x, place: s.key === "ready" && x.line != null ? ++place : null });
+      order.set(x.run, order.size);
+    }
+  }
+  return live
+    .filter((r) => r.issue && !r.issue.startsWith(SCHEDULED))
+    .map((r): NowItem => {
+      const w = where.get(r.id);
+      return { issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, ...nowOf(r, w), since: r.started_at, held: w?.item.held ?? null };
+    })
+    .sort((a, b) => (order.get(a.run) ?? Infinity) - (order.get(b.run) ?? Infinity) || a.since - b.since);
 }
 
 /** A card's title from its first line (`#12 Fix the checkout`), when the tracker did not answer. */
@@ -84,16 +190,26 @@ export function whatsNextView(input: WhatsNextInput): WhatsNextView {
     const issue = byId.get(p.issue);
     return { card: card.id, issue: p.issue, title: issue?.title ?? titleOf(card, p.issue), url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null };
   });
-  const line = (i: AuditIssue): LinedUpIssue => ({ id: i.id, title: i.title, url: i.url });
+  // The pipeline's queued items, in the order the dispatcher would start them: what starts first, then what waits.
+  const queued = new Map<string, { item: PipelineItem; order: number }>();
+  for (const s of input.pipeline?.stages ?? []) {
+    if (s.key !== "waiting" && s.key !== "planning") continue;
+    for (const x of s.items) if (!x.run && !queued.has(x.issue)) queued.set(x.issue, { item: x, order: queued.size });
+  }
+  const parks = new Map((input.parks ?? []).map((p) => [p.issue, p]));
+  const line = (i: AuditIssue): LinedUpIssue => ({ id: i.id, title: i.title, url: i.url, waits: waitOf(i, queued.get(i.id)?.item, input.plan ?? null, parks.get(i.id)) });
+  // An issue on the next list waits for the pull, not for a place: only its own blockers or its park are said.
+  const nextLine = (i: AuditIssue): LinedUpIssue => ({ id: i.id, title: i.title, url: i.url, waits: i.waits ?? parks.get(i.id)?.line ?? null });
+  const inOrder = (a: AuditIssue, b: AuditIssue) => (queued.get(a.id)?.order ?? Infinity) - (queued.get(b.id)?.order ?? Infinity);
   const issues = input.issues;
   const linedUp = issues
     ? {
-        build: issues.filter((i) => i.state === "ready").map(line),
-        plan: issues.filter((i) => i.state === "plan").map(line),
-        next: (input.next ?? issues.filter((i) => i.state === "next").map((i) => i.id)).flatMap((id) => (byId.get(id)?.state === "next" ? [line(byId.get(id)!)] : [])),
+        build: issues.filter((i) => i.state === "ready").sort(inOrder).map(line),
+        plan: issues.filter((i) => i.state === "plan").sort(inOrder).map(line),
+        next: (input.next ?? issues.filter((i) => i.state === "next").map((i) => i.id)).flatMap((id) => (byId.get(id)?.state === "next" ? [nextLine(byId.get(id)!)] : [])),
       }
     : null;
-  return { goal: input.goal, role: input.role, suggestions, linedUp, error: input.error, chat: input.chat };
+  return { goal: input.goal, role: input.role, suggestions, now: nowView(input.pipeline, input.live ?? []), linedUp, error: input.error, chat: input.chat };
 }
 
 const STATE_WORDS: Record<AuditIssue["state"], string> = {

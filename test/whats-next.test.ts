@@ -13,12 +13,13 @@ import { HrChat, type HrView, PmChat } from "../src/core/hr.ts";
 import { type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText } from "../src/core/proposals.ts";
 import { loadRoles } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import type { Card, CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
+import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { homePaths, loadHome, saveHome } from "../src/home.ts";
 import { BUILT_IN_ROLES, HR_PROMPT, PM_PROMPT, repoPaths } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
+import { pipelineView } from "../src/pipeline.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { pmBrief, type WhatsNextView, whatsNextView } from "../src/whatsnext.ts";
+import { NEXT_FREE, nowView, pmBrief, type WhatsNextView, whatsNextView } from "../src/whatsnext.ts";
 
 const P = "acme/widgets";
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-next-"));
@@ -241,10 +242,11 @@ describe("the suggestions", () => {
       ["13", "Dark mode for the emails", "line it up next, at 1", "dark mode matters", false],
       ["11", "Rework the settings page", "won't do", "against the goal", true],
     ]);
+    expect(view.now).toEqual([]);
     expect(view.linedUp).toEqual({
-      build: [{ id: "10", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/10" }],
-      plan: [{ id: "11", title: "Rework the settings page", url: "https://example.com/acme/widgets/issues/11" }],
-      next: [{ id: "12", title: "Fix the checkout total", url: "https://example.com/acme/widgets/issues/12" }],
+      build: [{ id: "10", title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/10", waits: null }],
+      plan: [{ id: "11", title: "Rework the settings page", url: "https://example.com/acme/widgets/issues/11", waits: null }],
+      next: [{ id: "12", title: "Fix the checkout total", url: "https://example.com/acme/widgets/issues/12", waits: null }],
     });
     expect(view.chat.status).toBe("none");
     const [build, , wontDo] = view.suggestions;
@@ -278,5 +280,50 @@ describe("the brief and the view (pure)", () => {
     const view = whatsNextView({ goal: "", role: { exists: true, on: true }, proposals: [{ card: { id: 1, ts: 0, question: "#9 Export to CSV\nThe product manager proposes to move #9 to later." }, proposal: p! }], issues: null, next: null, error: "could not read the issues: offline", chat: { status: "none", messages: [], attach: null, quietSince: null } });
     expect(view.suggestions[0]).toMatchObject({ title: "Export to CSV", url: null, line: "later", autoAt: 2 * 3_600_000 });
     expect(view.linedUp).toBeNull();
+    expect(view.now).toEqual([]);
+  });
+
+  it("shows what is being worked on now with its stage and time, and what each lined-up issue waits for, in the dispatcher's order", () => {
+    const NOW = 1_800_000_000_000;
+    const MIN = 60_000;
+    let n = 0;
+    const run = (id: string, over: Partial<Run> = {}): Run => ({ id: `r${++n}`, project: P, issue: id, title: `Issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, role: "builder", role_version: "v1", agent: "claude", status: "working", stage: null, pr: null, branch: `shogun/${id}`, workdir: "/tmp/w", session: `s${id}`, session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: NOW - 25 * MIN, ended_at: null, last_event_at: NOW, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null, ...over });
+    // Three builders at work, one of whose pull requests passed review and waits in the merge line; a gardener on its schedule, which is no issue.
+    const live = [run("20"), run("21", { started_at: NOW - 3 * MIN }), run("22", { role: "reviewer", status: "checking", pr: 77, started_at: NOW - 60 * MIN }), run("schedule-gardener", { title: "Gardener", url: "" })];
+    const line = [{ place: 1, issue: "22", title: "Issue 22", url: live[2]!.url, run: live[2]!.id, role: "reviewer", pr: 77, state: "next" as const, text: "next" }];
+    // Three issues queued behind them, and one that only waits for a place: the plan's order is the dispatcher's, not the numbers'.
+    const queued = [issue("31", "Faster totals", { labels: ["ready"], blockedBy: ["21"] }), issue("30", "Dark mode", { labels: ["ready"], blockedBy: ["20"] }), issue("32", "Export", { labels: ["ready"], blockedBy: ["22"] }), issue("33", "Smaller fonts", { labels: ["ready"] })];
+    const plan = { start: [], planning: [], waiting: [...queued.slice(0, 3).map((i) => ({ issue: i, reason: `waits for #${i.blockedBy![0]}` })), { issue: queued[3]!, reason: "the cap of 3 is reached" }], free: 0, held: null };
+    const config = ConfigSchema.parse({});
+    const pipeline = pipelineView({ config, mode: "live", plan, live, cards: [], handed: [], merged: [], line, now: NOW });
+    const all = [...queued, ...live.slice(0, 3).map((r) => issue(r.issue, r.title, { labels: ["shogun:working"] }))].sort((a, b) => Number(a.id) - Number(b.id));
+    const audit = auditIssues({ tracker: TRACKER, issues: all, live: live.map((r) => r.issue), newIssue: newIssue(TRACKER, P) });
+    const chat = { status: "none" as const, messages: [], attach: null, quietSince: null };
+    const view = whatsNextView({ goal: "", role: { exists: true, on: true }, proposals: [], issues: audit.issues, next: null, pipeline, live, plan, parks: [], error: null, chat });
+    expect(view.now.map((x) => [x.issue, x.word, x.stage, x.role, x.place, NOW - x.since, x.run, x.held])).toEqual([
+      ["20", "building", "building", "builder", null, 25 * MIN, "r1", null],
+      ["21", "building", "building", "builder", null, 3 * MIN, "r2", null],
+      ["22", "in the merge line at place 1", "line", "reviewer", 1, 60 * MIN, "r3", null],
+    ]);
+    expect(view.linedUp!.build.map((i) => [i.id, i.waits])).toEqual([
+      ["31", "waits for #21"],
+      ["30", "waits for #20"],
+      ["32", "waits for #22"],
+      ["33", NEXT_FREE],
+    ]);
+    // Without a pipeline the words come from the runs themselves, and a run's card holds it on the owner.
+    expect(nowView(null, [run("40", { role: "planner" }), run("41", { status: "checking", pr: 9 }), run("42", { role: "ci-fixer", pr: 9 }), run("43", { role: "reviewer", pr: 9 })]).map((x) => x.word)).toEqual(["planning", "waiting on checks", "fixing checks", "reviewing"]);
+    const asked = pipelineView({ config, mode: "live", plan: null, live: [live[0]!], cards: [{ id: 1, project: P, run_id: live[0]!.id, kind: "ask", question: "which port?", status: "open", run: live[0]! } as unknown as Card & { run: Run }], handed: [], merged: [], now: NOW });
+    expect(nowView(asked, [live[0]!])[0]!.held).toBe("waits for you: which port?");
+    // Without a pipeline or a plan, the audit's blockers; a parked issue says its park; an issue the plan does not know with no free place waits for one.
+    const bare = (over: Parameters<typeof whatsNextView>[0]["plan"] = null, parks: Parameters<typeof whatsNextView>[0]["parks"] = []) => whatsNextView({ goal: "", role: { exists: true, on: true }, proposals: [], issues: audit.issues, next: null, pipeline: null, live: [], plan: over, parks, error: null, chat }).linedUp!.build.map((i) => [i.id, i.waits]);
+    expect(bare()).toEqual([
+      ["30", "waits for #20"],
+      ["31", "waits for #21"],
+      ["32", "waits for #22"],
+      ["33", null],
+    ]);
+    expect(bare({ start: [], waiting: [], free: 0, held: null })[3]).toEqual(["33", NEXT_FREE]);
+    expect(bare(null, [{ issue: "33", probe: { kind: "date", until: NOW + 86_400_000 }, since: NOW, line: "waiting until 20 Oct", what: "20 Oct" }])[3]).toEqual(["33", "waiting until 20 Oct"]);
   });
 });
