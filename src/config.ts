@@ -159,6 +159,14 @@ export const ConfigSchema = z.object({
       /** Whether the daemon merges a reviewed, green pull request itself. Off unless the owner turns it on. */
       auto: z.boolean().default(false),
       method: z.enum(["squash", "merge", "rebase"]).default("squash"),
+      /**
+       * Agents' setup a pull request may change and still merge on its own: path patterns as in
+       * `dispatch.lanes` (`*` within a segment, `**` across), say `[".claude/learnings/**", ".claude/rules/**"]`.
+       * Empty keeps every setup change for the owner. A floor stays held whatever matches:
+       * `shogun.config.json`, `.shogun/`, `.github/workflows/`, `.claude/settings*.json`,
+       * `.claude/commands/`, `.claude/agents/`, `.claude/hooks/`, `.codex/*.toml` and any hook script.
+       */
+      allowSetup: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
     })
     .prefault({}),
   /** The tier table (`src/core/tiers.ts`): with one, an issue's tier picks each run's model and effort; without, `agent.model` does. */

@@ -54,7 +54,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -283,12 +283,35 @@ function instructionFile(f: string): boolean {
 }
 
 /**
+ * The setup no `merge.allowSetup` pattern lets merge on its own: the daemon's own config and roles,
+ * the workflows that run the checks, the agents' settings, commands, subagents and hooks, Codex's
+ * config, and any hook script.
+ */
+function neverAllowed(f: string): boolean {
+  return (
+    f === "shogun.config.json" ||
+    /^(\.shogun|\.github\/workflows|\.claude\/(commands|agents|hooks))\//.test(f) ||
+    /^\.claude\/settings[^/]*\.json$/.test(f) ||
+    /^\.codex\/[^/]*\.toml$/.test(f) ||
+    /(^|\/)(\.?(git)?hooks?|\.husky)(\/|$)/i.test(f) ||
+    /(^|\/)[^/]*hook[^/]*\.(sh|bash|zsh|js|mjs|cjs|ts|py|rb|json|toml)$/i.test(f)
+  );
+}
+
+/** Whether the project lets a change to this setup file merge on its own (`merge.allowSetup`). */
+function allowedSetup(f: string, allow: readonly string[]): boolean {
+  return allow.length > 0 && !neverAllowed(f) && allow.some((pattern) => matchPath(pattern, f));
+}
+
+/**
  * The paths that make up the agents' own setup: their roles and settings, their instructions, and
  * the workflows that run the checks. A pull request that changes one is never merged on its own,
- * but for instruction files a reviewer said only describe the code.
+ * but for instruction files a reviewer said only describe the code, and for those the project
+ * allows (`allow`, `merge.allowSetup`: patterns as `matchPath` reads them), outside the floor
+ * `neverAllowed` keeps.
  */
-export function agentSetupFiles(files: string[]): string[] {
-  return files.filter((f) => alwaysHeld(f) || instructionFile(f));
+export function agentSetupFiles(files: string[], allow: readonly string[] = []): string[] {
+  return files.filter((f) => (alwaysHeld(f) || instructionFile(f)) && !allowedSetup(f, allow));
 }
 
 /**
@@ -296,15 +319,15 @@ export function agentSetupFiles(files: string[]): string[] {
  * `reviewed` is the commit the reviewer read, `changed` what changed since (`changedSince`);
  * `setup`, what the reviewers said of the instruction files it touches. One the code host cannot
  * yet say merges cleanly is tried: the code host refuses the merge if it does not. `none`: why one
- * without checks is kept.
+ * without checks is kept; `allow`, the setup the project lets merge on its own (`merge.allowSetup`).
  */
-export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks"): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = []): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
   if (pr.held) return "it carries the hold label";
   if (!pr.files) return "the files it changes are not known";
-  const files = agentSetupFiles(pr.files);
+  const files = agentSetupFiles(pr.files, allow);
   const docs = files.filter(instructionFile);
   const names = (list: string[]) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ", …" : ""}`;
   const changes = docs.length && setup?.kind === "changes" ? `instructions in ${names(docs)} change: ${setup.reason}` : null;
@@ -675,6 +698,11 @@ export class RunManager {
   }
 
   // ---- serial lanes ----
+
+  /** The agents' setup the project lets merge on its own (`merge.allowSetup`). */
+  private allowSetup(): string[] {
+    return this.d.settings().merge.allowSetup ?? [];
+  }
 
   /** The project's serial lanes (`dispatch.lanes`). */
   private lanes(): Lane[] {
@@ -1976,12 +2004,12 @@ export class RunManager {
     const changed = this.changedSince(run, state);
     let none: string | undefined;
     // No checks yet is not no checks: where pull requests get them, a runner may take a while to start them.
-    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed)) {
+    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup())) {
       if (!(await this.checksExpected())) none = NO_CHECKS_HERE;
       else if (this.waitedForChecks(run) < NO_CHECKS_MS) return this.queue(run, WAITS.started);
       else none = NO_CHECKS_LATE;
     }
-    const kept = keptForOwner(state, run.head, setup, changed, none);
+    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup());
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -2638,7 +2666,7 @@ export class RunManager {
         // The base merged in by an update that touched none of its files: the review holds on the new head.
         const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
         const review = { ...verdict, updated, changed };
-        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed) : null;
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup()) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const why = pr && mergeRefused(pr);
         // What is not up to date or green yet is queued by the click, not refused.

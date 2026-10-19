@@ -135,7 +135,7 @@ function topicWords(topic: Topic, c: ConfigAnswer, s: StateAnswer | null): strin
     }
     case "merge": {
       const shared = c.shared.autoMerge && !cfg.merge.auto ? " (the shared config turns it on; this machine has not)" : "";
-      return `Merge: auto-merge ${sayOn(cfg.merge.auto)} on this machine${shared}; method ${cfg.merge.method}.`;
+      return `Merge: auto-merge ${sayOn(cfg.merge.auto)} on this machine${shared}; method ${cfg.merge.method}${cfg.merge.allowSetup.length ? `; setup that may merge on its own: ${cfg.merge.allowSetup.join(", ")}` : ""}.`;
     }
     case "phone":
       return `Phone: this project's cards ${cfg.notify.ntfy.enabled ? "reach" : "do not reach"} the phone; whether the phone itself is on is the machine's.`;
