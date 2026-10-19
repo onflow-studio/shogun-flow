@@ -143,7 +143,8 @@ function writtenItem(card: InboxCard): InboxItem {
       const asks = card.question.split("\n").slice(1).join(" ").trim();
       const choices = card.choices.map((c) => c.label);
       const options = choices.length ? `${choices.slice(0, -1).join(", ")}${choices.length > 1 ? ", or " : ""}${choices.at(-1)}` : asks;
-      const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${card.issue ? issueRef(card.issue) : "it"} until you do.`;
+      const about = card.issue ?? run?.issue;
+      const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${about ? issueRef(about) : "it"} until you do.`;
       return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting", takesText: card.choices.some((c) => c.takesText) };
     }
     case "ask":

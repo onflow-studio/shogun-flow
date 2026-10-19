@@ -1104,7 +1104,7 @@ describe("a pool of accounts", () => {
       expect(after).toMatchObject({ account: "spare", status: "starting", workdir: before.workdir, branch: before.branch, session: before.session });
       expect(types(run.id)).toContain("run.rehome");
       expect(types(run.id)).not.toContain("limit.hit");
-      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare (ok, score 70: 5h 50%? now, ~70% in 2 h)");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("claude on main hit its limit (Claude's usage limit, resumes ~15:00): goes on as claude on account spare (ok, score 70: 5h 50%? now, ~70% in 2 h)");
       expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
       expect(readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8")).toContain("stopped on its account's usage limit");
       expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1, resetsAt: new Date(2026, 9, 10, 15).getTime() }, source: "limit" });
@@ -1116,6 +1116,93 @@ describe("a pool of accounts", () => {
       expect(types(run.id)).toContain("limit.hit");
       expect(runs.limits()).toMatchObject([{ agent: "claude", account: "spare" }]);
       expect(runs.usageOf("spare").exhaustedAt).toBe(NOON);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a run waiting on its limit goes on once an account it may use is open again, from the monitor", async () => {
+    try {
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.9, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)!.account).toBe("main");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      // The other account is full, not held: nowhere to go, the run waits.
+      expect(db.getRun(run.id)).toMatchObject({ account: "main", status: "idle" });
+      expect(types(run.id)).toContain("limit.hit");
+      expect(runs.limits()).toMatchObject([{ agent: "claude", account: "main" }]);
+      // Its window read with room again: the next look moves the run there, no reset waited for.
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.2, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      vi.setSystemTime(NOON + 60_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", status: "starting", workdir: run.workdir });
+      expect(types(run.id)).toContain("run.rehome");
+      expect(runs.limits()).toEqual([]);
+      expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+      expect(db.openCards()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves a run twice within an hour at most: the third hit opens one stuck card and the run waits where it is", async () => {
+    try {
+      deps.accounts = () => [...accounts(), { name: "third", agent: "claude", configDir: "/home/sample/.shogun/accounts/third" }];
+      runs = new RunManager(deps);
+      const open = { used: 0.1, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON };
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", status: "starting" });
+      vi.setSystemTime(NOON + 10 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "third", status: "starting" });
+      // The first account is open again (its limit lifted early): a third move within the hour would be a loop, so the run waits and asks instead.
+      db.setSetting("account:main:usage", JSON.stringify(open));
+      vi.setSystemTime(NOON + 20 * 60_000);
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "third", status: "idle" });
+      expect(types(run.id).filter((t) => t === "run.rehome")).toHaveLength(2);
+      expect(types(run.id)).toContain("limit.hit");
+      const [card] = db.openCards(run.id);
+      expect(card).toMatchObject({ kind: "stuck", run_id: run.id, choices: [{ label: "wait for the reset" }, { label: "stop the run" }] });
+      expect(card!.question).toContain("moved between accounts twice within an hour and hit the usage limit again, on account third");
+      // Neither the monitor nor the limit seen again opens a second card or moves it.
+      await runs.monitor();
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.openCards(run.id)).toHaveLength(1);
+      expect(types(run.id).filter((t) => t === "run.rehome")).toHaveLength(2);
+      // "wait for the reset": the card closes, the run waits as it does without a pool.
+      await runs.answer(card!.id, { option: 0 });
+      expect(db.openCards()).toEqual([]);
+      expect(db.getRun(run.id)).toMatchObject({ account: "third", status: "idle" });
+      // An hour after the first move, the window is clear: the monitor moves it to the open account.
+      vi.setSystemTime(NOON + 61 * 60_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ account: "main", status: "starting" });
+      expect(types(run.id).filter((t) => t === "run.rehome")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a run that moved too often on the owner's word", async () => {
+    try {
+      deps.accounts = () => [...accounts(), { name: "third", agent: "claude", configDir: "/home/sample/.shogun/accounts/third" }];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      for (const minutes of [0, 5, 10]) {
+        vi.setSystemTime(NOON + minutes * 60_000);
+        await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      }
+      const [card] = db.openCards(run.id);
+      expect(card).toMatchObject({ kind: "stuck" });
+      await runs.answer(card!.id, { option: 1 });
+      expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "stopped by owner" });
+      expect(db.openCards()).toEqual([]);
+      expect(db.runEvents(run.id).find((e) => e.type === "answer")!.summary).toBe("stuck: stop the run");
     } finally {
       vi.useRealTimers();
     }
@@ -4279,6 +4366,7 @@ describe("a mixed pool: agent auto", () => {
   ];
   const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
   const start = (id: string) => db.runEvents(id).find((e) => e.type === "run.start")!.summary;
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
   /** What the Codex agent answers about loading its config in a checkout, and the checkouts it was asked about. */
   let ready: string | null;
   let asked: string[];
@@ -4352,6 +4440,73 @@ describe("a mixed pool: agent auto", () => {
       const third = await runs.start(ISSUE, "owner");
       expect(asked).toHaveLength(2);
       expect(db.getRun(third.id)).toMatchObject({ agent: "codex", account: "cx" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a builder on a spent Claude account goes on as Codex in the same worktree, with the role's codex section, and its pull request lands from there", async () => {
+    try {
+      const LIMIT = "You've hit your limit · resets 3pm (Europe/Madrid)";
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
+      expect(asked).toEqual([]);
+      // Both prompts were written at the start: the one the run got, and the Codex one should it move.
+      expect(prompt(run.id)).toContain("Work on #7 with care.");
+      expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.codex.txt"), "utf8")).toContain("Work on #7 the Codex way.");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      const moved = db.getRun(run.id)!;
+      expect(moved).toMatchObject({ agent: "codex", account: "cx", status: "starting", workdir: run.workdir, branch: run.branch, session: run.session });
+      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("claude on main hit its limit (Claude's usage limit, resumes ~15:00): goes on as codex on account cx (ok, score 70: 5h 50%? now, ~70% in 2 h)");
+      expect(types(run.id)).not.toContain("limit.hit");
+      // Codex was asked whether it loads its config in the checkout before the run went there; the session is Codex's, on its account.
+      expect(asked).toEqual([run.workdir]);
+      expect(launchScript(run.id)).toContain("exec codex ");
+      expect(launchScript(run.id)).toContain("CODEX_HOME='/home/sample/.shogun/accounts/cx'");
+      // The prompt is the role's codex section, told where the run was.
+      const rehome = readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8");
+      expect(rehome).toContain("Work on #7 the Codex way.");
+      expect(rehome).toContain("## Then");
+      expect(rehome).not.toContain("with care");
+      expect(rehome).toContain("stopped on its account's usage limit");
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1 } });
+      // The Codex session pushes: the pull request lands from there.
+      await runs.onHook(run.id, "SessionStart", { session_id: "019a-codex" });
+      const rollout = join(deps.dataDir, "rollout.jsonl");
+      writeFileSync(rollout, [JSON.stringify({ type: "session_meta", payload: { id: "019a-codex" } }), JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "Opened the pull request.\n\nREADY PR 41" } })].join("\n") + "\n");
+      await runs.onHook(run.id, "Stop", { transcript_path: rollout });
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41, agent: "codex", account: "cx" });
+      expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a reviewer on a spent Claude account goes on on the other Claude account, never on Codex", async () => {
+    try {
+      const LIMIT = "You've hit your limit · resets 3pm (Europe/Madrid)";
+      deps.accounts = () => [...accounts(), { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }];
+      runs = new RunManager(deps);
+      review = true;
+      tracker.checks = "green";
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+      // The builder still counts as live on the first account at the hand-over: the tie goes to the other one.
+      const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+      expect(reviewer).toMatchObject({ agent: "claude", account: "spare", pr: 41 });
+      await runs.onHook(reviewer.id, "SessionStart", { session_id: "rev" });
+      await runs.onHook(reviewer.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(reviewer.id)).toMatchObject({ agent: "claude", account: "main", status: "starting", workdir: reviewer.workdir });
+      expect(db.runEvents(reviewer.id).find((e) => e.type === "run.rehome")!.summary).toContain("goes on as claude on account main");
+      expect(launchScript(reviewer.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
+      expect(asked).toEqual([]);
+      // The second Claude account spent too: Codex has room, but a reviewer never goes there; it waits.
+      await runs.onHook(reviewer.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(reviewer.id)).toMatchObject({ agent: "claude", account: "main", status: "idle" });
+      expect(types(reviewer.id)).toContain("limit.hit");
+      await runs.monitor();
+      expect(db.getRun(reviewer.id)).toMatchObject({ agent: "claude", account: "main", status: "idle" });
     } finally {
       vi.useRealTimers();
     }

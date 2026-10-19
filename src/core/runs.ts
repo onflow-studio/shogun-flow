@@ -206,6 +206,13 @@ const NO_VERDICT = "the turn ended without a verdict";
 /** Sent once to a session still stopped on its usage limit this long after the reset time, when the agent did not resume it. */
 const LIMIT_GRACE_MS = 5 * 60_000;
 const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do not repeat work that is already done.";
+/** The window within which a run's moves between accounts are counted (`REHOME_MAX`). */
+const REHOME_WINDOW_MS = 3_600_000;
+/** How many times a run may move within `REHOME_WINDOW_MS`: a hit past them opens one `stuck` card and the run waits for the reset. */
+const REHOME_MAX = 2;
+/** The choices on the card a run that moved too often opens. */
+const WAIT_RESET = "wait for the reset";
+const STOP_RUN = "stop the run";
 /** Added to the role's prompt when a new session takes a run over. */
 /** What a session moved to another account is told first: where the run was. */
 const REHOMED = "This session continues a run that stopped on its account's usage limit; it now runs on another account. Work on this branch is already in progress: check `git log`, `git status` and the open pull request, then carry on from there. Do not repeat work that is already done.";
@@ -486,17 +493,17 @@ export class RunManager {
     return reason;
   }
 
-  /** The agent a run goes on with its account: the pick over the role's kinds, and under `auto` the warning when the picked agent cannot start here and the base one took the run. */
-  private async pickFor(role: Role, tier: Tier | null, workdir: string): Promise<{ pick: AccountPick; kind: string; warn: string | null }> {
+  /** The agent a run goes on with its account: the pick over the role's kinds (but `avoid`, the account a run just left), and under `auto` the warning when the picked agent cannot start here and the base one took the run. */
+  private async pickFor(role: Role, tier: Tier | null, workdir: string, avoid: string[] = []): Promise<{ pick: AccountPick; kind: string; warn: string | null }> {
     const kinds = this.kindsFor(role);
-    let pick = this.pickAccountFor(kinds, role, tier);
+    let pick = this.pickAccountFor(kinds, role, tier, avoid);
     let warn: string | null = null;
     // A mixed pool landed on another agent than the base one: that agent must load its config in this checkout, else the base agent takes the run.
     if (kinds.length > 1 && pick.account && pick.account.agent !== this.d.agent.kind) {
       const reason = await this.notReady(pick.account, workdir);
       if (reason) {
         warn = notReadyLine(pick.account.agent, reason);
-        pick = this.pickAccountFor(kinds.filter((k) => k !== pick.account!.agent), role, tier);
+        pick = this.pickAccountFor(kinds.filter((k) => k !== pick.account!.agent), role, tier, avoid);
       }
     }
     return { pick, kind: pick.account?.agent ?? kinds[0]!, warn };
@@ -562,31 +569,46 @@ export class RunManager {
     return true;
   }
 
+  /** How many times the run moved between accounts within the last `REHOME_WINDOW_MS`: its `run.rehome` events. */
+  private movesWithin(run: Run, now: number): number {
+    return this.d.db.runEvents(run.id).filter((e) => e.type === "run.rehome" && now - e.ts < REHOME_WINDOW_MS).length;
+  }
+
   /**
-   * A run stopped on its account's usage limit, while another account of the agent is open: the
-   * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
-   * account, in the same worktree, told where it was. False when there is nowhere to go: a full or busy
-   * account is not taken (`taken`), the run can wait for the reset as it does without a pool.
+   * A run stopped on its account's usage limit moves to the best account it may use (`pickFor`, over
+   * the role's kinds: a builder under `auto` may go on as Codex, a reviewer only on another Claude
+   * account): a fresh session on it, in the same worktree, told where it was, with the role's prompt
+   * for the agent it lands on (`saveRun` wrote one per kind). False when there is nowhere to go: a
+   * full or busy account is not taken (`taken`), the run waits for the reset as it does without a
+   * pool, and the monitor tries again while it waits (`checkLimit`). The account it left is the
+   * caller's to mark exhausted (`stoppedOnLimit`); here it is only passed over.
    */
   private async rehome(run: Run, limit: AgentLimit, now: number): Promise<boolean> {
-    const agent = this.agentOf(run.agent).kind;
+    const fromKind = this.agentOf(run.agent).kind;
     const from = run.account;
-    if (from) this.setUsage(from, usageHit(this.usageOf(from), now, limit.resetsAt));
-    const pick = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, run.tier ?? null, from ? [from] : []);
+    const role = this.d.roles().find((r) => r.name === run.role) ?? null;
+    const avoid = from ? [from] : [];
+    const picked = role ? await this.pickFor(role, run.tier ?? null, run.workdir, avoid) : { pick: this.pickAccountFor(fromKind, null, run.tier ?? null, avoid), kind: fromKind, warn: null };
+    const { pick } = picked;
     const next = pick.taken ? null : pick.account;
     if (!next) return false;
+    const toKind = next.agent;
     const runDir = join(this.d.dataDir, "runs", run.id);
     this.limited.delete(run.id);
     this.idleSince.delete(run.id);
-    this.d.db.updateRun(run.id, { account: next.name, session_id: null, resumed_at: null, last_event_at: now, stage: null });
+    this.d.db.updateRun(run.id, { account: next.name, agent: toKind, session_id: null, resumed_at: null, last_event_at: now, stage: null });
     run.account = next.name;
-    this.event(run, "shogun", "run.rehome", `${limitLine(limit, now)} on account ${from ?? "own"}: the run goes on on ${pickLine(pick)}`);
+    run.agent = toKind;
+    this.event(run, "shogun", "run.rehome", `${fromKind} on ${from ?? "its own login"} hit its limit (${limitLine(limit, now)}): goes on as ${toKind} on ${pickLine(pick)}`);
+    if (picked.warn) this.event(run, "shogun", "run.warn", picked.warn);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the run moved to another account");
     this.resuming.add(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "rehome.txt");
-      writePrivate(promptFile, `${readFileSync(join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${REHOMED}\n`);
+      // The role's prompt for the agent the run lands on, when it differs from the one it started with (a Claude run going on as Codex, or back).
+      const own = join(runDir, `prompt.${toKind}.txt`);
+      writePrivate(promptFile, `${readFileSync(existsSync(own) ? own : join(runDir, "prompt.txt"), "utf8").trimEnd()}\n\n${REHOMED}\n`);
       const script = this.launchScript(run, promptFile, { sessionId: null });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
@@ -600,6 +622,34 @@ export class RunManager {
     this.setStatus(run, "starting");
     this.d.changed();
     return true;
+  }
+
+  /**
+   * The run moved `REHOME_MAX` times within the hour and hit its limit again: it moves no more (never
+   * a loop between accounts) and waits for the reset where it is, and one `stuck` card asks the owner
+   * whether to wait or to stop it (`answerMoved`). No second card while one is open.
+   */
+  private async movedTooOften(run: Run, limit: AgentLimit, now: number): Promise<void> {
+    if (this.d.db.openCards(run.id, undefined, true).some((c) => c.kind === "stuck")) return;
+    const where = run.account ? `account ${run.account}` : "its own login";
+    const question = `${issueRef(run.issue)} ${run.title}\nmoved between accounts ${REHOME_MAX === 2 ? "twice" : `${REHOME_MAX} times`} within an hour and hit the usage limit again, on ${where} (${limitLine(limit, now)}). It moves no more: wait for the reset, or stop the run?`;
+    await this.openCard(run, "stuck", question, {
+      choices: [
+        { label: WAIT_RESET, description: `the run stays on ${where} and goes on when the limit lifts; it is not moved again this hour` },
+        { label: STOP_RUN, description: `the run ends and ${issueRef(run.issue)} is released, to be taken again on whatever account is open` },
+      ],
+    });
+  }
+
+  /** The owner's answer on a run that moved too often: wait (the card closes, the run waits for the reset as it does), or stop the run. */
+  private async answerMoved(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
+    const run = this.d.db.getRun(card.run_id!);
+    if (!run) return;
+    const label = a.option !== undefined ? (card.choices[a.option]?.label ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    this.d.db.closeCard(card.id, "answered", label);
+    this.event(run, by, "answer", `stuck: ${label}`.slice(0, 300));
+    this.d.changed();
+    if (label === STOP_RUN && LIVE.includes(run.status)) await this.stop(run.id, by);
   }
 
   // ---- roles ----
@@ -805,8 +855,10 @@ export class RunManager {
     const { pick, kind } = picked;
     const promptFile = join(runDir, "prompt.txt");
     const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
-    const prompt = fillPrompt(promptFor(role, kind), vars);
-    writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
+    const withNote = (prompt: string) => (after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
+    writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
+    // The prompt for each other agent the role may take (`kindsFor`, with that agent's way to ask), should the run move there on its limit (`rehome`).
+    for (const other of this.kindsFor(role).filter((k) => k !== kind)) writePrivate(join(runDir, `prompt.${other}.txt`), withNote(fillPrompt(promptFor(role, other), { ...vars, ask: this.agentOf(other).ask })));
     const now = Date.now();
     const run: Run = {
       id,
@@ -1506,8 +1558,13 @@ export class RunManager {
     const seen = this.limited.get(run.id);
     this.idleSince.delete(run.id);
     this.apiErrors.delete(run.id);
-    // A pool with headroom elsewhere: the run moves instead of waiting.
-    if (!seen && !this.resuming.has(run.id) && (await this.rehome(run, limit, now))) return;
+    if (!seen && !this.resuming.has(run.id)) {
+      // The account is exhausted until its reset: no new run takes it, and the pick passes it over.
+      if (run.account) this.setUsage(run.account, usageHit(this.usageOf(run.account), now, limit.resetsAt));
+      // A pool with headroom elsewhere, across the role's agents: the run moves instead of waiting, but never a third time within the hour.
+      if (this.movesWithin(run, now) >= REHOME_MAX) await this.movedTooOften(run, limit, now);
+      else if (await this.rehome(run, limit, now)) return;
+    }
     if (seen) {
       // A reset time read later, or a later one, is the one kept.
       if (limit.resetsAt != null && (seen.limit.resetsAt == null || limit.resetsAt > seen.limit.resetsAt)) seen.limit = limit;
@@ -1531,6 +1588,7 @@ export class RunManager {
     if (!seen) return false;
     this.limited.delete(run.id);
     if (run.account) this.setUsage(run.account, usageLifted(this.usageOf(run.account), now));
+    this.closeCards(run, ["stuck"], "dismissed", "the limit lifted");
     this.event(run, "shogun", "limit.lifted", `${seen.limit.what} lifted after ${span(now - seen.since)}: ${why}`);
     const patch: Partial<Run> = { last_event_at: now, ...(this.d.db.getRun(run.id)?.stage?.startsWith(ON_LIMIT) ? { stage: seen.stage } : {}) };
     this.d.db.updateRun(run.id, patch);
@@ -1555,6 +1613,8 @@ export class RunManager {
     }
     const still = agent.limit?.(screen, now) ?? null;
     if (still) await this.stoppedOnLimit(run, still, now);
+    // An account the run may use is open again (another of its agent's, or Codex for a builder under `auto`): it goes on there, never a third time within the hour.
+    if (this.movesWithin(run, now) < REHOME_MAX && (await this.rehome(run, seen.limit, now))) return;
     const resetsAt = seen.limit.resetsAt;
     if (resetsAt == null || now < resetsAt + LIMIT_GRACE_MS) return;
     if (!(await agent.reachable())) return;
@@ -2262,7 +2322,7 @@ export class RunManager {
 
   private async fail(run: Run, reason: string, detail?: string): Promise<void> {
     this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
-    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run failed");
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission", "stuck"], "dismissed", "the run failed");
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} failed: ${reason}`), `released ${issueRef(run.issue)}: the run failed`);
     await this.openCard(run, "failed", reason, { detail: detail ?? null, choices: [{ label: "retry" }, { label: "leave it" }] });
     this.cleanup(run);
@@ -2408,6 +2468,8 @@ export class RunManager {
     // "wait until 2026-10-20", "wait for pkg@1.2.3": the issue is parked on it, and the run, if any, stops.
     const wait = a.text ? parseWait(a.text) : null;
     if (wait && (card.kind === "stuck" || card.kind === "blocked" || card.kind === "ask")) return this.parkFrom(card, wait, a.text!, by);
+    // A stuck card on a run is the one a run that moved too often opened; the dispatcher's are on no run.
+    if (card.kind === "stuck" && card.run_id) return this.answerMoved(card, a, by);
     if (card.kind === "stuck") return this.answerStuck(card, a, by);
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
@@ -2541,7 +2603,7 @@ export class RunManager {
   async stop(runId: string, by = "owner"): Promise<void> {
     const run = this.live(runId);
     this.setStatus(run, "stopped", { outcome: `stopped by ${by}` });
-    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run was stopped");
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission", "stuck"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
     for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
