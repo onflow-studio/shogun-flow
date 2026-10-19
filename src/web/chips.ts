@@ -12,7 +12,7 @@ import type { Run } from "../core/types.ts";
 import type { Verdict } from "../core/accounts.ts";
 import type { NowStage } from "../whatsnext.ts";
 
-/** A project's pulse on the header's strip, by name: the same strings `PULSES` in ProjectsStrip.tsx lists. */
+/** A project's pulse, by name: the same strings `PULSES` in ProjectsStrip.tsx lists. */
 type Pulse = "moving" | "working" | "questions" | "stalled" | "off" | "setting-up";
 
 /** What a chip says about itself: its meaning in a sentence, what happens next (and whether the owner is needed), and the help section that says more. */

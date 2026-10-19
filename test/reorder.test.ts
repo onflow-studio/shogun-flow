@@ -196,13 +196,14 @@ describe("reordering on the board", () => {
 
   it("sends a project's old inbox address to the main Inbox filtered to it", async () => {
     const { el, done } = await mount("#/p/acme/gadgets/home");
+    // A project's page carries its dispatch switch in the header.
+    expect(el.querySelector("header [data-dispatch] [aria-label=mode]")).not.toBeNull();
     location.hash = "#/p/acme/gadgets/inbox";
     await settle();
     expect(location.hash).toBe("#/inbox?project=acme/gadgets");
     expect(el.querySelector("nav[aria-label=menu] a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/inbox");
-    // The header's strip is the Inbox's filter: the filtering project's chip is current, and clicking it again clears the filter.
-    expect(el.querySelector("[data-strip-chip='acme/gadgets'] a")!.getAttribute("aria-current")).toBe("true");
-    expect(el.querySelector("[data-strip-chip='acme/gadgets'] a")!.getAttribute("href")).toBe("#/inbox");
+    // Across projects the header carries no project's dispatch.
+    expect(el.querySelector("header [data-dispatch]")).toBeNull();
     expect(el.querySelector("[data-inbox-filter]")!.textContent).toContain("all projects");
     done();
   });

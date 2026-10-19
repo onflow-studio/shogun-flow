@@ -19,7 +19,6 @@ import { Overview, Status } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
 import { ProjectSelector } from "./ProjectSelector.tsx";
-import { ProjectsStrip } from "./ProjectsStrip.tsx";
 import { applyWidth, dragWidth, MORE_PAGES, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railPx, readWidth, stepWidth, writeWidth } from "./rail.ts";
 import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
@@ -291,7 +290,6 @@ export function App() {
   const hue = stage ? stageHue(stage) : undefined;
   const panels = across || settingUp || adding || missing ? null : (
     <>
-      <DispatchPanel live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} />
       <RailAccounts agents={agents} limit={overview?.limit ?? null} tick={tick} />
     </>
   );
@@ -306,7 +304,7 @@ export function App() {
         <span className="text-dim" aria-hidden="true">/</span>
         <Crumbs trail={crumbs} hue={hue} />
         <span className="flex-1" />
-        {many && overview && <ProjectsStrip rows={overview.projects} cards={overview.cards} current={across || adding || missing ? null : state.project} view={view} id={id} filter={route.filter ?? null} onMore={() => setPicking((n) => n + 1)} />}
+        {panels && <HeaderDispatch live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} />}
       </header>
       {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
 
@@ -415,28 +413,24 @@ function StatusSentence({ sentence }: { sentence: HomeSentence }) {
 }
 
 /** The rail's dispatch panel: the project's off / live switch as a segmented control, the agents at work out of its cap under it, and going live confirmed in place. */
-function DispatchPanel({ live, working, cap, autoMerge, confirm, wouldStart, prompts, onLive, onOff, onAsk, onNotYet }: { live: boolean; working: number; cap: number; autoMerge: boolean; confirm: boolean; wouldStart: number; prompts: "auto" | "ask" | null; onLive(): void; onOff(): void; onAsk(): void; onNotYet(): void }) {
+/** The header's dispatch for the open project: the auto-merge label when on, the places at work, and the off / live switch, going live asked once below it. */
+function HeaderDispatch({ live, working, cap, autoMerge, confirm, wouldStart, prompts, onLive, onOff, onAsk, onNotYet }: { live: boolean; working: number; cap: number; autoMerge: boolean; confirm: boolean; wouldStart: number; prompts: "auto" | "ask" | null; onLive(): void; onOff(): void; onAsk(): void; onNotYet(): void }) {
   return (
-    <section className="rail-panel folded:hidden" aria-label="dispatch" data-dispatch>
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="label-caps">dispatch</span>
-        <span className="text-11 text-muted">
-          <span className={`mono text-12 font-semibold ${working >= cap ? "text-warning" : "text-text"}`}>{working}</span> / <span className="mono">{cap}</span> building
+    <section className="relative flex flex-none items-center gap-3" aria-label="dispatch" data-dispatch>
+      {autoMerge && <AutoMergeChip />}
+      <span className="text-12 text-muted max-md:hidden" title="agents at work / the project's cap">
+        <span className={`mono font-semibold ${working >= cap ? "text-warning" : "text-text"}`}>{working}</span>/<span className="mono">{cap}</span> building
+      </span>
+      <div className="mode-switch" role="group" aria-label="mode">
+        <span role="button" tabIndex={0} data-on={!live} onClick={onOff} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOff()} title="off: nothing new starts; live runs finish">
+          off
+        </span>
+        <span role="button" tabIndex={0} data-on={live} className={live ? "flow-bar" : undefined} onClick={() => (live ? undefined : onAsk())} onKeyDown={(e) => !live && (e.key === "Enter" || e.key === " ") && onAsk()} title="live: ready issues start">
+          live
         </span>
       </div>
-      <div className="seg mt-2" role="group" aria-label="mode">
-        <button type="button" aria-pressed={!live} onClick={onOff} title="off: nothing new starts; live runs finish">
-          off
-        </button>
-        <button type="button" aria-pressed={live} className={live ? "flow-bar" : undefined} onClick={() => (live ? undefined : onAsk())} title="live: ready issues start">
-          live
-        </button>
-      </div>
-      <div className="rail-bar" role="meter" aria-label="agents at work" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={working}>
-        <div style={{ width: `${cap ? Math.min(100, Math.round((working / cap) * 100)) : 0}%` }} />
-      </div>
       {confirm && (
-        <div className="mt-3 flex flex-col gap-2 text-12 text-muted" data-confirm-live>
+        <div className="absolute right-0 top-full z-30 mt-2 flex w-64 flex-col gap-2 rounded-[2px] border border-border bg-raised p-3 text-12 text-muted" data-confirm-live>
           <span>
             {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {prompts === "auto" ? "prompts off" : "prompts on"}
           </span>
@@ -450,15 +444,9 @@ function DispatchPanel({ live, working, cap, autoMerge, confirm, wouldStart, pro
           </div>
         </div>
       )}
-      {autoMerge && (
-        <div className="mt-3">
-          <AutoMergeChip />
-        </div>
-      )}
     </section>
   );
 }
-
 
 /** The heads-up bar above the status line, only while something stalled: the reason and where to look. */
 function HeadsUp({ sentence, projects }: { sentence: HomeSentence; projects: OverviewData["projects"] }) {

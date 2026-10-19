@@ -328,7 +328,7 @@ function TeamField({ row, name, known, onTeam }: { row: Pick<ProjectRow, "projec
   );
 }
 
-/** Teams: each project's team, by name, on the Machine page. The list is grouped by them on Home, in the header's strip and in the selector. */
+/** Teams: each project's team, by name, on the Machine page. The list is grouped by them on Home and in the selector. */
 export function TeamsPanel({ rows, onTeam }: { rows: Array<Pick<ProjectRow, "project" | "team">>; onTeam(project: string, team: string | null): void }) {
   const names = railNames(rows.map((r) => r.project));
   const known = teamNames(teamsOf(rows.map((r) => r.project), (p) => rows.find((r) => r.project === p)?.team ?? null));
