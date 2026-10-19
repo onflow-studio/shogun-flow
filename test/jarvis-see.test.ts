@@ -126,7 +126,7 @@ describe("Jarvis sees everything", () => {
                 { text: "PR #41", at: NOW - 30 * MIN, stage: "reviewing" },
                 { text: "checks red", at: null, stage: "reviewing" },
               ],
-              runs: [{ id: "r1", role: "builder", status: "done", ending: "handed over", started_at: NOW - 80 * MIN, ended_at: NOW - 30 * MIN, pr: 41, tier: null }],
+              runs: [{ id: "r1", role: "builder", status: "done", ending: "handed over", started_at: NOW - 80 * MIN, ended_at: NOW - 30 * MIN, pr: 41, tier: null, agent: "claude", account: null }],
               cards: [],
             },
           ],

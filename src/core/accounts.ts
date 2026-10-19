@@ -13,6 +13,10 @@
 // fewer live runs, then the list's order. Each account carries a verdict (`ok`, `pacing`, `full`,
 // `busy`, `held`) and the reason in words, so the run's `run.start` event can say why it went where
 // it went. The constants are the machine's (`balance` in `~/.shogun/config.json`, `BALANCE`).
+//
+// The Machine page, `shogun-flow accounts` and Jarvis's `list_accounts` all read `AccountView` and say it in the
+// same words (`accountRow`, `accountTable`, `verdictWords`, `paceWords`, `windowWords`), so the terminal's table
+// matches the page.
 import type { Tier } from "./tiers.ts";
 
 /** One account of an agent: where its login lives (a config folder for Claude Code, a home for Codex). */
@@ -575,12 +579,167 @@ export interface AccountView extends Account {
   /** The verdict in words (`5h 62% now, ~81% in 2 h, resets 14:10`). */
   reason: string;
   score: number;
+  /** The five-hour % used now; null when unknown (the bar is then drawn empty and says so). */
+  used5: number | null;
+  /** The five-hour % once a new run has spent `horizonHours` on it: what the score looks at. */
+  projected5: number;
+  /** The weekly % used now; null when unknown. */
+  used7: number | null;
+  /** Points ahead (positive) or behind an even week; null when the week is unknown. */
+  pace7: number | null;
+  /** The verdict as a line says it: `held until 14:10`, else the verdict (`verdictWords`). */
+  words: string;
+  /** The pace in words (`+12% ahead of the week`); null when the week is unknown. */
+  pace: string | null;
 }
 
 export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => [], samples: (name: string) => BurnSample[] = () => [], balance: Balance = BALANCE): AccountView[] {
   return accounts.map((a) => {
     const u = usage(a.name);
     const s = scoreAccount(a, { usage: u, live: runsOn(a.name), samples: samples(a.name) }, now, DEFAULT_TIER, balance);
-    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.fiveHour.resetsAt, heardAt: u.heardAt, fiveHour: u.fiveHour, sevenDay: u.sevenDay, has5h: u.has5h, source: u.source, runs: s.live, tiers: tiersOn(a.name), verdict: s.verdict, reason: s.reason, score: s.score };
+    const out = exhausted(u, now);
+    return {
+      ...a,
+      headroom: headroomOf(u, now),
+      exhausted: out,
+      resetsAt: u.fiveHour.resetsAt,
+      heardAt: u.heardAt,
+      fiveHour: u.fiveHour,
+      sevenDay: u.sevenDay,
+      has5h: u.has5h,
+      source: u.source,
+      runs: s.live,
+      tiers: tiersOn(a.name),
+      verdict: s.verdict,
+      reason: s.reason,
+      score: s.score,
+      used5: s.used5,
+      projected5: s.projected5,
+      used7: s.used7,
+      pace7: s.pace7,
+      words: verdictWords({ verdict: s.verdict, resetsAt: out ? exhaustedUntil(u) : null }, now),
+      pace: paceWords(s.pace7),
+    };
   });
+}
+
+// ---- the words the Machine page, the terminal and the voice share ----
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** When a reset comes, in words: `14:10` today, `tomorrow 09:00`, `Thu 09:00` further on. */
+export function resetWords(at: number, now: number): string {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) return clock(at);
+  if (d.toDateString() === new Date(now + 86_400_000).toDateString()) return `tomorrow ${clock(at)}`;
+  return `${DAYS[d.getDay()]} ${clock(at)}`;
+}
+
+/** The verdict as a line says it: `held until 14:10` (`held` when no reset is known), else the verdict itself. */
+export function verdictWords(a: { verdict: Verdict; resetsAt: number | null }, now: number): string {
+  if (a.verdict !== "held") return a.verdict;
+  return a.resetsAt != null && a.resetsAt > now ? `held until ${resetWords(a.resetsAt, now)}` : "held";
+}
+
+/** The pace in words: `+12% ahead of the week`, `8% behind the week`, `on pace` within a point; null when the week is unknown. */
+export function paceWords(pace7: number | null): string | null {
+  if (pace7 == null) return null;
+  const n = Math.round(pace7);
+  if (Math.abs(n) < 1) return "on pace";
+  return n > 0 ? `+${n}% ahead of the week` : `${-n}% behind the week`;
+}
+
+/** One window in words, for a bar's label and the terminal: `62% used · resets 14:10`; `no reading` when unknown; `none` on a plan without one. */
+export function windowWords(used: number | null, resetsAt: number | null, now: number, has = true): string {
+  if (!has) return "none";
+  if (used == null) return "no reading";
+  const resets = resetsAt != null && resetsAt > now ? ` · resets ${resetWords(resetsAt, now)}` : "";
+  return `${Math.round(used)}% used${resets}`;
+}
+
+/** One account as a row of the table the Machine page and `shogun-flow accounts` both show: every cell in words. */
+export interface AccountRow {
+  name: string;
+  /** The agent's kind: `claude`, `codex`. */
+  kind: string;
+  /** `×1`, `×2`. */
+  weight: string;
+  fiveHour: string;
+  sevenDay: string;
+  /** `+12% ahead of the week`; `week unknown` when nothing was read. */
+  pace: string;
+  /** `2 live`, `none live`. */
+  live: string;
+  score: string;
+  /** `ok`, `pacing`, `full`, `busy`, `held until 14:10`; `· pinned` added when so. */
+  verdict: string;
+}
+
+export function accountRow(a: AccountView, now: number): AccountRow {
+  const weight = a.weight && a.weight > 0 ? a.weight : 1;
+  const limit = a.resetsAt != null && a.resetsAt > now ? ` · resets ${resetWords(a.resetsAt, now)}` : "";
+  return {
+    name: a.name,
+    kind: a.agent,
+    weight: `×${weight}`,
+    fiveHour: a.exhausted ? `at its limit${limit}` : windowWords(a.used5, a.fiveHour.resetsAt, now, a.has5h),
+    sevenDay: windowWords(a.used7, a.sevenDay.resetsAt, now),
+    pace: a.pace ?? "week unknown",
+    live: a.runs ? `${a.runs} live` : "none live",
+    score: String(a.score),
+    verdict: `${a.words}${a.pinned ? " · pinned" : ""}`,
+  };
+}
+
+const COLUMNS: Array<[keyof AccountRow, string]> = [
+  ["name", "account"],
+  ["kind", "kind"],
+  ["weight", "weight"],
+  ["fiveHour", "5h"],
+  ["sevenDay", "7d"],
+  ["pace", "pace"],
+  ["live", "live"],
+  ["score", "score"],
+  ["verdict", "verdict"],
+];
+
+/** The accounts as `shogun-flow accounts` prints them: a header and one line per account, the same cells the Machine page shows. */
+export function accountTable(views: AccountView[], now: number): string {
+  const rows = views.map((a) => accountRow(a, now));
+  const width = (k: keyof AccountRow, head: string) => Math.max(head.length, ...rows.map((r) => r[k].length));
+  const line = (cell: (k: keyof AccountRow, head: string) => string) => COLUMNS.map(([k, head]) => cell(k, head).padEnd(width(k, head))).join("  ").trimEnd();
+  return [line((_, head) => head), ...rows.map((r) => line((k) => r[k]))].join("\n");
+}
+
+/** What a `run.rehome` line names as the account a run on the owner's own login left. */
+const OWN_LOGIN = "its own login";
+
+/**
+ * The `run.rehome` event's line, kept beside `rehomeMove`, its reader, so the run page and the timeline
+ * read what the run manager wrote: `claude on main hit its limit (Claude's usage limit, resumes ~15:00):
+ * goes on as codex on account cx (codex) (ok, score 70: …) over main (claude) full 120`. The account the
+ * run left is `its own login` when it had none; `pick` is `pickLine`'s words for the one it took.
+ */
+export function rehomeLine(move: { fromAgent: string; from: string | null; limit: string; toAgent: string; pick: string }): string {
+  return `${move.fromAgent} on ${move.from ?? OWN_LOGIN} hit its limit (${move.limit}): goes on as ${move.toAgent} on ${move.pick}`;
+}
+
+/** A run's move between accounts as a `run.rehome` event says it: each side's agent and account (`from` null for the owner's own login). */
+export interface RehomeMove {
+  fromAgent: string;
+  from: string | null;
+  toAgent: string;
+  to: string;
+}
+
+/** The move a `run.rehome` event's summary says (`rehomeLine`'s); null when it does not read as one. */
+export function rehomeMove(summary: string): RehomeMove | null {
+  const m = summary.match(/^(\S+) on (its own login|\S+) hit its limit \(.*\): goes on as (\S+) on account (\S+)/);
+  return m ? { fromAgent: m[1]!, from: m[2] === OWN_LOGIN ? null : m[2]!, toAgent: m[3]!, to: m[4]! } : null;
+}
+
+/** Where a run is, in words: `on main (claude) · high`; `on claude` for the owner's own login. */
+export function onWords(run: { agent: string; account: string | null; tier?: string | null }): string {
+  const where = run.account ? `on ${run.account} (${run.agent})` : `on ${run.agent}`;
+  return run.tier ? `${where} · ${run.tier}` : where;
 }

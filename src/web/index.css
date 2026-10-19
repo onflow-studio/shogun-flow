@@ -447,6 +447,21 @@ button.rail-team:focus-visible {
   -webkit-mask: radial-gradient(circle at center, transparent 48%, #000 52%);
   mask: radial-gradient(circle at center, transparent 48%, #000 52%);
 }
+/* A window of an account's plan as a bar (Accounts.tsx): the track in the hairline hue, the fill in the stage hue, the warning hue near the limit. */
+.account-bar {
+  display: inline-block;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+.account-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  transition: width 400ms ease;
+}
 .rail-panel .seg {
   display: flex;
   width: 100%;

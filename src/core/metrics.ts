@@ -110,6 +110,31 @@ export function slices(hours: number, now: number): Array<{ from: number; to: nu
   return Array.from({ length: n }, (_, i) => ({ from: end.getTime() - (n - i) * step, to: end.getTime() - (n - i - 1) * step }));
 }
 
+/** One account's five-hour usage over the window, for Status's graph: each slice's peak % used (null for a slice without a reading). */
+export interface AccountSeries {
+  name: string;
+  /** The agent's kind: `claude`, `codex`. */
+  agent: string;
+  points: Array<{ from: number; to: number; used5: number | null }>;
+  /** The % used at the last reading in the window; null without one. */
+  now: number | null;
+}
+
+/**
+ * An account's readings of its windows (`account_usage`, shares 0 to 1) cut into the graph's slices: each slice's
+ * peak five-hour %, so a bar says how close the account came to its limit in that stretch, and the last reading
+ * as what stands now. A slice no reading fell in is null, never zero.
+ */
+export function accountSeries(account: { name: string; agent: string }, spans: Array<{ from: number; to: number }>, samples: Array<{ at: number; fiveHour: number | null }>): AccountSeries {
+  const pct = (share: number) => Math.round(Math.max(0, Math.min(1, share)) * 100);
+  const points = spans.map(({ from, to }) => {
+    const inside = samples.filter((s) => s.at >= from && s.at < to && s.fiveHour != null).map((s) => pct(s.fiveHour!));
+    return { from, to, used5: inside.length ? Math.max(...inside) : null };
+  });
+  const last = [...samples].filter((s) => s.fiveHour != null).sort((a, b) => a.at - b.at).at(-1);
+  return { name: account.name, agent: account.agent, points, now: last ? pct(last.fiveHour!) : null };
+}
+
 /** Each slice with its counts (exact, from `count`) and its samples read: the peak of agents, the mean load, the least free memory. */
 export function slicesOf(spans: Array<{ from: number; to: number }>, samples: Sample[], count: (from: number, to: number) => { merges: number; opened: number; answered: number }): Slice[] {
   return spans.map(({ from, to }) => {

@@ -1,15 +1,30 @@
-// The agents' accounts on this machine: a ring per account showing its headroom (the share of its
-// window left), the Machine page's panel to add, remove, pin and weight them, and the rail's compact list.
-// An account is a name and where its login lives; the login itself happens in a terminal the panel
-// tells the owner how to open. Nothing here ever shows a token.
-import { useEffect, useState, type CSSProperties } from "react";
-import { type AccountView, ApiError, del, get, post, useNow } from "./api.ts";
-import { Button } from "./ui.tsx";
+// The agents' accounts on this machine: on the Machine page, one row per account with its two windows as
+// bars (the five-hour one and the week, each with its reset), its pace against an even week, the live runs
+// on it, its score and its verdict in words, with the controls to pin, weight and remove it; the form to
+// add one, which suggests the login folders found on the machine; and the rail's compact list with a ring
+// per account. An account is a name and where its login lives; the login itself happens in a terminal the
+// panel tells the owner how to open. Nothing here ever shows a token. The words are the core's
+// (`accountRow` in `src/core/accounts.ts`), the same `shogun-flow accounts` prints.
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { type AccountView, ApiError, del, get, type LoginFolder, post, useNow } from "./api.ts";
+import { accountRow, type Verdict } from "../core/accounts.ts";
+import { Button, Pill } from "./ui.tsx";
+import { Explain } from "./Explain.tsx";
 import { Line, Panel } from "./Settings.tsx";
 
 const two = (n: number) => String(n).padStart(2, "0");
 /** The weights the panel offers; the config takes any between 0.5 and 10. */
 const WEIGHTS = [0.5, 1, 2, 3, 4];
+/** A bar turns to the warning hue from this % used: near the limit. */
+export const BAR_WARN = 85;
+/** Every verdict an account can carry, each a chip with its hue. */
+export const VERDICTS: Record<Verdict, string> = {
+  ok: "var(--color-stage-merged)",
+  pacing: "var(--color-info)",
+  full: "var(--color-warning)",
+  busy: "var(--color-accent)",
+  held: "var(--color-warning)",
+};
 /** `resets ~11:00`, with `tomorrow` when it is not today's. */
 export function resetsText(resetsAt: number | null, now: number): string | null {
   if (resetsAt == null) return null;
@@ -51,47 +66,86 @@ export function tiersLine(tiers: string[]): string {
   return [...counts].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(", ");
 }
 
-/** One account's line: ring, name, agent, headroom and the live runs on it, with their tiers. */
-function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: React.ReactNode }) {
-  const h = headroomText(a, now);
+/**
+ * One window as a bar: the label (`5h`, `7d`), the track filled to the % used in the stage hue (the
+ * warning hue from `BAR_WARN`, and whole when the account is out), and the words beside it: the % used and
+ * when it resets, `no reading` with the track empty, `none` on a plan without the window.
+ */
+export function WindowBar({ which, used, out, words }: { which: "5h" | "7d"; used: number | null; out: boolean; words: string }) {
+  const share = out ? 100 : Math.max(0, Math.min(100, used ?? 0));
+  const hue = out || share >= BAR_WARN ? "var(--color-warning)" : "var(--color-stage-merged)";
   return (
-    <div className="flex items-center gap-3 py-2 text-13" data-account={a.name}>
-      <Ring headroom={a.headroom} exhausted={a.exhausted} size={18} label={`${a.name}: ${h.text}`} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
-          <span className="verbatim font-medium text-text">{a.name}</span>
-          <span className="text-11 text-muted">{a.agent}</span>
-          {a.pinned && <span className="badge" style={{ "--hue": "var(--color-accent)" } as CSSProperties}>pinned</span>}
-          {a.weight != null && a.weight !== 1 && <span className="text-11 text-muted">weight {a.weight}</span>}
-          {a.verdict !== "ok" && (
-            <span className="badge" style={{ "--hue": a.verdict === "pacing" ? "var(--color-accent)" : "var(--color-warning)" } as CSSProperties} data-verdict={a.verdict}>
-              {a.verdict}
-            </span>
-          )}
-          {a.runs > 0 && (
-            <span className="text-11 text-accent" data-tiers={a.tiers?.join(",") ?? ""}>
-              {a.runs} {a.runs === 1 ? "run" : "runs"}
-              {a.tiers?.length ? <span className="text-muted"> · {tiersLine(a.tiers)}</span> : null}
-            </span>
-          )}
-        </span>
-        <span className="verbatim block truncate text-11 text-muted" title={a.configDir ?? a.home ?? ""}>{a.configDir ?? a.home ?? "the owner's own login"}</span>
-        <span className="block truncate text-11 text-muted" data-reason>{a.reason}</span>
+    <span className="flex min-w-0 items-center gap-2 text-12" data-window={which} data-used={used == null ? "" : Math.round(used)}>
+      <Explain kind={`window:${which}`} className="mono flex-none text-11 text-muted">{which}</Explain>
+      <span className="account-bar flex-none" role="img" aria-label={`${which} ${words}`}>
+        <span className="account-bar-fill" style={{ width: `${share}%`, background: hue }} />
       </span>
-      <span className={`flex-none text-12 ${h.tone === "warn" ? "text-warning" : h.tone === "ok" ? "text-stage-merged" : "text-muted"}`} data-headroom>{h.text}</span>
-      {right}
+      <span className={`min-w-0 ${out || share >= BAR_WARN ? "text-warning" : used == null ? "text-muted" : "text-text"}`}>{words}</span>
+    </span>
+  );
+}
+
+/** One account's row: ring, name, kind, weight and pin; its two bars; its pace, live runs, score and verdict; the controls at the end. */
+function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: ReactNode }) {
+  const h = headroomText(a, now);
+  const row = accountRow(a, now);
+  return (
+    <div className="grid items-center gap-x-6 gap-y-2 border-b border-border py-3 last:border-b-0 lg:grid-cols-[minmax(12rem,1fr)_minmax(14rem,1.1fr)_minmax(14rem,1.1fr)_auto]" data-account={a.name} data-verdict={a.verdict}>
+      <span className="flex min-w-0 items-center gap-3">
+        <Ring headroom={a.headroom} exhausted={a.exhausted} size={18} label={`${a.name}: ${h.text}`} />
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="verbatim font-medium text-text">{a.name}</span>
+            <span className="text-11 text-muted" data-kind={a.agent}>{a.agent}</span>
+            <Pill kind="weight" hue="var(--color-muted)">{row.weight}</Pill>
+            {a.pinned && <Pill kind="pinned" hue="var(--color-accent)">pinned</Pill>}
+          </span>
+          <span className="verbatim block truncate text-11 text-muted" data-dir>{a.configDir ?? a.home ?? "the owner's own login"}</span>
+        </span>
+      </span>
+      <WindowBar which="5h" used={a.used5} out={a.exhausted} words={row.fiveHour} />
+      <WindowBar which="7d" used={a.used7} out={false} words={row.sevenDay} />
+      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-12 lg:col-span-3 lg:col-start-1">
+        <Explain kind="pace" className={a.pace7 != null && a.pace7 > 0 ? "text-warning" : "text-muted"} data-pace={a.pace7 == null ? "" : String(Math.round(a.pace7))}>
+          {row.pace}
+        </Explain>
+        <span className="text-dim" aria-hidden="true">·</span>
+        <Explain kind="live-runs" className={a.runs ? "text-accent" : "text-muted"} data-live={String(a.runs)} data-tiers={a.tiers?.join(",") ?? ""}>
+          {row.live}
+          {a.tiers?.length ? <span className="text-muted"> ({tiersLine(a.tiers)})</span> : null}
+        </Explain>
+        <span className="text-dim" aria-hidden="true">·</span>
+        <Explain kind="score" className="mono text-muted" data-score={row.score}>
+          score {row.score}
+        </Explain>
+        <Pill kind={`verdict:${a.verdict}`} hue={VERDICTS[a.verdict]} facts={[a.reason]}>
+          {a.words}
+        </Pill>
+      </span>
+      <span className="flex items-center justify-end gap-1 lg:col-start-4 lg:row-start-1 lg:row-span-2">{right}</span>
     </div>
   );
 }
 
+/** Where the add form's folder may come from: a suggestion found on the machine, with whether a login is there and who uses it already. */
+function FolderOption({ f, chosen, onPick }: { f: LoginFolder; chosen: boolean; onPick(): void }) {
+  return (
+    <button type="button" className={`flex w-full items-center gap-3 rounded-row px-2 py-1 text-left text-12 hover:bg-raised ${chosen ? "bg-raised" : ""}`} disabled={!!f.inUse} aria-pressed={chosen} onClick={onPick} data-folder={f.path}>
+      <span className="verbatim min-w-0 flex-1 truncate text-text">{f.dir}</span>
+      <span className="flex-none text-11 text-muted">{f.agent}</span>
+      <span className={`flex-none text-11 ${f.inUse ? "text-muted" : f.login ? "text-stage-merged" : "text-muted"}`}>{f.inUse ? `used by ${f.inUse}` : f.login ? "login found" : "no login yet"}</span>
+    </button>
+  );
+}
+
 /**
- * The Machine page's accounts: the list with each one's headroom, add (a name, the agent, where its
- * login lives, left empty for a folder under `~/.shogun/accounts/`), remove, pin, and each one's
- * weight (how many live runs it takes at once, in units of the pool's cap: the first thing to tune
- * when the pool is busy). Adding says the terminal command that logs the account in; shogun-flow
- * never logs in itself.
+ * The Machine page's accounts: the table with each one's windows, pace, live runs, score and verdict;
+ * add (a name, the agent, where its login lives: a folder found on the machine, one typed, or left empty
+ * for a folder of its own under `~/.shogun/accounts/`), remove, pin, and each one's weight (how many live
+ * runs it takes at once, in units of the pool's cap: the first thing to tune when the pool is busy).
+ * Adding says the terminal command that logs the account in; shogun-flow never logs in itself.
  */
-export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { accounts: AccountView[]; accountsDir: string; onChanged(list: AccountView[]): void; onError(e: string): void }) {
+export function AccountsPanel({ accounts, accountsDir, folders = [], onChanged, onError }: { accounts: AccountView[]; accountsDir: string; folders?: LoginFolder[]; onChanged(list: AccountView[]): void; onError(e: string): void }) {
   const now = useNow();
   const [name, setName] = useState("");
   const [agent, setAgent] = useState<"claude" | "codex">("claude");
@@ -129,9 +183,15 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
       .catch((e: Error) => onError(e.message));
   };
   const pin = (a: AccountView, pinned: boolean) => change(a, { pinned });
+  const suggested = folders.filter((f) => f.agent === agent);
+  // Picking a suggested folder fills the field and names the account after the folder when the name is still empty.
+  const pick = (f: LoginFolder) => {
+    setDir(f.path === dir ? "" : f.path);
+    if (!name.trim() && f.path !== dir) setName(f.dir.replace(/^~\//, "").replace(/^\.(claude|codex)-?/, "").replace(/^\.shogun\/accounts\//, "").replace(/[^a-z0-9-]/gi, "-").toLowerCase() || agent);
+  };
 
   return (
-    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a new run takes the one whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit), and moves to another when it hits its usage limit. A full, busy or held account is skipped; one spending its week ahead of pace is the last resort. The weight is how many runs an account takes at once, in units of the pool's cap">
+    <Panel id="accounts" title="Accounts" about="the agents' accounts on this machine: a new run takes the one whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit), and moves to another when it hits its usage limit. A full, busy or held account is skipped; one spending its week ahead of pace is the last resort. The weight is how many runs an account takes at once, in units of the pool's cap. The same table is shogun-flow accounts in a terminal">
       <div className="px-6 max-md:px-4" data-accounts-list>
         {accounts.length ? (
           accounts.map((a) => (
@@ -140,8 +200,8 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
               a={a}
               now={now}
               right={
-                <span className="flex flex-none items-center gap-1">
-                  <select className="field w-20 text-12" aria-label={`weight of ${a.name}`} title="weight: how many live runs it takes at once, in units of the pool's cap" value={String(a.weight ?? 1)} onChange={(e) => change(a, { weight: Number(e.target.value) })} data-weight>
+                <>
+                  <select className="field w-20 text-12" aria-label={`weight of ${a.name}`} value={String(a.weight ?? 1)} onChange={(e) => change(a, { weight: Number(e.target.value) })} data-weight>
                     {(WEIGHTS.includes(a.weight ?? 1) ? WEIGHTS : [...WEIGHTS, a.weight!].sort((x, y) => x - y)).map((w) => (
                       <option key={w} value={String(w)}>
                         ×{w}
@@ -154,7 +214,7 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
                   <Button variant="ghost" onClick={() => remove(a)} title="take it off the list; its login stays where it is">
                     remove
                   </Button>
-                </span>
+                </>
               }
             />
           ))
@@ -162,17 +222,27 @@ export function AccountsPanel({ accounts, accountsDir, onChanged, onError }: { a
           <div className="py-3 text-13 text-muted">no account added: every agent runs on your own login. add a second one to keep working through a usage limit.</div>
         )}
       </div>
-      <Line label="add an account" hint={<>a name, the agent, and where its login lives; left empty, a folder of its own under <span className="verbatim">{accountsDir}</span></>} error={error?.text}>
-        <div className="flex w-full flex-wrap items-center gap-2">
-          <input className="field w-40" aria-label="account name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
-          <select className="field w-28" aria-label="agent" value={agent} onChange={(e) => setAgent(e.target.value as "claude" | "codex")}>
-            <option value="claude">claude</option>
-            <option value="codex">codex</option>
-          </select>
-          <input className="field min-w-0 flex-1" aria-label="login folder" placeholder="folder (optional)" value={dir} onChange={(e) => setDir(e.target.value)} />
-          <Button variant="primary" disabled={busy || !name.trim()} onClick={add}>
-            {busy ? "adding" : "add"}
-          </Button>
+      <Line label="add an account" hint={<>a name, the agent, and where its login lives: one of the folders found on this machine, one you type, or left empty for a folder of its own under <span className="verbatim">{accountsDir}</span>. only whether a login file is there is read</>} error={error?.text}>
+        <div className="grid w-full gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <input className="field w-40" aria-label="account name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
+            <select className="field w-28" aria-label="agent" value={agent} onChange={(e) => setAgent(e.target.value as "claude" | "codex")}>
+              <option value="claude">claude</option>
+              <option value="codex">codex</option>
+            </select>
+            <input className="field min-w-0 flex-1" aria-label="login folder" placeholder="folder (optional)" value={dir} onChange={(e) => setDir(e.target.value)} />
+            <Button variant="primary" disabled={busy || !name.trim()} onClick={add}>
+              {busy ? "adding" : "add"}
+            </Button>
+          </div>
+          {suggested.length > 0 && (
+            <div className="grid gap-0.5" data-folders>
+              <span className="text-11 text-muted">found on this machine:</span>
+              {suggested.map((f) => (
+                <FolderOption key={f.path} f={f} chosen={f.path === dir} onPick={() => pick(f)} />
+              ))}
+            </div>
+          )}
         </div>
       </Line>
       {login && (

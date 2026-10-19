@@ -2,7 +2,7 @@
 // for one project's state, runs, cards and settings. The inbox, the live updates and the hooks
 // span every project. Nothing here reads a run or a card of another project than the one asked for.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { Hono, type Context } from "hono";
@@ -32,7 +32,7 @@ import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
 import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
@@ -55,7 +55,7 @@ import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "
 import { ACCOUNT_NAME, accountViews, type AccountView, readSamples, readUsage, samplesKey, usageKey } from "../core/accounts.ts";
 import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
-import { slices, slicesOf, windowHours } from "../core/metrics.ts";
+import { accountSeries, slices, slicesOf, windowHours } from "../core/metrics.ts";
 import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
@@ -880,7 +880,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/timeline", (c) => c.json(timelineOf(served(c), Date.now())));
   const timelineOf = (p: Served, now: number) => {
     const { live, cards, handed, view } = pipelineOf(p, now);
-    return timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), pulled: db.pulledIssues(p.project, now - 7 * 86_400_000), now });
+    return timelineView({ pipeline: view, live, ended: db.recentRuns(200, p.project), cards, redSince: redOf(handed, live).redSince, autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), autoMerge: here(p).merge.auto, parks: p.runs.parks(now), shipped: shippedOf(p), pulled: db.pulledIssues(p.project, now - 7 * 86_400_000), rehomes: db.eventsOfType(p.project, "run.rehome", now - 7 * 86_400_000), now });
   };
 
   /** The issues the owner parked, each with what it waits for; and the owner's "unpark now". */
@@ -1562,9 +1562,20 @@ export function makeApi(d: ApiDeps): Hono {
     }
     return out;
   };
+  /** The folders on this machine a login may live in, for the add form: only whether each exists and holds a login file is read. */
+  const folders = () => {
+    const list = (dir: string) => {
+      try {
+        return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+      } catch {
+        return [];
+      }
+    };
+    return loginFolders(d.userHome ?? homedir(), d.home().accounts, { list, exists: existsSync }, join(d.homeDir ?? homeDir(), "accounts"));
+  };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {
@@ -1622,7 +1633,9 @@ export function makeApi(d: ApiDeps): Hono {
     const spans = slices(hours, now);
     const since = spans[0]!.from;
     const samples = db.metrics(since, now);
-    return c.json({ hours, since, until: now, samples, slices: slicesOf(spans, db.metrics(since, now, Number.MAX_SAFE_INTEGER), (a, b) => db.countsSince(a, b)) });
+    // Each account's five-hour usage over the window, from the readings the agents' own words left (`account_usage`).
+    const accounts = d.home().accounts.map((a) => accountSeries(a, spans, db.usageSamples(a.name, since)));
+    return c.json({ hours, since, until: now, samples, slices: slicesOf(spans, db.metrics(since, now, Number.MAX_SAFE_INTEGER), (a, b) => db.countsSince(a, b)), accounts });
   });
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */

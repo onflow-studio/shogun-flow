@@ -22,6 +22,7 @@ import { moveHint, noteToDaemon, oldDaemon, reloadDaemon, runningDaemon, startDa
 import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteLine } from "./remote.ts";
 import { TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
+import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -396,24 +397,21 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     const running = runningDaemon();
-    let views: Array<{ name: string; agent: string; headroom: number; exhausted: boolean; resetsAt: number | null; heardAt: number | null; runs: number; pinned?: boolean; configDir?: string; home?: string; fiveHour?: { used: number | null }; sevenDay?: { used: number | null }; has5h?: boolean; verdict?: string; reason?: string }> = home.accounts.map((a) => ({ ...a, headroom: 1, exhausted: false, resetsAt: null, heardAt: null, runs: 0 }));
+    const now = Date.now();
+    // Without the daemon, the list from the file with nothing read: every window `no reading`, as the page would show it.
+    let views: AccountView[] = accountViews(home.accounts, () => NO_USAGE, () => 0, now);
     if (running?.token) {
       try {
         const r = await fetch(`http://127.0.0.1:${running.port}/api/accounts`, { headers: { [TOKEN_HEADER]: running.token } });
-        if (r.ok) views = ((await r.json()) as { accounts: typeof views }).accounts;
+        if (r.ok) views = ((await r.json()) as { accounts: AccountView[] }).accounts;
       } catch {
-        /* the list from the file, without headroom */
+        /* the list from the file, without readings */
       }
     }
-    for (const a of views) {
-      const left = (used: number | null | undefined) => (used == null ? null : `${Math.round((1 - used) * 100)}%`);
-      const five = a.has5h === false ? null : left(a.fiveHour?.used);
-      const seven = left(a.sevenDay?.used);
-      const windows = five && seven ? `5h ${five} · 7d ${seven} left` : `${Math.round(a.headroom * 100)}% left`;
-      const state = a.exhausted ? `at its limit${a.resetsAt ? `, resets ${new Date(a.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}` : a.heardAt == null ? "no reading yet" : windows;
-      console.log(`${a.name.padEnd(16)} ${a.agent.padEnd(7)} ${state.padEnd(24)} ${a.runs} live${a.pinned ? "  pinned" : ""}  ${a.configDir ?? a.home ?? ""}${a.verdict ? `\n${"".padEnd(25)}${a.verdict}: ${a.reason}` : ""}`);
-    }
-    if (!running) console.log("(the daemon is not running: headroom unknown)");
+    // The same table the Machine page shows (`accountRow`), with each account's folder and why under it.
+    console.log(accountTable(views, now));
+    for (const a of views) console.log(`  ${a.name}: ${a.configDir ?? a.home ?? "the owner's own login"} · ${a.reason}`);
+    if (!running) console.log("(the daemon is not running: no reading of the windows)");
     return;
   }
   if (command === "status") {

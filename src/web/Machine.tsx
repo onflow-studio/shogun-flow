@@ -559,7 +559,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
       <div className="grid gap-4 px-6 py-6 max-md:px-0 max-md:py-0">
         <PhonePanel onError={onError} />
         {onTeam && overview?.projects && overview.projects.length > 1 && <TeamsPanel rows={overview.projects} onTeam={onTeam} />}
-        {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
+        {view && <AccountsPanel accounts={view.accounts} accountsDir={view.accountsDir} folders={view.folders} onChanged={(accounts) => setView({ ...view, accounts })} onError={onError} />}
         {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
         {view && <RemotePanel remote={view.remote} onChanged={setView} onError={onError} />}
         {view && <DigestPanel view={view} onChanged={setView} onError={onError} />}

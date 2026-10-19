@@ -7,6 +7,7 @@ import { runPage } from "./history.ts";
 import { FirstIssue } from "./Issues.tsx";
 import { STAGES } from "./route.ts";
 import { Ago, Empty, Fold, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
+import { onWords } from "../core/accounts.ts";
 
 /** A timeline stage's hue: the pipeline's, and `--text-muted` for one that stopped. */
 export const timelineHue = (stage: TimelineStage): string => (stage === "stopped" ? "var(--color-muted)" : stageHue(stage));
@@ -51,7 +52,7 @@ function Opened({ item, project }: { item: TimelineItem; project: string }) {
                   <RunMark run={{ status: r.status, role: r.role }} />
                   <a href={link(`/${runPage(r)}/${r.id}`, project)} className="min-w-0 flex-1 truncate">
                     {r.role} · {r.ending ?? statusLabel(r)}
-                    {r.tier && <span className="text-muted"> · tier {r.tier}</span>}
+                    <span className="text-muted" data-on={r.account ?? r.agent}> · {onWords(r)}</span>
                   </a>
                   <span className="flex-none text-11 text-muted"><Ago ts={r.ended_at ?? r.started_at} /> ago</span>
                 </li>

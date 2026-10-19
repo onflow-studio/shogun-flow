@@ -5,7 +5,8 @@
 import { type ParkView } from "./core/park.ts";
 import { dayLabel } from "./activity.ts";
 import { type Ending, endingOf, issueRef } from "./core/outcome.ts";
-import type { Card, Run } from "./core/types.ts";
+import type { Card, EventRow, Run } from "./core/types.ts";
+import { rehomeMove } from "./core/accounts.ts";
 import type { PipelineItem, PipelineView, StageKey } from "./pipeline.ts";
 
 /** Where a line is: a stage of the pipeline, or `stopped` for an issue whose last run ended without a pull request to follow. */
@@ -29,6 +30,10 @@ export interface TimelineRun {
   pr: number | null;
   /** The tier it started on (`src/core/tiers.ts`); null for a run with none. */
   tier: Run["tier"] | null;
+  /** The agent's kind the run is on (`claude`, `codex`). */
+  agent: string;
+  /** The account its session is on (`src/core/accounts.ts`); null on the owner's own login. */
+  account: string | null;
 }
 
 export interface TimelineCard {
@@ -96,6 +101,8 @@ export interface TimelineInput {
   shipped?: Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>;
   /** The issues the backlog pull queued lately, each with when (`Db.pulledIssues`); absent when none. */
   pulled?: Map<string, number>;
+  /** The `run.rehome` events of the week (`Db.eventsOfType`): a run moved to another account on its usage limit reads as a step. */
+  rehomes?: EventRow[];
   now: number;
 }
 
@@ -148,6 +155,8 @@ export function timelineView(i: TimelineInput): TimelineView {
 
   const runsOf = new Map<string, Run[]>();
   for (const r of [...i.ended, ...i.live]) runsOf.set(r.issue, [...(runsOf.get(r.issue) ?? []), r]);
+  const rehomesOf = new Map<string, EventRow[]>();
+  for (const e of i.rehomes ?? []) if (e.run_id) rehomesOf.set(e.run_id, [...(rehomesOf.get(e.run_id) ?? []), e]);
 
   const parked = new Map((i.parks ?? []).map((p) => [p.issue, p]));
   const issues = new Set<string>([...inStage.keys(), ...runsOf.keys(), ...parked.keys()]);
@@ -172,6 +181,12 @@ export function timelineView(i: TimelineInput): TimelineView {
       // The start step carries the run's tier, so a retry one tier up reads as such: `building (high)`.
       const start = STARTS[r.role] ?? r.role;
       steps.push({ text: `${start}${r.tier ? ` (${r.tier})` : ""}`, at: r.started_at, stage: liveStage });
+      // Re-homed on its usage limit: the move to the other account is a step of its own, with when.
+      for (const e of rehomesOf.get(r.id) ?? []) {
+        const move = rehomeMove(e.summary);
+        // Across agents the step names the one it went on as: `moved to cx (codex)`.
+        if (move) steps.push({ text: `moved to ${move.to}${move.toAgent !== move.fromAgent ? ` (${move.toAgent})` : ""}`, at: e.ts, stage: liveStage });
+      }
       if (r.ended_at === null) {
         const open = own.find((c) => c.status === "open");
         const now = liveStep(r, open);
@@ -227,7 +242,7 @@ export function timelineView(i: TimelineInput): TimelineView {
       line: `${kept.length < texts.length ? "… → " : ""}${kept.join(" → ")}`,
       now: kept.at(-1)!,
       steps, cards: cards.sort((a, b) => a.ts - b.ts),
-      runs: runs.map((r) => ({ id: r.id, role: r.role, status: r.status, ending: endingOf(r), started_at: r.started_at, ended_at: r.ended_at, pr: r.pr, tier: r.tier ?? null })),
+      runs: runs.map((r) => ({ id: r.id, role: r.role, status: r.status, ending: endingOf(r), started_at: r.started_at, ended_at: r.ended_at, pr: r.pr, tier: r.tier ?? null, agent: r.agent, account: r.account })),
       at, merged, auto: merged && pr != null && auto.has(pr), live, page: PAGE[stage],
     });
   }

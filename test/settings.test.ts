@@ -7,6 +7,7 @@ import { LinearTracker } from "../src/adapters/linear.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
 import { makeTracker } from "../src/adapters/trackers.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
+import { accountRow } from "../src/core/accounts.ts";
 import { Db } from "../src/core/db.ts";
 import { parseRole } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
@@ -324,6 +325,19 @@ describe("settings through the API", () => {
     const pinned = (await (await post("/api/machine/accounts/main", { pinned: true })).json()) as View;
     expect(pinned.accounts.map((a) => [a.name, a.pinned ?? false])).toEqual([["spare", false], ["main", true]]);
     expect(JSON.stringify(await (await get("/api/accounts")).json())).not.toMatch(/token|secret/i);
+    // Each account carries what the Machine page draws: the windows' %, the pace, the verdict in words; the table the terminal prints reads the same.
+    const views = ((await (await get("/api/accounts")).json()) as { accounts: Array<Record<string, unknown>> }).accounts;
+    expect(views[0]).toMatchObject({ name: "spare", used5: null, used7: null, pace7: null, words: "ok", pace: null });
+    expect(accountRow(views[0] as never, Date.now())).toMatchObject({ kind: "claude", weight: "×1", fiveHour: "no reading", sevenDay: "no reading", pace: "week unknown", live: "none live", verdict: "ok" });
+    // The add form's suggestions: the folders found on the machine (the accounts dir's, here), with the account using each one.
+    const machine = (await (await get("/api/machine")).json()) as { folders: Array<{ dir: string; path: string; agent: string; login: boolean; inUse: string | null }> };
+    expect(machine.folders.find((f) => f.path === join(home, "accounts", "spare"))).toMatchObject({ agent: "claude", login: false, inUse: "spare" });
+    expect(JSON.stringify(machine.folders)).not.toMatch(/token|secret/i);
+    // Status's graphs: each account's five-hour usage over the day, from its readings.
+    db.usageSample("spare", Date.now() - 60_000, 0.42, 0.1);
+    const metrics = (await (await get("/api/metrics?hours=24")).json()) as { accounts: Array<{ name: string; agent: string; now: number | null; points: Array<{ used5: number | null }> }> };
+    expect(metrics.accounts.map((a) => [a.name, a.agent, a.now])).toEqual([["spare", "claude", 42], ["main", "claude", null]]);
+    expect(metrics.accounts[0]!.points.some((p) => p.used5 === 42)).toBe(true);
     expect((await del("/api/machine/accounts/nope")).status).toBe(404);
     const gone = (await (await del("/api/machine/accounts/spare")).json()) as View;
     expect(gone.accounts.map((a) => a.name)).toEqual(["main"]);

@@ -3,8 +3,17 @@ import {
   type Account,
   type AccountState,
   type AccountUsage,
+  accountRow,
   accountsOf,
+  accountTable,
   accountViews,
+  onWords,
+  paceWords,
+  rehomeLine,
+  rehomeMove,
+  resetWords,
+  verdictWords,
+  windowWords,
   anyOpen,
   atCap,
   BALANCE,
@@ -39,7 +48,7 @@ import {
   withSample,
 } from "../src/core/accounts.ts";
 import { Db } from "../src/core/db.ts";
-import { balanceOf, HomeConfigSchema } from "../src/home.ts";
+import { balanceOf, HomeConfigSchema, loginFolders } from "../src/home.ts";
 
 const NOW = new Date(2026, 9, 10, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -323,6 +332,97 @@ describe("the pool of accounts", () => {
     expect(views[1]).toMatchObject({ fiveHour: { used: 0.42 }, sevenDay: { used: 0.18 }, has5h: true, tiers: ["high", "medium"] });
     expect(views[1]!.reason).toBe("5h 42% now, ~100% in 2 h · 7d 18% · 2 live");
     expect(JSON.stringify(views)).not.toMatch(/token|secret|credential/i);
+    // The numbers the page draws its bars and pace from, and the words beside them.
+    expect(views[0]).toMatchObject({ used5: 100, used7: null, pace7: null, words: "held until 13:00", pace: null });
+    expect(views[1]).toMatchObject({ used5: 42, projected5: 100, used7: 18, pace7: null, words: "full", pace: null });
+  });
+
+  it("says each account in the words the Machine page, the terminal and the voice share: the verdict, the pace, each window, the table", () => {
+    expect(verdictWords({ verdict: "ok", resetsAt: NOW + HOUR }, NOW)).toBe("ok");
+    expect(verdictWords({ verdict: "held", resetsAt: NOW + 2 * HOUR }, NOW)).toBe("held until 14:00");
+    expect(verdictWords({ verdict: "held", resetsAt: NOW + 20 * HOUR }, NOW)).toBe("held until tomorrow 08:00");
+    expect(verdictWords({ verdict: "held", resetsAt: null }, NOW)).toBe("held");
+    expect(resetWords(NOW + 3 * DAY, NOW)).toBe("Tue 12:00");
+    expect([paceWords(12.4), paceWords(-8), paceWords(0.4), paceWords(null)]).toEqual(["+12% ahead of the week", "8% behind the week", "on pace", null]);
+    expect(windowWords(62.4, NOW + HOUR, NOW)).toBe("62% used · resets 13:00");
+    expect(windowWords(62, NOW - HOUR, NOW)).toBe("62% used");
+    expect(windowWords(null, null, NOW)).toBe("no reading");
+    expect(windowWords(50, null, NOW, false)).toBe("none");
+    // A pool of three: one ahead of its week with two runs, one held, one Codex account fresh with half its week gone.
+    const views = accountViews(
+      [{ ...pool[0]!, pinned: true, weight: 2 }, pool[1]!, pool[2]!],
+      usageOf({
+        main: { ...win(0.38, 2 * HOUR), ...week(0.62) },
+        spare: hit(NO_USAGE, NOW, NOW + 3 * HOUR),
+        "codex-one": { ...win(0.12, 4 * HOUR), ...week(0.45) },
+      }),
+      (n) => (n === "main" ? 1 : 0),
+      NOW,
+      (n) => (n === "main" ? ["high"] : []),
+    );
+    const rows = views.map((v) => accountRow(v, NOW));
+    // NOW is a Saturday noon: half a week on is Wednesday midnight.
+    expect(rows[0]).toEqual({ name: "main", kind: "claude", weight: "×2", fiveHour: "38% used · resets 14:00", sevenDay: "62% used · resets Wed 00:00", pace: "+12% ahead of the week", live: "1 live", score: String(views[0]!.score), verdict: "ok · pinned" });
+    expect(rows[1]).toEqual({ name: "spare", kind: "claude", weight: "×1", fiveHour: "at its limit · resets 15:00", sevenDay: "no reading", pace: "week unknown", live: "none live", score: String(views[1]!.score), verdict: "held until 15:00" });
+    expect(rows[2]).toMatchObject({ name: "codex-one", kind: "codex", weight: "×1", fiveHour: "12% used · resets 16:00", sevenDay: "45% used · resets Wed 00:00", pace: "5% behind the week", live: "none live", verdict: "ok" });
+    // The terminal's table: a header and the same cells, aligned.
+    const table = accountTable(views, NOW).split("\n");
+    expect(table[0]).toMatch(/^account\s+kind\s+weight\s+5h\s+7d\s+pace\s+live\s+score\s+verdict$/);
+    expect(table[1]).toMatch(/^main\s+claude\s+×2\s+38% used · resets 14:00\s+62% used · resets Wed 00:00\s+\+12% ahead of the week\s+1 live\s+\d+(\.\d+)?\s+ok · pinned$/);
+    expect(table[2]).toMatch(/^spare\s+claude\s+×1\s+at its limit · resets 15:00\s+no reading\s+week unknown\s+none live\s+\d+(\.\d+)?\s+held until 15:00$/);
+    expect(table).toHaveLength(4);
+    // Nothing read at all, as the terminal prints without the daemon: every window `no reading`.
+    expect(accountRow(accountViews(pool.slice(0, 1), () => NO_USAGE, () => 0, NOW)[0]!, NOW)).toMatchObject({ fiveHour: "no reading", sevenDay: "no reading", pace: "week unknown", verdict: "ok" });
+    expect(JSON.stringify(accountTable(views, NOW))).not.toMatch(/token|secret|credential/i);
+  });
+
+  it("suggests the login folders found on the machine, reading only whether a login file is there and who uses each already", () => {
+    const home = "/home/sample";
+    const tree: Record<string, string[]> = {
+      [home]: [".claude", ".claude-work", ".claude-old", ".codex", ".codex-team", ".shogun", "code", ".claude-notes"],
+      [`${home}/.shogun/accounts`]: ["spare", "c2"],
+    };
+    const files = new Set([
+      `${home}/.claude/.credentials.json`,
+      `${home}/.claude-work/.credentials.json`,
+      `${home}/.claude-old/.claude.json`, // used once, logged out: offered, no login
+      `${home}/.codex/auth.json`,
+      `${home}/.codex-team/auth.json`,
+      `${home}/.shogun/accounts/spare/.credentials.json`,
+      `${home}/.shogun/accounts/c2/config.toml`,
+    ]);
+    const exists = (p: string) => files.has(p) || p in tree || [...files].some((f) => f.startsWith(`${p}/`));
+    const out = loginFolders(home, [{ name: "work", configDir: `${home}/.claude-work` }], { list: (d) => tree[d] ?? [], exists });
+    expect(out.map((f) => [f.dir, f.agent, f.login, f.inUse])).toEqual([
+      ["~/.claude", "claude", true, null],
+      ["~/.claude-old", "claude", false, null],
+      ["~/.claude-work", "claude", true, "work"],
+      ["~/.codex", "codex", true, null],
+      ["~/.codex-team", "codex", true, null],
+      ["~/.shogun/accounts/c2", "codex", false, null],
+      ["~/.shogun/accounts/spare", "claude", true, null],
+    ]);
+    // `.claude-notes` holds neither a login nor Claude Code's config: not a login folder. Every path is absolute for the form.
+    expect(out.map((f) => f.path)).toEqual(expect.arrayContaining([`${home}/.claude`, `${home}/.codex-team`]));
+    expect(out.find((f) => f.dir === "~/.claude-notes")).toBeUndefined();
+    expect(loginFolders(home, [], { list: () => [], exists: () => false })).toEqual([]);
+  });
+
+  it("says where a run is, and reads the move off a re-home event", () => {
+    expect(onWords({ agent: "claude", account: "main", tier: "high" })).toBe("on main (claude) · high");
+    expect(onWords({ agent: "codex", account: null, tier: null })).toBe("on codex");
+    expect(onWords({ agent: "claude", account: "spare" })).toBe("on spare (claude)");
+    // The reader reads what the run manager writes: the line and its parse round-trip, in a pool of one agent and in a mixed one.
+    const line = rehomeLine({ fromAgent: "claude", from: "spare", limit: "Claude's usage limit, resumes ~15:00", toAgent: "claude", pick: "account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61" });
+    expect(line).toBe("claude on spare hit its limit (Claude's usage limit, resumes ~15:00): goes on as claude on account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61");
+    expect(rehomeMove(line)).toEqual({ fromAgent: "claude", from: "spare", toAgent: "claude", to: "main" });
+    const mixed = rehomeLine({ fromAgent: "claude", from: "main", limit: "Claude's usage limit, resumes ~15:00", toAgent: "codex", pick: "account cx (codex) (ok, score 70: 5h 50%? now, ~70% in 2 h) over main (claude) held" });
+    expect(rehomeMove(mixed)).toEqual({ fromAgent: "claude", from: "main", toAgent: "codex", to: "cx" });
+    // A run on the owner's own login had no account to leave.
+    expect(rehomeMove(rehomeLine({ fromAgent: "claude", from: null, limit: "Claude's usage limit", toAgent: "claude", pick: "account spare (ok, score 10: 5h 1% now)" }))).toEqual({ fromAgent: "claude", from: null, toAgent: "claude", to: "spare" });
+    // The wording before the line was settled, and anything else, reads as no move.
+    expect(rehomeMove("Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now)")).toBeNull();
+    expect(rehomeMove("the run goes on")).toBeNull();
   });
 
   it("is kept in the machine's config as names and folders: a name of letters, digits and dashes, each once, a weight, and the balance", () => {

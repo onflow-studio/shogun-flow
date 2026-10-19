@@ -16,6 +16,7 @@ import { STAGES } from "../src/web/route.ts";
 import { NextRow, StagePane } from "../src/web/Home.tsx";
 import { DOT, Pill } from "../src/web/ui.tsx";
 import { PULSES } from "../src/web/ProjectsStrip.tsx";
+import { VERDICTS } from "../src/web/Accounts.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +50,9 @@ function rendered(): ChipKind[] {
       .map(([s]) => `audit:${s}` as ChipKind),
     ...PULSES.map((p) => `pulse:${p}` as ChipKind),
     ...MOVES.map((m) => `proposal:${m}` as ChipKind),
+    // The Machine page's accounts: each verdict, the two windows, and the pace, score, weight, pin and live runs beside them.
+    ...Object.keys(VERDICTS).map((v) => `verdict:${v}` as ChipKind),
+    ...(["window:5h", "window:7d", "pace", "score", "weight", "pinned", "live-runs"] as const),
   ];
 }
 
