@@ -154,7 +154,7 @@ export interface FeedItem {
 }
 
 export interface FeedRun {
-  run: Pick<Run, "id" | "issue" | "title" | "role" | "status" | "pr" | "started_at" | "ended_at">;
+  run: Pick<Run, "id" | "issue" | "title" | "role" | "status" | "pr" | "started_at" | "ended_at" | "agent" | "account">;
   /** How the run ended, in History's words; null while it is live. */
   ending: Ending | null;
   /** Newest first. */
@@ -297,7 +297,7 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
 /** The feed's runs as the board gets them: each with its lines, newest first. */
 export function feedView(rows: Array<{ run: Run; events: EventRow[] }>): FeedRun[] {
   return rows.map(({ run, events }) => ({
-    run: { id: run.id, issue: run.issue, title: run.title, role: run.role, status: run.status, pr: run.pr, started_at: run.started_at, ended_at: run.ended_at },
+    run: { id: run.id, issue: run.issue, title: run.title, role: run.role, status: run.status, pr: run.pr, started_at: run.started_at, ended_at: run.ended_at, agent: run.agent, account: run.account },
     ending: run.ended_at === null ? null : endingOf(run),
     items: feedItems(events),
   }));

@@ -173,6 +173,61 @@ export function codexRateLimits(home: string | undefined, o: { bin?: string; env
   });
 }
 
+/** How long `codex mcp list --json` gets to answer before Codex is taken to be not ready there. */
+export const READY_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether Codex loads its config in a checkout: `codex mcp list --json` run there with the account's
+ * `CODEX_HOME`, the lightest command that reads the whole config (the home's, then the repository's
+ * own). Null when it exits 0 with JSON on stdout; else why, from its last line of stderr (`failed to
+ * load bootstrap configuration …`), or that it did not answer in time or is not installed. The daemon
+ * reads nothing of the config itself. `bin` and `env` are for tests.
+ */
+export function codexReady(workdir: string, home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<string | null> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(o.bin ?? "codex", ["mcp", "list", "--json"], { cwd: workdir, env: { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}) }, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      resolve(`codex did not start: ${(e as Error).message}`.slice(0, 200));
+      return;
+    }
+    let done = false;
+    let out = "";
+    let err = "";
+    const finish = (r: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        child.kill();
+      } catch {
+        /* gone already */
+      }
+      resolve(r);
+    };
+    const timer = setTimeout(() => finish("codex did not answer in time"), o.timeoutMs ?? READY_TIMEOUT_MS);
+    child.on("error", (e) => finish(`codex did not start: ${e.message}`.slice(0, 200)));
+    child.stdout?.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    child.stderr?.on("data", (c: Buffer) => (err += c.toString("utf8")));
+    child.on("exit", (code) => {
+      // Codex warns on stderr about its PATH aliases even when all is well: only the exit code and the JSON count.
+      const why = err
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !/^WARNING:/i.test(l))
+        .at(-1);
+      if (code !== 0) return finish((why ?? `codex exited ${code}`).replace(/^Caused by:\s*/i, "").slice(0, 200));
+      try {
+        JSON.parse(out);
+        finish(null);
+      } catch {
+        finish("codex printed no JSON");
+      }
+    });
+  });
+}
+
 /** One line saying what a tool call is about to do. */
 export function toolSummary(tool: string, input: Record<string, unknown>): string {
   const detail = commandOf(input) || (["description", "path", "file_path"].map((k) => input[k]).find((v) => typeof v === "string") as string | undefined) || "";
@@ -371,6 +426,11 @@ export class CodexAgent implements Agent {
   /** The account's windows from `codex app-server` with its `CODEX_HOME`, without a session. */
   rateLimits(account: { home?: string }): Promise<UsageReport | null> {
     return codexRateLimits(account.home || undefined);
+  }
+
+  /** Whether Codex loads its config in the checkout with the account's home (`codexReady`); why not, else null. */
+  ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
+    return codexReady(workdir, account?.home || undefined);
   }
 
   /** Any answer from the API's host counts. */

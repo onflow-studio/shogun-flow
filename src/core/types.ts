@@ -336,6 +336,13 @@ export interface Agent {
    * null when it cannot say. An agent without it is measured from its sessions' status lines alone.
    */
   rateLimits?(account: { configDir?: string; home?: string }): Promise<UsageReport | null>;
+  /**
+   * Why the agent cannot start a session in this checkout (its config does not load there: Codex's
+   * `codex mcp list --json` with the account's home), in a few words; null when it can. Asked before an
+   * `auto` builder lands on the agent (`src/core/auto.ts`), and the run goes on the base agent instead.
+   * An agent without it is taken to be ready.
+   */
+  ready?(workdir: string, account: { configDir?: string; home?: string } | null): Promise<string | null>;
 }
 
 /** Where sessions live, so they outlive the daemon. */

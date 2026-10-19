@@ -2,7 +2,7 @@
 // a default except how agents may act: that one is asked, never assumed.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { AGENT_KINDS } from "./adapters/agents.ts";
+import { AGENT_CHOICES } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, DEFAULT_TIERS, TIERS, type TierTable } from "./core/tiers.ts";
 import { repoPaths } from "./paths.ts";
@@ -80,8 +80,8 @@ export const ConfigSchema = z.object({
     .refine((t) => t.kind !== "linear" || !!t.team, { message: "a Linear tracker needs tracker.team, the team's key", path: ["team"] }),
   agent: z
     .object({
-      /** The agent every role runs on, unless its frontmatter names another. */
-      kind: z.enum(AGENT_KINDS).default("claude"),
+      /** The agent every role runs on, unless its frontmatter names another; `auto`: a builder takes an account of any agent, every other role Claude Code (`src/core/auto.ts`). */
+      kind: z.enum(AGENT_CHOICES).default("claude"),
       model: z.string().nullable().default(null),
       /** "auto": prompts off behind the guard. "ask": every permission request becomes a card. */
       permissions: z.enum(["auto", "ask"]).optional(),

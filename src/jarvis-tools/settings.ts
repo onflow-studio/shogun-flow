@@ -123,7 +123,7 @@ function topicWords(topic: Topic, c: ConfigAnswer, s: StateAnswer | null): strin
     case "agent": {
       const perm = cfg.agent.permissions === "auto" ? "prompts off, agents act on their own behind the guard" : cfg.agent.permissions === "ask" ? "prompts on, every permission is a card" : "not chosen yet on this machine";
       const mcp = Object.keys(cfg.agent.mcpServers ?? {}).length;
-      return `Agent: ${cfg.agent.kind === "codex" ? "Codex" : "Claude Code"}, model ${cfg.agent.model ?? "the default"}; how agents may act on this machine: ${perm}; ${cfg.agent.hosts.length} extra ${cfg.agent.hosts.length === 1 ? "host" : "hosts"} allowed; ${mcp} MCP ${mcp === 1 ? "server" : "servers"}.`;
+      return `Agent: ${cfg.agent.kind === "codex" ? "Codex" : cfg.agent.kind === "auto" ? "Claude Code, or Codex for a builder when its accounts have more room" : "Claude Code"}, model ${cfg.agent.model ?? "the default"}; how agents may act on this machine: ${perm}; ${cfg.agent.hosts.length} extra ${cfg.agent.hosts.length === 1 ? "host" : "hosts"} allowed; ${mcp} MCP ${mcp === 1 ? "server" : "servers"}.`;
     }
     case "roles":
       return `Roles: reviewer ${sayOn(cfg.roles.review)}, ci-fixer ${sayOn(cfg.roles.ciFixer)}, planner ${sayOn(cfg.roles.plan)}; turned off: ${list(cfg.roles.off)}; turned on: ${list(cfg.roles.on)}.`;

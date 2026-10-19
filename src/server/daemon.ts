@@ -5,7 +5,8 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
-import { agentsInUse, makeAgents } from "../adapters/agents.ts";
+import { AGENT_KINDS, type AgentKind, agentsInUse, makeAgents } from "../adapters/agents.ts";
+import { agentKinds, baseAgent } from "../core/auto.ts";
 import { type ClaudeAgent, sandboxFingerprint } from "../adapters/claude.ts";
 import { shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
@@ -184,23 +185,28 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
    * only while no account is open and none is merely busy (every one full or held), with the earliest
    * reset among them; a pool at its cap of live runs is at work, not stalled (`dispatchHold`). Null when none.
    */
+  /** The agent kinds the project's builders may take (`agentKinds`): the configured one, or under `auto` every agent with an account, the base one first. */
+  const buildKinds = (p: Served): string[] => agentKinds(p.config.agent.kind, "build", AGENT_KINDS);
   const limitOf = (p: Served): LimitState | null => {
-    const kind = p.config.agent.kind;
-    const l = limitsByAgent([...served.values()].flatMap((s) => s.runs.limits())).get(kind) ?? null;
-    const pool = accountsOf(home().accounts, kind);
-    if (!pool.length) return l;
+    const kinds = buildKinds(p);
+    const byAgent = limitsByAgent([...served.values()].flatMap((s) => s.runs.limits()));
+    const pool = accountsOf(home().accounts, kinds);
+    // No pool: the runs are on the owner's own login of the base agent, and its limit is the hold.
+    if (!pool.length) return byAgent.get(baseAgent(p.config.agent.kind)) ?? null;
     const now = Date.now();
     const balance = balanceOf(home());
-    if (anyOpen(pool, accountState, kind, now, balance) || atCap(pool, accountState, kind, now, balance)) return null;
-    return l ?? { agent: kind, what: `every ${kind} account is full or at its limit`, resetsAt: nextReset(pool, accountState, kind, now, balance), account: null, since: now, runs: 0 };
+    if (anyOpen(pool, accountState, kinds, now, balance) || atCap(pool, accountState, kinds, now, balance)) return null;
+    const l = kinds.map((k) => byAgent.get(k)).find((x) => x) ?? null;
+    const named = kinds.join(" or ");
+    return l ?? { agent: named, what: `every ${named} account is full or at its limit`, resetsAt: nextReset(pool, accountState, kinds, now, balance), account: null, since: now, runs: 0 };
   };
   /** Why nothing new starts for the project's agent: its limit's line, or a pool whose every account is at its cap of live runs. Null when something may. */
   const dispatchHold = (p: Served, now: number): string | null => {
     const l = limitOf(p);
     if (l) return limitLine(l, now);
-    const kind = p.config.agent.kind;
-    const pool = accountsOf(home().accounts, kind);
-    return pool.length && atCap(pool, accountState, kind, now, balanceOf(home())) ? `every ${kind} account is at its cap of live runs (a weight on the Machine page takes more)` : null;
+    const kinds = buildKinds(p);
+    const pool = accountsOf(home().accounts, kinds);
+    return pool.length && atCap(pool, accountState, kinds, now, balanceOf(home())) ? `every ${kinds.join(" or ")} account is at its cap of live runs (a weight on the Machine page takes more)` : null;
   };
   /**
    * An account's windows read from its agent's own CLI (Codex's app-server, with the account's home;
@@ -293,13 +299,13 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         tracker,
         codeHost,
         workspace: new WorktreeWorkspace(repo, baseBranch, paths.worktrees),
-        agent: agents[config.agent.kind],
+        agent: agents[baseAgent(config.agent.kind) as AgentKind],
         agents,
         sessions,
         notifiers: [phone],
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers, agent: config.agent.kind }),
         deployWorkflow: () => config.codeHost.deployWorkflow,
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
@@ -334,7 +340,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         project,
         repo,
         dataDir: paths.data,
-        agent: () => agents[config.agent.kind],
+        agent: () => agents[baseAgent(config.agent.kind) as AgentKind],
         model: () => config.agent.model,
         sessions,
         prompt: () => readFileSync(HR_PROMPT, "utf8"),
@@ -351,7 +357,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         project,
         repo,
         dataDir: paths.data,
-        agent: () => agents[config.agent.kind],
+        agent: () => agents[baseAgent(config.agent.kind) as AgentKind],
         model: () => config.agent.model,
         sessions,
         prompt: () => readFileSync(PM_PROMPT, "utf8"),

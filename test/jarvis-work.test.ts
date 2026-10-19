@@ -99,7 +99,7 @@ describe("Jarvis on the work", () => {
   it("says what the agents are doing, the live ones first", async () => {
     const entry = (id: string, project: string, over: Partial<Run>, text: string, ending: FeedEntry["ending"] = null): FeedEntry => {
       const r = run(id, { project, ...over });
-      return { project, run: { id, issue: r.issue, title: r.title, role: r.role, status: r.status, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at }, ending, items: [{ id: 1, ts: NOW, kind: "said", text }] };
+      return { project, run: { id, issue: r.issue, title: r.title, role: r.role, status: r.status, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, agent: r.agent, account: r.account }, ending, items: [{ id: 1, ts: NOW, kind: "said", text }] };
     };
     const feed = [entry("e1", "acme/widgets", { ended_at: NOW - 30 * MIN, status: "done", issue: "40" }, "Opened PR #39", "handed over"), entry("l1", "acme/gadgets", { issue: "7", role: "reviewer" }, "Reading the diff")];
     const said = await agentsNow.run({}, fake({ "/api/feed": { feed } }));

@@ -159,7 +159,7 @@ function tools(checks: Check[]): string[] {
   return out;
 }
 
-const AGENT_NAMES: Record<string, string> = { claude: "claude code", codex: "codex" };
+const AGENT_NAMES: Record<string, string> = { claude: "claude code", codex: "codex", auto: "claude code, or codex for a builder when its accounts have more room" };
 
 /** The probe's line before Start: `sandbox proven 2 min ago: …`, what failed, or that it has not run. */
 function probeVerdict(probe: Check | undefined, running = false): SetupView["probe"] {

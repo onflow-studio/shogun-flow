@@ -312,6 +312,10 @@ export function FeedGroup({ entry, hue, now, earlier = [] }: { entry: FeedRun; h
         </span>
         <RoleSquare index={hue} />
         <span className="flex-none text-12 text-muted">{run.role}</span>
+        <span className="flex-none text-11 text-muted" data-agent={run.agent} data-account={run.account ?? undefined}>
+          {run.agent}
+          {run.account ? ` · ${run.account}` : ""}
+        </span>
         <span className="flex-none text-12 text-muted">{issueRef(run.issue)}</span>
         <span className="verbatim min-w-0 flex-1 truncate text-12 text-text">{run.title}</span>
         {ending && (

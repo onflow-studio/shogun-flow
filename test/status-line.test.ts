@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { codexRateLimits } from "../src/adapters/codex.ts";
+import { codexRateLimits, codexReady } from "../src/adapters/codex.ts";
 
 const STATUS = join(import.meta.dirname, "..", "bin", "shogun-status.mjs");
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "shogun-status-")));
@@ -189,5 +189,38 @@ process.stdin.on("data", (c) => {
     expect(await codexRateLimits("/x", { bin: fakeCodex(dir, null, { error: true }), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 5_000 })).toBeNull();
     expect(await codexRateLimits("/x", { bin: fakeCodex(dir, {}, { slow: true }), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 300 })).toBeNull();
     expect(await codexRateLimits("/x", { bin: join(dir, "no-such-codex"), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 2_000 })).toBeNull();
+  });
+});
+
+describe("Codex's config check, before an auto builder lands on it", () => {
+  /** A stand-in for `codex mcp list --json`: notes how it was called, warns on stderr as the real one does, then answers or fails. */
+  const fakeMcp = (dir: string, o: { fail?: boolean; junk?: boolean } = {}): string => {
+    const bin = join(dir, `codex-${o.fail ? "fail" : o.junk ? "junk" : "ok"}`);
+    const answer = o.fail
+      ? 'process.stderr.write("Error: failed to load bootstrap configuration\\n\\nCaused by:\\n    Failed to read config file /home/sample/.codex/config.toml: Operation not permitted\\n"); process.exit(1);'
+      : o.junk
+        ? 'process.stdout.write("not json\\n");'
+        : 'process.stdout.write(JSON.stringify([{ name: "github" }]) + "\\n");';
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(process.env.SEEN_FILE, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), home: process.env.CODEX_HOME ?? null }));
+process.stderr.write("WARNING: proceeding, even though we could not create PATH aliases\\n");
+${answer}
+`,
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+
+  it("runs codex mcp list --json in the checkout with the account's home; a failure is its last line, and no JSON or no codex is said so", async () => {
+    const dir = tmp();
+    const seen = join(dir, "seen.json");
+    expect(await codexReady(dir, "/home/sample/.shogun/accounts/c1", { bin: fakeMcp(dir), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 5_000 })).toBeNull();
+    expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual({ args: ["mcp", "list", "--json"], cwd: dir, home: "/home/sample/.shogun/accounts/c1" });
+    expect(await codexReady(dir, undefined, { bin: fakeMcp(dir, { fail: true }), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 5_000 })).toBe("Failed to read config file /home/sample/.codex/config.toml: Operation not permitted");
+    expect(await codexReady(dir, "/x", { bin: fakeMcp(dir, { junk: true }), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 5_000 })).toBe("codex printed no JSON");
+    expect(await codexReady(dir, "/x", { bin: join(dir, "no-such-codex"), env: { ...process.env, SEEN_FILE: seen }, timeoutMs: 2_000 })).toMatch(/^codex did not start: /);
   });
 });

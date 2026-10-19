@@ -14,7 +14,8 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
@@ -42,9 +43,9 @@ export interface RunDeps {
   /** Where the run's pull requests live: the tracker is asked about issues, this about pull requests. */
   codeHost: CodeHost;
   workspace: Workspace;
-  /** The agent a role runs on unless its frontmatter names another. */
+  /** The agent a role runs on unless its frontmatter names another; under `agent.kind: auto` the base one (`BASE_AGENT`), and `settings().agent` says `auto`. */
   agent: Agent;
-  /** The other agents a role may name, by kind. */
+  /** The other agents a role may name, by kind; under `auto` a builder may land on any of them. */
   agents?: Record<string, Agent>;
   sessions: Sessions;
   notifiers: Notifier[];
@@ -53,7 +54,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -448,16 +449,57 @@ export class RunManager {
     return (this.learning ??= new TriageLearning({ db: this.d.db, project: this.d.project, rolesDir: this.d.rolesDirs?.repo, builtInDir: this.d.rolesDirs?.builtIn ?? "", roles: this.d.roles, off: () => this.d.settings().off, changed: this.d.changed }));
   }
 
-  /** The agent of that kind; a run started on one that is no longer known reports through the configured one. */
+  /** The agent of that kind; `auto`, or a run started on one that is no longer known, reports through the configured one. */
   private agentOf(kind: string | null): Agent {
-    return (kind && kind !== this.d.agent.kind ? this.d.agents?.[kind] : null) ?? this.d.agent;
+    return (kind && kind !== this.d.agent.kind && !isAuto(kind) ? this.d.agents?.[kind] : null) ?? this.d.agent;
+  }
+
+  /** The agent kinds the daemon runs, the configured one first: what `auto` spans at the `build` place. */
+  private knownKinds(): string[] {
+    return [this.d.agent.kind, ...Object.keys(this.d.agents ?? {}).filter((k) => k !== this.d.agent.kind)];
+  }
+
+  /** The agent kinds a run of the role may take (`agentKinds`): the role's `agent:`, else the project's; `auto` spans every known kind for a builder, the configured one alone anywhere else. */
+  private kindsFor(role: Role): string[] {
+    return agentKinds(role.agent ?? this.d.settings().agent ?? this.d.agent.kind, placeOf(role), this.knownKinds());
   }
 
   // ---- accounts ----
 
-  /** The accounts the owner keeps for an agent; none when the agent runs on the owner's own login. */
-  private accountsFor(agent: string): Account[] {
+  /** The accounts the owner keeps for an agent, or for the kinds of a mixed pool; none when the agent runs on the owner's own login. */
+  private accountsFor(agent: Kinds): Account[] {
     return accountsOf(this.d.accounts?.() ?? [], agent);
+  }
+
+  /** What each agent last answered about this project's checkouts (`Agent.ready`), by account, kept `AGENT_READY_MS`. */
+  private readiness = new Map<string, { at: number; reason: string | null }>();
+
+  /** Why the account's agent cannot start in `workdir` (`Agent.ready`), asked once per `AGENT_READY_MS` per account; null when it can, or the agent has no check. */
+  private async notReady(account: Account, workdir: string): Promise<string | null> {
+    const agent = this.agentOf(account.agent);
+    if (!agent.ready) return null;
+    const kept = this.readiness.get(account.name);
+    const now = Date.now();
+    if (kept && now - kept.at < AGENT_READY_MS) return kept.reason;
+    const reason = await agent.ready(workdir, account).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
+    this.readiness.set(account.name, { at: now, reason });
+    return reason;
+  }
+
+  /** The agent a run goes on with its account: the pick over the role's kinds, and under `auto` the warning when the picked agent cannot start here and the base one took the run. */
+  private async pickFor(role: Role, tier: Tier | null, workdir: string): Promise<{ pick: AccountPick; kind: string; warn: string | null }> {
+    const kinds = this.kindsFor(role);
+    let pick = this.pickAccountFor(kinds, role, tier);
+    let warn: string | null = null;
+    // A mixed pool landed on another agent than the base one: that agent must load its config in this checkout, else the base agent takes the run.
+    if (kinds.length > 1 && pick.account && pick.account.agent !== this.d.agent.kind) {
+      const reason = await this.notReady(pick.account, workdir);
+      if (reason) {
+        warn = notReadyLine(pick.account.agent, reason);
+        pick = this.pickAccountFor(kinds.filter((k) => k !== pick.account!.agent), role, tier);
+      }
+    }
+    return { pick, kind: pick.account?.agent ?? kinds[0]!, warn };
   }
 
   /** What the daemon knows of an account's window, from the setting it keeps. */
@@ -481,7 +523,7 @@ export class RunManager {
    * With no account open, the least bad one that is not held (`taken`): a run that starts anyway stays
    * in the pool. The account is null on the owner's own login, or when every account is held.
    */
-  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, tier: Tier | null, avoid: string[] = []): AccountPick {
+  private pickAccountFor(agent: Kinds, role: Pick<Role, "account"> | null, tier: Tier | null, avoid: string[] = []): AccountPick {
     const pool = this.accountsFor(agent);
     if (!pool.length) return { account: null, ranked: [], taken: false };
     const now = Date.now();
@@ -668,20 +710,21 @@ export class RunManager {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
-    if (role.agent && role.agent !== this.d.agent.kind && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
+    if (role.agent && role.agent !== this.d.agent.kind && !isAuto(role.agent) && !this.d.agents?.[role.agent]) throw new Error(`the ${roleName} role names the agent ${role.agent}, which shogun-flow does not know`);
     const id = randomBytes(4).toString("hex");
     const readOnly = this.readOnly(roleName);
     // A role that reads an issue before it is built reads the base branch: there is no run branch yet.
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    const { run, pick } = await this.withIssue(issue.id, async () => {
+    const { run, pick, warn } = await this.withIssue(issue.id, async () => {
       let workdir: string;
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
       let comments: string | undefined;
       let tier: TierPick | null = null;
+      let picked: Awaited<ReturnType<RunManager["pickFor"]>>;
       try {
         tier = await this.tierFor(issue, role, after);
         // A builder in a serial lane is told what it merges after.
@@ -690,17 +733,23 @@ export class RunManager {
         if (placeOf(role) === "plan" && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
+        // The agent and its account, once the checkout exists: an agent that cannot load its config there is passed over.
+        picked = await this.pickFor(role, tier?.tier ?? null, workdir);
       } finally {
         this.preparing--;
       }
-      return { run: this.saveRun(id, issue, role, branch, workdir, head, after, lane, tier?.tier ?? null, comments), pick: tier };
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments), pick: tier, warn: picked.warn };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
     if (placeOf(role) === "build" && !after) for (const name of lanesOf(issue, this.lanes())) this.event(run, "shogun", "lane.hold", name);
     const why = this.accountWhy.get(id);
     this.accountWhy.delete(id);
-    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${pick ? ` · tier ${pick.why}` : ""}`);
+    // A run on another agent than the configured one says so, after its account.
+    const onAgent = run.agent !== this.d.agent.kind ? ` · on ${run.agent}` : "";
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${onAgent}${pick ? ` · tier ${pick.why}` : ""}`);
+    // Under `auto` the picked agent could not start in this checkout: the base agent took the run, and the warning says why.
+    if (warn) this.event(run, "shogun", "run.warn", warn);
     // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
     if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
@@ -747,18 +796,18 @@ export class RunManager {
     return files;
   }
 
-  /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string): Run {
+  /** Writes the run's prompt (the role's Codex section when the run landed on Codex, `promptFor`) and saves it, starting, on the agent and account `picked`. */
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, picked: { pick: AccountPick; kind: string }, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
 
+    const { pick, kind } = picked;
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
-    const prompt = fillPrompt(role.prompt, vars);
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const prompt = fillPrompt(promptFor(role, kind), vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
-    const pick = this.pickAccountFor(role.agent ?? this.d.agent.kind, role, tier);
     const run: Run = {
       id,
       project,
@@ -767,7 +816,7 @@ export class RunManager {
       url: issue.url,
       role: role.name,
       role_version: role.version,
-      agent: role.agent ?? this.d.agent.kind,
+      agent: kind,
       status: "starting",
       stage: null,
       pr: after?.pr ?? null,
