@@ -112,9 +112,9 @@ function Graph({ title, series, now, peak, slices, last, hours, top: fixedTop, f
   const lead = series[0]!;
   return (
     <div className="card min-w-0 px-3 py-2.5" data-graph={title}>
-      <div className="flex items-baseline gap-3">
+      <div className="flex items-baseline gap-2">
         <span className="label-caps">{title}</span>
-        <span className="ml-auto flex flex-wrap justify-end gap-3 text-11 text-muted">
+        <span className="ml-auto flex flex-wrap justify-end gap-x-2 gap-y-0.5 text-11 text-muted">
           {now.map((l) => {
             const v = l.read(last);
             return (
@@ -180,7 +180,7 @@ export function Graphs({ tick = 0 }: { tick?: number }) {
       {failed && !shown ? (
         <div className="verbatim py-3 text-12 text-danger">could not read the samples: {failed}</div>
       ) : (
-        <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <div className={`mt-3 grid gap-3 md:grid-cols-2 ${graphs.length > 4 ? "xl:grid-cols-5" : "xl:grid-cols-4"}`}>
           {graphs.map((g) => (
             <Graph key={g.title} {...g} slices={shown?.slices ?? []} last={shown?.samples.at(-1)} hours={hours} />
           ))}
