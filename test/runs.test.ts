@@ -2,7 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
@@ -1041,6 +1041,18 @@ describe("a pool of accounts", () => {
     runs = new RunManager(deps);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOON);
+  });
+
+  it("runs an account on the owner's own ~/.claude without CLAUDE_CONFIG_DIR, which would start Claude Code fresh", async () => {
+    deps.accounts = () => [{ name: "own", agent: "claude", configDir: join(homedir(), ".claude") }];
+    runs = new RunManager(deps);
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(db.getRun(run.id)!.account).toBe("own");
+    expect(launchScript(run.id)).not.toContain("CLAUDE_CONFIG_DIR");
+    expect(launchScript(run.id)).toContain("SHOGUN_ACCOUNT='own'");
+    expect(ownClaudeDir("~/.claude/", "/home/sample")).toBe(true);
+    expect(ownClaudeDir("/home/sample/.claude-work", "/home/sample")).toBe(false);
+    vi.useRealTimers();
   });
 
   it("gives a new run the account the score picks, says why at its start, and its session that account's login folder", async () => {
