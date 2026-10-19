@@ -476,16 +476,17 @@ export class RunManager {
 
   /**
    * The account a new run of `agent` takes (`pickAccount`): the role's named one while a run may start
-   * on it, else the pool's choice by score, with every account ranked and why. With no account open,
-   * the least bad one that is not held (`taken`): a run that starts anyway stays in the pool. The
-   * account is null on the owner's own login, or when every account is held.
+   * on it, else the pool's choice by score, with every account ranked and why. The run's tier is the
+   * demand the projection adds for it (`balance.burn`); a run with no tier counts as the default one.
+   * With no account open, the least bad one that is not held (`taken`): a run that starts anyway stays
+   * in the pool. The account is null on the owner's own login, or when every account is held.
    */
-  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, avoid: string[] = []): AccountPick {
+  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, tier: Tier | null, avoid: string[] = []): AccountPick {
     const pool = this.accountsFor(agent);
     if (!pool.length) return { account: null, ranked: [], taken: false };
     const now = Date.now();
     const balance = this.d.balance?.() ?? BALANCE;
-    const pick = pickAccount(pool, (n) => this.accountState(n), agent, now, undefined, balance, avoid);
+    const pick = pickAccount(pool, (n) => this.accountState(n), agent, now, tier ?? undefined, balance, avoid);
     if (role?.account) {
       const named = pool.find((a) => a.name === role.account && !avoid.includes(a.name));
       const score = named ? pick.ranked.find((s) => s.name === named.name) : null;
@@ -529,7 +530,7 @@ export class RunManager {
     const agent = this.agentOf(run.agent).kind;
     const from = run.account;
     if (from) this.setUsage(from, usageHit(this.usageOf(from), now, limit.resetsAt));
-    const pick = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, from ? [from] : []);
+    const pick = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, run.tier ?? null, from ? [from] : []);
     const next = pick.taken ? null : pick.account;
     if (!next) return false;
     const runDir = join(this.d.dataDir, "runs", run.id);
@@ -757,7 +758,7 @@ export class RunManager {
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
-    const pick = this.pickAccountFor(role.agent ?? this.d.agent.kind, role);
+    const pick = this.pickAccountFor(role.agent ?? this.d.agent.kind, role, tier);
     const run: Run = {
       id,
       project,

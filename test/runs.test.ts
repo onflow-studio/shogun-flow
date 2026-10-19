@@ -1055,6 +1055,25 @@ describe("a pool of accounts", () => {
     vi.useRealTimers();
   });
 
+  it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify({ used: 0.6, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.62, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      // Medium demand, 10 an hour for two hours: 60% becomes 80%, under the line.
+      const medium = await runs.start(OTHER, "dispatcher");
+      expect(medium.tier).toBe("medium");
+      expect(db.getRun(medium.id)!.account).toBe("main");
+      expect(db.runEvents(medium.id).find((e) => e.type === "run.start")!.summary).toContain("· account main (ok, score 80: 5h 60% now, ~80% in 2 h, resets 16:00) over spare ok 82");
+      // High demand, 18 an hour: the same 62% is 98% in two hours, so a high run finds both full and is taken onto the least bad one.
+      const high = await runs.start({ ...ISSUE, labels: ["ready", "tier:high"] }, "dispatcher");
+      expect(high.tier).toBe("high");
+      expect(db.getRun(high.id)!.account).toBe("spare");
+      expect(db.runEvents(high.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (full, taken: no account is open, score 98: 5h 62% now, ~98% in 2 h, resets 16:00) over main full 110");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a run that must start while every account is full or busy stays in the pool, on the least bad one, and a run on its limit then waits", async () => {
     try {
       db.setSetting("account:main:usage", JSON.stringify({ used: 0.9, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
