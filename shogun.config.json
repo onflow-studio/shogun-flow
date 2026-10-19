@@ -6,29 +6,43 @@
     "workingLabel": "shogun:working",
     "reviewLabel": "shogun:review",
     "holdLabel": "shogun:hold",
+    "waitingLabel": "shogun:waiting",
     "comment": true,
-    "skipLabels": []
+    "skipLabels": [],
+    "nextLabel": "next",
+    "laterLabel": "later",
+    "wontDoLabel": "wont-do"
   },
   "agent": {
-    "kind": "claude",
+    "kind": "auto",
     "model": null,
     "permissions": "auto",
-    "envFile": null
+    "envFile": null,
+    "hosts": [],
+    "mcpServers": {}
   },
   "workspace": {
     "kind": "worktree",
     "baseBranch": null
   },
+  "codeHost": {
+    "deployWorkflow": null
+  },
   "dispatch": {
     "maxAgents": 3,
     "intervalSec": 60,
     "maxLoadPerCore": 2,
-    "minFreeMemory": 0.1
+    "minFreeMemory": 0.1,
+    "keepRunsDays": 30,
+    "pull": null,
+    "lanes": []
   },
   "roles": {
     "review": true,
     "ciFixer": true,
-    "plan": true
+    "plan": true,
+    "off": [],
+    "on": []
   },
   "notify": {
     "ntfy": {
@@ -37,6 +51,8 @@
   },
   "merge": {
     "auto": true,
-    "method": "squash"
-  }
+    "method": "squash",
+    "allowSetup": []
+  },
+  "tiers": null
 }
