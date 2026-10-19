@@ -67,7 +67,7 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
     db.insertRun(r);
     // Its feed, oldest first: what a person reads on the floor and on Team.
     const t = (m: number) => now - m * MIN;
-    if (i === 1) db.addEvent(project, r.id, "shogun", "run.rehome", "Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61", t(5));
+    if (i === 1) db.addEvent(project, r.id, "shogun", "run.rehome", "claude on spare hit its limit (Claude's usage limit, resumes ~15:00): goes on as claude on account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61", t(5));
     db.addEvent(project, r.id, r.role, "tool", "Read: src/widgets/list.ts", t(6));
     db.addEvent(project, r.id, r.role, "tool", "Grep: list", t(5));
     db.addEvent(project, r.id, r.role, "tool", "Edit: src/widgets/list.ts", t(4));

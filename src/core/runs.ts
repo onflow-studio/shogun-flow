@@ -14,7 +14,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
@@ -599,7 +599,7 @@ export class RunManager {
     this.d.db.updateRun(run.id, { account: next.name, agent: toKind, session_id: null, resumed_at: null, last_event_at: now, stage: null });
     run.account = next.name;
     run.agent = toKind;
-    this.event(run, "shogun", "run.rehome", `${fromKind} on ${from ?? "its own login"} hit its limit (${limitLine(limit, now)}): goes on as ${toKind} on ${pickLine(pick)}`);
+    this.event(run, "shogun", "run.rehome", rehomeLine({ fromAgent: fromKind, from, limit: limitLine(limit, now), toAgent: toKind, pick: pickLine(pick) }));
     if (picked.warn) this.event(run, "shogun", "run.warn", picked.warn);
     // The "moved too often" card too: the run is at work on another account, its question is moot, and a later one must open fresh.
     this.closeCards(run, ["idle", "screen", "ask", "permission", "stuck"], "dismissed", "the run moved to another account");

@@ -9,6 +9,7 @@ import {
   accountViews,
   onWords,
   paceWords,
+  rehomeLine,
   rehomeMove,
   resetWords,
   verdictWords,
@@ -411,8 +412,16 @@ describe("the pool of accounts", () => {
     expect(onWords({ agent: "claude", account: "main", tier: "high" })).toBe("on main (claude) · high");
     expect(onWords({ agent: "codex", account: null, tier: null })).toBe("on codex");
     expect(onWords({ agent: "claude", account: "spare" })).toBe("on spare (claude)");
-    expect(rehomeMove("Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now) over codex-one (codex) ok 61")).toEqual({ from: "spare", to: "main" });
-    expect(rehomeMove("Claude's usage limit on account own: the run goes on on account spare (claude) (ok, score 10: 5h 1% now)")).toEqual({ from: "own", to: "spare" });
+    // The reader reads what the run manager writes: the line and its parse round-trip, in a pool of one agent and in a mixed one.
+    const line = rehomeLine({ fromAgent: "claude", from: "spare", limit: "Claude's usage limit, resumes ~15:00", toAgent: "claude", pick: "account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61" });
+    expect(line).toBe("claude on spare hit its limit (Claude's usage limit, resumes ~15:00): goes on as claude on account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61");
+    expect(rehomeMove(line)).toEqual({ fromAgent: "claude", from: "spare", toAgent: "claude", to: "main" });
+    const mixed = rehomeLine({ fromAgent: "claude", from: "main", limit: "Claude's usage limit, resumes ~15:00", toAgent: "codex", pick: "account cx (codex) (ok, score 70: 5h 50%? now, ~70% in 2 h) over main (claude) held" });
+    expect(rehomeMove(mixed)).toEqual({ fromAgent: "claude", from: "main", toAgent: "codex", to: "cx" });
+    // A run on the owner's own login had no account to leave.
+    expect(rehomeMove(rehomeLine({ fromAgent: "claude", from: null, limit: "Claude's usage limit", toAgent: "claude", pick: "account spare (ok, score 10: 5h 1% now)" }))).toEqual({ fromAgent: "claude", from: null, toAgent: "claude", to: "spare" });
+    // The wording before the line was settled, and anything else, reads as no move.
+    expect(rehomeMove("Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now)")).toBeNull();
     expect(rehomeMove("the run goes on")).toBeNull();
   });
 

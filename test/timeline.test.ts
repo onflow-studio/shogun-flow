@@ -111,12 +111,15 @@ describe("the timeline", () => {
   it("says which account and agent each run is on, and a run moved to another account on its limit as a step", () => {
     const moved = run("592", { account: "main", tier: "high", started_at: NOW - HOUR });
     const own = run("593", { agent: "codex", started_at: NOW - 30 * MIN });
-    const rehome = { id: 1, project: "acme/widgets", run_id: moved.id, ts: NOW - 20 * MIN, actor: "shogun", type: "run.rehome", summary: "Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now) over codex-one (codex) ok 61" };
+    const rehome = { id: 1, project: "acme/widgets", run_id: moved.id, ts: NOW - 20 * MIN, actor: "shogun", type: "run.rehome", summary: "claude on spare hit its limit (Claude's usage limit, resumes ~15:00): goes on as claude on account main (ok, score 58: 5h 38% now) over codex-one (codex) ok 61" };
     const v = view({ live: [moved, own] }, { rehomes: [rehome] });
     expect(lines(v)).toEqual(["#592  building (high) → moved to main", "#593  building"]);
     const items = v.days[0]!.items;
     expect(items[0]!.steps.find((s) => s.text === "moved to main")).toMatchObject({ at: NOW - 20 * MIN, stage: "building" });
     expect(items.map((x) => x.runs.map((r) => [r.agent, r.account]))).toEqual([[["claude", "main"]], [["codex", null]]]);
+    // A move across agents names the one it went on as.
+    const across = { ...rehome, summary: "claude on spare hit its limit (Claude's usage limit, resumes ~15:00): goes on as codex on account cx (codex) (ok, score 70: 5h 50%? now) over main (claude) held" };
+    expect(lines(view({ live: [moved] }, { rehomes: [across] }))).toEqual(["#592  building (high) → moved to cx (codex)"]);
     // An event that does not read as a move adds no step.
     expect(lines(view({ live: [moved] }, { rehomes: [{ ...rehome, summary: "something else" }] }))).toEqual(["#592  building (high)"]);
   });

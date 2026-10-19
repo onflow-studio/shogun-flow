@@ -181,7 +181,7 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
           <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted" data-rehomed>
             {moves.map((m) => (
               <span key={m.id}>
-                moved from <span className="verbatim">{m.from}</span> to <span className="verbatim">{m.to}</span> on its usage limit, <Ago ts={m.at} /> ago
+                moved from <span className="verbatim">{m.from ?? `its own ${m.fromAgent} login`}</span> to <span className="verbatim">{m.toAgent === m.fromAgent ? m.to : `${m.to} (${m.toAgent})`}</span> on its usage limit, <Ago ts={m.at} /> ago
               </span>
             ))}
           </div>

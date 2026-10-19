@@ -184,7 +184,8 @@ export function timelineView(i: TimelineInput): TimelineView {
       // Re-homed on its usage limit: the move to the other account is a step of its own, with when.
       for (const e of rehomesOf.get(r.id) ?? []) {
         const move = rehomeMove(e.summary);
-        if (move) steps.push({ text: `moved to ${move.to}`, at: e.ts, stage: liveStage });
+        // Across agents the step names the one it went on as: `moved to cx (codex)`.
+        if (move) steps.push({ text: `moved to ${move.to}${move.toAgent !== move.fromAgent ? ` (${move.toAgent})` : ""}`, at: e.ts, stage: liveStage });
       }
       if (r.ended_at === null) {
         const open = own.find((c) => c.status === "open");

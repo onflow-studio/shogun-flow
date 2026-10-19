@@ -711,10 +711,31 @@ export function accountTable(views: AccountView[], now: number): string {
   return [line((_, head) => head), ...rows.map((r) => line((k) => r[k]))].join("\n");
 }
 
-/** The move a `run.rehome` event's summary says (`… on account spare: the run goes on on account main (…)`): from, to; null when it does not read as one. */
-export function rehomeMove(summary: string): { from: string; to: string } | null {
-  const m = summary.match(/ on account (\S+): the run goes on on account (\S+)/);
-  return m ? { from: m[1]!, to: m[2]! } : null;
+/** What a `run.rehome` line names as the account a run on the owner's own login left. */
+const OWN_LOGIN = "its own login";
+
+/**
+ * The `run.rehome` event's line, kept beside `rehomeMove`, its reader, so the run page and the timeline
+ * read what the run manager wrote: `claude on main hit its limit (Claude's usage limit, resumes ~15:00):
+ * goes on as codex on account cx (codex) (ok, score 70: …) over main (claude) full 120`. The account the
+ * run left is `its own login` when it had none; `pick` is `pickLine`'s words for the one it took.
+ */
+export function rehomeLine(move: { fromAgent: string; from: string | null; limit: string; toAgent: string; pick: string }): string {
+  return `${move.fromAgent} on ${move.from ?? OWN_LOGIN} hit its limit (${move.limit}): goes on as ${move.toAgent} on ${move.pick}`;
+}
+
+/** A run's move between accounts as a `run.rehome` event says it: each side's agent and account (`from` null for the owner's own login). */
+export interface RehomeMove {
+  fromAgent: string;
+  from: string | null;
+  toAgent: string;
+  to: string;
+}
+
+/** The move a `run.rehome` event's summary says (`rehomeLine`'s); null when it does not read as one. */
+export function rehomeMove(summary: string): RehomeMove | null {
+  const m = summary.match(/^(\S+) on (its own login|\S+) hit its limit \(.*\): goes on as (\S+) on account (\S+)/);
+  return m ? { fromAgent: m[1]!, from: m[2] === OWN_LOGIN ? null : m[2]!, toAgent: m[3]!, to: m[4]! } : null;
 }
 
 /** Where a run is, in words: `on main (claude) · high`; `on claude` for the owner's own login. */
