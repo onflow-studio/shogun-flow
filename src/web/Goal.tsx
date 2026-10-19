@@ -1,13 +1,15 @@
 // The project's goal: one paragraph the owner writes, which the product manager reads the backlog
 // against. Shown and edited in place on What's next, on Planning's bar and in Settings → Dispatch.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { post, scoped } from "./api.ts";
 import { Button } from "./ui.tsx";
+import { MicButton } from "./MicButton.tsx";
 
 export function GoalEditor({ project, goal, compact = false, labelled = true, empty = "no goal yet: the product manager reads the backlog against it", onError }: { project: string; goal: string; compact?: boolean; labelled?: boolean; empty?: string; onError(e: string): void }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(goal);
   const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!editing) setText(goal);
   }, [goal, editing]);
@@ -21,7 +23,8 @@ export function GoalEditor({ project, goal, compact = false, labelled = true, em
   if (editing) {
     return (
       <div className="flex min-w-0 flex-1 flex-col gap-2" data-goal-editor>
-        <textarea className="field min-h-20 w-full resize-y text-13" value={text} onChange={(e) => setText(e.target.value)} placeholder="what this project is for this month: the product manager reads the backlog against it" aria-label="the project's goal" autoFocus />
+        <textarea ref={field} className="field min-h-20 w-full resize-y text-13" value={text} onChange={(e) => setText(e.target.value)} placeholder="what this project is for this month: the product manager reads the backlog against it" aria-label="the project's goal" autoFocus />
+        <MicButton field={field} value={text} onChange={setText} />
         <div className="flex items-center gap-2">
           <Button disabled={busy} onClick={save}>
             {busy ? "saving…" : "save"}

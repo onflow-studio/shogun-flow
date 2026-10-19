@@ -1,9 +1,10 @@
 // The owner's note to every agent: the standing text every new session of the project is told after
 // shogun-flow's own notes, typed into every live session the moment it is set. One editor, used by
 // Settings → Notes as a panel and by the Team page as one line above the feed.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get, post, scoped } from "./api.ts";
 import { Button } from "./ui.tsx";
+import { MicButton } from "./MicButton.tsx";
 
 type Sent = { notes: string; sent: number; skipped: number };
 
@@ -45,6 +46,7 @@ export function NotesEditor({ project, tick, compact = false, onError }: { proje
   const [text, setText] = useState("");
   const [said, setSaid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (notes !== null) setText(notes);
   }, [notes]);
@@ -78,6 +80,7 @@ export function NotesEditor({ project, tick, compact = false, onError }: { proje
   return (
     <div className={compact ? "flex flex-wrap items-start gap-2 px-3 py-2" : "flex flex-col gap-3 px-6 py-4 max-md:px-4"} data-notes>
       <textarea
+        ref={field}
         className={`field h-auto resize-y py-1.5 ${compact ? "min-h-8 min-w-[240px] flex-1" : "min-h-24"}`}
         rows={compact ? 1 : 4}
         value={text}
@@ -89,6 +92,7 @@ export function NotesEditor({ project, tick, compact = false, onError }: { proje
         aria-label="note to every agent"
         disabled={notes === null}
       />
+      <MicButton field={field} value={text} onChange={setText} />
       <div className="flex flex-none items-center gap-2">
         <Button variant="primary" onClick={() => void send()} disabled={busy || !text.trim() || (!dirty && !compact)} title="type it into every live session now, and tell every new one">
           {busy ? "sending" : notes && !dirty ? "send again" : "send to every agent"}

@@ -133,6 +133,8 @@ export interface ApiDeps {
   ntfyFetch?: typeof fetch;
   /** How the daemon reaches ElevenLabs for Jarvis; tests answer from memory. */
   elevenFetch?: typeof fetch;
+  /** Sends a clip to OpenAI; tests answer from memory. */
+  transcribeFetch?: typeof fetch;
   /** Where the built board is served from; tests pass their own. */
   webDir?: string;
   /** The example roles' folder; the package's `examples/roles/` when unset (tests point it elsewhere). */
@@ -179,7 +181,7 @@ export function makeApi(d: ApiDeps): Hono {
     const origin = c.req.header("origin");
     if (origin && origin !== `http://${host}` && origin !== `https://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
-    if (c.req.method !== "GET" && !(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: NOT_ALLOWED }, 415);
+    if (c.req.method !== "GET" && !(c.req.header("content-type") ?? "").includes("application/json") && !(c.req.path === "/api/transcribe" && /^audio\//i.test(c.req.header("content-type") ?? ""))) return c.json({ error: NOT_ALLOWED }, 415);
     await next();
   });
   /** The token, in the board's cookie or the CLI's header, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). */
@@ -649,6 +651,47 @@ export function makeApi(d: ApiDeps): Hono {
     const { hold } = z.object({ hold: z.boolean() }).parse(await c.req.json().catch(() => ({})));
     if (d.home().jarvis.music === false || !LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ held: false });
     return c.json({ held: (await d.music?.(hold).catch(() => false)) ?? false });
+  });
+  app.post("/api/transcribe", async (c) => {
+    const key = d.secrets.get("OPENAI_API_KEY");
+    if (!key) return c.json({ error: "OPENAI_API_KEY is not set. Set it on the Machine page, then retry." }, 400);
+    const type = (c.req.header("content-type") ?? "").split(";")[0]!.toLowerCase();
+    const ext = ({ "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav" } as Record<string, string>)[type];
+    if (!ext) return c.json({ error: "use webm, ogg, mp4, mp3 or wav audio" }, 415);
+    const duration = Number(c.req.header("x-audio-duration-ms"));
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 120_000) return c.json({ error: "record at most 2 minutes of audio" }, 400);
+    const cap = 20 * 1024 * 1024;
+    if (Number(c.req.header("content-length") ?? 0) > cap) return c.json({ error: "audio is too large (20 MB at most)" }, 413);
+    const reader = c.req.raw.body?.getReader();
+    if (!reader) return c.json({ error: "no audio was sent" }, 400);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > cap) { await reader.cancel(); return c.json({ error: "audio is too large (20 MB at most)" }, 413); }
+      chunks.push(value);
+    }
+    if (!size) return c.json({ error: "no audio was sent" }, 400);
+    const form = new FormData();
+    form.set("model", d.home().transcribe?.model ?? "gpt-transcribe");
+    form.set("file", new Blob(chunks.map((chunk) => new Uint8Array(chunk)), { type }), `recording.${ext}`);
+    try {
+      const response = await (d.transcribeFetch ?? fetch)("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
+      if (!response.ok) {
+        const failed = await response.json().catch(() => ({})) as { error?: { message?: unknown } };
+        const message = typeof failed.error?.message === "string" ? failed.error.message.replaceAll(key, "[redacted]").slice(0, 300) : `OpenAI transcription failed (${response.status}). Check OPENAI_API_KEY and retry.`;
+        return c.json({ error: message }, 502);
+      }
+      const result = await response.json() as { text?: unknown };
+      if (typeof result.text !== "string") return c.json({ error: "OpenAI returned no transcription. Retry." }, 502);
+      const project = d.projects()[0];
+      if (project) db.addEvent(project.project, null, "owner", "transcribe", `transcribed ${Math.round(duration / 1000)} s of audio`);
+      return c.json({ text: result.text });
+    } catch {
+      return c.json({ error: "OpenAI transcription could not be reached. Retry." }, 502);
+    }
   });
   /** The page's talk ended (paused or dropped): the next catch-up starts here. */
   app.post("/api/jarvis/ended", (c) => {
@@ -1575,7 +1618,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, transcribe: { available: !!d.secrets.get("OPENAI_API_KEY"), model: home.transcribe?.model ?? "gpt-transcribe" }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {

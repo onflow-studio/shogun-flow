@@ -1,9 +1,36 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type AuditFinding, type AuditIssue, get, type IssueAudit, issueRef, link, post, scoped } from "./api.ts";
 import type { ChipKind } from "./chips.ts";
 import { Explain } from "./Explain.tsx";
 import { Panel } from "./Settings.tsx";
 import { Button, Orb, Section, textOf } from "./ui.tsx";
+import { MicButton } from "./MicButton.tsx";
+
+function IssueComposer({ onFiled }: { onFiled(): void }) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const file = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await post(scoped("/issues/new"), { title, body });
+      setTitle(""); setBody(""); onFiled();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+  return <details className="border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4">
+    <summary className="cursor-pointer text-13 text-accent">write a new issue</summary>
+    <div className="mt-3 flex flex-col gap-2">
+      <input className="field" aria-label="new issue title" placeholder="title" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <textarea ref={field} className="field min-h-24 resize-y" aria-label="new issue body" placeholder="what needs doing? end with a done when line" value={body} onChange={(e) => setBody(e.target.value)} />
+      <div className="flex items-center gap-2"><MicButton field={field} value={body} onChange={setBody} /><Button disabled={busy || !title.trim()} onClick={() => void file()}>{busy ? "filing" : "file issue"}</Button></div>
+      {error && <span className="text-12 text-danger" role="alert">{error}</span>}
+    </div>
+  </details>;
+}
 
 export type Filter = "all" | "open" | "queued" | "skipped" | "waiting" | "flagged";
 const FILTERS: Filter[] = ["all", "open", "queued", "skipped", "waiting", "flagged"];
@@ -198,6 +225,7 @@ export function IssuesPanel({ id, chrome = "panel", title = "Issues", about = "t
 
   return (
     <Frame id={id} chrome={chrome} title={title} about={about}>
+      <IssueComposer onFiled={() => void load()} />
       {audit.findings.length > 0 && (
         <ul className="border-b border-border">
           {audit.findings.map((f, i) => (
