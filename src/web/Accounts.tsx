@@ -18,13 +18,23 @@ export function resetsText(resetsAt: number | null, now: number): string | null 
   return `resets ${at.toDateString() === new Date(now).toDateString() ? clock : `${clock} tomorrow`}`;
 }
 
-/** What an account's line says beside its ring: exhausted until its reset, the headroom left, or that nothing was heard yet. `short` is the rail's: the share and the clock alone. */
-export function headroomText(a: Pick<AccountView, "headroom" | "exhausted" | "resetsAt" | "heardAt">, now: number, short = false): { text: string; tone: "ok" | "warn" | "muted" } {
+/**
+ * What an account's line says beside its ring: exhausted until its reset; what each window leaves
+ * (`5h 58% · 7d 82% left · resets ~11:00`, the five-hour one's reset), the headroom alone when the
+ * windows were never read apart; or that nothing was heard yet. `short` is the rail's: the shares and the clock alone.
+ */
+export function headroomText(a: Pick<AccountView, "headroom" | "exhausted" | "resetsAt" | "heardAt"> & Partial<Pick<AccountView, "fiveHour" | "sevenDay" | "has5h">>, now: number, short = false): { text: string; tone: "ok" | "warn" | "muted" } {
   const clock = a.resetsAt != null ? (short ? (resetsText(a.resetsAt, now) ?? "").replace(/^resets /, "").replace(/ tomorrow$/, "") : resetsText(a.resetsAt, now)) : null;
   if (a.exhausted) return { text: short ? `out · ${clock ?? "?"}` : (clock ?? "at its limit"), tone: "warn" };
-  if (a.heardAt == null) return { text: "ok", tone: "ok" };
-  const share = `${Math.round(a.headroom * 100)}%`;
-  return { text: short ? (clock ? `${share} · ${clock}` : share) : `${share} left${clock ? ` · ${clock}` : ""}`, tone: a.headroom < 0.2 ? "warn" : "ok" };
+  if (a.heardAt == null) return { text: short ? "no reading" : "no reading yet", tone: "muted" };
+  const tone = a.headroom < 0.2 ? "warn" : "ok";
+  const left = (used: number | null | undefined) => (used == null ? null : `${Math.round((1 - Math.max(0, Math.min(1, used))) * 100)}%`);
+  const five = a.has5h === false ? null : left(a.fiveHour?.used);
+  const seven = left(a.sevenDay?.used);
+  // Both windows read: each one's share. One or none: the headroom, as before.
+  const shares = five && seven ? [`5h ${five}`, `7d ${seven}`] : [`${Math.round(a.headroom * 100)}%`];
+  const text = short ? [...shares, ...(clock ? [clock] : [])].join(" · ") : `${shares.join(" · ")} left${clock ? ` · ${clock}` : ""}`;
+  return { text, tone };
 }
 
 /** A ring in the stage hues: full while the account has its window, draining as it is used, `--warning` near the end, empty and `--warning` when exhausted. */
@@ -34,7 +44,14 @@ export function Ring({ headroom, exhausted, size = 14, label }: { headroom: numb
   return <span className="account-ring" role="img" aria-label={label} style={{ width: size, height: size, "--ring-hue": hue, "--ring-deg": `${deg}deg` } as CSSProperties} data-ring={Math.round(headroom * 100)} />;
 }
 
-/** One account's line: ring, name, agent, headroom and the live runs on it. */
+/** The tiers of an account's live runs in a few words: `high ×2, medium`. */
+export function tiersLine(tiers: string[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tiers) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(", ");
+}
+
+/** One account's line: ring, name, agent, headroom and the live runs on it, with their tiers. */
 function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: React.ReactNode }) {
   const h = headroomText(a, now);
   return (
@@ -51,7 +68,12 @@ function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: R
               {a.verdict}
             </span>
           )}
-          {a.runs > 0 && <span className="text-11 text-accent">{a.runs} {a.runs === 1 ? "run" : "runs"}</span>}
+          {a.runs > 0 && (
+            <span className="text-11 text-accent" data-tiers={a.tiers?.join(",") ?? ""}>
+              {a.runs} {a.runs === 1 ? "run" : "runs"}
+              {a.tiers?.length ? <span className="text-muted"> · {tiersLine(a.tiers)}</span> : null}
+            </span>
+          )}
         </span>
         <span className="verbatim block truncate text-11 text-muted" title={a.configDir ?? a.home ?? ""}>{a.configDir ?? a.home ?? "the owner's own login"}</span>
         <span className="block truncate text-11 text-muted" data-reason>{a.reason}</span>

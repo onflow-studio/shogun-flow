@@ -1,8 +1,11 @@
 // The pool of agent accounts on this machine, pure: which one a run takes, which one a run stopped
 // on its usage limit moves to, and how much headroom each has. The accounts themselves live in
 // `~/.shogun/config.json` (`src/home.ts`): a name, the agent's kind and where its login lives,
-// never a token. Their usage is the daemon's reading of the agent's own words (a limit hit, a reset
-// time), kept as a setting per account (`usageKey`).
+// never a token. Their usage is the daemon's reading of the agent's own words: the two windows a
+// plan has (five hours and seven days) as the agent's status line or its CLI reports them after
+// each turn (`readStatusLine`, `codexReport`), and a limit hit with its reset time, kept as a
+// setting per account (`usageKey`). The daemon never reads a token or opens an account's folder:
+// every number here was printed by the agent itself.
 //
 // The pick is a pace-aware score (`scoreAccount`, `rankAccounts`): it looks at where each window will
 // be once the new run has spent two hours on the account, not where it is now. An account that resets
@@ -10,6 +13,7 @@
 // fewer live runs, then the list's order. Each account carries a verdict (`ok`, `pacing`, `full`,
 // `busy`, `held`) and the reason in words, so the run's `run.start` event can say why it went where
 // it went. The constants are the machine's (`balance` in `~/.shogun/config.json`, `BALANCE`).
+import type { Tier } from "./tiers.ts";
 
 /** One account of an agent: where its login lives (a config folder for Claude Code, a home for Codex). */
 export interface Account {
@@ -26,36 +30,69 @@ export interface Account {
   weight?: number;
 }
 
-/** One window of an account's plan: how much is used (0 to 1) and when it resets; null when it never said. */
+/** One window of an account's plan: how much is used (0 to 1) and when it resets; null fields when the agent never said. */
 export interface UsageWindow {
   used: number | null;
   resetsAt: number | null;
 }
 
-/** What the daemon knows of an account's window: how much is used (0 to 1) and when it resets; null fields when it never said. */
+/** Where a reading came from: the agent's status line after a turn, its CLI asked by the daemon, or a limit the session stopped on. */
+export type UsageSource = "statusline" | "agent" | "limit";
+
+/** What the daemon knows of an account: its two windows, whether it hit its limit, when it was last heard from and how. */
 export interface AccountUsage {
-  /** The five-hour window's share used. */
-  used: number | null;
-  /** When the five-hour window resets. */
-  resetsAt: number | null;
-  /** The weekly window, when the agent said it. */
-  sevenDay?: UsageWindow | null;
-  /** When the account hit its limit, until `resetsAt` (or `exhaustedUntil` when no reset time was given); null when it did not. */
+  /** The five-hour window; says nothing on a plan without one (`has5h` false). */
+  fiveHour: UsageWindow;
+  /** The seven-day window. */
+  sevenDay: UsageWindow;
+  /** False when the plan has no five-hour window (weekly only), as Codex says of some plans. */
+  has5h: boolean;
+  /** When the account hit its limit, until the full window's reset (or `EXHAUSTED_FOR_MS` when no reset time was given); null when it did not. */
   exhaustedAt: number | null;
-  /** When the daemon last heard from the account about its window. */
+  /** When the daemon last heard from the account about its windows. */
   heardAt: number | null;
+  source: UsageSource | null;
 }
 
-export const NO_USAGE: AccountUsage = { used: null, resetsAt: null, exhaustedAt: null, heardAt: null };
+/** What an agent reports of its windows in one reading: a window left null was not said. */
+export interface UsageReport {
+  fiveHour: UsageWindow | null;
+  sevenDay: UsageWindow | null;
+  /** False when the plan has no five-hour window at all. */
+  has5h: boolean;
+}
+
+const NO_WINDOW: UsageWindow = { used: null, resetsAt: null };
+export const NO_USAGE: AccountUsage = { fiveHour: NO_WINDOW, sevenDay: NO_WINDOW, has5h: true, exhaustedAt: null, heardAt: null, source: null };
+
+/** What a window nobody measured counts as: half used, so an idle login is neither first nor last in line. */
+export const UNKNOWN_USED = 0.5;
+/** A reading with no reset time counts as unknown once it is this old: the window has turned over since. */
+export const STALE_MS = 6 * 3_600_000;
 
 /** The setting an account's usage is kept under. */
 export const usageKey = (account: string) => `account:${account}:usage`;
 
-/** The usage a setting holds; nothing known when it is missing or unreadable. */
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const clamp = (n: number) => Math.max(0, Math.min(1, n));
+
+/** A window as a setting holds it, from this build's shape or an older one's. */
+function windowOf(v: unknown): UsageWindow {
+  if (!v || typeof v !== "object") return NO_WINDOW;
+  const w = v as Record<string, unknown>;
+  const used = num(w.used);
+  return { used: used == null ? null : clamp(used), resetsAt: num(w.resetsAt) };
+}
+
+/** The usage a setting holds; nothing known when it is missing or unreadable. An older setting, one window only, is read as the five-hour one. */
 export function readUsage(raw: string | null | undefined): AccountUsage {
   if (!raw) return NO_USAGE;
   try {
-    return { ...NO_USAGE, ...(JSON.parse(raw) as Partial<AccountUsage>) };
+    const p = JSON.parse(raw) as Record<string, unknown>;
+    if (!p || typeof p !== "object") return NO_USAGE;
+    const fiveHour = "fiveHour" in p ? windowOf(p.fiveHour) : windowOf({ used: p.used, resetsAt: p.resetsAt });
+    const source = p.source === "statusline" || p.source === "agent" || p.source === "limit" ? p.source : null;
+    return { fiveHour, sevenDay: windowOf(p.sevenDay), has5h: p.has5h !== false, exhaustedAt: num(p.exhaustedAt), heardAt: num(p.heardAt), source };
   } catch {
     return NO_USAGE;
   }
@@ -73,24 +110,45 @@ export const OWN_ACCOUNT = "own";
 /** The name an account's folder is written under in `~/.shogun/accounts/`: letters, digits and dashes. */
 export const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
+const windows = (u: AccountUsage): UsageWindow[] => (u.has5h ? [u.fiveHour, u.sevenDay] : [u.sevenDay]);
+
+/** Until when an exhausted account is out: the latest reset of a full window, else the five-hour window's reset, else the usual window after the hit. */
+function exhaustedUntil(u: AccountUsage): number | null {
+  if (u.exhaustedAt == null) return null;
+  const full = windows(u).filter((w) => w.used != null && w.used >= 1 && w.resetsAt != null).map((w) => w.resetsAt!);
+  if (full.length) return Math.max(...full);
+  return u.fiveHour.resetsAt ?? u.exhaustedAt + EXHAUSTED_FOR_MS;
+}
+
 /** Whether the account is out until its reset: it hit its limit and the reset (or the window) is not past. */
 export function exhausted(usage: AccountUsage, now: number): boolean {
-  if (usage.exhaustedAt == null) return false;
-  const until = usage.resetsAt ?? usage.exhaustedAt + EXHAUSTED_FOR_MS;
-  return now < until;
+  const until = exhaustedUntil(usage);
+  return until != null && now < until;
 }
 
-/** Whether the five-hour window the account last spoke of is over: what it said of it no longer holds. */
-function windowOver(usage: AccountUsage, now: number): boolean {
-  return (usage.resetsAt != null && now >= usage.resetsAt) || (usage.exhaustedAt != null && usage.resetsAt == null && !exhausted(usage, now));
+/**
+ * How much of a window is known to be used now, 0 to 1, or null when nothing holds: nothing measured;
+ * nothing once its reset time passed (a fresh window: nothing used); and, with no reset time known, null
+ * again once the reading is `STALE_MS` old, or once the exhaustion a full reading came with has passed.
+ */
+function knownUsed(w: UsageWindow, usage: Pick<AccountUsage, "heardAt" | "exhaustedAt">, now: number): number | null {
+  if (w.used == null) return null;
+  if (w.resetsAt != null) return now >= w.resetsAt ? 0 : clamp(w.used);
+  const heard = usage.heardAt ?? 0;
+  const aged = now - heard >= STALE_MS || (usage.exhaustedAt != null && w.used >= 1 && now >= usage.exhaustedAt + EXHAUSTED_FOR_MS);
+  return aged ? null : clamp(w.used);
 }
 
-/** The account's headroom, 0 to 1: none while exhausted, all of it once its window reset, else what the window leaves when known. */
+/** How much of a window is used now, 0 to 1: `knownUsed`, or `UNKNOWN_USED` when nothing holds. */
+export function windowUsed(w: UsageWindow, usage: Pick<AccountUsage, "heardAt" | "exhaustedAt">, now: number): number {
+  return knownUsed(w, usage, now) ?? UNKNOWN_USED;
+}
+
+/** The account's headroom, 0 to 1: none while exhausted, else what its fullest window leaves (half for a window nobody measured). */
 export function headroomOf(usage: AccountUsage, now: number): number {
   if (exhausted(usage, now)) return 0;
-  // A window that reset since the account was last heard from is a fresh one.
-  if (usage.used == null || windowOver(usage, now)) return 1;
-  return Math.max(0, Math.min(1, 1 - usage.used));
+  const used = Math.max(...windows(usage).map((w) => windowUsed(w, usage, now)));
+  return clamp(1 - used);
 }
 
 /** The accounts of one agent kind, in the list's order. */
@@ -100,13 +158,9 @@ export function accountsOf(accounts: Account[], agent: string): Account[] {
 
 // ---- the score ----
 
-/** An issue's tier (#380): what a run of it is expected to spend. */
-export type Tier = "low" | "medium" | "high" | "xhigh";
-export const TIERS: Tier[] = ["low", "medium", "high", "xhigh"];
-
 /** The constants of the pick, the machine's (`balance` in `~/.shogun/config.json`). */
 export interface Balance {
-  /** The % of the five-hour window one run spends per hour, by tier, until enough samples say otherwise. */
+  /** The % of the five-hour window one run spends per hour, by tier (`src/core/tiers.ts`), until enough samples say otherwise. */
   burn: Record<Tier, number>;
   /** How far ahead the five-hour window is projected, in hours: the new run's first hours. */
   horizonHours: number;
@@ -124,13 +178,13 @@ export interface Balance {
   unknownUsed: number;
 }
 
-export const BALANCE: Balance = { burn: { low: 6, medium: 10, high: 18, xhigh: 25 }, horizonHours: 2, full5: 85, full7: 90, pacing: 15, busyAt: 3, livePenalty: 10, unknownUsed: 50 };
+export const BALANCE: Balance = { burn: { low: 6, medium: 10, high: 18, xhigh: 25 }, horizonHours: 2, full5: 85, full7: 90, pacing: 15, busyAt: 3, livePenalty: 10, unknownUsed: UNKNOWN_USED * 100 };
 
 /** The tier a run has when nobody said. */
 export const DEFAULT_TIER: Tier = "medium";
 
 /** One reading of an account's windows, with the live runs on it then; what the burn is observed from. */
-export interface UsageSample {
+export interface BurnSample {
   at: number;
   /** The five-hour window's % used; null when unknown then. */
   used5: number | null;
@@ -139,43 +193,45 @@ export interface UsageSample {
   live: number;
 }
 
-/** The setting an account's samples are kept under. */
+/** The setting an account's burn samples are kept under. */
 export const samplesKey = (account: string) => `account:${account}:samples`;
-/** How long samples are kept: the last hour of the window reads the burn, with room for a reset in between. */
+/** How long burn samples are kept: the last hour of the window reads the burn, with room for a reset in between. */
 export const SAMPLES_KEEP_MS = 2 * 3_600_000;
 /** The burn is read over the last hour. */
 export const BURN_SPAN_MS = 3_600_000;
 /** Fewer minutes of samples than this say nothing: the tier's default holds. */
 export const BURN_MIN_MS = 20 * 60_000;
 
-/** The samples a setting holds; none when missing or unreadable. */
-export function readSamples(raw: string | null | undefined): UsageSample[] {
+/** The burn samples a setting holds; none when missing or unreadable. */
+export function readSamples(raw: string | null | undefined): BurnSample[] {
   if (!raw) return [];
   try {
     const list = JSON.parse(raw) as unknown;
-    return Array.isArray(list) ? list.filter((s): s is UsageSample => typeof s === "object" && s !== null && typeof (s as UsageSample).at === "number") : [];
+    return Array.isArray(list) ? list.filter((s): s is BurnSample => typeof s === "object" && s !== null && typeof (s as BurnSample).at === "number") : [];
   } catch {
     return [];
   }
 }
 
 /** The samples with one more, the ones older than `SAMPLES_KEEP_MS` dropped. */
-export function withSample(samples: UsageSample[], sample: UsageSample): UsageSample[] {
+export function withSample(samples: BurnSample[], sample: BurnSample): BurnSample[] {
   return [...samples.filter((s) => s.at > sample.at - SAMPLES_KEEP_MS && s.at < sample.at), sample];
 }
 
-/** The five-hour window's % used as a sample reads it: null while unknown or over. */
+const percent = (share: number) => Math.round(clamp(share) * 1000) / 10;
+
+/** The five-hour window's % used as a sample reads it: 100 while exhausted; null while unknown, or on a plan without one. */
 export function used5Of(usage: AccountUsage, now: number): number | null {
+  if (!usage.has5h) return null;
   if (exhausted(usage, now)) return 100;
-  if (usage.used == null || windowOver(usage, now)) return null;
-  return Math.round(Math.max(0, Math.min(1, usage.used)) * 1000) / 10;
+  const k = knownUsed(usage.fiveHour, usage, now);
+  return k == null ? null : percent(k);
 }
 
-/** The weekly window's % used; null while unknown or over. */
+/** The weekly window's % used; null while unknown. */
 export function used7Of(usage: AccountUsage, now: number): number | null {
-  const w = usage.sevenDay;
-  if (!w || w.used == null || (w.resetsAt != null && now >= w.resetsAt)) return null;
-  return Math.round(Math.max(0, Math.min(1, w.used)) * 1000) / 10;
+  const k = knownUsed(usage.sevenDay, usage, now);
+  return k == null ? null : percent(k);
 }
 
 /**
@@ -184,7 +240,7 @@ export function used7Of(usage: AccountUsage, now: number): number | null {
  * the samples say nothing: fewer than `BURN_MIN_MS` of them, none with a reading, a reset in between
  * (the % fell), or no run live meanwhile.
  */
-export function observedBurn(samples: UsageSample[], now: number, resetsAt: number | null): number | null {
+export function observedBurn(samples: BurnSample[], now: number, resetsAt: number | null): number | null {
   const windowStart = resetsAt != null ? resetsAt - WINDOW_5H_MS : -Infinity;
   const since = Math.max(now - BURN_SPAN_MS, windowStart);
   const span = samples.filter((s) => s.at >= since && s.at <= now && s.used5 != null).sort((a, b) => a.at - b.at);
@@ -205,7 +261,7 @@ export type Verdict = "ok" | "pacing" | "full" | "busy" | "held";
 export interface AccountState {
   usage: AccountUsage;
   live: number;
-  samples?: UsageSample[];
+  samples?: BurnSample[];
 }
 
 /** One account scored: its verdict, the numbers behind it and the reason in words. */
@@ -242,18 +298,19 @@ export function scoreAccount(account: Account, state: AccountState, now: number,
   const { usage } = state;
   const live = Math.max(0, state.live);
   const weight = account.weight && account.weight > 0 ? account.weight : 1;
-  const resetsAt = usage.resetsAt != null && usage.resetsAt > now ? usage.resetsAt : null;
+  const resetsAt = usage.fiveHour.resetsAt != null && usage.fiveHour.resetsAt > now ? usage.fiveHour.resetsAt : null;
   const known5 = used5Of(usage, now);
-  const used5 = known5 ?? balance.unknownUsed;
+  // A plan with no five-hour window has nothing to project: the week alone decides.
+  const used5 = known5 ?? (usage.has5h ? balance.unknownUsed : 0);
   const known7 = used7Of(usage, now);
   const used7 = known7 ?? balance.unknownUsed;
-  const observed = observedBurn(state.samples ?? [], now, usage.resetsAt);
+  const observed = observedBurn(state.samples ?? [], now, usage.fiveHour.resetsAt);
   const burn = observed ?? balance.burn[DEFAULT_TIER];
   const demand = balance.burn[tier] ?? balance.burn[DEFAULT_TIER];
   const hoursToReset = resetsAt != null ? (resetsAt - now) / 3_600_000 : balance.horizonHours;
   const horizon = Math.min(balance.horizonHours, hoursToReset);
-  const projected5 = Math.min(100, used5 + (live * burn + demand) * horizon);
-  const week = usage.sevenDay?.resetsAt;
+  const projected5 = usage.has5h ? Math.min(100, used5 + (live * burn + demand) * horizon) : 0;
+  const week = usage.sevenDay.resetsAt;
   const elapsed = known7 != null && week != null && week > now ? 1 - Math.min(1, (week - now) / WINDOW_7D_MS) : null;
   const pace7 = elapsed != null ? Math.round((used7 - elapsed * 100) * 10) / 10 : null;
   const score = Math.round((Math.max(projected5, used7 + Math.max(pace7 ?? 0, 0)) + live * balance.livePenalty) * 10) / 10;
@@ -266,7 +323,8 @@ export function scoreAccount(account: Account, state: AccountState, now: number,
   const parts: string[] = [];
   if (verdict === "held") parts.push(`at its limit${resetsAt != null ? `, resets ${clock(resetsAt)}` : ""}`);
   else {
-    parts.push(`5h ${known5 != null ? pct(known5) : `${pct(used5)}?`} now, ~${pct(projected5)} in ${hoursWords(horizon)}${resetsAt != null ? `, resets ${clock(resetsAt)}` : ""}`);
+    if (usage.has5h) parts.push(`5h ${known5 != null ? pct(known5) : `${pct(used5)}?`} now, ~${pct(projected5)} in ${hoursWords(horizon)}${resetsAt != null ? `, resets ${clock(resetsAt)}` : ""}`);
+    else parts.push("no 5h window");
     if (known7 != null) parts.push(`7d ${pct(known7)}${pace7 != null && pace7 > 0 ? `, ${Math.round(pace7)} ahead of pace` : ""}`);
     if (verdict === "busy") parts.push(`${live} live, its cap`);
     else if (live) parts.push(`${live} live`);
@@ -353,40 +411,167 @@ export function nextReset(accounts: Account[], state: (name: string) => AccountS
   return resets.length ? Math.min(...resets) : null;
 }
 
-/** The usage after the account hit its limit: exhausted from now, with the reset time when one was said. */
+/** The usage after the account hit its limit: exhausted from now, the five-hour window full, with the reset time when one was said. */
 export function hit(usage: AccountUsage, now: number, resetsAt: number | null): AccountUsage {
-  return { ...usage, used: 1, exhaustedAt: now, resetsAt: resetsAt ?? usage.resetsAt, heardAt: now };
+  return { ...usage, fiveHour: { used: 1, resetsAt: resetsAt ?? usage.fiveHour.resetsAt }, exhaustedAt: now, heardAt: now, source: "limit" };
 }
 
-/** The usage once the limit lifted: the window is open again, what the agent said of it when it did; the week stays as it was. */
+/** The usage once the limit lifted: the five-hour window is open again (what the agent said of it when it did), the weekly one as it was. */
 export function lifted(usage: AccountUsage, now: number, used: number | null = null): AccountUsage {
-  return { ...(usage.sevenDay ? { sevenDay: usage.sevenDay } : {}), used, resetsAt: null, exhaustedAt: null, heardAt: now };
+  return { ...usage, fiveHour: { used: used == null ? null : clamp(used), resetsAt: null }, exhaustedAt: null, heardAt: now, source: "limit" };
 }
 
-/** The usage as the agent's own status says it: a share used and when it resets. */
-export function reported(usage: AccountUsage, now: number, used: number, resetsAt: number | null): AccountUsage {
-  const u = Math.max(0, Math.min(1, used));
-  return { ...usage, used: u, resetsAt: resetsAt ?? usage.resetsAt, exhaustedAt: u >= 1 ? (usage.exhaustedAt ?? now) : null, heardAt: now };
+/**
+ * The usage as the agent's own reading says it: each window it named replaces the one kept, a window
+ * it left out stays. A window read full marks the account exhausted (as a limit hit does); one read
+ * with room clears an exhaustion that was.
+ */
+export function reported(usage: AccountUsage, now: number, report: UsageReport, source: UsageSource): AccountUsage {
+  const take = (w: UsageWindow | null, kept: UsageWindow): UsageWindow => (w ? { used: w.used == null ? null : clamp(w.used), resetsAt: w.resetsAt } : kept);
+  const next: AccountUsage = { ...usage, fiveHour: take(report.fiveHour, usage.fiveHour), sevenDay: take(report.sevenDay, usage.sevenDay), has5h: report.has5h, heardAt: now, source };
+  const full = windows(next).some((w) => w.used != null && w.used >= 1);
+  return { ...next, exhaustedAt: full ? (usage.exhaustedAt ?? now) : null };
 }
 
-/** One account as the board shows it: its headroom, when it resets, whether a run may take it now, its verdict and why. */
+/** Whether two readings differ as the board shows them: a window's whole percent, its reset, the exhaustion. */
+export function usageChanged(a: AccountUsage, b: AccountUsage): boolean {
+  const pctOf = (w: UsageWindow) => (w.used == null ? null : Math.round(w.used * 100));
+  const key = (u: AccountUsage) => JSON.stringify([pctOf(u.fiveHour), u.fiveHour.resetsAt, pctOf(u.sevenDay), u.sevenDay.resetsAt, u.has5h, u.exhaustedAt != null]);
+  return key(a) !== key(b);
+}
+
+// ---- readings ----
+
+/** A reset time as agents write it: seconds since the epoch, milliseconds, or an ISO date; null for anything else or a time in the far past. */
+export function parseResetsAt(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e12 ? Math.round(v * 1000) : Math.round(v);
+  if (typeof v === "string" && v.trim()) {
+    const asNumber = Number(v);
+    if (Number.isFinite(asNumber) && /^\d+(\.\d+)?$/.test(v.trim())) return parseResetsAt(asNumber);
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+}
+
+/** A share used as agents write it: a percentage (`42`, `"42%"`) or a fraction already (`0.42` when `fraction`); clamped to 0..1. */
+export function parseUsed(v: unknown): number | null {
+  const n = typeof v === "string" ? Number(v.replace(/%$/, "")) : v;
+  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  return clamp(n / 100);
+}
+
+/**
+ * The windows in Claude Code's status-line input, `rate_limits.five_hour` and `rate_limits.seven_day`,
+ * each with `used_percentage` (0 to 100) and `resets_at` (seconds since the epoch; a date is read too).
+ * Null without `rate_limits`, or with nothing readable in it. A plan reporting only the weekly window has no five-hour one.
+ */
+export function readStatusLine(payload: Record<string, unknown>): UsageReport | null {
+  const limits = payload.rate_limits;
+  if (!limits || typeof limits !== "object") return null;
+  const window = (v: unknown): UsageWindow | null => {
+    if (!v || typeof v !== "object") return null;
+    const w = v as Record<string, unknown>;
+    const used = parseUsed(w.used_percentage ?? w.usedPercentage ?? w.used_percent ?? w.usedPercent);
+    const resetsAt = parseResetsAt(w.resets_at ?? w.resetsAt);
+    return used == null && resetsAt == null ? null : { used, resetsAt };
+  };
+  const l = limits as Record<string, unknown>;
+  const fiveHour = window(l.five_hour ?? l.fiveHour);
+  const sevenDay = window(l.seven_day ?? l.sevenDay);
+  if (!fiveHour && !sevenDay) return null;
+  return { fiveHour, sevenDay, has5h: !!fiveHour || !sevenDay };
+}
+
+/** The model's name in Claude Code's status-line input, for the line the script prints. */
+export function statusModel(payload: Record<string, unknown>): string | null {
+  const m = payload.model;
+  if (!m || typeof m !== "object") return typeof m === "string" ? m : null;
+  const r = m as Record<string, unknown>;
+  return (typeof r.display_name === "string" && r.display_name) || (typeof r.id === "string" && r.id) || null;
+}
+
+/** How long a window may last and still be the five-hour one, in minutes: anything longer is the weekly. */
+const SHORT_WINDOW_MIN = 12 * 60;
+
+/**
+ * The windows as Codex's app-server answers `account/rateLimits/read`: `rateLimits.primary` and
+ * `.secondary`, each with `usedPercent`, `windowDurationMins` and `resetsAt` (seconds since the epoch).
+ * Which is which is told by the duration: up to twelve hours is the five-hour window, longer the weekly;
+ * without durations the primary is the five-hour one. A plan with only a weekly window is said so.
+ * Null when the answer names no window.
+ */
+export function codexReport(result: unknown): UsageReport | null {
+  if (!result || typeof result !== "object") return null;
+  const r = result as Record<string, unknown>;
+  const snapshot = (r.rateLimits ?? r.rate_limits ?? r) as Record<string, unknown>;
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const read = (v: unknown): { window: UsageWindow; minutes: number | null } | null => {
+    if (!v || typeof v !== "object") return null;
+    const w = v as Record<string, unknown>;
+    const used = parseUsed(w.usedPercent ?? w.used_percent ?? w.usedPercentage ?? w.used_percentage);
+    const resetsAt = parseResetsAt(w.resetsAt ?? w.resets_at) ?? (num(w.resetsInSeconds ?? w.resets_in_seconds) != null ? Date.now() + num(w.resetsInSeconds ?? w.resets_in_seconds)! * 1000 : null);
+    if (used == null && resetsAt == null) return null;
+    return { window: { used, resetsAt }, minutes: num(w.windowDurationMins ?? w.window_duration_mins ?? w.windowMinutes ?? w.window_minutes) };
+  };
+  const primary = read(snapshot.primary);
+  const secondary = read(snapshot.secondary);
+  if (!primary && !secondary) return null;
+  const slots: Record<"fiveHour" | "sevenDay", UsageWindow | null> = { fiveHour: null, sevenDay: null };
+  for (const [w, fallback] of [
+    [primary, "fiveHour"],
+    [secondary, "sevenDay"],
+  ] as const) {
+    if (!w) continue;
+    let slot: "fiveHour" | "sevenDay" = w.minutes == null ? fallback : w.minutes <= SHORT_WINDOW_MIN ? "fiveHour" : "sevenDay";
+    // Two windows of one length: the second takes the other slot rather than being lost.
+    if (slots[slot]) slot = slot === "fiveHour" ? "sevenDay" : "fiveHour";
+    if (!slots[slot]) slots[slot] = w.window;
+  }
+  return { ...slots, has5h: !!slots.fiveHour };
+}
+
+// ---- the history of readings ----
+
+/** How long the samples of each account's windows are kept (for the burn rate): the sweep drops the older ones. */
+export const KEEP_USAGE_MS = 14 * 86_400_000;
+
+/** One sample of an account's windows, as the history keeps it. */
+export interface UsageSample {
+  account: string;
+  at: number;
+  fiveHour: number | null;
+  sevenDay: number | null;
+}
+
+/** The instant a sample is kept under: the minute, so a chatty status line leaves one sample a minute at most. */
+export const sampleMinute = (at: number) => Math.floor(at / 60_000) * 60_000;
+
+/** One account as the board shows it: its headroom, its windows, when it resets, whether a run may take it now, its verdict and why. */
 export interface AccountView extends Account {
   headroom: number;
   exhausted: boolean;
+  /** The five-hour window's reset, as before. */
   resetsAt: number | null;
   heardAt: number | null;
+  fiveHour: UsageWindow;
+  sevenDay: UsageWindow;
+  has5h: boolean;
+  source: UsageSource | null;
   /** Live runs on it now. */
   runs: number;
+  /** The tiers of the live runs on it (`src/core/tiers.ts`), highest first, one per run with a tier. */
+  tiers: string[];
   verdict: Verdict;
   /** The verdict in words (`5h 62% now, ~81% in 2 h, resets 14:10`). */
   reason: string;
   score: number;
 }
 
-export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, samples: (name: string) => UsageSample[] = () => [], balance: Balance = BALANCE): AccountView[] {
+export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => [], samples: (name: string) => BurnSample[] = () => [], balance: Balance = BALANCE): AccountView[] {
   return accounts.map((a) => {
     const u = usage(a.name);
     const s = scoreAccount(a, { usage: u, live: runsOn(a.name), samples: samples(a.name) }, now, DEFAULT_TIER, balance);
-    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.resetsAt, heardAt: u.heardAt, runs: s.live, verdict: s.verdict, reason: s.reason, score: s.score };
+    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.fiveHour.resetsAt, heardAt: u.heardAt, fiveHour: u.fiveHour, sevenDay: u.sevenDay, has5h: u.has5h, source: u.source, runs: s.live, tiers: tiersOn(a.name), verdict: s.verdict, reason: s.reason, score: s.score };
   });
 }

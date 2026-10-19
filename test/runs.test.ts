@@ -763,6 +763,100 @@ describe("a role on another agent", () => {
   });
 });
 
+describe("the run's tier", () => {
+  const tiers = ConfigSchema.parse({ tiers: {} }).tiers;
+  const startEvent = (id: string) => db.runEvents(id).find((e) => e.type === "run.start")!.summary;
+
+  it("picks the model and effort from the table: the plan's Effort line, else medium; a tier label wins over both", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge, tiers });
+    const low = await runs.start({ ...ISSUE, body: "## Plan\n\nEffort: low\n" }, "dispatcher");
+    expect(low.tier).toBe("low");
+    expect(launchScript(low.id)).toContain("--model 'sonnet' --effort 'low'");
+    expect(startEvent(low.id)).toContain("· tier low, from the plan");
+    await runs.stop(low.id);
+    const medium = await runs.start(OTHER, "dispatcher");
+    expect(medium.tier).toBe("medium");
+    expect(launchScript(medium.id)).toContain("--model 'sonnet' --effort 'medium'");
+    expect(db.runEvents(medium.id).filter((e) => e.type === "run.tier")).toEqual([]);
+    await runs.stop(medium.id);
+    const pinned = await runs.start({ ...ISSUE, body: "Effort: low", labels: ["ready", "tier:xhigh", "size:XS"] }, "dispatcher");
+    expect(pinned.tier).toBe("xhigh");
+    expect(launchScript(pinned.id)).toContain("--model 'opus' --effort 'xhigh'");
+  });
+
+  it("starts on agent.model with no table, the tier still on the run; a role's own model wins over the table's", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge });
+    const run = await runs.start({ ...ISSUE, body: "Effort: low" }, "dispatcher");
+    expect(run.tier).toBe("low");
+    expect(launchScript(run.id)).toContain("--model 'opus'");
+    expect(launchScript(run.id)).not.toContain("--effort");
+    await runs.stop(run.id);
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nmodel: haiku\n---\nWork on #{{number}}", "repository")];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const own = await runs.start(OTHER, "dispatcher");
+    expect(launchScript(own.id)).toContain("--model 'haiku' --effort 'medium'");
+  });
+
+  it("passes Codex its model and reasoning effort", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const run = await runs.start({ ...ISSUE, labels: ["ready", "size:L"] }, "dispatcher");
+    expect(run.tier).toBe("high");
+    expect(launchScript(run.id)).toContain(`--model 'gpt-5.3-codex' -c 'model_reasoning_effort="high"'`);
+  });
+
+  it("goes one tier up when a builder that ended blocked is retried, with a run.tier event; xhigh stays", async () => {
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
+    const first = await runs.start(ISSUE, "dispatcher");
+    expect(first.tier).toBe("medium");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which port" });
+    const [card] = db.openCards();
+    await runs.answer(card!.id, { option: 1 });
+    expect(status(first.id)).toBe("stopped");
+    const second = await runs.start(ISSUE, "retry");
+    expect(second.tier).toBe("high");
+    expect(launchScript(second.id)).toContain("--model 'opus' --effort 'high'");
+    expect(db.runEvents(second.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier high, one up from medium: the last builder run ended blocked"]);
+    // Failed, retried by the owner from its card: one more up.
+    db.updateRun(second.id, { status: "failed", outcome: "the session died", ended_at: Date.now() });
+    const failed = db.openCard({ project: "acme/widgets", run_id: second.id, kind: "failed", question: "the session died", choices: [{ label: "retry" }, { label: "leave it" }] });
+    await runs.answer(failed.id, { option: 0 });
+    const third = db.liveRuns().find((r) => r.issue === "7")!;
+    expect(third.tier).toBe("xhigh");
+    expect(db.runEvents(third.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier xhigh, one up from high: the last builder run ended failed"]);
+    db.updateRun(third.id, { status: "failed", outcome: "the session died", ended_at: Date.now() });
+    const fourth = await runs.start(ISSUE, "retry");
+    expect(fourth.tier).toBe("xhigh");
+    expect(db.runEvents(fourth.id).filter((e) => e.type === "run.tier").map((e) => e.summary)).toEqual(["#7: tier xhigh, one up from xhigh: the last builder run ended failed"]);
+  });
+
+  it("starts where the issue says after a builder that was handed over, and a reviewer reads a lane's pull request on high", async () => {
+    review = true;
+    lanes = [{ name: "db", paths: ["packages/db/migrations/*"] }];
+    tracker.files = ["packages/db/migrations/0042.sql"];
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, lanes, tiers });
+    const builder = await runs.start(ISSUE, "dispatcher");
+    expect(builder.tier).toBe("medium");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+    expect(reviewer.tier).toBe("high");
+    expect(launchScript(reviewer.id)).toContain("--model 'opus' --effort 'high'");
+    expect(startEvent(reviewer.id)).toContain("· tier high, raised for a serial lane (by default: medium)");
+  });
+
+  it("gives a run on a schedule no tier, and the Machine page the tiers of each account's live runs", async () => {
+    deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge, tiers });
+    extraRoles = [parseRole("gardener.md", "---\nname: gardener\non: every 30m\n---\nTend {{repo}}", "repository")];
+    await runs.monitor();
+    const gardener = db.liveRuns().find((r) => r.role === "gardener");
+    expect(gardener).toBeDefined();
+    expect(gardener!.tier).toBeNull();
+    expect(launchScript(gardener!.id)).toContain("--model 'opus'");
+    expect(launchScript(gardener!.id)).not.toContain("--effort");
+    expect(startEvent(gardener!.id)).not.toContain("tier");
+  });
+});
+
 describe("a network error", () => {
   let online: boolean;
   const API_ERROR = "API Error: Can't reach the API server";
@@ -994,7 +1088,7 @@ describe("a pool of accounts", () => {
       expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare (ok, score 70: 5h 50%? now, ~70% in 2 h)");
       expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
       expect(readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8")).toContain("stopped on its account's usage limit");
-      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, resetsAt: new Date(2026, 9, 10, 15).getTime() });
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1, resetsAt: new Date(2026, 9, 10, 15).getTime() }, source: "limit" });
       expect(runs.limits()).toEqual([]);
       expect(db.openCards()).toEqual([]);
       // The second account hits it too: nowhere to go, the run waits as it does without a pool.
@@ -1017,6 +1111,77 @@ describe("a pool of accounts", () => {
     const other = await runs.start(OTHER, "dispatcher");
     expect(db.getRun(other.id)!.account).toBe("main");
     vi.useRealTimers();
+  });
+
+  it("measures the account's windows from the session's status line after each turn, and keeps one sample a minute", async () => {
+    try {
+      deps.statusCommand = "node /x/bin/shogun-status.mjs";
+      let changes = 0;
+      deps.changed = () => changes++;
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      // The session knows its account's name for the report, and its settings run the status line.
+      expect(launchScript(run.id)).toContain("SHOGUN_ACCOUNT='main'");
+      expect(JSON.parse(readFileSync(join(deps.dataDir, "runs", run.id, "settings.json"), "utf8")).statusLine).toEqual({ type: "command", command: "node /x/bin/shogun-status.mjs", padding: 0 });
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      changes = 0;
+      const resets = Math.floor((NOON + 3 * 3_600_000) / 1000);
+      await runs.onHook(run.id, "Status", { hook_event_name: "Status", account: "main", model: { display_name: "Opus" }, rate_limits: { five_hour: { used_percentage: 42, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(runs.usageOf("main")).toEqual({ fiveHour: { used: 0.42, resetsAt: resets * 1000 }, sevenDay: { used: 0.18, resetsAt: (resets + 86_400) * 1000 }, has5h: true, exhaustedAt: null, heardAt: NOON, source: "statusline" });
+      expect(db.usageSamples("main", 0)).toEqual([{ account: "main", at: NOON, fiveHour: 0.42, sevenDay: 0.18 }]);
+      expect(changes).toBe(1);
+      // The same percent again: no reload of the board; a new one, yes.
+      await runs.onHook(run.id, "Status", { rate_limits: { five_hour: { used_percentage: 42.3, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(changes).toBe(1);
+      await runs.onHook(run.id, "Status", { rate_limits: { five_hour: { used_percentage: 45, resets_at: resets }, seven_day: { used_percentage: 18, resets_at: resets + 86_400 } } });
+      expect(changes).toBe(2);
+      expect(db.usageSamples("main", 0)).toHaveLength(1); // the same minute
+      // A report tagged with another account than the run's (a session that stayed up after the run moved) is dropped.
+      await runs.onHook(run.id, "Status", { account: "spare", rate_limits: { five_hour: { used_percentage: 99, resets_at: resets } } });
+      expect(runs.usageOf("main").fiveHour.used).toBe(0.45);
+      expect(runs.usageOf("spare")).toMatchObject({ heardAt: null });
+      // The five-hour window read full: the account is exhausted as a limit hit leaves it, and the next run takes the other.
+      await runs.onHook(run.id, "Status", { account: "main", rate_limits: { five_hour: { used_percentage: 100, resets_at: resets }, seven_day: { used_percentage: 19, resets_at: resets + 86_400 } } });
+      expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1 } });
+      const other = await runs.start(OTHER, "dispatcher");
+      expect(db.getRun(other.id)!.account).toBe("spare");
+      // Nothing readable: nothing changes.
+      await runs.onHook(run.id, "Status", { model: { display_name: "Opus" } });
+      expect(runs.usageOf("main").heardAt).toBe(NOON);
+    } finally {
+      delete deps.statusCommand;
+      deps.changed = () => {};
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the daemon after each turn, so an account whose agent can be asked (Codex) is read at once", async () => {
+    try {
+      const turns: Array<string | null> = [];
+      deps.afterTurn = (run) => turns.push(run.account);
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "Looking at the tests first." });
+      expect(turns).toEqual(["main"]);
+    } finally {
+      delete deps.afterTurn;
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a status line's report from a run on the owner's own login, which the pool does not list", async () => {
+    try {
+      deps.accounts = () => [];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(launchScript(run.id)).not.toContain("SHOGUN_ACCOUNT");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      expect(runs.windowsReported(db.getRun(run.id)!, { fiveHour: { used: 0.5, resetsAt: null }, sevenDay: null, has5h: true }, null, NOON)).toBe(false);
+      expect(db.setting("account:own:usage")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1476,6 +1641,122 @@ describe("a planner", () => {
     expect(sessions.sent).toEqual(["text:anyone"]);
     expect(status(run.id)).toBe("working");
     expect(tracker.log).toEqual(["claim 8"]);
+  });
+
+  describe("on a tracker its session cannot reach", () => {
+    /** What the tracker was asked: the description written, the plan's end, and the comments read. */
+    let written: Array<[string, string]>;
+    let ended: Array<[string, string]>;
+    let endsAs: "ready" | "moved" | "none";
+    let read: string[];
+    beforeEach(() => {
+      written = [];
+      ended = [];
+      endsAs = "none";
+      read = [];
+      Object.assign(tracker, {
+        kind: "linear",
+        describe: async (id: string, body: string) => void written.push([id, body]),
+        comments: async (id: string) => {
+          read.push(id);
+          return "Ann, 2026-10-01:\nKeep it to one route.";
+        },
+        planEnded: async (id: string, as: string) => {
+          ended.push([id, as]);
+          return as === "planned" ? endsAs : endsAs === "none" ? "none" : "moved";
+        },
+      });
+    });
+    const PLAN = "Adds GET /version.\n\nPLAN DESCRIPTION\nAdd a version endpoint.\n\n## What to do\n\n1. Add the route.\n\n## Done when\n\n- it answers\nEND PLAN DESCRIPTION\n\nPLAN READY";
+
+    it("hands the planner the issue's comments, and no other role", async () => {
+      extraRoles = [parseRole("planner.md", "---\nname: planner\n---\nPlan {{number}}. {{reading}}", "built-in")];
+      const run = await runs.plan(OTHER, "dispatcher");
+      expect(readFileSync(join(deps.dataDir, "runs", run.id, "prompt.txt"), "utf8")).toContain("its comments follow, oldest first. You cannot reach Linear from here, so this is all of it.\n\n   Ann, 2026-10-01:\n   Keep it to one route.");
+      expect(read).toEqual(["8"]);
+      await runs.start(ISSUE, "dispatcher");
+      expect(read).toEqual(["8"]);
+    });
+
+    it("writes the plan's description into the issue, and queues it to build at once when the planned state is the ready state", async () => {
+      endsAs = "ready";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toEqual([["8", "Add a version endpoint.\n\n## What to do\n\n1. Add the route.\n\n## Done when\n\n- it answers"]]);
+      expect(ended).toEqual([["8", "planned"]]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
+      expect(db.openCards()).toEqual([]);
+      expect(tracker.log).toEqual(["claim 8"]);
+      const events = db.runEvents(run.id);
+      expect(events.find((e) => e.type === "plan.queued")!.summary).toBe("#8 queued to build: the plan is written");
+      expect(events.filter((e) => e.type === "tracker").map((e) => e.summary)).toEqual(["moved #8: the plan is written", "wrote the plan into #8", "claimed #8: in progress"]);
+    });
+
+    it("asks to build a plan whose issue moved to a planned state that is not the ready one", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      const [card] = db.openCards();
+      expect(card).toMatchObject({ kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] });
+      // The tracker's own move took the issue off the queue: no release besides.
+      expect(tracker.log).toEqual(["claim 8"]);
+      await runs.answer(card!.id, { option: 0 });
+      expect(tracker.log).toEqual(["claim 8", "markReady 8"]);
+    });
+
+    it("releases the issue and asks, as on GitHub, when the tracker moves nothing at a plan's end", async () => {
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      expect(tracker.log).toEqual(["claim 8", "release 8"]);
+      expect(db.openCards()[0]).toMatchObject({ kind: "plan" });
+    });
+
+    it("holds a PLAN READY without the description on a blocked card, and the issue moves to needs input", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, "The plan adds GET /version.\n\nPLAN READY");
+      expect(written).toEqual([]);
+      expect(ended).toEqual([["8", "blocked"]]);
+      const [card] = db.openCards();
+      expect(card).toMatchObject({ kind: "blocked", question: "the planner said PLAN READY without the new description" });
+      expect(status(run.id)).toBe("idle");
+      // The owner's reply goes to the planner, which can give the description and end again.
+      await runs.answer(card!.id, { text: "give the description between its lines" });
+      expect(sessions.sent).toEqual(["text:give the description between its lines"]);
+      await says(run.id, PLAN);
+      expect(written).toHaveLength(1);
+      expect(ended).toEqual([["8", "blocked"], ["8", "planned"]]);
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "plan" });
+    });
+
+    it("holds a plan the tracker refused to write on a blocked card", async () => {
+      Object.assign(tracker, { describe: async () => { throw new Error("linear: HTTP 500"); } });
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, PLAN);
+      expect(db.openCards()[0]).toMatchObject({ kind: "blocked", question: expect.stringContaining("the plan could not be written into the issue") });
+      expect(db.runEvents(run.id).find((e) => e.type === "tracker.warn")!.summary).toBe("writing the plan failed: linear: HTTP 500");
+      expect(ended).toEqual([["8", "blocked"]]);
+    });
+
+    it("moves the issue to needs input on PLAN BLOCKED, and the blocked card opens as before", async () => {
+      endsAs = "moved";
+      const run = await runs.plan(OTHER, "dispatcher");
+      await says(run.id, "PLAN BLOCKED: the issue does not say who may read the version");
+      expect(ended).toEqual([["8", "blocked"]]);
+      expect(written).toEqual([]);
+      expect(db.openCards()[0]).toMatchObject({ kind: "blocked", question: "the issue does not say who may read the version" });
+      expect(db.runEvents(run.id).filter((e) => e.type === "tracker").map((e) => e.summary)).toContain("moved #8: the planner needs the owner");
+    });
+
+    it("queues a product manager's proposal to plan", async () => {
+      await runs.propose("PROPOSE plan #8: it is one line", null);
+      const [card] = db.suggestionCards("acme/widgets");
+      await runs.acceptProposal(card!.id);
+      expect(tracker.log).toEqual(["mark 8 plan"]);
+      expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "accept" });
+    });
   });
 
   it("that fails is retried as a planner, never a builder", async () => {
@@ -3783,7 +4064,7 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: #7 Add a health endpoint: waits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?"]);
   });
 
-  it("offers no plan without a planner, or on a tracker that cannot be planned from", async () => {
+  it("offers no plan without a planner", async () => {
     deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "planner"], merge });
     await twice();
     expect(open()[0]).toMatchObject({ question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, or skip the wait?" });

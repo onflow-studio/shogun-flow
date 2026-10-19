@@ -16,9 +16,9 @@ Status: early. It runs from source; it is not on npm yet.
 6. The run ends on a green, reviewed pull request, handed to you. Merging stays yours, unless you turn auto-merge on.
 7. While the pull request waits for you, Shogun Flow keeps an eye on it. If its checks turn red or it no longer merges cleanly, a third agent, the CI fixer, brings the branch up to date, fixes what fails and hands it over again.
 
-An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again.
+An issue that is only a line can be planned first: label it `shogun:plan` and a planner reads it and the code, asks you what only you can answer, and writes the plan into the issue (what to do, the decisions taken and why, and when it is done). Then a card asks you whether to build it. Building it labels the issue `ready`; nothing is built from a plan until you say so. Not yet leaves the issue as it is; label it `shogun:plan` again to plan it again. On Linear the plan state can queue it instead of the label, and the planned state can queue it to build at once (see Issues in Linear).
 
-Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A `ready` issue blocked by an issue nobody queued (not `ready`, not to plan, with no run or pull request) would wait forever: after two passes it asks you once, from the inbox, to queue the blocker too, plan it first, or skip the wait, and the card closes itself once the blocker is queued or closed by any other means; it reaches the phone only after a day. A planner that splits work may file sub-issues and blocked-by links itself. (Linear issues are not held yet: the tracker can say what blocks an issue, but the Linear tracker does not read it.)
+Work is built in order. A `ready` issue that GitHub says is blocked by another open issue waits until that one closes, and a parent waits while it has open sub-issues; its sub-issues labelled `ready` are built as usual. The queue says what each one waits for ("waits for #12", "waits for its sub-issues (#13, #14)"), and the issue starts on the first pass after the last one closes, with no need to label it again. A `ready` issue blocked by an issue nobody queued (not `ready`, not to plan, with no run or pull request) would wait forever: after two passes it asks you once, from the inbox, to queue the blocker too, plan it first, or skip the wait, and the card closes itself once the blocker is queued or closed by any other means; it reaches the phone only after a day. A planner that splits work may file sub-issues and blocked-by links itself (on Linear it lists the parts for you to file). Linear issues are held the same way, by the issues that block them (Linear's "blocks" relations) and by their open sub-issues.
 
 Sessions live in tmux, so closing the board or restarting the daemon never stops a run.
 
@@ -135,6 +135,8 @@ What stays behind, and how to remove it:
 ## Accounts
 
 An agent's usage limit stops every session on that login until it resets. With a second account on the machine, shogun-flow keeps working: add it on the board's Machine page (a name, the agent, and where its login lives; left empty, a folder of its own under `~/.shogun/accounts/`), log it in once from a terminal with the command the page shows, and from then on a new run takes the account whose windows will be least spent once it has run two hours (an account about to reset is fine near its limit; one spending its week ahead of pace is the last resort; a full, busy or held one is skipped, but a run that must start while none is open, a reviewer after a push or your own click, takes the least bad full or busy one rather than your own login), and a run that hits its limit moves to another account in the same worktree, told where it was. Each run's start says which account it took and why. Dispatch pauses only when no account is open; a pool whose every account is at its cap of live runs is at work, not stalled, and a bigger weight takes more. A role may pin an account with `account:` in its frontmatter, and the Machine page pins one as a preference. Each account's weight (1 unless set, on the Machine page) scales how many runs it takes at once, and `balance` in `~/.shogun/config.json` holds the pick's constants. The accounts are names and folders in `~/.shogun/config.json`, never a token; `shogun-flow accounts` lists them with each one's verdict.
+
+Headroom is measured from the agents' own words, never from a login. A Claude Code session's status line (`5h 42% · 7d 18% · Opus`, at the foot of its screen) is a small script of shogun-flow's that Claude Code pipes its five-hour and seven-day windows to after each turn; the script reports them to the daemon for the session's account and reads nothing else. A Codex account's windows are asked of `codex app-server` with the account's home, every five minutes and after each turn, with no session of its own. The board shows each account's two windows and when the five-hour one resets, and keeps a history of readings for two weeks. An account nobody measured yet counts as half used, so an idle login is neither first nor last in line; a reading without a reset time ages out after six hours. A limit hit still marks the account exhausted until its reset.
 
 ## Several repositories
 
@@ -310,7 +312,8 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "pull": null, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
-  "merge": { "auto": false, "method": "squash" }
+  "merge": { "auto": false, "method": "squash" },
+  "tiers": null
 }
 ```
 
@@ -344,7 +347,13 @@ Issues can come from Linear while the code and its pull requests stay on GitHub.
 }
 ```
 
-An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`, and its pull request merged moves it from either to the team's completed state. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. The planner writes its plan through the GitHub CLI, so with Linear nothing is planned. The issues audit can still queue a Linear issue to plan (it gets the plan label, made in the team when missing), but it waits there until the planner can work with Linear. `shogun-flow doctor` checks the key, the team and its states.
+An issue of the team is ready when it carries the ready label, or, with `readyState` set (say `"Todo"`), when it is in that workflow state. A run's start moves the issue to `workingState` and takes the ready label off; handing its pull request over moves it to `reviewState`, and its pull request merged moves it from either to the team's completed state. Each step is also a comment on the issue, unless `comment` is `false`. Issues are named by their key (`ENG-123`) on the board, in branches (`shogun/eng-123-...`) and in the pull request, which says `Closes ENG-123` so Linear's GitHub integration links the two. An issue is queued to plan by the plan label (made in the team when missing), or, with `planState` set (say `"To Plan"`), by being in that workflow state; blockers and open sub-issues hold it as they hold a ready issue. The planner's session cannot reach Linear, so Shogun Flow does the Linear part: it hands the planner the issue's comments (the last 20, oldest first), and the planner gives the issue's whole new description in its last message, between a `PLAN DESCRIPTION` line and an `END PLAN DESCRIPTION` line, which Shogun Flow writes into the issue. A `PLAN READY` without it is held on a blocked card. A planner that would split the work files nothing: it lists the parts in a `## Parts` section for you to file. Two more states say where a planned issue goes: `plannedState`, where it moves on `PLAN READY` (set it to the ready state to have it queued to build at once, with no card; any other state still asks you on a card), and `needsInputState`, where it moves on `PLAN BLOCKED` (the blocked card opens all the same). Unset, the issue stays where the run left it and the card asks, as on GitHub. `shogun-flow doctor` checks the key, the team and its states, the planning ones among them.
+
+```json
+{
+  "tracker": { "kind": "linear", "team": "ENG", "readyState": "Todo", "planState": "To Plan", "plannedState": "Todo", "needsInputState": "Needs Input" }
+}
+```
 
 ### Agents
 
@@ -363,6 +372,19 @@ What Codex does not report, so it works differently from Claude Code:
 - Progress: there is no hook for its plan, so a Codex run shows no stage.
 - A turn that fails on the API (no connection, a usage limit) fires no hook: it is read off the screen once the session has stayed quiet a few minutes.
 - A reviewer on Codex is kept from changing files by refusing its edit tool (`apply_patch`) and its pushes; as with Claude Code, a shell command could still write.
+
+### Tiers
+
+An issue's tier, `low`, `medium`, `high` or `xhigh`, says how hard it is, and with a tier table (`tiers`) it picks the model and the effort each run on the issue starts with, so a typo-sized issue never burns the expensive model and a hard one gets more than a typo's effort. The tier comes from, in order: the plan's `Effort: <tier>` line (the planner writes one); the tracker's estimate (GitHub `size:XS` → low, `size:S` and `size:M` → medium, `size:L` and `size:XL` → high; Linear's estimate 1 → low, 2 and 3 → medium, 5 and up → high); else `medium`. An issue in a serial lane (its plan names one, or its pull request touches a lane's paths) is raised to at least `high`. A role pins a tier for its runs with `tier: high` in its frontmatter, and the issue's own `tier:<name>` label (`tier:xhigh`) overrides everything. A builder that ends blocked or failed and is built again (your retry, the issue queued again) starts one tier up, `xhigh` staying `xhigh`, with a `run.tier` event; a ci-fixer and a session re-homed on another account are not retries. The tier shows on the run page, in the timeline's steps (`building (high)`) and beside each account's live runs on the Machine page.
+
+The table lives in `shogun.config.json` under `tiers`. Without it (`null`, the default), every run starts on `agent.model` and no effort is passed, as before; with it, a field left out keeps its default, so `"tiers": {}` turns the defaults on and `"tiers": { "high": { "claude": { "effort": "max" } } }` changes one thing. Per tier: the Claude Code model and `--effort` (`low`, `medium`, `high`, `xhigh`, `max`), the Codex model and `model_reasoning_effort` (`minimal`, `low`, `medium`, `high`, `xhigh`), and `burn`, the share of an account's five-hour window one run of the tier is expected to spend per hour. A role's own `model:` still wins over the table's. A model name that is not one word is refused at load with its key named.
+
+| Tier | Claude Code | Codex | burn |
+| --- | --- | --- | --- |
+| `low` | sonnet, effort low | gpt-5.1-codex-mini, low | 6 |
+| `medium` | sonnet, medium | gpt-5.1-codex-mini, medium | 10 |
+| `high` | opus, high | gpt-5.3-codex, high | 18 |
+| `xhigh` | opus, xhigh | gpt-5.3-codex, xhigh | 25 |
 
 ### A note to every agent
 
@@ -386,13 +408,13 @@ It is unset by default. The file is dotenv (`KEY=value` lines, `#` comments, opt
 
 ### Roles
 
-A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent` and, `default` and `paths`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and, `triage`, and thwo reviewers that ship off, `security-reviewer` maintenancd `ux-re vieweroles below`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
+A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent`, `tier`, `default` and `paths`) and the prompt a session starts with. The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and, `triage`, and thwo reviewers that ship off, `security-reviewer` maintenancd `ux-re vieweroles below`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
 `on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 
 | `on` | Runs | Built-in |
 | --- | --- | --- |
-| `plan` | on an issue labelled to be planned | planner |
+| `plan` | on an issue labelled to be planned, or on Linear in the plan state | planner |
 | `before-build` | on a ready issue, before the builder; the builder starts with its report | |
 | `build` | on a ready issue, ending on a pull request | builder |
 | `after-build` | on the builder's green pull request, next to the reviewer | reviewer, security-reviewer, ux-reviewer |
@@ -436,6 +458,9 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
 | `{{lane}}` | for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise | `build` |
 | `{{lanes}}` | the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any | everywhere |
+| `{{reading}}` | how the role reads its issue in the tracker: on GitHub with `gh issue view --comments`; on Linear from the description in the prompt and, for a planner, the issue's comments, which shogun-flow reads for it | every place and `card`, not a schedule |
+| `{{writing}}` | how a planner writes the issue's new description: on GitHub with `gh issue edit --body-file`; on Linear in its last message, between a `PLAN DESCRIPTION` line and an `END PLAN DESCRIPTION` line, which shogun-flow writes into the issue | every place and `card`, not a schedule |
+| `{{splitting}}` | how a planner splits work too big for one pull request: on GitHub, sub-issues and blocked-by links filed with `gh`; on Linear, a `## Parts` section for the owner to file | every place and `card`, not a schedule |
 | `{{card}}` | the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail | `card` |
 | `{{feed}}` | the run's feed: what its session did and said, oldest first | `card` |
 | `{{message}}` | the run's last message, or `(none)` | `card` |
@@ -470,7 +495,7 @@ The CI fixer works on the pull request's own branch: it first takes in whatever 
 
 A check that is broken on the base branch is nobody's pull request to fix: when a pull request's failing checks fail on the base at its head too, it waits for the base, with no card and no fixer of its own (Home lists it under stopped as waiting for the base's checks), and one CI fixer run starts on a branch from the base, once per red commit, whatever the cap, and opens its own pull request against the base for you to merge. Once the base is green, each held pull request is updated with it so its checks run again (or its failing checks are asked for again when there is nothing to take in), and it goes on from there.
 
-The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label.
+The planner changes no code either: like the reviewer it reads a worktree of its own, at the base branch, and the only thing it changes is the issue's description. It starts under the same cap and machine guard as any run. It ends on `PLAN READY`, which opens a card with the plan's summary and two choices (build it, or not yet), or on `PLAN BLOCKED: <reason>`, which opens a card like a blocked builder. An issue labelled both `ready` and `shogun:plan` is built, not planned. Set `roles.plan` to `false` to ignore the plan label. Its prompt names no tracker: `{{reading}}`, `{{writing}}` and `{{splitting}}` say how the issue is read, written and split where it lives (through `gh` on GitHub; on Linear, through Shogun Flow, which reads the comments and writes the description).
 
 ### Triage
 

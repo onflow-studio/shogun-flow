@@ -336,7 +336,7 @@ export interface IssueAudit {
   issues: AuditIssue[];
   /** The labels that keep an issue from starting (`tracker.skipLabels`). */
   skipLabels: string[];
-  /** Whether issues can be queued to plan: the planner writes through GitHub, so not with Linear yet. */
+  /** Whether issues can be queued to plan. */
   canPlan: boolean;
   /** The tracker's new-issue page, for a repository with no open issue yet. */
   newIssue: { url: string; where: "github" | "linear" };

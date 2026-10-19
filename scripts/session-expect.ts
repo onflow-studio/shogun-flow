@@ -21,11 +21,14 @@ export interface SessionFiles {
   secret?: string;
   /** A word every hook command carries: the forwarder's script. */
   hook?: string;
+  /** A word the status line's command carries: the script that reports the account's windows. Without it, no status line is expected. */
+  status?: string;
 }
 
 type Hook = { matcher?: string; hooks: Array<{ command: string }> };
 type Settings = {
   permissions?: { deny?: string[] };
+  statusLine?: { type?: string; command?: string };
   sandbox?: { enabled?: boolean; failIfUnavailable?: boolean; allowUnsandboxedCommands?: boolean; excludedCommands?: string[]; filesystem?: { allowWrite?: string[]; denyWrite?: string[]; denyRead?: string[] }; network?: { deniedDomains?: string[]; strictAllowlist?: boolean; allowLocalBinding?: boolean } };
   hooks?: Record<string, Hook[]>;
 };
@@ -101,5 +104,7 @@ export function sessionProblems(f: SessionFiles): string[] {
   must(pre.some((h) => h.matcher === GUARDED), `settings.json has no guard on ${GUARDED}`);
   must(pre.some((h) => h.matcher === READ_TOOLS.join("|") && h.hooks[0]?.command.includes("--secrets")), "settings.json has no guard on the tools that read");
   must(f.readOnly || pre.some((h) => h.matcher === FILE_TOOLS.join("|") && h.hooks[0]?.command.includes("--files")), "settings.json has no guard on the file tools");
+  // The status line: the account's windows reported after each turn.
+  if (f.status) must(s.statusLine?.type === "command" && !!s.statusLine.command?.includes(f.status), "settings.json has no status line to the usage script");
   return problems;
 }

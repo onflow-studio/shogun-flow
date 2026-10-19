@@ -65,6 +65,8 @@ describe("the digest", () => {
     expect(d.lines[8]!.text).toMatch(/and 9 more$/);
     expect(d.lines[8]!.href).toBe("#/inbox");
     expect(d.lines[9]!.text).toBe("Headroom: main 50% left");
+    // An account nobody measured yet is said so, never as a number.
+    expect(digestView({ ...base(), cards, stalls, accounts: [{ name: "main", agent: "claude", headroom: 0.5, exhausted: false, resetsAt: null, heardAt: null }] })!.lines[9]!.text).toBe("Headroom: main not measured yet");
   });
 
   it("is due once per slot when it is on, under the machine's clock", () => {

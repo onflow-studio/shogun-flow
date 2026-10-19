@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { eventWords, parseSlots, parseSpan, slotsText, type Slot } from "./schedule.ts";
+import { isTier, type Tier, TIERS } from "./tiers.ts";
 
 /**
  * Where in the pipeline a role runs:
@@ -52,6 +53,8 @@ export interface Role {
   agent: string | null;
   /** The account the role's runs are pinned to (`src/core/accounts.ts`); null = the pool's choice. */
   account: string | null;
+  /** `tier: high`: every run of the role starts on this tier, whatever the issue says (`src/core/tiers.ts`); null = the issue's. */
+  tier: Tier | null;
   /** When the role runs; null when it says nothing it can be run on, or says it wrong (`error`). */
   trigger: Trigger | null;
   /** `also: on issue.opened`: an event the role runs on besides its schedule; null for none. */
@@ -139,6 +142,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
       only = parseOnly(meta.only);
       if (!only) throw new Error(`only: ${meta.only}: written only: { label: "Bug report" } or only: { state: "Backlog" }`);
     }
+    if (meta.tier && !isTier(meta.tier.toLowerCase())) throw new Error(`tier: ${meta.tier}: a tier is one of ${TIERS.join(", ")}`);
   } catch (e) {
     error = `${file}: ${(e as Error).message}`;
   }
@@ -149,6 +153,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     model: meta.model || null,
     agent: meta.agent || null,
     account: meta.account || null,
+    tier: meta.tier && isTier(meta.tier.toLowerCase()) ? (meta.tier.toLowerCase() as Tier) : null,
     trigger,
     also,
     error,
@@ -256,6 +261,9 @@ export const PLACEHOLDERS = [
   { name: "ask", holds: "how the role's agent asks the owner a question, one clause", filled: ALL },
   { name: "lane", holds: "for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise", filled: ON_BUILD },
   { name: "lanes", holds: "the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any", filled: ALL },
+  { name: "reading", holds: "how the role reads its issue in the tracker: on GitHub with `gh issue view --comments`; on Linear from the description in the prompt and, for a planner, the issue's comments, which shogun-flow reads for it", filled: ON_AN_ISSUE },
+  { name: "writing", holds: "how a planner writes the issue's new description: on GitHub with `gh issue edit --body-file`; on Linear in its last message, between a `PLAN DESCRIPTION` line and an `END PLAN DESCRIPTION` line, which shogun-flow writes into the issue", filled: ON_AN_ISSUE },
+  { name: "splitting", holds: "how a planner splits work too big for one pull request: on GitHub, sub-issues and blocked-by links filed with `gh`; on Linear, a `## Parts` section for the owner to file", filled: ON_AN_ISSUE },
   { name: "card", holds: "the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail", filled: ON_A_CARD },
   { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
   { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },

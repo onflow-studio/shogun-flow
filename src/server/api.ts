@@ -53,6 +53,7 @@ import { withoutPrompt } from "../jarvis-tools/runs.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readSamples, readUsage, samplesKey, usageKey } from "../core/accounts.ts";
+import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
 import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
@@ -303,12 +304,12 @@ export function makeApi(d: ApiDeps): Hono {
     }
   };
   /** The backlog pull as the board shows it: the switch, the target, the ranked next list and what the next pass would pull, from the audit's counts. */
-  const pullView = (p: Served, view: IssueAudit, next: Issue[], live: string[], canPlan: boolean): AuditPull => {
+  const pullView = (p: Served, view: IssueAudit, next: Issue[], live: string[]): AuditPull => {
     const on = pullOn(p.project);
     const target = pullTarget(p.config.dispatch.pull, p.config.dispatch.maxAgents);
     const queued = view.issues.filter((i) => (i.state === "ready" || i.state === "plan") && !live.includes(i.id)).length;
     const skipped = new Set(view.issues.filter((i) => i.state === "skipped").map((i) => i.id));
-    const input: PullInput = { on, target, queued, next, rank: rankOf(p.project), canPlan: canPlan && rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0, planned: (i) => !issueFlags(i).includes("no-done-when"), exclude: [...live, ...skipped] };
+    const input: PullInput = { on, target, queued, next, rank: rankOf(p.project), canPlan: rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0, planned: (i) => !issueFlags(i).includes("no-done-when"), exclude: [...live, ...skipped] };
     return { on, target, next: rankNext(next, rankOf(p.project)).map((i) => i.id), line: pullLine(input) };
   };
 
@@ -322,14 +323,12 @@ export function makeApi(d: ApiDeps): Hono {
       // Linear's ready and next states are not labels: what the tracker calls ready, and next, says which issues are in them.
       const [issues, ready, next] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([]), p.tracker.next()]);
       const live = db.liveRuns(p.project).map((r) => r.issue);
-      // The planner reads and edits its issue through the GitHub CLI: a Linear issue cannot be planned yet.
-      const canPlan = p.config.tracker.kind !== "linear";
-      const view = auditIssues({ tracker: t, issues, live, ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan, newIssue: newIssue(t, p.project) });
+      const view = auditIssues({ tracker: t, issues, live, ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: true, newIssue: newIssue(t, p.project) });
       noteNewIssues(p, issues);
       const proposals: NonNullable<IssueAudit["proposals"]> = {};
       // A harness may serve a project with no run manager: then there are no proposals.
       for (const { card, proposal } of typeof p.runs.proposals === "function" ? p.runs.proposals() : []) (proposals[proposal.issue] ??= []).push({ card: card.id, move: proposal.move, what: proposal.what });
-      return { ...view, pull: pullView(p, view, next, live, canPlan), proposals };
+      return { ...view, pull: pullView(p, view, next, live), proposals };
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
     made.catch(() => auditCache.delete(p.project));
@@ -872,7 +871,7 @@ export function makeApi(d: ApiDeps): Hono {
     const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: p.config.tracker.kind !== "linear", howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
+    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));
@@ -952,7 +951,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/issues/:issue/runs", (c) => {
     const p = served(c);
     const runs = db.issueRuns(p.project, c.req.param("issue").replace(/^#/, "").slice(0, 80));
-    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r), tokens_in: r.tokens_in, tokens_out: r.tokens_out, tokens_cache_read: r.tokens_cache_read, tokens_cache_write: r.tokens_cache_write, model: r.model })) });
+    return c.json({ runs: runs.map((r) => ({ id: r.id, issue: r.issue, title: r.title, role: r.role, status: r.status, stage: r.stage, pr: r.pr, started_at: r.started_at, ended_at: r.ended_at, ending: endingOf(r), tokens_in: r.tokens_in, tokens_out: r.tokens_out, tokens_cache_read: r.tokens_cache_read, tokens_cache_write: r.tokens_cache_write, model: r.model, tier: r.tier ?? null })) });
   });
 
   app.get("/api/p/:project/runs/:id", async (c) => {
@@ -1162,7 +1161,6 @@ export function makeApi(d: ApiDeps): Hono {
     const lists = { ready: [...new Set(body.ready ?? [])], plan: [...new Set(body.plan ?? [])], off: [...new Set(body.off ?? [])] };
     const all = [...lists.ready, ...lists.plan, ...lists.off];
     if (!all.length) throw new Error("choose the issues to queue");
-    if (lists.plan.length && p.config.tracker.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then queue it to build");
     if (all.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
     const twice = [...new Set(all.filter((id, i) => all.indexOf(id) !== i))];
     if (twice.length) throw new Error(`${twice.map(issueRef).join(", ")}: to build, to plan or off the queue, one of them`);
@@ -1551,7 +1549,8 @@ export function makeApi(d: ApiDeps): Hono {
     const now = Date.now();
     const usage = (name: string) => readUsage(db.setting(usageKey(name)));
     const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
-    return accountViews(d.home().accounts, usage, runsOn, now, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(d.home()));
+    const tiersOn = (name: string) => db.liveRuns().filter((r) => r.account === name && r.tier).map((r) => r.tier!).sort((a, b) => TIERS.indexOf(b) - TIERS.indexOf(a));
+    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(d.home()));
   };
   /** The worktrees no live run uses, over every served project, each with the run that left it. */
   const worktreesLeft = async () => {
@@ -1659,6 +1658,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (!home.accounts.some((a) => a.name === name)) throw new NotFound(`no account ${name}`);
     d.saveHome({ ...home, accounts: home.accounts.filter((a) => a.name !== name) });
     db.deleteSetting(usageKey(name));
+    db.deleteUsageSamples(name);
     for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.remove", `account ${name} removed from the list`);
     d.changed();
     return c.json({ accounts: accountsView() });

@@ -20,11 +20,11 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { type AccountState, accountsOf, accountViews, anyOpen, atCap, headroomOf, nextReset, readSamples, readUsage, samplesKey, used5Of, used7Of, usageKey, withSample } from "../core/accounts.ts";
+import { type Account, type AccountState, accountsOf, accountViews, anyOpen, atCap, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
-import type { Issue } from "../core/types.ts";
+import type { Agent, Issue } from "../core/types.ts";
 import { auditIssues, issueFlags, newIssue } from "../audit.ts";
 import { pmBrief } from "../whatsnext.ts";
 import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
@@ -36,7 +36,7 @@ import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.t
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN } from "../paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
@@ -50,6 +50,8 @@ const MONITOR_SEC = 15;
 const MEASURE_SEC = 10;
 /** How often the dispatcher asks whether a project's interval has passed. */
 const TICK_SEC = 5;
+/** How often an account's windows are read from its agent's CLI (Codex) between turns. */
+const WINDOWS_EVERY_MS = 5 * 60_000;
 /** The tmux socket sessions live on; tests point it elsewhere. */
 const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 
@@ -200,6 +202,35 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const pool = accountsOf(home().accounts, kind);
     return pool.length && atCap(pool, accountState, kind, now, balanceOf(home())) ? `every ${kind} account is at its cap of live runs (a weight on the Machine page takes more)` : null;
   };
+  /**
+   * An account's windows read from its agent's own CLI (Codex's app-server, with the account's home;
+   * an agent without `rateLimits` is measured from its sessions' status lines alone): from the monitor
+   * loop every `WINDOWS_EVERY_MS`, and at once after each turn of a run on it (`force`). One read at a
+   * time per account. The reading replaces the usage kept and leaves one sample for the burn rate.
+   */
+  const windowsReadAt = new Map<string, number>();
+  const windowsReading = new Set<string>();
+  const readWindows = async (a: Account, now: number, force = false): Promise<void> => {
+    const agent = (agents as Record<string, Agent | undefined>)[a.agent];
+    if (!agent?.rateLimits || windowsReading.has(a.name)) return;
+    if (!force && now - (windowsReadAt.get(a.name) ?? 0) < WINDOWS_EVERY_MS) return;
+    windowsReading.add(a.name);
+    windowsReadAt.set(a.name, now);
+    try {
+      const report = await agent.rateLimits(a);
+      if (!report) return;
+      const at = Date.now();
+      const before = readUsage(db.setting(usageKey(a.name)));
+      const after = reported(before, at, report, "agent");
+      db.setSetting(usageKey(a.name), JSON.stringify(after));
+      db.usageSample(a.name, at, after.fiveHour.used, after.sevenDay.used);
+      if (usageChanged(before, after)) changed();
+    } catch (e) {
+      log.error(`account ${a.name}: its windows could not be read`, e);
+    } finally {
+      windowsReading.delete(a.name);
+    }
+  };
   /** Places a project holds: one per issue with a live run, and one per start still preparing. */
   const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
@@ -235,6 +266,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const phone = new Phone(() => phoneConfig(home().phone, config.notify.ntfy.enabled), secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
+    const statusCommand = `${node} ${shq(STATUS_BIN)}`;
     // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
     const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
     const hookSecret = (id: string) => runSecret(token, id);
@@ -267,7 +299,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         notifiers: [phone],
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers }),
         deployWorkflow: () => config.codeHost.deployWorkflow,
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
@@ -278,6 +310,12 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
         hookCommand,
         guardCommand,
+        statusCommand,
+        // A turn ended on an account: its windows are read from the agent's CLI at once, when the agent has one to ask.
+        afterTurn: (run) => {
+          const a = run.account ? home().accounts.find((x) => x.name === run.account) : null;
+          if (a) void readWindows(a, Date.now(), true);
+        },
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
@@ -323,7 +361,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const proposals = self.runs.proposals().map((x) => x.proposal);
           try {
             const [issues, ready, next] = await Promise.all([tracker.open(), t.kind === "linear" && t.readyState ? tracker.ready() : Promise.resolve([]), tracker.next()]);
-            const audit = auditIssues({ tracker: t, issues, live: db.liveRuns(project).map((r) => r.issue), ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: t.kind !== "linear", newIssue: newIssue(t, project) });
+            const audit = auditIssues({ tracker: t, issues, live: db.liveRuns(project).map((r) => r.issue), ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: true, newIssue: newIssue(t, project) });
             const rank = JSON.parse(db.setting(`${project}:next.rank`) ?? "[]") as string[];
             return pmBrief({ goal: self.runs.goal(), issues, audit: audit.issues, next: rankNext(next, rank).map((i) => i.id), proposals });
           } catch (e) {
@@ -418,7 +456,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const target = pullTarget(p.config.dispatch.pull, p.config.dispatch.maxAgents);
     if (queued >= target) return;
     const next = await p.tracker.next();
-    const canPlan = p.config.tracker.kind !== "linear" && rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0;
+    const canPlan = rolesAt(p.roles(), "plan", rolesOff(p.config)).length > 0;
     const input: PullInput = {
       on: true, target, queued, next, rank: rankOf(p.project), canPlan,
       planned: (i) => !issueFlags(i).includes("no-done-when"),
@@ -494,7 +532,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
         // The parts of an issue the owner queued are queued with it: to build when written up, else to plan.
         if (seen) {
-          const canPlan = p.config.tracker.kind !== "linear" && rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length > 0;
+          const canPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length > 0;
           const queueAs = (part: Issue) => (skipLabel(part, [...p.config.tracker.skipLabels, p.config.tracker.holdLabel]) ? null : canPlan && issueFlags(part).includes("no-done-when") ? "plan" : "ready");
           await p.runs.queueParts(partsOn(next, seen.onTheWay), queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "parts.error", (e as Error).message));
         }
@@ -588,7 +626,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       events: db.eventsBetween(names, since, now),
       cards: db.openCards().filter((c) => names.includes(c.project)),
       stalls,
-      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home())),
+      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, undefined, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home())),
       name: (project) => project.slice(project.indexOf("/") + 1),
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));
@@ -622,6 +660,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       }
       await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
       for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
+      // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
+      for (const a of home().accounts) void readWindows(a, now);
       probe.collect();
       probeEagerly();
     },

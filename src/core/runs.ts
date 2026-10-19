@@ -14,14 +14,16 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, samplesKey, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, firstLine, issueRef, messageTail, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
+import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./tiers.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
@@ -51,7 +53,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[] };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -63,6 +65,10 @@ export interface RunDeps {
   idle?(): boolean;
   hookCommand(event: string): string;
   guardCommand: string;
+  /** The agent's status line after each turn, which reports the account's windows (`bin/shogun-status.mjs`); none, and no window is measured from sessions. */
+  statusCommand?: string;
+  /** Told after each turn of a run: the daemon reads the account's windows from the agent's own CLI when it can (Codex). */
+  afterTurn?(run: Pick<Run, "account" | "agent">): void;
   /** Prints a secret set on the board that a session starts with; see `LaunchRequest`. */
   secretCommand?(name: string): string;
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
@@ -163,6 +169,9 @@ interface StuckState {
 }
 /** How the outcome of a run whose session never started begins. */
 const NOT_STARTED = "the session did not start";
+/** A planner on a tracker its session cannot write that ended `PLAN READY` without the description, or whose description the tracker refused. */
+const NO_DESCRIPTION = "the planner said PLAN READY without the new description";
+const NOT_DESCRIBED = "the plan could not be written into the issue: the tracker refused it, see the run's events";
 /** Why a session is not started: it would start somewhere else. */
 const WORKTREE_MISSING = "its worktree is missing";
 /** A session asking whether to trust a folder is never answered: yes could hand the agent a folder outside its worktree. */
@@ -200,12 +209,13 @@ const LIMIT_OVER = "Your usage limit has reset. Carry on where you left off; do 
 /** What a session moved to another account is told first: where the run was. */
 const REHOMED = "This session continues a run that stopped on its account's usage limit; it now runs on another account. Work on this branch is already in progress: check `git log`, `git status` and the open pull request, then carry on from there. Do not repeat work that is already done.";
 
-/** The environment an account's session runs with: where its login lives, for the agent that reads it. */
+/** The environment an account's session runs with: where its login lives, for the agent that reads it, and the account's name, for the status line's report. */
 function accountEnv(account: Account | null): Record<string, string> {
   if (!account) return {};
-  if (account.agent === "claude" && account.configDir) return { CLAUDE_CONFIG_DIR: account.configDir };
-  if (account.agent === "codex" && account.home) return { CODEX_HOME: account.home };
-  return {};
+  const name = { SHOGUN_ACCOUNT: account.name };
+  if (account.agent === "claude" && account.configDir) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
+  if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
+  return name;
 }
 
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
@@ -493,6 +503,23 @@ export class RunManager {
   }
 
   /**
+   * The account's windows as the session's own status line reported them after a turn: the usage kept
+   * for the run's account is updated and one sample a minute kept for the burn rate. A report tagged
+   * with another account than the run's (a session that stayed up after the run moved) is dropped, and
+   * so is one from a run on the owner's own login, which the pool does not list. The board is told
+   * only when a whole percent changed.
+   */
+  windowsReported(run: Pick<Run, "account" | "agent">, report: UsageReport, account: string | null, now: number): boolean {
+    if (!run.account || (account && account !== run.account)) return false;
+    const before = this.usageOf(run.account);
+    const after = usageReported(before, now, report, "statusline");
+    this.setUsage(run.account, after);
+    this.d.db.usageSample(run.account, now, after.fiveHour.used, after.sevenDay.used);
+    if (usageChanged(before, after)) this.d.changed();
+    return true;
+  }
+
+  /**
    * A run stopped on its account's usage limit, while another account of the agent is open: the
    * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
    * account, in the same worktree, told where it was. False when there is nowhere to go: a full or busy
@@ -647,27 +674,34 @@ export class RunManager {
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    const run = await this.withIssue(issue.id, async () => {
+    const { run, pick } = await this.withIssue(issue.id, async () => {
       let workdir: string;
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
+      let comments: string | undefined;
+      let tier: TierPick | null = null;
       try {
+        tier = await this.tierFor(issue, role, after);
         // A builder in a serial lane is told what it merges after.
         lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
+        // A planner whose session cannot reach the tracker is handed the issue's comments.
+        if (placeOf(role) === "plan" && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
       } finally {
         this.preparing--;
       }
-      return this.saveRun(id, issue, role, branch, workdir, head, after, lane);
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, after, lane, tier?.tier ?? null, comments), pick: tier };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
     if (placeOf(role) === "build" && !after) for (const name of lanesOf(issue, this.lanes())) this.event(run, "shogun", "lane.hold", name);
     const why = this.accountWhy.get(id);
     this.accountWhy.delete(id);
-    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}`);
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${pick ? ` · tier ${pick.why}` : ""}`);
+    // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
+    if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
     if (!after) await this.track(run, this.d.tracker.claim(issue.id, `shogun-flow started run ${id} on branch \`${branch}\`.`), `claimed ${issueRef(issue.id)}: in progress`, "claim failed");
     try {
@@ -689,14 +723,37 @@ export class RunManager {
     return run;
   }
 
+  /**
+   * The tier a run on an issue starts on (`tierOf`); null for a run on the project or the base
+   * branch. A builder is read against the last builder run on the issue (one up after a blocked or
+   * failed one), and a run with a pull request against its files (a lane raises the floor).
+   */
+  private async tierFor(issue: Issue, role: Role, after?: { pr?: number }): Promise<TierPick | null> {
+    if (this.onProject({ issue: issue.id } as Run)) return null;
+    const previous = placeOf(role) === "build" ? (this.d.db.issueRuns(this.d.project, issue.id).filter((r) => r.ended_at !== null && this.placeOfRun(r) === "build").at(-1) ?? null) : null;
+    const pr = after?.pr ?? previous?.pr ?? null;
+    const files = pr != null && this.lanes().length ? await this.filesOf(pr) : null;
+    return tierOf({ issue, role, lanes: this.lanes(), files, previous: previous ? { tier: previous.tier ?? null, ending: endingOf(previous) ?? "stopped" } : null });
+  }
+
+  /** The files of a pull request's diff, as last read for the lanes (`prFiles`, kept a minute), else read now; null when the code host cannot list them. */
+  private async filesOf(pr: number): Promise<string[] | null> {
+    const kept = this.prFiles.get(pr);
+    if (kept && Date.now() - kept.at < LANE_FILES_MS) return kept.files;
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    const files = state?.files ?? null;
+    this.prFiles.set(pr, { at: Date.now(), files });
+    return files;
+  }
+
   /** Writes the run's prompt and saves it, starting. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = ""): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
 
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)" };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(role.agent ?? null).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
@@ -734,6 +791,7 @@ export class RunManager {
       tokens_cache_write: 0,
       model: null,
       account: pick.account?.name ?? null,
+      tier,
     };
     if (pick.ranked.length) this.accountWhy.set(id, pickLine(pick));
     db.insertRun(run);
@@ -753,6 +811,8 @@ export class RunManager {
     if (envFile?.logins?.length) this.d.db.addEvent(this.d.project, run.id, "shogun", "env.logins-dropped", `not passed to the session: ${envFile.logins.join(", ")}, a GitHub login inside the sandbox`);
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
+    // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
+    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier);
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -761,11 +821,13 @@ export class RunManager {
       promptFile,
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
-      model: role?.model ?? (agent === this.d.agent ? settings.model : null),
+      model: role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null),
+      effort: tiered?.effort ?? null,
       env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
+      ...(this.d.statusCommand ? { statusCommand: this.d.statusCommand } : {}),
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
       readOnly,
@@ -1016,7 +1078,12 @@ export class RunManager {
         break;
 
       case "turn-end":
+        this.d.afterTurn?.(run);
         await this.onTurnEnd(run, s.message);
+        break;
+
+      case "usage":
+        this.windowsReported(run, s.report, s.account, Date.now());
         break;
 
       case "ended":
@@ -1890,19 +1957,47 @@ export class RunManager {
 
   /**
    * The planner's verdict. A blocked plan waits on the owner like a blocked builder. A ready one
-   * ends the run on a card: nothing is built from a plan until the owner chooses to.
+   * ends the run on a card: nothing is built from a plan until the owner chooses to, unless the
+   * tracker's planned state is its ready state (`Tracker.planEnded` says `ready`). On a tracker the
+   * session cannot write (`Tracker.describe`), the plan is the description its last message gives,
+   * which shogun-flow writes into the issue; without one, the plan is blocked.
    */
   private async planned(run: Run, plan: Plan, message: string): Promise<void> {
+    const t = this.d.tracker;
+    if (plan.kind === "ready" && t.describe) {
+      const body = planDescription(message);
+      if (!body) plan = { kind: "blocked", reason: NO_DESCRIPTION };
+      else if (!(await this.track(run, t.describe(run.issue, body), `wrote the plan into ${issueRef(run.issue)}`, "writing the plan failed"))) plan = { kind: "blocked", reason: NOT_DESCRIBED };
+    }
     if (plan.kind === "blocked") {
       this.setStatus(run, "idle");
+      await this.planEnd(run, "blocked", `shogun-flow's planner needs the owner on this issue (run ${run.id}): ${plan.reason}`);
       await this.openCard(run, "blocked", plan.reason, { detail: messageTail(message) });
       return;
     }
+    const ended = await this.planEnd(run, "planned", `shogun-flow's planner wrote the plan into this issue (run ${run.id}).`);
     this.setStatus(run, "done", { outcome: "plan" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
+    if (ended === "ready") {
+      // The planned state is the ready state: the issue is queued to build, and there is nothing to ask.
+      this.event(run, "shogun", "plan.queued", `${issueRef(run.issue)} queued to build: the plan is written`);
+      this.cleanup(run);
+      return;
+    }
+    if (ended === "none") await this.track(run, t.release(run.issue, `shogun-flow's planner wrote the plan into this issue (run ${run.id}). It is built once the owner says so.`), `released ${issueRef(run.issue)}: the plan is written`, "release failed");
     await this.openCard(run, "plan", `${issueRef(run.issue)} ${run.title}: the plan is written, build it?`, { detail: `${run.url}\n\n${message}`.trim(), choices: PLAN_CHOICES });
     this.cleanup(run);
+  }
+
+  /** The tracker's own move at a plan's end (`Tracker.planEnded`), with its event; `none` when it has none or refused. */
+  private async planEnd(run: Run, as: "planned" | "blocked", note: string): Promise<"ready" | "moved" | "none"> {
+    const t = this.d.tracker;
+    if (!t.planEnded) return "none";
+    let ended: "ready" | "moved" | "none" = "none";
+    const write = t.planEnded(run.issue, as, note).then((r) => void (ended = r));
+    const words = as === "planned" ? "the plan is written" : "the planner needs the owner";
+    await this.track(run, write, `moved ${issueRef(run.issue)}: ${words}`, "moving the issue failed");
+    return ended;
   }
 
   /**
@@ -1997,7 +2092,6 @@ export class RunManager {
     const note = `${by === "owner" ? "The owner accepted" : "shogun-flow accepted, after two hours without a word from the owner,"} the product manager's proposal to ${p.what}: ${p.why}`;
     const t = this.d.tracker;
     if (p.move === "build" || p.move === "plan") {
-      if (p.move === "plan" && t.kind === "linear") throw new Error("issues from linear cannot be planned yet: the planner works through github. write a done when into the issue, then build it");
       await t.mark(p.issue, p.move === "build" ? "ready" : "plan", note);
       this.d.db.addEvent(this.d.project, card.run_id, by, "issues.mark", `queued ${issueRef(p.issue)} to ${p.move}: the product manager's proposal`);
     } else if (p.move === "next") {
@@ -2161,8 +2255,9 @@ export class RunManager {
       }
     }
     const events = this.d.db.pruneEvents(this.d.project, now - KEEP_EVENTS_DAYS * 86_400_000, KEPT_EVENTS);
-    // The machine's samples are everyone's: whichever project sweeps first drops the week-old ones.
+    // The machine's samples are everyone's: whichever project sweeps first drops the week-old ones, and the accounts' readings older than `KEEP_USAGE_MS`.
     const samples = this.d.db.pruneMetrics(now - KEEP_METRICS_MS);
+    this.d.db.pruneUsageSamples(now - KEEP_USAGE_MS);
     const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
     this.d.db.addEvent(this.d.project, null, "shogun", "sweep", `kept ${days} days: removed ${plural(folders, "run folder")}${events ? `, pruned ${plural(events, "event")} older than ${KEEP_EVENTS_DAYS} days` : ""}${samples ? `, ${plural(samples, "sample")} older than a week` : ""}`);
     // Written once the work is done: a sweep that failed is tried again on the next pass.
@@ -3329,14 +3424,16 @@ export class RunManager {
 
   /**
    * A write to the tracker (a label or a state): an event when it is done, so the activity feed shows it;
-   * a warning when it fails, or nothing when `failed` is null (a write the run can do without).
+   * a warning when it fails, or nothing when `failed` is null (a write the run can do without). True when it went through.
    */
-  private async track(run: Run, write: Promise<void>, done: string, failed: string | null = null, actor = "shogun"): Promise<void> {
+  private async track(run: Run, write: Promise<void>, done: string, failed: string | null = null, actor = "shogun"): Promise<boolean> {
     try {
       await write;
       this.event(run, actor, "tracker", done);
+      return true;
     } catch (e) {
       if (failed !== null) this.event(run, "tracker", "tracker.warn", `${failed}: ${(e as Error).message}`);
+      return false;
     }
   }
 
@@ -3441,6 +3538,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      ...planWords(this.d.tracker.kind, run.issue),
       number: run.issue,
       issue: issueRef(run.issue),
       title: issue?.title ?? run.title,
@@ -3606,7 +3704,7 @@ export class RunManager {
     const them = one ? "it" : "them";
     const about = await Promise.all(blockers.map((id) => this.d.tracker.issue(id).catch(() => null)));
     const detail = `${issue.url}\n\n${blockers.map((id, i) => (about[i] ? `${issueRef(id)} ${about[i]!.title}\n${about[i]!.url}` : issueRef(id))).join("\n\n")}`;
-    const canPlan = !!this.roleAt("plan") && this.d.tracker.kind !== "linear";
+    const canPlan = !!this.roleAt("plan");
     const choices: Choice[] = [
       { label: `queue ${refs} too`, description: `${refs} ${one ? "is" : "are"} queued to build; ${issueRef(issue.id)} starts once ${one ? "it is" : "they are"} done` },
       ...(canPlan ? [{ label: `plan ${them} first`, description: `a planner writes ${refs} up first; the plan comes back to you to build` }] : []),

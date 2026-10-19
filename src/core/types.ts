@@ -1,5 +1,6 @@
 // The interfaces the core works through. The core never names a tracker, a code host, an agent
 // or a vendor: everything that differs between setups sits behind one of these.
+import type { UsageReport } from "./accounts.ts";
 import type { AgentLimit } from "./limit.ts";
 
 export interface Issue {
@@ -17,6 +18,8 @@ export interface Issue {
   state?: string;
   /** True when the issue is closed; left out when the tracker does not say. */
   closed?: boolean;
+  /** The tracker's estimate in points (Linear's), read as a tier (`src/core/tiers.ts`); left out where the tracker has none, or none is set. */
+  estimate?: number | null;
 }
 
 export type Checks = "green" | "red" | "pending" | "none";
@@ -102,6 +105,19 @@ export interface Tracker {
   reopen(issue: string, note: string): Promise<void>;
   /** Open issues marked as worked on by an agent, by id: a daemon going live reads them to find another daemon on the project. Left out, it cannot tell. */
   working?(): Promise<string[]>;
+  /**
+   * Replaces the issue's description: the planner's plan, for a tracker its session cannot reach.
+   * Left out, the planner writes the plan into the issue itself (GitHub, through `gh`).
+   */
+  describe?(issue: string, body: string): Promise<void>;
+  /** The issue's comments, oldest first, as plain text (author, date, body), cut to a few; for a planner that cannot read them itself. */
+  comments?(issue: string): Promise<string>;
+  /**
+   * The planner ended: `planned` on `PLAN READY`, `blocked` on `PLAN BLOCKED`. `ready` when the
+   * issue was moved to the ready queue (nothing more to ask), `moved` when it moved elsewhere,
+   * `none` when the tracker moves nothing on a plan's end.
+   */
+  planEnded?(issue: string, as: "planned" | "blocked", note: string): Promise<"ready" | "moved" | "none">;
 }
 
 /** Where the code and its pull requests live. */
@@ -188,6 +204,8 @@ export type AgentSignal =
   | { kind: "progress"; stage: string }
   | { kind: "pr"; number: number }
   | { kind: "turn-end"; message: string }
+  /** The account's windows as the agent's own status line reports them after a turn; `account` is the one the session was launched on, when the pool names one. */
+  | { kind: "usage"; report: UsageReport; account: string | null }
   | { kind: "ended"; reason: string };
 
 export type Permissions = "auto" | "ask";
@@ -219,11 +237,15 @@ export interface LaunchRequest {
   promptFile: string;
   permissions: Permissions;
   model: string | null;
+  /** The effort the session runs at, in the agent's own words (Claude Code's `--effort`, Codex's `model_reasoning_effort`); null or left out, the agent's default. */
+  effort?: string | null;
   env: Record<string, string>;
   /** The shell command that forwards one of the agent's events to the daemon. */
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
   guardCommand: string;
+  /** The shell command the agent's status line runs after each turn, when it has one: it reports the account's windows to the daemon and prints one line. */
+  statusCommand?: string;
   /** The shell command that prints a secret set on the board for sessions (`OPENAI_API_KEY`), or nothing. */
   secretCommand?(name: string): string;
   /**
@@ -309,6 +331,11 @@ export interface Agent {
    * without it runs no triage.
    */
   oneShotLaunch?(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string };
+  /**
+   * The account's usage windows, asked of the agent's own CLI without a session (Codex's app-server);
+   * null when it cannot say. An agent without it is measured from its sessions' status lines alone.
+   */
+  rateLimits?(account: { configDir?: string; home?: string }): Promise<UsageReport | null>;
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -384,6 +411,8 @@ export interface Run {
   account: string | null;
   /** On the owner's revert: the merged pull request its pull request reverts. Never merged on its own. */
   reverts?: number | null;
+  /** The issue's tier the run started on (`src/core/tiers.ts`): what picked its model and effort; null on a run with no issue of its own. */
+  tier?: "low" | "medium" | "high" | "xhigh" | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */
