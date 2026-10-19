@@ -32,7 +32,7 @@ import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, homeDir, homePaths, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
+import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, reorderProjects } from "../home.ts";
 import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
@@ -52,7 +52,7 @@ import { plainText } from "../jarvis-tools/issue.ts";
 import { withoutPrompt } from "../jarvis-tools/runs.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
-import { ACCOUNT_NAME, accountViews, type AccountView, readUsage, usageKey } from "../core/accounts.ts";
+import { ACCOUNT_NAME, accountViews, type AccountView, readSamples, readUsage, samplesKey, usageKey } from "../core/accounts.ts";
 import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
 import { slices, slicesOf, windowHours } from "../core/metrics.ts";
@@ -1550,7 +1550,7 @@ export function makeApi(d: ApiDeps): Hono {
     const usage = (name: string) => readUsage(db.setting(usageKey(name)));
     const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
     const tiersOn = (name: string) => db.liveRuns().filter((r) => r.account === name && r.tier).map((r) => r.tier!).sort((a, b) => TIERS.indexOf(b) - TIERS.indexOf(a));
-    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn);
+    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(d.home()));
   };
   /** The worktrees no live run uses, over every served project, each with the run that left it. */
   const worktreesLeft = async () => {
@@ -1664,17 +1664,22 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ accounts: accountsView() });
   });
 
-  /** Pins an account (every run of its agent takes it while it has headroom) or unpins it. */
+  /** Pins an account (every run of its agent takes it while its verdict is `ok`) or unpins it, or sets its weight (how many live runs it takes at once). */
   app.post("/api/machine/accounts/:name", async (c) => {
     const name = c.req.param("name");
-    const body = z.object({ pinned: z.boolean() }).parse(await c.req.json());
+    const body = z.object({ pinned: z.boolean().optional(), weight: z.number().min(0.5).max(10).optional() }).parse(await c.req.json());
     const home = d.home();
     const account = home.accounts.find((a) => a.name === name);
     if (!account) throw new NotFound(`no account ${name}`);
+    if (body.pinned === undefined && body.weight === undefined) throw new FieldError("pinned", "pinned or weight");
     // One pinned account per agent: pinning one unpins the others of its kind.
-    const accounts = home.accounts.map((a) => (a.name === name ? { ...a, pinned: body.pinned } : a.agent === account.agent && body.pinned ? { ...a, pinned: false } : a));
+    const accounts = home.accounts.map((a) => {
+      if (a.name === name) return { ...a, ...(body.pinned !== undefined ? { pinned: body.pinned } : {}), ...(body.weight !== undefined ? { weight: body.weight } : {}) };
+      return a.agent === account.agent && body.pinned ? { ...a, pinned: false } : a;
+    });
     d.saveHome({ ...home, accounts });
-    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.pin", `account ${name} ${body.pinned ? "pinned: every run of its agent takes it" : "unpinned"}`);
+    const said = [body.pinned !== undefined ? (body.pinned ? "pinned: every run of its agent takes it while it is ok" : "unpinned") : null, body.weight !== undefined ? `weight ${body.weight}` : null].filter(Boolean).join(", ");
+    for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.pin", `account ${name} ${said}`);
     d.changed();
     return c.json({ accounts: accountsView() });
   });

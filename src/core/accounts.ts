@@ -6,6 +6,14 @@
 // each turn (`readStatusLine`, `codexReport`), and a limit hit with its reset time, kept as a
 // setting per account (`usageKey`). The daemon never reads a token or opens an account's folder:
 // every number here was printed by the agent itself.
+//
+// The pick is a pace-aware score (`scoreAccount`, `rankAccounts`): it looks at where each window will
+// be once the new run has spent two hours on the account, not where it is now. An account that resets
+// in twenty minutes is fine at 80%; one that resets in four hours is not. Lowest score wins; ties go to
+// fewer live runs, then the list's order. Each account carries a verdict (`ok`, `pacing`, `full`,
+// `busy`, `held`) and the reason in words, so the run's `run.start` event can say why it went where
+// it went. The constants are the machine's (`balance` in `~/.shogun/config.json`, `BALANCE`).
+import type { Tier } from "./tiers.ts";
 
 /** One account of an agent: where its login lives (a config folder for Claude Code, a home for Codex). */
 export interface Account {
@@ -16,8 +24,10 @@ export interface Account {
   configDir?: string;
   /** Codex: the folder `CODEX_HOME` names; empty or missing for the owner's own (`~/.codex`). */
   home?: string;
-  /** Pinned: every run of the agent takes it; the others are only taken when it is exhausted. */
+  /** Pinned: a preference. Every run of the agent takes it while its verdict is `ok`; the others are only taken when it is not. */
   pinned?: boolean;
+  /** Scales how many live runs the account takes at once (`busyAt` × weight); 1 unless said. */
+  weight?: number;
 }
 
 /** One window of an account's plan: how much is used (0 to 1) and when it resets; null fields when the agent never said. */
@@ -90,6 +100,9 @@ export function readUsage(raw: string | null | undefined): AccountUsage {
 
 /** How long an exhausted account that named no reset time stays out: the usual five-hour window. */
 export const EXHAUSTED_FOR_MS = 5 * 3_600_000;
+/** The five-hour window, and the week. */
+export const WINDOW_5H_MS = 5 * 3_600_000;
+export const WINDOW_7D_MS = 7 * 86_400_000;
 
 /** The one implicit account an agent has when the owner configured none: the owner's own login. */
 export const OWN_ACCOUNT = "own";
@@ -114,16 +127,21 @@ export function exhausted(usage: AccountUsage, now: number): boolean {
 }
 
 /**
- * How much of a window is used now, 0 to 1: unknown (`UNKNOWN_USED`) when nothing was measured;
- * nothing once its reset time passed (a fresh window); and, with no reset time known, unknown again
- * once the reading is `STALE_MS` old, or once the exhaustion a full reading came with has passed.
+ * How much of a window is known to be used now, 0 to 1, or null when nothing holds: nothing measured;
+ * nothing once its reset time passed (a fresh window: nothing used); and, with no reset time known, null
+ * again once the reading is `STALE_MS` old, or once the exhaustion a full reading came with has passed.
  */
-export function windowUsed(w: UsageWindow, usage: Pick<AccountUsage, "heardAt" | "exhaustedAt">, now: number): number {
-  if (w.used == null) return UNKNOWN_USED;
+function knownUsed(w: UsageWindow, usage: Pick<AccountUsage, "heardAt" | "exhaustedAt">, now: number): number | null {
+  if (w.used == null) return null;
   if (w.resetsAt != null) return now >= w.resetsAt ? 0 : clamp(w.used);
   const heard = usage.heardAt ?? 0;
   const aged = now - heard >= STALE_MS || (usage.exhaustedAt != null && w.used >= 1 && now >= usage.exhaustedAt + EXHAUSTED_FOR_MS);
-  return aged ? UNKNOWN_USED : clamp(w.used);
+  return aged ? null : clamp(w.used);
+}
+
+/** How much of a window is used now, 0 to 1: `knownUsed`, or `UNKNOWN_USED` when nothing holds. */
+export function windowUsed(w: UsageWindow, usage: Pick<AccountUsage, "heardAt" | "exhaustedAt">, now: number): number {
+  return knownUsed(w, usage, now) ?? UNKNOWN_USED;
 }
 
 /** The account's headroom, 0 to 1: none while exhausted, else what its fullest window leaves (half for a window nobody measured). */
@@ -138,32 +156,259 @@ export function accountsOf(accounts: Account[], agent: string): Account[] {
   return accounts.filter((a) => a.agent === agent);
 }
 
-/**
- * The account a new run of `agent` takes: the pinned one while it has headroom, else the one with the
- * most headroom (the first on a tie), skipping `avoid` (the one a run just left). Null when the agent has
- * no account with headroom; with no account configured for the agent, null too: the run goes on the
- * owner's own login as it always did.
- */
-export function pickAccount(accounts: Account[], usage: (name: string) => AccountUsage, agent: string, now: number, avoid: string[] = []): Account | null {
-  const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
-  if (!mine.length) return null;
-  const pinned = mine.find((a) => a.pinned);
-  if (pinned && headroomOf(usage(pinned.name), now) > 0) return pinned;
-  let best: Account | null = null;
-  let most = 0;
-  for (const a of mine) {
-    const h = headroomOf(usage(a.name), now);
-    if (h > most) {
-      most = h;
-      best = a;
-    }
-  }
-  return best;
+// ---- the score ----
+
+/** The constants of the pick, the machine's (`balance` in `~/.shogun/config.json`). */
+export interface Balance {
+  /** The % of the five-hour window one run spends per hour, by tier (`src/core/tiers.ts`), until enough samples say otherwise. */
+  burn: Record<Tier, number>;
+  /** How far ahead the five-hour window is projected, in hours: the new run's first hours. */
+  horizonHours: number;
+  /** `full` from this projected five-hour %. */
+  full5: number;
+  /** `full` from this weekly %. */
+  full7: number;
+  /** `pacing` from this many points ahead of an even week. */
+  pacing: number;
+  /** `busy` from this many live runs per unit of weight. */
+  busyAt: number;
+  /** What each live run adds to the score. */
+  livePenalty: number;
+  /** What a window nobody measured counts as, in %. */
+  unknownUsed: number;
 }
 
-/** Whether the agent has any account with headroom: when none, dispatch pauses as it does without a pool. */
-export function anyHeadroom(accounts: Account[], usage: (name: string) => AccountUsage, agent: string, now: number): boolean {
-  return accountsOf(accounts, agent).some((a) => headroomOf(usage(a.name), now) > 0);
+export const BALANCE: Balance = { burn: { low: 6, medium: 10, high: 18, xhigh: 25 }, horizonHours: 2, full5: 85, full7: 90, pacing: 15, busyAt: 3, livePenalty: 10, unknownUsed: UNKNOWN_USED * 100 };
+
+/** The tier a run has when nobody said. */
+export const DEFAULT_TIER: Tier = "medium";
+
+/** One reading of an account's windows, with the live runs on it then; what the burn is observed from. */
+export interface BurnSample {
+  at: number;
+  /** The five-hour window's % used; null when unknown then. */
+  used5: number | null;
+  /** The weekly window's % used; null when unknown then. */
+  used7: number | null;
+  live: number;
+}
+
+/** The setting an account's burn samples are kept under. */
+export const samplesKey = (account: string) => `account:${account}:samples`;
+/** How long burn samples are kept: the last hour of the window reads the burn, with room for a reset in between. */
+export const SAMPLES_KEEP_MS = 2 * 3_600_000;
+/** The burn is read over the last hour. */
+export const BURN_SPAN_MS = 3_600_000;
+/** Fewer minutes of samples than this say nothing: the tier's default holds. */
+export const BURN_MIN_MS = 20 * 60_000;
+
+/** The burn samples a setting holds; none when missing or unreadable. */
+export function readSamples(raw: string | null | undefined): BurnSample[] {
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw) as unknown;
+    return Array.isArray(list) ? list.filter((s): s is BurnSample => typeof s === "object" && s !== null && typeof (s as BurnSample).at === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The samples with one more, the ones older than `SAMPLES_KEEP_MS` dropped. */
+export function withSample(samples: BurnSample[], sample: BurnSample): BurnSample[] {
+  return [...samples.filter((s) => s.at > sample.at - SAMPLES_KEEP_MS && s.at < sample.at), sample];
+}
+
+const percent = (share: number) => Math.round(clamp(share) * 1000) / 10;
+
+/** The five-hour window's % used as a sample reads it: 100 while exhausted; null while unknown, or on a plan without one. */
+export function used5Of(usage: AccountUsage, now: number): number | null {
+  if (!usage.has5h) return null;
+  if (exhausted(usage, now)) return 100;
+  const k = knownUsed(usage.fiveHour, usage, now);
+  return k == null ? null : percent(k);
+}
+
+/** The weekly window's % used; null while unknown. */
+export function used7Of(usage: AccountUsage, now: number): number | null {
+  const k = knownUsed(usage.sevenDay, usage, now);
+  return k == null ? null : percent(k);
+}
+
+/**
+ * The % of the five-hour window one live run spends per hour on the account, observed from the last
+ * hour of the current window: the rise in 5h% over the span, per hour, per mean live run. Null when
+ * the samples say nothing: fewer than `BURN_MIN_MS` of them, none with a reading, a reset in between
+ * (the % fell), or no run live meanwhile.
+ */
+export function observedBurn(samples: BurnSample[], now: number, resetsAt: number | null): number | null {
+  const windowStart = resetsAt != null ? resetsAt - WINDOW_5H_MS : -Infinity;
+  const since = Math.max(now - BURN_SPAN_MS, windowStart);
+  const span = samples.filter((s) => s.at >= since && s.at <= now && s.used5 != null).sort((a, b) => a.at - b.at);
+  const first = span[0];
+  const last = span.at(-1);
+  if (!first || !last || last.at - first.at < BURN_MIN_MS) return null;
+  const rise = last.used5! - first.used5!;
+  if (rise < 0) return null;
+  const hours = (last.at - first.at) / 3_600_000;
+  const live = span.reduce((n, s) => n + Math.max(0, s.live), 0) / span.length;
+  if (live <= 0) return null;
+  return Math.round((rise / hours / live) * 10) / 10;
+}
+
+export type Verdict = "ok" | "pacing" | "full" | "busy" | "held";
+
+/** What the score knows of one account: its usage, the live runs on it, its samples. */
+export interface AccountState {
+  usage: AccountUsage;
+  live: number;
+  samples?: BurnSample[];
+}
+
+/** One account scored: its verdict, the numbers behind it and the reason in words. */
+export interface AccountScore {
+  name: string;
+  verdict: Verdict;
+  /** Lower is better; only `ok` and `pacing` are picked from. */
+  score: number;
+  live: number;
+  /** The five-hour % now; null when unknown. */
+  used5: number | null;
+  /** The five-hour % once the new run has spent `horizonHours` on it, or at the reset if that comes first. */
+  projected5: number;
+  /** The weekly % now; null when unknown. */
+  used7: number | null;
+  /** Points ahead (positive) or behind an even week; null when the week is unknown. */
+  pace7: number | null;
+  /** The burn used: observed, or the tier's default. */
+  burn: number;
+  observed: boolean;
+  resetsAt: number | null;
+  reason: string;
+}
+
+const clock = (at: number) => {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const pct = (n: number) => `${Math.round(n)}%`;
+const hoursWords = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : `${Math.round(h * 10) / 10} h`);
+
+/** One account's score at `now`, for a new run of `tier`. */
+export function scoreAccount(account: Account, state: AccountState, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE): AccountScore {
+  const { usage } = state;
+  const live = Math.max(0, state.live);
+  const weight = account.weight && account.weight > 0 ? account.weight : 1;
+  const resetsAt = usage.fiveHour.resetsAt != null && usage.fiveHour.resetsAt > now ? usage.fiveHour.resetsAt : null;
+  const known5 = used5Of(usage, now);
+  // A plan with no five-hour window has nothing to project: the week alone decides.
+  const used5 = known5 ?? (usage.has5h ? balance.unknownUsed : 0);
+  const known7 = used7Of(usage, now);
+  const used7 = known7 ?? balance.unknownUsed;
+  const observed = observedBurn(state.samples ?? [], now, usage.fiveHour.resetsAt);
+  const burn = observed ?? balance.burn[DEFAULT_TIER];
+  const demand = balance.burn[tier] ?? balance.burn[DEFAULT_TIER];
+  const hoursToReset = resetsAt != null ? (resetsAt - now) / 3_600_000 : balance.horizonHours;
+  const horizon = Math.min(balance.horizonHours, hoursToReset);
+  const projected5 = usage.has5h ? Math.min(100, used5 + (live * burn + demand) * horizon) : 0;
+  const week = usage.sevenDay.resetsAt;
+  const elapsed = known7 != null && week != null && week > now ? 1 - Math.min(1, (week - now) / WINDOW_7D_MS) : null;
+  const pace7 = elapsed != null ? Math.round((used7 - elapsed * 100) * 10) / 10 : null;
+  const score = Math.round((Math.max(projected5, used7 + Math.max(pace7 ?? 0, 0)) + live * balance.livePenalty) * 10) / 10;
+  let verdict: Verdict = "ok";
+  // A window nobody measured ranks by its guess but never refuses: only a reading makes an account full.
+  if (exhausted(usage, now)) verdict = "held";
+  else if ((known5 != null && projected5 >= balance.full5) || (known7 != null && used7 >= balance.full7)) verdict = "full";
+  else if (live >= weight * balance.busyAt) verdict = "busy";
+  else if ((pace7 ?? 0) > balance.pacing) verdict = "pacing";
+  const parts: string[] = [];
+  if (verdict === "held") parts.push(`at its limit${resetsAt != null ? `, resets ${clock(resetsAt)}` : ""}`);
+  else {
+    if (usage.has5h) parts.push(`5h ${known5 != null ? pct(known5) : `${pct(used5)}?`} now, ~${pct(projected5)} in ${hoursWords(horizon)}${resetsAt != null ? `, resets ${clock(resetsAt)}` : ""}`);
+    else parts.push("no 5h window");
+    if (known7 != null) parts.push(`7d ${pct(known7)}${pace7 != null && pace7 > 0 ? `, ${Math.round(pace7)} ahead of pace` : ""}`);
+    if (verdict === "busy") parts.push(`${live} live, its cap`);
+    else if (live) parts.push(`${live} live`);
+  }
+  return { name: account.name, verdict, score, live, used5: known5, projected5: Math.round(projected5 * 10) / 10, used7: known7, pace7, burn, observed: observed != null, resetsAt, reason: parts.join(" · ") };
+}
+
+/** The verdicts a run may start on. */
+export const OPEN: Verdict[] = ["ok", "pacing"];
+
+/**
+ * The accounts of `agent` scored and ranked for a new run of `tier`: the open ones first (`ok` before
+ * `pacing`), then the `full` and `busy` ones (the least bad first, for a run that must start anyway),
+ * each group by score, then fewer live runs, then the list's order; the `held` ones last, in the
+ * list's order. `avoid` (the account a run just left) is left out.
+ */
+export function rankAccounts(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE, avoid: string[] = []): AccountScore[] {
+  const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
+  const order = new Map(mine.map((a, i) => [a.name, i]));
+  const scored = mine.map((a) => scoreAccount(a, state(a.name), now, tier, balance));
+  const rank = (v: Verdict) => (v === "ok" ? 0 : v === "pacing" ? 1 : v === "held" ? 3 : 2);
+  return scored.sort((a, b) => rank(a.verdict) - rank(b.verdict) || (rank(a.verdict) < 3 ? a.score - b.score || a.live - b.live : 0) || order.get(a.name)! - order.get(b.name)!);
+}
+
+/** The pick: the account a run takes, every account ranked with its verdict, and whether the account was taken though no account is open. */
+export interface AccountPick {
+  /** Null when the agent has no account, or every one of them is held. */
+  account: Account | null;
+  ranked: AccountScore[];
+  /** True when no account is open and `account` is the least bad `full` or `busy` one: a run that must start takes it, one that can wait does not. */
+  taken: boolean;
+}
+
+/**
+ * The account a new run of `agent` takes: the pinned one while its verdict is `ok`, else the best
+ * ranked open one, skipping `avoid` (the one a run just left). When no account is open, the least bad
+ * one that is not held (`taken`): a run that must start (a reviewer after a push, a role on a clock, the
+ * owner's click) never leaves the pool for the owner's own login, whose limit nobody tracks; a run that
+ * can wait (`rehome`) reads `taken` and waits. The account is null only when every account is held, or
+ * the agent has none configured: then the run goes on the owner's own login as it always did.
+ */
+export function pickAccount(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE, avoid: string[] = []): AccountPick {
+  const ranked = rankAccounts(accounts, state, agent, now, tier, balance, avoid);
+  const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
+  const byName = (name: string) => mine.find((a) => a.name === name) ?? null;
+  const pinned = mine.find((a) => a.pinned);
+  if (pinned && ranked.find((s) => s.name === pinned.name)?.verdict === "ok") return { account: pinned, ranked, taken: false };
+  const best = ranked.find((s) => OPEN.includes(s.verdict));
+  if (best) return { account: byName(best.name), ranked, taken: false };
+  const least = ranked.find((s) => s.verdict !== "held");
+  return { account: least ? byName(least.name) : null, ranked, taken: least != null };
+}
+
+/** One line on the pick, for the run's `run.start` event: the account and why (taken though none is open, when so), and the accounts passed over. */
+export function pickLine(pick: AccountPick): string {
+  const chosen = pick.account ? pick.ranked.find((s) => s.name === pick.account!.name) : null;
+  if (!chosen) return pick.ranked.length ? `no open account: ${pick.ranked.map((s) => `${s.name} ${s.verdict}`).join(", ")}` : "the owner's own login";
+  const others = pick.ranked.filter((s) => s.name !== chosen.name).map((s) => `${s.name} ${s.verdict}${s.verdict === "held" ? "" : ` ${s.score}`}`);
+  const how = pick.taken ? `${chosen.verdict}, taken: no account is open` : `${chosen.verdict}${pick.account?.pinned ? ", pinned" : ""}`;
+  return `account ${chosen.name} (${how}, score ${chosen.score}: ${chosen.reason})${others.length ? ` over ${others.join(", ")}` : ""}`;
+}
+
+/** Whether the agent has any account a run may start on (`ok` or `pacing`): when none, dispatch pauses as it does without a pool. */
+export function anyOpen(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, balance: Balance = BALANCE): boolean {
+  return rankAccounts(accounts, state, agent, now, DEFAULT_TIER, balance).some((s) => OPEN.includes(s.verdict));
+}
+
+/**
+ * Whether the agent's pool is at its cap of live runs: no account open, at least one merely `busy`
+ * and none `held`. Dispatch holds, but nothing has stalled: every account works. Raising a `weight`
+ * takes more. False with an open account, and false once an account is full or held, when the hold
+ * is the limit's (`nextReset` says until when).
+ */
+export function atCap(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, balance: Balance = BALANCE): boolean {
+  const ranked = rankAccounts(accounts, state, agent, now, DEFAULT_TIER, balance);
+  return ranked.length > 0 && !ranked.some((s) => OPEN.includes(s.verdict) || s.verdict === "held") && ranked.some((s) => s.verdict === "busy");
+}
+
+/** The earliest reset among the agent's accounts that are not open; null when none says. */
+export function nextReset(accounts: Account[], state: (name: string) => AccountState, agent: string, now: number, balance: Balance = BALANCE): number | null {
+  const resets = rankAccounts(accounts, state, agent, now, DEFAULT_TIER, balance)
+    .filter((s) => !OPEN.includes(s.verdict) && s.resetsAt != null)
+    .map((s) => s.resetsAt!);
+  return resets.length ? Math.min(...resets) : null;
 }
 
 /** The usage after the account hit its limit: exhausted from now, the five-hour window full, with the reset time when one was said. */
@@ -190,8 +435,8 @@ export function reported(usage: AccountUsage, now: number, report: UsageReport, 
 
 /** Whether two readings differ as the board shows them: a window's whole percent, its reset, the exhaustion. */
 export function usageChanged(a: AccountUsage, b: AccountUsage): boolean {
-  const pct = (w: UsageWindow) => (w.used == null ? null : Math.round(w.used * 100));
-  const key = (u: AccountUsage) => JSON.stringify([pct(u.fiveHour), u.fiveHour.resetsAt, pct(u.sevenDay), u.sevenDay.resetsAt, u.has5h, u.exhaustedAt != null]);
+  const pctOf = (w: UsageWindow) => (w.used == null ? null : Math.round(w.used * 100));
+  const key = (u: AccountUsage) => JSON.stringify([pctOf(u.fiveHour), u.fiveHour.resetsAt, pctOf(u.sevenDay), u.sevenDay.resetsAt, u.has5h, u.exhaustedAt != null]);
   return key(a) !== key(b);
 }
 
@@ -302,7 +547,7 @@ export interface UsageSample {
 /** The instant a sample is kept under: the minute, so a chatty status line leaves one sample a minute at most. */
 export const sampleMinute = (at: number) => Math.floor(at / 60_000) * 60_000;
 
-/** One account as the board shows it: its headroom, its windows, when it resets, whether a run may take it now. */
+/** One account as the board shows it: its headroom, its windows, when it resets, whether a run may take it now, its verdict and why. */
 export interface AccountView extends Account {
   headroom: number;
   exhausted: boolean;
@@ -317,11 +562,16 @@ export interface AccountView extends Account {
   runs: number;
   /** The tiers of the live runs on it (`src/core/tiers.ts`), highest first, one per run with a tier. */
   tiers: string[];
+  verdict: Verdict;
+  /** The verdict in words (`5h 62% now, ~81% in 2 h, resets 14:10`). */
+  reason: string;
+  score: number;
 }
 
-export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => []): AccountView[] {
+export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => [], samples: (name: string) => BurnSample[] = () => [], balance: Balance = BALANCE): AccountView[] {
   return accounts.map((a) => {
     const u = usage(a.name);
-    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.fiveHour.resetsAt, heardAt: u.heardAt, fiveHour: u.fiveHour, sevenDay: u.sevenDay, has5h: u.has5h, source: u.source, runs: runsOn(a.name), tiers: tiersOn(a.name) };
+    const s = scoreAccount(a, { usage: u, live: runsOn(a.name), samples: samples(a.name) }, now, DEFAULT_TIER, balance);
+    return { ...a, headroom: headroomOf(u, now), exhausted: exhausted(u, now), resetsAt: u.fiveHour.resetsAt, heardAt: u.heardAt, fiveHour: u.fiveHour, sevenDay: u.sevenDay, has5h: u.has5h, source: u.source, runs: s.live, tiers: tiersOn(a.name), verdict: s.verdict, reason: s.reason, score: s.score };
   });
 }

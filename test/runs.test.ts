@@ -1041,15 +1041,57 @@ describe("a pool of accounts", () => {
     vi.setSystemTime(NOON);
   });
 
-  it("gives a new run the account with the most headroom, and its session that account's login folder", async () => {
+  it("gives a new run the account the score picks, says why at its start, and its session that account's login folder", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     expect(db.getRun(run.id)!.account).toBe("main");
     expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
-    db.setSetting("account:main:usage", JSON.stringify({ used: 0.8, resetsAt: null, exhaustedAt: null, heardAt: NOON }));
+    expect(db.runEvents(run.id).find((e) => e.type === "run.start")!.summary).toContain("· account main (ok, score 70: 5h 50%? now, ~70% in 2 h) over spare ok 70");
+    db.setSetting("account:main:usage", JSON.stringify({ used: 0.8, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
     const other = await runs.start(OTHER, "dispatcher");
     expect(db.getRun(other.id)!.account).toBe("spare");
     expect(launchScript(other.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+    // The first account, with a run on it and 80% of a window that resets in four hours, is full by then.
+    expect(db.runEvents(other.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (ok, score 70: 5h 50%? now, ~70% in 2 h) over main full 110");
     vi.useRealTimers();
+  });
+
+  it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify({ used: 0.6, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.62, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      // Medium demand, 10 an hour for two hours: 60% becomes 80%, under the line.
+      const medium = await runs.start(OTHER, "dispatcher");
+      expect(medium.tier).toBe("medium");
+      expect(db.getRun(medium.id)!.account).toBe("main");
+      expect(db.runEvents(medium.id).find((e) => e.type === "run.start")!.summary).toContain("· account main (ok, score 80: 5h 60% now, ~80% in 2 h, resets 16:00) over spare ok 82");
+      // High demand, 18 an hour: the same 62% is 98% in two hours, so a high run finds both full and is taken onto the least bad one.
+      const high = await runs.start({ ...ISSUE, labels: ["ready", "tier:high"] }, "dispatcher");
+      expect(high.tier).toBe("high");
+      expect(db.getRun(high.id)!.account).toBe("spare");
+      expect(db.runEvents(high.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (full, taken: no account is open, score 98: 5h 62% now, ~98% in 2 h, resets 16:00) over main full 110");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a run that must start while every account is full or busy stays in the pool, on the least bad one, and a run on its limit then waits", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify({ used: 0.9, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      db.setSetting("account:spare:usage", JSON.stringify({ used: 0.7, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));
+      const run = await runs.start(ISSUE, "owner");
+      // Never the owner's own login: the full account projected lowest, said so.
+      expect(db.getRun(run.id)!.account).toBe("spare");
+      expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (full, taken: no account is open, score 90: 5h 70% now, ~90% in 2 h, resets 16:00) over main full 100");
+      // It hits the limit: the other account is full, not held, so the run waits for the reset rather than pile on.
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: LIMIT });
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", status: "idle" });
+      expect(types(run.id)).toContain("limit.hit");
+      expect(types(run.id)).not.toContain("run.rehome");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves a run that hit its account's limit to the other account, in the same worktree, and marks the first exhausted until its reset", async () => {
@@ -1062,7 +1104,7 @@ describe("a pool of accounts", () => {
       expect(after).toMatchObject({ account: "spare", status: "starting", workdir: before.workdir, branch: before.branch, session: before.session });
       expect(types(run.id)).toContain("run.rehome");
       expect(types(run.id)).not.toContain("limit.hit");
-      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.rehome")!.summary).toBe("Claude's usage limit, resumes ~15:00 on account main: the run goes on on account spare (ok, score 70: 5h 50%? now, ~70% in 2 h)");
       expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/spare'");
       expect(readFileSync(join(deps.dataDir, "runs", run.id, "rehome.txt"), "utf8")).toContain("stopped on its account's usage limit");
       expect(runs.usageOf("main")).toMatchObject({ exhaustedAt: NOON, fiveHour: { used: 1, resetsAt: new Date(2026, 9, 10, 15).getTime() }, source: "limit" });

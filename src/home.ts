@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { BALANCE, type Balance } from "./core/accounts.ts";
 
 export function homeDir(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(env.SHOGUN_HOME || join(homedir(), ".shogun"));
@@ -55,10 +56,30 @@ export const HomeConfigSchema = z.object({
         configDir: z.string().min(1).optional(),
         home: z.string().min(1).optional(),
         pinned: z.boolean().optional(),
+        /** Scales how many live runs the account takes at once (`balance.busyAt` × weight); 1 unless said. */
+        weight: z.number().min(0.5).max(10).optional(),
       }),
     )
     .default([])
     .refine((list) => new Set(list.map((a) => a.name)).size === list.length, { message: "two accounts share a name" }),
+  /**
+   * The constants of the pick between accounts (`src/core/accounts.ts`, `BALANCE`): the burn one run
+   * spends per hour by tier until measured, how far ahead the five-hour window is projected, from what
+   * an account is full, pacing or busy, what each live run adds to the score, and what an unmeasured
+   * window counts as. Left out, the defaults.
+   */
+  balance: z
+    .object({
+      burn: z.object({ low: z.number().min(0).max(100), medium: z.number().min(0).max(100), high: z.number().min(0).max(100), xhigh: z.number().min(0).max(100) }).partial().optional(),
+      horizonHours: z.number().min(0.25).max(24).optional(),
+      full5: z.number().min(1).max(100).optional(),
+      full7: z.number().min(1).max(100).optional(),
+      pacing: z.number().min(0).max(100).optional(),
+      busyAt: z.number().min(1).max(50).optional(),
+      livePenalty: z.number().min(0).max(100).optional(),
+      unknownUsed: z.number().min(0).max(100).optional(),
+    })
+    .optional(),
   /**
    * Remote access over a private network (`src/remote.ts`): the daemon still listens on 127.0.0.1
    * only; a proxy the owner runs (a mesh VPN's serve, an SSH tunnel) brings requests in, and the
@@ -110,6 +131,13 @@ export const HomeConfigSchema = z.object({
 });
 
 export type HomeConfig = z.infer<typeof HomeConfigSchema>;
+
+/** The pick's constants as the machine sets them: `BALANCE` with what `balance` in the config overrides. */
+export function balanceOf(config: Pick<HomeConfig, "balance">): Balance {
+  const { burn, ...rest } = config.balance ?? {};
+  const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v != null));
+  return { ...BALANCE, ...set, burn: { ...BALANCE.burn, ...Object.fromEntries(Object.entries(burn ?? {}).filter(([, v]) => v != null)) } };
+}
 
 export function loadHome(home = homeDir()): HomeConfig {
   const file = homePaths(home).config;

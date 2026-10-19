@@ -14,7 +14,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountUsage, accountsOf, headroomOf, hit as usageHit, KEEP_USAGE_MS, lifted as usageLifted, pickAccount, readUsage, reported as usageReported, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
@@ -104,6 +104,8 @@ export interface RunDeps {
   rolesDirs?: { repo: string; builtIn: string };
   /** The agents' accounts on this machine (`src/core/accounts.ts`); none, or left out: each agent runs on the owner's own login. */
   accounts?(): Account[];
+  /** The constants of the pick between accounts (`balance` in the machine's config); left out, the defaults. */
+  balance?(): Balance;
 }
 
 /** The sweep of old run folders and events runs once in this long. */
@@ -467,17 +469,34 @@ export class RunManager {
     this.d.db.setSetting(usageKey(name), JSON.stringify(usage));
   }
 
-  /** The account a new run of `agent` takes: the role's pinned one when it names one and has headroom, else the pool's choice. Null on the owner's own login. */
-  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, avoid: string[] = []): Account | null {
+  /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
+  private accountState(name: string): AccountState {
+    return { usage: this.usageOf(name), live: this.d.db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(this.d.db.setting(samplesKey(name))) };
+  }
+
+  /**
+   * The account a new run of `agent` takes (`pickAccount`): the role's named one while a run may start
+   * on it, else the pool's choice by score, with every account ranked and why. The run's tier is the
+   * demand the projection adds for it (`balance.burn`); a run with no tier counts as the default one.
+   * With no account open, the least bad one that is not held (`taken`): a run that starts anyway stays
+   * in the pool. The account is null on the owner's own login, or when every account is held.
+   */
+  private pickAccountFor(agent: string, role: Pick<Role, "account"> | null, tier: Tier | null, avoid: string[] = []): AccountPick {
     const pool = this.accountsFor(agent);
-    if (!pool.length) return null;
+    if (!pool.length) return { account: null, ranked: [], taken: false };
     const now = Date.now();
+    const balance = this.d.balance?.() ?? BALANCE;
+    const pick = pickAccount(pool, (n) => this.accountState(n), agent, now, tier ?? undefined, balance, avoid);
     if (role?.account) {
       const named = pool.find((a) => a.name === role.account && !avoid.includes(a.name));
-      if (named && headroomOf(this.usageOf(named.name), now) > 0) return named;
+      const score = named ? pick.ranked.find((s) => s.name === named.name) : null;
+      if (named && score && OPEN.includes(score.verdict)) return { account: named, ranked: pick.ranked, taken: false };
     }
-    return pickAccount(pool, (n) => this.usageOf(n), agent, now, avoid);
+    return pick;
   }
+
+  /** Why each run went on its account, kept from the pick until its `run.start` event: `saveRun` sets it, `launch` (its one caller) reads and drops it, so nothing stays. */
+  private accountWhy = new Map<string, string>();
 
   /** The account a run is on, as the pool has it now; null on the owner's own login or when it was removed. */
   private accountOf(run: Pick<Run, "account" | "agent">): Account | null {
@@ -502,22 +521,24 @@ export class RunManager {
   }
 
   /**
-   * A run stopped on its account's usage limit, while another account of the agent has headroom: the
+   * A run stopped on its account's usage limit, while another account of the agent is open: the
    * exhausted account is marked until its reset, and the run goes on with a fresh session on the other
-   * account, in the same worktree, told where it was. False when there is nowhere to go.
+   * account, in the same worktree, told where it was. False when there is nowhere to go: a full or busy
+   * account is not taken (`taken`), the run can wait for the reset as it does without a pool.
    */
   private async rehome(run: Run, limit: AgentLimit, now: number): Promise<boolean> {
     const agent = this.agentOf(run.agent).kind;
     const from = run.account;
     if (from) this.setUsage(from, usageHit(this.usageOf(from), now, limit.resetsAt));
-    const next = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, from ? [from] : []);
+    const pick = this.pickAccountFor(agent, this.d.roles().find((r) => r.name === run.role) ?? null, run.tier ?? null, from ? [from] : []);
+    const next = pick.taken ? null : pick.account;
     if (!next) return false;
     const runDir = join(this.d.dataDir, "runs", run.id);
     this.limited.delete(run.id);
     this.idleSince.delete(run.id);
     this.d.db.updateRun(run.id, { account: next.name, session_id: null, resumed_at: null, last_event_at: now, stage: null });
     run.account = next.name;
-    this.event(run, "shogun", "run.rehome", `${limitLine(limit, now)} on account ${from ?? "own"}: the run goes on on account ${next.name}`);
+    this.event(run, "shogun", "run.rehome", `${limitLine(limit, now)} on account ${from ?? "own"}: the run goes on on ${pickLine(pick)}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the run moved to another account");
     this.resuming.add(run.id);
     try {
@@ -677,7 +698,9 @@ export class RunManager {
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
     if (placeOf(role) === "build" && !after) for (const name of lanesOf(issue, this.lanes())) this.event(run, "shogun", "lane.hold", name);
-    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${pick ? ` · tier ${pick.why}` : ""}`);
+    const why = this.accountWhy.get(id);
+    this.accountWhy.delete(id);
+    this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${pick ? ` · tier ${pick.why}` : ""}`);
     // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
     if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
@@ -735,6 +758,7 @@ export class RunManager {
     const prompt = fillPrompt(role.prompt, vars);
     writePrivate(promptFile, after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     const now = Date.now();
+    const pick = this.pickAccountFor(role.agent ?? this.d.agent.kind, role, tier);
     const run: Run = {
       id,
       project,
@@ -767,9 +791,10 @@ export class RunManager {
       tokens_cache_read: 0,
       tokens_cache_write: 0,
       model: null,
-      account: this.pickAccountFor(role.agent ?? this.d.agent.kind, role)?.name ?? null,
+      account: pick.account?.name ?? null,
       tier,
     };
+    if (pick.ranked.length) this.accountWhy.set(id, pickLine(pick));
     db.insertRun(run);
     this.launching.add(id);
     return run;
