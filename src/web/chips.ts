@@ -175,6 +175,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "proposal:wont-do": { means: "The product manager proposes not to do the issue.", next: `${YOURS}accept or reject it on What's next; it waits for your click.`, help: "the-board" },
   "proposal:duplicate": { means: "The product manager proposes to close the issue as a duplicate of another.", next: `${YOURS}accept or reject it on What's next; it waits for your click.`, help: "the-board" },
   "proposal:split": { means: "The product manager proposes to split the issue into smaller ones, named with it.", next: `${YOURS}accept or reject it on What's next; accepted, the pieces are a comment for you to file.`, help: "the-board" },
+  "proposal:file": { means: "The product manager proposes a new issue, written out with a title, the what and why and a done-when line.", next: `${YOURS}accept or reject it on What's next; accepted, it is filed on the tracker as written, and queued to build when the proposal says so. It waits for your click.`, help: "the-board" },
   "audit:next": { means: "The issue is on the next list: the pull queues it when the queue runs short, in the order you rank it on Planning.", next: `${NOTHING}with pull on, it joins the queue on its own.`, help: "what-it-does" },
   "audit:working": { means: "A run is at work on the issue.", next: `${NOTHING}anything it needs from you lands in the inbox.`, help: "the-board" },
   "audit:review": { means: "The issue's pull request is handed over to you.", next: `${YOURS}merge it on Merge.`, help: "merging-from-the-board" },

@@ -26,7 +26,7 @@ import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type 
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./tiers.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
@@ -2208,27 +2208,54 @@ export class RunManager {
   /**
    * The `PROPOSE …` lines a message ends with, from a role's report (`run`) or the product manager's
    * chat (no run): each is a `suggestion` card the owner accepts or rejects on What's next, kept as
-   * HR's proposals are; an older open proposal on the same issue is replaced. Nothing moves here.
-   * Returns the proposals made.
+   * HR's proposals are; an older open proposal on the same issue (or a new issue of the same title)
+   * is replaced. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
+   * event. Nothing moves here. Returns the proposals made.
    */
   async propose(message: string, run: Run | null, by = "product-manager"): Promise<IssueProposal[]> {
-    const proposals = parseProposals(message);
-    if (!proposals.length) return [];
-    for (const p of proposals) {
-      for (const open of this.proposals().filter((x) => x.proposal.issue === p.issue)) {
+    const parsed = parseProposals(message);
+    if (!parsed.length) return [];
+    const proposals: IssueProposal[] = [];
+    for (const p of parsed) {
+      if (p.move === "file" && !this.d.tracker.create) {
+        const summary = `${p.what} was not made: the ${this.d.tracker.kind} tracker cannot file an issue from here`.slice(0, 300);
+        if (run) this.event(run, "shogun", "proposal.failed", summary);
+        else this.d.db.addEvent(this.d.project, null, by, "proposal.failed", summary);
+        continue;
+      }
+      for (const open of this.proposals().filter((x) => proposalKeyOf(x.proposal) === proposalKeyOf(p))) {
         this.d.db.closeCard(open.card.id, "dismissed", "replaced");
         this.d.db.deleteSetting(this.proposalKey(open.card.id));
       }
-      const issue = await this.d.tracker.issue(p.issue).catch(() => null);
+      const issue = p.issue ? await this.d.tracker.issue(p.issue).catch(() => null) : null;
       const { question, detail } = proposalCardText(p, issue?.title ?? null);
-      const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
+      const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue || null, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
       const summary = `${run?.role ?? by} proposes to ${p.what}: ${p.why}`.slice(0, 300);
       if (run) this.event(run, "shogun", "proposal", summary);
       else this.d.db.addEvent(this.d.project, null, by, "proposal", summary);
+      proposals.push(p);
     }
     this.d.changed();
     return proposals;
+  }
+
+  /** A new issue the owner accepted: filed through the tracker as `issues/new` does (an `issue.opened` event, the id noted as seen), then queued to build when the proposal said so. */
+  private async fileProposed(p: IssueProposal, by: string, runId: string | null, note: string): Promise<string> {
+    const refused = fileRefusal(p);
+    if (refused) throw new Error(refused);
+    const t = this.d.tracker;
+    if (!t.create) throw new Error(`the ${t.kind} tracker cannot file an issue from here`);
+    const issue = await t.create(p.title ?? "", (p.body ?? "").trim());
+    const key = `${this.d.project}:issues.seen`;
+    const raw = this.d.db.setting(key);
+    if (raw) this.d.db.setSetting(key, JSON.stringify([...(JSON.parse(raw) as string[]), issue.id].slice(-2000)));
+    this.d.db.addEvent(this.d.project, runId, by, "issue.opened", `${issueRef(issue.id)} ${issue.title}`.slice(0, 300));
+    if (p.build) {
+      await t.mark(issue.id, "ready", note);
+      this.d.db.addEvent(this.d.project, runId, by, "issues.mark", `queued ${issueRef(issue.id)} to build: the product manager's proposal`);
+    }
+    return issue.id;
   }
 
   /** The owner's (or, after the wait, shogun-flow's) accept: the move is written through the tracker, with an event. */
@@ -2238,7 +2265,10 @@ export class RunManager {
     if (!card || !p || card.status !== "open") return;
     const note = `${by === "owner" ? "The owner accepted" : "shogun-flow accepted, after two hours without a word from the owner,"} the product manager's proposal to ${p.what}: ${p.why}`;
     const t = this.d.tracker;
-    if (p.move === "build" || p.move === "plan") {
+    let filed: string | null = null;
+    if (p.move === "file") {
+      filed = await this.fileProposed(p, by, card.run_id, note);
+    } else if (p.move === "build" || p.move === "plan") {
       await t.mark(p.issue, p.move === "build" ? "ready" : "plan", note);
       this.d.db.addEvent(this.d.project, card.run_id, by, "issues.mark", `queued ${issueRef(p.issue)} to ${p.move}: the product manager's proposal`);
     } else if (p.move === "next") {
@@ -2256,7 +2286,7 @@ export class RunManager {
     }
     this.d.db.closeCard(card.id, "answered", "accept");
     this.d.db.deleteSetting(this.proposalKey(card.id));
-    this.d.db.addEvent(this.d.project, card.run_id, by, by === "owner" ? "proposal.accepted" : "proposal.auto", `${by === "owner" ? "the owner accepted" : "accepted after two hours"}: ${p.what}`.slice(0, 300));
+    this.d.db.addEvent(this.d.project, card.run_id, by, by === "owner" ? "proposal.accepted" : "proposal.auto", `${by === "owner" ? "the owner accepted" : "accepted after two hours"}: ${p.what}${filed ? `, filed as ${issueRef(filed)}${p.build ? " and queued to build" : ""}` : ""}`.slice(0, 300));
     this.d.changed();
   }
 

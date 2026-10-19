@@ -11,7 +11,7 @@ import type { DispatchPlan } from "./core/dispatcher.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef, SCHEDULED } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
-import { AUTO_ACCEPT_MS, HARMLESS, type IssueProposal, type Move, moveLine, moveWords } from "./core/proposals.ts";
+import { AUTO_ACCEPT_MS, fileRefusal, HARMLESS, type IssueProposal, type Move, moveLine, moveWords } from "./core/proposals.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 import type { PipelineItem, PipelineView } from "./pipeline.ts";
 
@@ -36,6 +36,8 @@ export interface Suggestion {
   ts: number;
   /** When it is accepted on its own (a move to next or later), or null: it waits for the click. */
   autoAt: number | null;
+  /** A new issue (`file`, `issue` empty) that cannot be filed as proposed: why, on the card; null otherwise. */
+  refused: string | null;
 }
 
 /** An issue lined up, as one line. */
@@ -188,7 +190,9 @@ export function whatsNextView(input: WhatsNextInput): WhatsNextView {
   const byId = new Map((input.issues ?? []).map((i) => [i.id, i]));
   const suggestions = input.proposals.map(({ card, proposal: p }): Suggestion => {
     const issue = byId.get(p.issue);
-    return { card: card.id, issue: p.issue, title: issue?.title ?? titleOf(card, p.issue), url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null };
+    // A new issue has no issue yet: its title is the proposal's, its why the body's first lines.
+    const title = p.move === "file" ? (p.title ?? "").trim() || "(no title)" : (issue?.title ?? titleOf(card, p.issue));
+    return { card: card.id, issue: p.issue, title, url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null, refused: fileRefusal(p) };
   });
   // The pipeline's queued items, in the order the dispatcher would start them: what starts first, then what waits.
   const queued = new Map<string, { item: PipelineItem; order: number }>();
@@ -231,12 +235,19 @@ function excerpt(body: string): string {
   return flat.length > BODY_CHARS ? `${flat.slice(0, BODY_CHARS - 1)}…` : flat;
 }
 
+/** `{{filing}}`: whether a new issue the product manager proposes can be filed from here (`Tracker.create`). */
+export const FILING_WORDS = {
+  can: "Accepting a proposed new issue files it on the tracker as you wrote it: never say you cannot open an issue, propose it.",
+  cannot: "This tracker cannot file an issue from here: do not propose a new issue. Write it out in the chat (a title, the what and why, a Done when: line) for the owner to file by hand.",
+};
+
 /**
  * What the product manager's prompt is filled with: `{{goal}}`, `{{issues}}` (each open issue: its ref and
- * title, where it stands, its labels or state, what could stall it, and the start of its body) and
- * `{{suggestions}}` (the ones open now, which it does not propose again).
+ * title, where it stands, its labels or state, what could stall it, and the start of its body),
+ * `{{suggestions}}` (the ones open now, which it does not propose again) and `{{filing}}` (whether a new
+ * issue it proposes can be filed from here).
  */
-export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[]; next: string[]; proposals: IssueProposal[] }): { goal: string; issues: string; suggestions: string } {
+export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[]; next: string[]; proposals: IssueProposal[]; canFile: boolean }): { goal: string; issues: string; suggestions: string; filing: string } {
   const audit = new Map(o.audit.map((i) => [i.id, i]));
   const rank = new Map(o.next.map((id, i) => [id, i + 1]));
   const shown = o.issues.slice(0, BRIEF_ISSUES);
@@ -249,5 +260,5 @@ export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[];
   const more = o.issues.length - shown.length;
   const issues = lines.length ? `${lines.join("\n")}${more > 0 ? `\n\n${more} more open issues are not shown.` : ""}` : "(no open issues)";
   const suggestions = o.proposals.length ? o.proposals.map((p) => `- ${p.what}: ${p.why}`).join("\n") : "(none open)";
-  return { goal: o.goal || "(no goal yet)", issues, suggestions };
+  return { goal: o.goal || "(no goal yet)", issues, suggestions, filing: o.canFile ? FILING_WORDS.can : FILING_WORDS.cannot };
 }
