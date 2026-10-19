@@ -137,9 +137,10 @@ export function fixtureApi(webDir?: string) {
     // gadgets follows its deploys: its Done page says when each merge went live.
     const config = ConfigSchema.parse(project === PROJECTS[1] ? { codeHost: { deployWorkflow: "deploy.yml" } } : {});
     const tracker = empty<Tracker & CodeHost>("github");
-    // widgets has a backlog: five open issues, three of them on the next list, so Planning draws the column.
+    // widgets has a backlog: the four issues its plan holds (three queued to build, one behind a live issue, and one to plan) and six open ones, three of them on the next list, so Planning and What's next draw their columns.
     if (project === PROJECTS[0]) {
-      const open = [96, 97, 98, 99, 100, 101].map((n) => ({ id: String(n), title: `Sample issue ${n}: ${["tidy the widget list", "name the empty state", "cache the catalogue", "retry a failed upload", "explain the filter chips", "log the slow queries"][n - 96]}`, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n > 98 ? ["next"] : [] }));
+      const titles: Record<number, string> = { 90: "paginate the widget list", 91: "sort by last change", 92: "export the list as CSV", 93: "rework the filters", 96: "tidy the widget list", 97: "name the empty state", 98: "cache the catalogue", 99: "retry a failed upload", 100: "explain the filter chips", 101: "log the slow queries" };
+      const open = Object.keys(titles).map(Number).map((n) => ({ id: String(n), title: `Sample issue ${n}: ${titles[n]}`, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n < 93 ? ["ready"] : n === 93 ? ["shogun:plan"] : n > 98 ? ["next"] : [], ...(n === 90 ? { blockedBy: ["51"] } : {}) }));
       Object.assign(tracker, { open: async () => open, next: async () => open.filter((i) => i.labels.includes("next")), ready: async () => [], toPlan: async () => [] });
     }
     const roles = () => loadRoles(BUILT_IN_ROLES, join(tmpdir(), "shogun-fixture-no-roles"));
@@ -149,7 +150,7 @@ export function fixtureApi(webDir?: string) {
       db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace, agent: new ClaudeAgent(), sessions, notifiers: [], roles,
       settings: () => ({ permissions: "auto", model: null, off: [], merge: { auto: false, method: "squash" } }), mayStart: () => false, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", env: () => ({}), changed: () => {},
     });
-    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 3, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
+    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 1, "waits for #51"), ...waiting(project, 91, 2, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
   });
   sampleTwoDays(db);
   return makeApi({

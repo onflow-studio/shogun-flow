@@ -18,7 +18,7 @@ import { type Account, type AccountPick, type AccountState, type AccountUsage, a
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
@@ -134,8 +134,8 @@ export const KEEP_EVENTS_DAYS = 180;
 /** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
 const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUCH_TYPES], prefixes: [...KIND_TYPES.settings.prefixes, "pr.revert"] };
 
-/** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
-export const SCHEDULED = "schedule-";
+/** How the issue of a run on a schedule begins: it works on the project, not on an issue (`src/core/outcome.ts`). */
+export { SCHEDULED };
 /** How many issues a role on the project may queue to plan a day through its report (`QUEUE TO PLAN: #12, #34`). */
 export const QUEUE_A_DAY = 2;
 

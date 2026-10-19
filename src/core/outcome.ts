@@ -4,6 +4,9 @@ import type { AskQuestion, Choice, Run } from "./types.ts";
 
 export type Outcome = { kind: "ready"; pr: number } | { kind: "blocked"; reason: string } | { kind: "none" };
 
+/** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
+export const SCHEDULED = "schedule-";
+
 /** A builder ends on `READY PR <n>` or `BLOCKED: <reason>`; the last one in the message wins. */
 export function classifyMessage(text: string): Outcome {
   const ready = [...text.matchAll(/^\W*READY PR\s*#?(\d+)/gm)].at(-1);

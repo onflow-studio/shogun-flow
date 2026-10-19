@@ -13,12 +13,16 @@ const view = (over: Partial<WhatsNextView> = {}): WhatsNextView => ({
     { card: 31, issue: "10", title: "Cache the cart", url: null, move: "build", line: "build it now", what: "queue #10 to build", why: "it is written up and blocks the checkout work.", ts: 0, autoAt: null },
     { card: 32, issue: "12", title: "Lazy images", url: null, move: "next", line: "line it up next, at 1", what: "move #12 to next, at 1", why: "phones load too much", ts: 0, autoAt: 1 },
   ],
+  now: [
+    { issue: "20", title: "Cache the cart", url: "", run: "r20", role: "builder", stage: "building", word: "building", place: null, since: 1_000 - 25 * 60_000, held: null },
+    { issue: "21", title: "Export orders", url: "", run: "r21", role: "reviewer", stage: "line", word: "in the merge line at place 1", place: 1, since: 1_000 - 2 * 3_600_000, held: null },
+  ],
   linedUp: {
-    build: [{ id: "3", title: "Faster totals", url: "" }],
-    plan: [{ id: "5", title: "Rework payments", url: "" }],
+    build: [{ id: "3", title: "Faster totals", url: "", waits: "waits for #20" }],
+    plan: [{ id: "5", title: "Rework payments", url: "", waits: null }],
     next: [
-      { id: "12", title: "Lazy images", url: "" },
-      { id: "9", title: "Smaller fonts", url: "" },
+      { id: "12", title: "Lazy images", url: "", waits: null },
+      { id: "9", title: "Smaller fonts", url: "", waits: null },
     ],
   },
   error: null,
@@ -66,7 +70,8 @@ describe("Jarvis's direction tools", () => {
     const { ctx, posts } = fake();
     const out = await projectDirection.run({ project: "widgets" }, ctx);
     expect(out).toContain("The goal of widgets: Make checkout fast on phones. Nothing else this month.");
-    expect(out).toContain('Queued to build: issue 3 "Faster totals".');
+    expect(out).toContain('Being worked on now: issue 20 "Cache the cart", building for 25 minutes, issue 21 "Export orders", in the merge line at place 1 for 2 hours.');
+    expect(out).toContain('Queued to build, in the order they start: issue 3 "Faster totals", waits for issue 20.');
     expect(out).toContain('Queued to plan: issue 5 "Rework payments".');
     expect(out).toContain('On the next list, in rank order: 1, issue 12 "Lazy images", 2, issue 9 "Smaller fonts".');
     expect(out).toContain("Pull is on, keeping 4 issues queued: the next pass pulls issue 12 to plan");

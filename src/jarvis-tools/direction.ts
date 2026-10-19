@@ -1,8 +1,10 @@
-// Where a project is going: its goal, what is lined up, the product manager's suggestions and the
-// backlog's trouble, read out; and the owner's say on it by voice: the goal, a suggestion, the next
-// list's rank. All through What's next's own endpoints, so a word does what the click does.
+// Where a project is going: its goal, what is being worked on now, what is lined up, the product
+// manager's suggestions and the backlog's trouble, read out; and the owner's say on it by voice: the
+// goal, a suggestion, the next list's rank. All through What's next's own endpoints, so a word does
+// what the click does.
 import type { IssueAudit } from "../audit.ts";
-import type { LinedUpIssue, Suggestion, WhatsNextView } from "../whatsnext.ts";
+import type { LinedUpIssue, NowItem, Suggestion, WhatsNextView } from "../whatsnext.ts";
+import { spanSaid } from "./numbers.ts";
 import { noProject, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
 /** Items read out per list; the rest are counted. */
@@ -59,18 +61,22 @@ export function findingsText(audit: Pick<IssueAudit, "findings">): string {
   return out.length ? `In the backlog: ${out.join("; ")}.` : "Nothing in the backlog looks like it would stall.";
 }
 
+/** One live run as said: `issue 20 "Cache the cart", building for 25 minutes`, the role when it is not the builder, and when it waits on the owner. */
+const nowLine = (x: NowItem, now: number) => `${said(x.issue)} ${title(x.title)}, ${x.word}${x.role !== "builder" && x.stage !== "line" ? ` by the ${x.role}` : ""} for ${spanSaid(now - x.since)}${x.held ? ", waiting on you" : ""}`;
+
 /** Where a project is going, in spoken sentences. `audit` is null when the issues could not be read. */
-export function directionText(project: string, view: WhatsNextView, audit: IssueAudit | null): string {
+export function directionText(project: string, view: WhatsNextView, audit: IssueAudit | null, now = Date.now()): string {
   const out: string[] = [];
   const name = short(project);
   out.push(view.goal ? `The goal of ${name}: ${sentence(view.goal.replace(/\s+/g, " "))}` : `${name} has no goal yet.`);
+  out.push(view.now.length ? `Being worked on now: ${some(view.now, (x) => nowLine(x, now))}.` : "Nothing is being worked on now.");
   const lined = view.linedUp;
-  const line = (i: LinedUpIssue) => `${said(i.id)} ${title(i.title)}`;
+  const line = (i: LinedUpIssue) => `${said(i.id)} ${title(i.title)}${i.waits ? `, ${spoken(i.waits)}` : ""}`;
   if (lined) {
-    if (lined.build.length) out.push(`Queued to build: ${some(lined.build, line)}.`);
+    if (lined.build.length) out.push(`Queued to build, in the order they start: ${some(lined.build, line)}.`);
     if (lined.plan.length) out.push(`Queued to plan: ${some(lined.plan, line)}.`);
     if (lined.next.length) out.push(`On the next list, in rank order: ${some(lined.next, (i, n) => `${n + 1}, ${line(i)}`)}.`);
-    if (!lined.build.length && !lined.plan.length && !lined.next.length) out.push("Nothing is lined up.");
+    if (!lined.build.length && !lined.plan.length && !lined.next.length) out.push(view.now.length ? "Nothing is lined up after these." : "Nothing is lined up.");
   } else out.push(`I could not read its issues${view.error ? `: ${view.error.replace(/^could not read the issues: /, "")}` : ""}.`);
   const pull = audit?.pull;
   if (pull) out.push(pull.on ? `Pull is on, keeping ${plural(pull.target, "issue", "issues")} queued: ${spoken(pull.line)}.` : "Pull is off: the next list does not feed the queue.");
@@ -83,7 +89,7 @@ export function directionText(project: string, view: WhatsNextView, audit: Issue
 
 export const projectDirection: JarvisTool = {
   name: "project_direction",
-  description: "Where a project is going: its goal, what is queued to build and to plan, the next list in rank order, whether pull is on, the product manager's open suggestions with why, and what in the backlog would stall. Use it when the owner asks about direction, priorities, the goal, what comes next or what the product manager thinks.",
+  description: "Where a project is going: its goal, what is being worked on now (each live run's issue, stage and how long), what is queued to build and to plan with what each waits for, the next list in rank order, whether pull is on, the product manager's open suggestions with why, and what in the backlog would stall. Use it when the owner asks about direction, priorities, the goal, what is being worked on, what comes next or what the product manager thinks.",
   parameters: {
     properties: { project: { type: "string", description: "The project as the brief names it in parentheses: owner/name" } },
     required: ["project"],
@@ -94,7 +100,7 @@ export const projectDirection: JarvisTool = {
     if ("error" in r) return r.error;
     const view = await ctx.call<WhatsNextView>("GET", `${base(r.project)}/whats-next`);
     const audit = view.linedUp ? await ctx.call<IssueAudit>("GET", `${base(r.project)}/issues/audit`).catch(() => null) : null;
-    return directionText(r.project, view, audit);
+    return directionText(r.project, view, audit, ctx.now());
   },
 };
 
