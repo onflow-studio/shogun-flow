@@ -937,7 +937,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         </Line>
         <ModelPick key={String(d("agent.kind"))} kind={String(d("agent.kind"))} value={String(d("agent.model") ?? "")} error={errors["agent.model"]} onChange={(v) => set("agent.model", v)} />
         <TriageLine roles={roles} agent={String(d("agent.kind"))} off={(d("roles.off") as string[] | undefined) ?? []} />
-        {codexToo && secret("OPENAI_API_KEY")}
+        {secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <McpServers value={saved.agent.mcpServers} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">

@@ -190,6 +190,7 @@ export interface MachineView {
   digest: { on: boolean; at: string };
   /** Jarvis (`src/jarvis.ts`): its switch, whether it speaks up in a talk (`src/jarvis-alerts.ts`), the ElevenLabs agent it talks through, and whether the key is set. */
   jarvis: { on: boolean; interrupt: boolean; music: boolean; agentId: string | null; name: string | null; key: boolean };
+  transcribe?: { available: boolean; model: string };
   /** The agents' accounts with their headroom (`src/core/accounts.ts`). */
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */

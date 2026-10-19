@@ -3,6 +3,7 @@ import { ago, get, type HrMessage, type HrView, post, scoped, useNow } from "./a
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
 import { Ago, Button, Orb } from "./ui.tsx";
+import { MicButton } from "./MicButton.tsx";
 
 /** What tells the board's two chats apart: HR's on Team, the product manager's on What's next. */
 interface ChatWords {
@@ -124,6 +125,7 @@ function Message({ m, project, words, onView, onError }: { m: HrMessage; project
  * seconds while the agent works.
  */
 function Chat({ project, tick, words, className = "lg:w-[360px]", style, edge }: { project: string; tick: number; words: ChatWords; className?: string; style?: CSSProperties; edge?: ReactNode }) {
+  const field = useRef<HTMLTextAreaElement>(null);
   const [view, setView] = useState<HrView | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -196,7 +198,8 @@ function Chat({ project, tick, words, className = "lg:w-[360px]", style, edge }:
         {error && <div className="verbatim mb-2 text-12 text-danger">{error}</div>}
         {view?.attach && <div className="verbatim mb-2 truncate text-11 text-muted" title={`watch ${words.owns} session from a terminal`}>{view.attach}</div>}
         <div className="flex items-end gap-2">
-          <textarea className="field h-auto min-h-16 flex-1 resize-y py-1.5" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder={status === "waiting" ? "or answer in your own words" : words.placeholder} aria-label={`message to ${words.label}`} />
+          <textarea ref={field} className="field h-auto min-h-16 flex-1 resize-y py-1.5" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder={status === "waiting" ? "or answer in your own words" : words.placeholder} aria-label={`message to ${words.label}`} />
+          <MicButton field={field} value={text} onChange={setText} />
           <Button className="btn-flow flow-bar" disabled={busy || !text.trim()} onClick={send}>
             send
           </Button>

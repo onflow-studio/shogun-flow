@@ -120,6 +120,8 @@ export const HomeConfigSchema = z.object({
       music: z.boolean().optional(),
     })
     .prefault({}),
+  /** Model for the board's speech-to-text button; the API key stays in the secret store. */
+  transcribe: z.object({ model: z.string().trim().min(1).default("gpt-4o-transcribe") }).prefault({}),
   /** The phone, one for every project: off here, no project's cards reach it. The topic is a secret (`SHOGUN_NTFY_TOPIC`), never in this file. */
   phone: z
     .object({
@@ -130,7 +132,7 @@ export const HomeConfigSchema = z.object({
     .prefault({}),
 });
 
-export type HomeConfig = z.infer<typeof HomeConfigSchema>;
+export type HomeConfig = Omit<z.infer<typeof HomeConfigSchema>, "transcribe"> & { transcribe?: { model: string } };
 
 /** The pick's constants as the machine sets them: `BALANCE` with what `balance` in the config overrides. */
 export function balanceOf(config: Pick<HomeConfig, "balance">): Balance {

@@ -83,7 +83,7 @@ describe("shareCap", () => {
 describe("the list of projects", () => {
   it("adds a repository once, and removes it", () => {
     const home = mkdtempSync(join(tmpdir(), "shogun-home-"));
-    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: true, server: "https://ntfy.sh" } });
+    expect(loadHome(home)).toEqual({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: false }, transcribe: { model: "gpt-4o-transcribe" }, phone: { on: true, server: "https://ntfy.sh" } });
     expect(addProject("/src/widgets", home)).toBe(true);
     expect(addProject("/src/widgets/", home)).toBe(false);
     expect(addProject("/src/gadgets", home)).toBe(true);

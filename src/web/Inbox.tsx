@@ -12,6 +12,7 @@ import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { railNames } from "./rail.ts";
 import type { Route } from "./route.ts";
 import { Ago, Button, DocsLink, Fold, Orb, PanelEdge, Pill, ProjectName, roleHue, RoleSquare, Ticks, typing, usePanelWidth } from "./ui.tsx";
+import { MicButton } from "./MicButton.tsx";
 
 const LETTERS = "abcdefgh";
 
@@ -250,6 +251,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
   const { card } = item;
   const run = card.run;
   const [text, setText] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   // The agent's words wait behind one line: the item is the triage line and the choices.
   const [note, setNote] = useState(false);
@@ -373,7 +375,7 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
 
       {item.takesText && (
         <form
-          className="mt-3 flex gap-2"
+          className="mt-3 flex items-start gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             if (!text.trim()) return;
@@ -381,7 +383,13 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
             setText("");
           }}
         >
-          <input className="field min-w-0 flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.some((c) => c.takesText) ? "or wait: wait until 2026-10-20 · wait for https://… · pkg@1.2.3 · owner/repo#12" : card.choices.length ? "or answer in your own words" : "reply to the agent"} title={card.choices.find((c) => c.takesText)?.description} />
+          <textarea ref={field} rows={2} className="field min-w-0 flex-1 resize-y" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }} placeholder={card.choices.some((c) => c.takesText) ? "or wait: wait until 2026-10-20 · wait for https://… · pkg@1.2.3 · owner/repo#12" : card.choices.length ? "or answer in your own words" : "reply to the agent"} title={card.choices.find((c) => c.takesText)?.description} aria-label="reply to the agent" />
+          <MicButton field={field} value={text} onChange={setText} />
           <Button type="submit" disabled={busy || !text.trim()}>
             send
           </Button>
