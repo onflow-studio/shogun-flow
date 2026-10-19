@@ -134,22 +134,28 @@ export const setGoal: JarvisTool = {
 /** The open suggestion on an issue, from What's next. */
 async function suggestionOf(args: ToolArgs, ctx: ToolCtx): Promise<{ project: string; s: Suggestion }> {
   const project = must(args, ctx);
-  const id = issueArg(text(args, "suggestion", 80));
-  if (!id) throw new Error("say which issue the suggestion is about");
+  const raw = text(args, "suggestion", 80);
+  const id = issueArg(raw);
+  const words = raw.trim().toLowerCase();
+  if (!id && !words) throw new Error("say which issue the suggestion is about, or the title of the new issue it proposes");
   const view = await ctx.call<WhatsNextView>("GET", `${base(project)}/whats-next`);
-  const s = view.suggestions.find((x) => x.issue.toLowerCase() === id.toLowerCase());
-  if (!s) throw new Error(`there is no open suggestion on ${said(id)} in ${short(project)}${view.suggestions.length ? `; there are on ${view.suggestions.map((x) => said(x.issue)).join(", ")}` : ""}`);
+  // A proposed new issue has no id yet: it is named by its title, or words of it.
+  const s = (id ? view.suggestions.find((x) => x.issue.toLowerCase() === id.toLowerCase()) : undefined) ?? view.suggestions.find((x) => !x.issue && (x.title.toLowerCase() === words || x.title.toLowerCase().includes(words)));
+  if (!s) {
+    const names = view.suggestions.map((x) => (x.issue ? said(x.issue) : `the new issue ${x.title}`));
+    throw new Error(`there is no open suggestion on ${id ? said(id) : raw.trim()} in ${short(project)}${names.length ? `; there are on ${names.join(", ")}` : ""}`);
+  }
   return { project, s };
 }
 const accepts = (args: ToolArgs) => args.accept === true || args.accept === "true";
 
 export const answerSuggestion: JarvisTool = {
   name: "answer_suggestion",
-  description: "Accepts or rejects one of the product manager's open suggestions on a project, named by the issue it is about. Accepting makes the move (queue to build or plan, line it up next, later, won't do, close as a duplicate, split); rejecting leaves the issue as it is.",
+  description: "Accepts or rejects one of the product manager's open suggestions on a project, named by the issue it is about, or for a proposed new issue by its title. Accepting makes the move (queue to build or plan, line it up next, later, won't do, close as a duplicate, split, or file a new issue, and build it when it says so); rejecting leaves the issue as it is and files nothing.",
   parameters: {
     properties: {
       project: { type: "string", description: "The project as the brief names it in parentheses: owner/name" },
-      suggestion: { type: "string", description: "The issue the suggestion is about, without #: 42, or ENG-123" },
+      suggestion: { type: "string", description: "The issue the suggestion is about, without #: 42, or ENG-123; for a proposed new issue, its title or words of it" },
       accept: { type: "boolean", description: "True to accept the suggestion, false to reject it" },
     },
     required: ["project", "suggestion", "accept"],
@@ -165,7 +171,7 @@ export const answerSuggestion: JarvisTool = {
     const { project, s } = await suggestionOf(args, ctx);
     const accept = accepts(args);
     await ctx.call("POST", `${base(project)}/suggestions/${s.card}/${accept ? "accept" : "reject"}`);
-    return accept ? `Done: ${spoken(s.what)}.` : `Rejected: ${said(s.issue)} stays as it is.`;
+    return accept ? `Done: ${spoken(s.what)}.` : s.issue ? `Rejected: ${said(s.issue)} stays as it is.` : `Rejected: nothing is filed.`;
   },
 };
 

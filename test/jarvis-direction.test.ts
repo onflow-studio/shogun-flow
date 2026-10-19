@@ -10,8 +10,8 @@ const view = (over: Partial<WhatsNextView> = {}): WhatsNextView => ({
   goal: "Make checkout fast on phones.\nNothing else this month.",
   role: { exists: true, on: true },
   suggestions: [
-    { card: 31, issue: "10", title: "Cache the cart", url: null, move: "build", line: "build it now", what: "queue #10 to build", why: "it is written up and blocks the checkout work.", ts: 0, autoAt: null },
-    { card: 32, issue: "12", title: "Lazy images", url: null, move: "next", line: "line it up next, at 1", what: "move #12 to next, at 1", why: "phones load too much", ts: 0, autoAt: 1 },
+    { card: 31, issue: "10", title: "Cache the cart", url: null, move: "build", line: "build it now", what: "queue #10 to build", why: "it is written up and blocks the checkout work.", ts: 0, autoAt: null, refused: null },
+    { card: 32, issue: "12", title: "Lazy images", url: null, move: "next", line: "line it up next, at 1", what: "move #12 to next, at 1", why: "phones load too much", ts: 0, autoAt: 1, refused: null },
   ],
   now: [
     { issue: "20", title: "Cache the cart", url: "", run: "r20", role: "builder", stage: "building", word: "building", place: null, since: 1_000 - 25 * 60_000, held: null },

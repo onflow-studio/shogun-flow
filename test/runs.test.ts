@@ -68,6 +68,8 @@ class FakeTracker implements Tracker, CodeHost {
   open = async () => [ISSUE, OTHER];
   mark = async (n: string, as: string) => void this.log.push(`mark ${n} ${as}`);
   close = async (n: string) => void this.log.push(`close ${n}`);
+  /** Files a new issue, when a test gives the tracker the power to: unset, it cannot. */
+  create?: (title: string, body: string) => Promise<Issue>;
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
   pr = async (number: number): Promise<PrState | null> => {
     this.asked++;
@@ -3709,6 +3711,77 @@ describe("roles on a trigger", () => {
     ]);
     expect(events.filter((e) => e.type === "proposal.accepted").map((e) => e.summary)).toEqual(["the owner accepted: queue #34 to plan", "the owner accepted: queue #12 to build"]);
     expect(db.suggestionCards("acme/widgets")).toEqual([]);
+  });
+
+  it("a proposed new issue is filed on accept, as the board's own form files one, and queued to build when the line said so; reject files nothing; never on its own", async () => {
+    const filed: Array<[string, string]> = [];
+    tracker.create = async (title, body) => (filed.push([title, body]), { ...ISSUE, id: "57", title, body, url: "https://github.com/acme/widgets/issues/57" });
+    db.setSetting("acme/widgets:issues.seen", JSON.stringify(["7", "8"]));
+    const message = [
+      "Two gaps the backlog does not cover.",
+      "",
+      "PROPOSE file: Export the cart as CSV",
+      "The owner wants the cart in a spreadsheet.",
+      "",
+      "Done when: GET /cart.csv answers the cart as CSV.",
+      "END PROPOSE",
+      "PROPOSE file and build: Fix the cart total on phones",
+      "The total is one line off on narrow screens.",
+      "Done when: the total matches the sum at 360 px.",
+      "END PROPOSE",
+      "PROPOSE file: Drop it",
+      "A line to reject.",
+    ].join("\n");
+    const made = await runs.propose(message, null);
+    expect(made.map((p) => p.what)).toEqual(["file a new issue: Export the cart as CSV", "file and build a new issue: Fix the cart total on phones", "file a new issue: Drop it"]);
+    const cards = db.suggestionCards("acme/widgets");
+    expect(cards.map((c) => [c.kind, c.run_id, c.issue])).toEqual([
+      ["suggestion", null, null],
+      ["suggestion", null, null],
+      ["suggestion", null, null],
+    ]);
+    expect(cards[0]!.question).toBe("Export the cart as CSV\nThe product manager proposes to file this as a new issue.");
+    expect(cards[0]!.detail).toBe("The owner wants the cart in a spreadsheet.\n\nDone when: GET /cart.csv answers the cart as CSV.");
+    expect(cards[1]!.question).toBe("Fix the cart total on phones\nThe product manager proposes to file this as a new issue and build it.");
+    // Hours on, nothing is filed on its own.
+    await runs.autoAcceptProposals(Date.now() + 3 * 3_600_000);
+    expect(filed).toEqual([]);
+    // Accept files it as written, notes the id as seen, and writes issue.opened by the owner; nothing is queued.
+    await runs.acceptProposal(cards[0]!.id);
+    expect(filed).toEqual([["Export the cart as CSV", "The owner wants the cart in a spreadsheet.\n\nDone when: GET /cart.csv answers the cart as CSV."]]);
+    expect(JSON.parse(db.setting("acme/widgets:issues.seen")!)).toEqual(["7", "8", "57"]);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual([]);
+    let events = db.events(20, "acme/widgets");
+    expect(events.find((e) => e.type === "issue.opened")!.actor).toBe("owner");
+    expect(events.find((e) => e.type === "issue.opened")!.summary).toBe("#57 Export the cart as CSV");
+    expect(events.find((e) => e.type === "proposal.accepted")!.summary).toBe("the owner accepted: file a new issue: Export the cart as CSV, filed as #57");
+    // File and build: filed, then queued to build with an issues.mark event.
+    await runs.acceptProposal(cards[1]!.id);
+    expect(filed).toHaveLength(2);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 57 ready"]);
+    events = db.events(20, "acme/widgets");
+    expect(events.find((e) => e.type === "issues.mark")!.summary).toBe("queued #57 to build: the product manager's proposal");
+    expect(events.filter((e) => e.type === "proposal.accepted").map((e) => e.summary)).toContainEqual("the owner accepted: file and build a new issue: Fix the cart total on phones, filed as #57 and queued to build");
+    // Reject files nothing.
+    runs.rejectProposal(cards[2]!.id);
+    expect(filed).toHaveLength(2);
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
+    expect(db.events(30, "acme/widgets").find((e) => e.type === "proposal.rejected")!.summary).toBe("the owner rejected: file a new issue: Drop it");
+  });
+
+  it("a proposed new issue over the tracker's limits is refused on accept with the reason, and on a tracker that cannot file one the line is left out with an event", async () => {
+    tracker.create = async (title, body) => ({ ...ISSUE, id: "58", title, body });
+    await runs.propose(`PROPOSE file: ${"x".repeat(300)}\nA long title.\nEND PROPOSE`, null);
+    const [long] = db.suggestionCards("acme/widgets");
+    await expect(runs.acceptProposal(long!.id)).rejects.toThrow("a title of at most 250 characters");
+    expect(db.getCard(long!.id)!.status).toBe("open");
+    runs.rejectProposal(long!.id);
+    // No `create`: the line makes no card, and an event says why.
+    delete tracker.create;
+    const made = await runs.propose("Here you go.\n\nPROPOSE file: Export the cart\nA body.\nEND PROPOSE\nPROPOSE later #12: next quarter", null);
+    expect(made.map((p) => p.what)).toEqual(["move #12 to later"]);
+    expect(db.suggestionCards("acme/widgets").map((c) => c.issue)).toEqual(["12"]);
+    expect(db.events(10, "acme/widgets").find((e) => e.type === "proposal.failed")!.summary).toBe("file a new issue: Export the cart was not made: the fake tracker cannot file an issue from here");
   });
 
   it("accepts a move to next or later on its own after two hours, never a close, and not on a pattern the owner wants asked every time", async () => {

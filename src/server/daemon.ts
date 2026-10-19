@@ -365,13 +365,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         fill: async () => {
           const t = config.tracker;
           const proposals = self.runs.proposals().map((x) => x.proposal);
+          const canFile = typeof tracker.create === "function";
           try {
             const [issues, ready, next] = await Promise.all([tracker.open(), t.kind === "linear" && t.readyState ? tracker.ready() : Promise.resolve([]), tracker.next()]);
             const audit = auditIssues({ tracker: t, issues, live: db.liveRuns(project).map((r) => r.issue), ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: true, newIssue: newIssue(t, project) });
             const rank = JSON.parse(db.setting(`${project}:next.rank`) ?? "[]") as string[];
-            return pmBrief({ goal: self.runs.goal(), issues, audit: audit.issues, next: rankNext(next, rank).map((i) => i.id), proposals });
+            return pmBrief({ goal: self.runs.goal(), issues, audit: audit.issues, next: rankNext(next, rank).map((i) => i.id), proposals, canFile });
           } catch (e) {
-            return { ...pmBrief({ goal: self.runs.goal(), issues: [], audit: [], next: [], proposals }), issues: `(the tracker did not answer: ${(e as Error).message}. say so to the owner, and talk about the goal meanwhile)` };
+            return { ...pmBrief({ goal: self.runs.goal(), issues: [], audit: [], next: [], proposals, canFile }), issues: `(the tracker did not answer: ${(e as Error).message}. say so to the owner, and talk about the goal meanwhile)` };
           }
         },
         // A turn that ends with PROPOSE lines makes suggestions, on no run.

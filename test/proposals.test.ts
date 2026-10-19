@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, moveLine, moveWords, parseProposals, proposalCardText, proposalsByIssue, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, fileRefusal, moveLine, moveWords, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -53,10 +53,67 @@ describe("the product manager's proposals", () => {
     for (const move of ["build", "plan"] as const) expect(autoAccepts({ move }, { ts: 0 }, () => false, 10 * AUTO_ACCEPT_MS)).toBe(false);
   });
 
+  it("reads a proposed new issue: its title on the line, its body up to END PROPOSE, the next PROPOSE line or the end; file and build queues it too", () => {
+    const message = [
+      "Two gaps.",
+      "",
+      "PROPOSE file: Export the cart as CSV",
+      "The owner wants the cart in a spreadsheet.",
+      "",
+      "Done when: GET /cart.csv answers the cart as CSV.",
+      "END PROPOSE",
+      "PROPOSE file and build:  Fix the cart   total",
+      "The total is one line off on narrow screens.",
+      "PROPOSE later #12: next quarter",
+      "PROPOSE file: Drop it",
+      "No END PROPOSE: the body runs to the end.",
+      "Done when: it is gone.",
+    ].join("\n");
+    const out = parseProposals(message);
+    expect(out.map((p) => [p.move, p.issue, p.title, p.build])).toEqual([
+      ["file", "", "Export the cart as CSV", false],
+      ["file", "", "Fix the cart total", true],
+      ["later", "12", undefined, undefined],
+      ["file", "", "Drop it", false],
+    ]);
+    expect(out[0]!.body).toBe("The owner wants the cart in a spreadsheet.\n\nDone when: GET /cart.csv answers the cart as CSV.");
+    expect(out[0]!.why).toBe("The owner wants the cart in a spreadsheet.");
+    expect(out[1]!.body).toBe("The total is one line off on narrow screens.");
+    expect(out[3]!.body).toBe("No END PROPOSE: the body runs to the end.\nDone when: it is gone.");
+    expect(out.map((p) => p.what)).toEqual(["file a new issue: Export the cart as CSV", "file and build a new issue: Fix the cart total", "move #12 to later", "file a new issue: Drop it"]);
+    expect(moveLine(out[0]!)).toBe("file it");
+    expect(moveLine(out[1]!)).toBe("file it and build it");
+    // A later line with the same title replaces the earlier; a line with no title is ignored, its body with it.
+    expect(parseProposals("PROPOSE file: A\nfirst\nEND PROPOSE\nPROPOSE file and build: a\nsecond\nEND PROPOSE").map((p) => [p.title, p.build, p.body])).toEqual([["a", true, "second"]]);
+    expect(parseProposals("PROPOSE file:\nno title\nEND PROPOSE\nPROPOSE later #12: x").map((p) => p.what)).toEqual(["move #12 to later"]);
+    // Never on its own, however old.
+    expect(autoAccepts({ move: "file" }, { ts: 0 }, () => false, 10 * AUTO_ACCEPT_MS)).toBe(false);
+  });
+
+  it("writes a new issue's card with its title and body, and refuses one over the tracker's limits with the reason", () => {
+    const [p] = parseProposals("PROPOSE file and build: Export the cart\nWhat and why.\nDone when: it exports.\nEND PROPOSE");
+    expect(proposalCardText(p!, null)).toEqual({ question: "Export the cart\nThe product manager proposes to file this as a new issue and build it.", detail: "What and why.\nDone when: it exports." });
+    expect(fileRefusal(p!)).toBeNull();
+    expect(fileRefusal({ move: "file", title: "x".repeat(TITLE_MAX + 1), body: "" })).toBe(`a title of at most ${TITLE_MAX} characters (this one has ${TITLE_MAX + 1})`);
+    expect(fileRefusal({ move: "file", title: "Fine", body: "y".repeat(BODY_MAX + 1) })).toBe(`a description of at most ${BODY_MAX} characters (this one has ${BODY_MAX + 1})`);
+    expect(fileRefusal({ move: "file", title: "  ", body: "" })).toBe("the issue needs a title");
+    expect(fileRefusal({ move: "build", title: "", body: "" })).toBeNull();
+    // A card with a long body shows its first 1500 characters.
+    const [long] = parseProposals(`PROPOSE file: Long\n${"z".repeat(2000)}\nEND PROPOSE`);
+    expect(proposalCardText(long!, null).detail).toHaveLength(1500);
+    expect(long!.body).toHaveLength(2000);
+    // A new issue is on no issue for the Planning page's chips.
+    expect(proposalsByIssue([{ id: 1, kind: "suggestion", status: "open" }], () => p!).size).toBe(0);
+  });
+
   it("leaves the words of a chat turn without its PROPOSE lines", () => {
     expect(withoutProposals("Build the checkout first.\n\nPROPOSE build #10: it blocks the goal\nPROPOSE later #13: next quarter")).toBe("Build the checkout first.");
     expect(withoutProposals("PROPOSE plan #10: x")).toBe("");
     expect(withoutProposals("Nothing to move.")).toBe("Nothing to move.");
+    // A new issue's body and its END PROPOSE go with the line; without END PROPOSE, everything after it.
+    expect(withoutProposals("Here is the issue.\n\nPROPOSE file: Export the cart\nWhat and why.\n\nDone when: it exports.\nEND PROPOSE\nPROPOSE later #12: next quarter")).toBe("Here is the issue.");
+    expect(withoutProposals("Filed.\nPROPOSE file: A\nbody\nEND PROPOSE\nAnd a word after.")).toBe("Filed.\nAnd a word after.");
+    expect(withoutProposals("PROPOSE file: A\nbody to the end")).toBe("");
   });
 
   it("writes the card: the issue and its title, the move, and why", () => {

@@ -10,18 +10,23 @@
 //   PROPOSE wont-do #14: <why>            the issue is marked as not to be done
 //   PROPOSE duplicate #15 of #9: <why>    the issue is closed as a duplicate, with a comment
 //   PROPOSE split #16: <title> | <title>  the owner gets the pieces as a comment, never new issues
+//   PROPOSE file: <title>                 a new issue, its body on the lines up to `END PROPOSE`
+//   <the what, the why, a Done when: line>   (or up to the next PROPOSE line, or the end)
+//   END PROPOSE
+//   PROPOSE file and build: <title>       the same, queued to build once filed
 //
 // A move to next or later is harmless and auto-accepted two hours later unless the owner asked to
-// be asked every time; starting work, closing, a duplicate and a split wait for the click.
+// be asked every time; starting work, closing, a duplicate, a split and a new issue wait for the click.
 import type { Card, Choice } from "./types.ts";
 import { issueRef } from "./outcome.ts";
 
-export type Move = "build" | "plan" | "next" | "later" | "wont-do" | "duplicate" | "split";
+export type Move = "build" | "plan" | "next" | "later" | "wont-do" | "duplicate" | "split" | "file";
 
 /** One proposal as the setting `<project>:hr.proposal:<card>` keeps it, beside HR's own kinds. */
 export interface IssueProposal {
   kind: "issue";
   move: Move;
+  /** The issue the move is on; empty for `file`: a new issue, not filed until the owner accepts. */
   issue: string;
   /** For `next`: the rank asked for, 1 first; null for the end of the list. */
   rank: number | null;
@@ -32,12 +37,22 @@ export interface IssueProposal {
   why: string;
   /** What the move is, in a few words, for events and the card. */
   what: string;
+  /** For `file`: the new issue's title, its body as the product manager wrote it, and whether it is queued to build once filed. */
+  title?: string;
+  body?: string;
+  build?: boolean;
 }
 
-export const MOVES: readonly Move[] = ["build", "plan", "next", "later", "wont-do", "duplicate", "split"];
+export const MOVES: readonly Move[] = ["build", "plan", "next", "later", "wont-do", "duplicate", "split", "file"];
 /** The moves accepted on their own after `AUTO_ACCEPT_MS` without a word from the owner. */
 export const HARMLESS: readonly Move[] = ["next", "later"];
 export const AUTO_ACCEPT_MS = 2 * 3_600_000;
+/** A new issue's title and body at most: what the board's own "new issue" form takes (`issues/new`). */
+export const TITLE_MAX = 250;
+export const BODY_MAX = 20_000;
+/** A new issue's body on its card, and the chars of it What's next shows as why. */
+const CARD_BODY_CHARS = 1500;
+const WHY_CHARS = 240;
 /** The card's choices, in order: the owner's click is one of them by index. */
 export const PROPOSAL_CHOICES: Choice[] = [
   { label: "accept", description: "make the move the product manager proposes" },
@@ -48,9 +63,12 @@ export const proposalPattern = (move: Move): string => `proposal: ${move}`;
 
 const ID = String.raw`#?([A-Za-z]+-\d+|\d+)`;
 const LINE = new RegExp(String.raw`^PROPOSE\s+(build|plan|next|later|wont-do|won't-do|duplicate|split)\s+${ID}(?:\s+at\s+(\d+))?(?:\s+of\s+${ID})?\s*:\s*(.*)$`, "i");
+/** `PROPOSE file: <title>` or `PROPOSE file and build: <title>`; the body follows on its own lines. */
+const FILE_LINE = /^PROPOSE\s+file(\s+and\s+build)?\s*:\s*(.*)$/i;
+const END_LINE = /^END\s+PROPOSE$/i;
 
 /** What a move is, in a few words. */
-export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of" | "titles">): string {
+export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of" | "titles" | "title" | "build">): string {
   const ref = issueRef(p.issue);
   switch (p.move) {
     case "build":
@@ -67,11 +85,13 @@ export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of
       return `close ${ref} as a duplicate of ${p.of ? issueRef(p.of) : "another issue"}`;
     case "split":
       return `split ${ref} into ${p.titles.length} ${p.titles.length === 1 ? "issue" : "issues"}`;
+    case "file":
+      return `file ${p.build ? "and build " : ""}a new issue: ${p.title ?? ""}`;
   }
 }
 
 /** The move in a few plain words for What's next, where the issue's title stands beside it: `build it now`, `line it up next, at 2`. */
-export function moveLine(p: Pick<IssueProposal, "move" | "rank" | "of" | "titles">): string {
+export function moveLine(p: Pick<IssueProposal, "move" | "rank" | "of" | "titles" | "build">): string {
   switch (p.move) {
     case "build":
       return "build it now";
@@ -87,15 +107,49 @@ export function moveLine(p: Pick<IssueProposal, "move" | "rank" | "of" | "titles
       return `duplicate of ${p.of ? issueRef(p.of) : "another issue"}`;
     case "split":
       return `split into ${p.titles.length}`;
+    case "file":
+      return p.build ? "file it and build it" : "file it";
   }
 }
 
-/** The proposals a report's `PROPOSE …` lines name, in order, one per issue (a later line on the same issue replaces the earlier); none without any. */
-export function parseProposals(message: string): IssueProposal[] {
-  const out = new Map<string, IssueProposal>();
-  for (const raw of message.split("\n")) {
-    const m = raw.trim().match(LINE);
-    if (!m) continue;
+/** What a proposal is keyed by: its issue, or for a new issue its title; a later line on the same key replaces the earlier. */
+export const proposalKeyOf = (p: Pick<IssueProposal, "move" | "issue" | "title">): string => (p.move === "file" ? `file:${(p.title ?? "").toLowerCase()}` : p.issue);
+
+/** A body's first lines on one line, cut to `WHY_CHARS`: what What's next shows under a new issue's title. */
+function firstLines(body: string): string {
+  const para = body.split(/\n\s*\n/)[0] ?? "";
+  const flat = para.replace(/\s+/g, " ").trim();
+  if (!flat) return "(no description)";
+  return flat.length > WHY_CHARS ? `${flat.slice(0, WHY_CHARS - 1)}…` : flat;
+}
+
+/**
+ * The message's lines read in order: each `PROPOSE` line, and for `file` the body under it, which
+ * runs to `END PROPOSE`, the next `PROPOSE` line, or the end of the message.
+ */
+function walk(message: string, on: { proposal(p: IssueProposal): void; words?(line: string): void }): void {
+  const lines = message.split("\n");
+  const starts = (line: string) => FILE_LINE.test(line.trim()) || LINE.test(line.trim());
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!.trim();
+    const file = raw.match(FILE_LINE);
+    if (file) {
+      const body: string[] = [];
+      while (i + 1 < lines.length && !END_LINE.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!)) body.push(lines[++i]!);
+      if (i + 1 < lines.length && END_LINE.test(lines[i + 1]!.trim())) i++;
+      const title = file[2]!.replace(/\s+/g, " ").trim();
+      if (!title) continue;
+      const text = body.join("\n").trim();
+      const p: IssueProposal = { kind: "issue", move: "file", issue: "", rank: null, of: null, titles: [], why: firstLines(text), what: "", title, body: text, build: Boolean(file[1]) };
+      p.what = moveWords(p);
+      on.proposal(p);
+      continue;
+    }
+    const m = raw.match(LINE);
+    if (!m) {
+      on.words?.(lines[i]!);
+      continue;
+    }
     const move = m[1]!.toLowerCase().replace("won't-do", "wont-do") as Move;
     const issue = m[2]!;
     const rank = m[3] ? Number(m[3]) : null;
@@ -109,23 +163,53 @@ export function parseProposals(message: string): IssueProposal[] {
     if (!why) continue;
     const p: IssueProposal = { kind: "issue", move, issue, rank: move === "next" && rank && rank > 0 ? rank : null, of, titles, why, what: "" };
     p.what = moveWords(p);
-    out.delete(issue);
-    out.set(issue, p);
+    on.proposal(p);
   }
+}
+
+/** The proposals a report's `PROPOSE …` lines name, in order, one per issue (a later line on the same issue, or a new issue of the same title, replaces the earlier); none without any. */
+export function parseProposals(message: string): IssueProposal[] {
+  const out = new Map<string, IssueProposal>();
+  walk(message, {
+    proposal(p) {
+      const key = proposalKeyOf(p);
+      out.delete(key);
+      out.set(key, p);
+    },
+  });
   return [...out.values()];
 }
 
-/** A message with its `PROPOSE …` lines taken out: the chat shows the words, What's next the proposals. */
+/** A message with its `PROPOSE …` lines taken out (a new issue's body and its `END PROPOSE` with it): the chat shows the words, What's next the proposals. */
 export function withoutProposals(message: string): string {
-  return message
-    .split("\n")
-    .filter((line) => !LINE.test(line.trim()))
-    .join("\n")
-    .trim();
+  const kept: string[] = [];
+  walk(message, { proposal() {}, words: (line) => kept.push(line) });
+  return kept.join("\n").trim();
 }
 
-/** The card's text: the move on its first line, why under it. */
+/** Why a new issue cannot be filed as proposed (no title, or over the tracker's limits), or null. */
+export function fileRefusal(p: Pick<IssueProposal, "move" | "title" | "body">): string | null {
+  if (p.move !== "file") return null;
+  const title = (p.title ?? "").trim();
+  if (!title) return "the issue needs a title";
+  if (title.length > TITLE_MAX) return `a title of at most ${TITLE_MAX} characters (this one has ${title.length})`;
+  const body = p.body ?? "";
+  if (body.length > BODY_MAX) return `a description of at most ${BODY_MAX} characters (this one has ${body.length})`;
+  return null;
+}
+
+/** A new issue's body as its card shows it: cut to `CARD_BODY_CHARS`, the full text stays in the proposal. */
+function cardBody(body: string): string {
+  const text = body.trim();
+  if (!text) return "(no description)";
+  return text.length > CARD_BODY_CHARS ? `${text.slice(0, CARD_BODY_CHARS - 1)}…` : text;
+}
+
+/** The card's text: the move on its first line, why under it; a new issue's title first, its body under. */
 export function proposalCardText(p: IssueProposal, title: string | null): { question: string; detail: string } {
+  if (p.move === "file") {
+    return { question: `${p.title ?? ""}\nThe product manager proposes to file this as a new issue${p.build ? " and build it" : ""}.`, detail: cardBody(p.body ?? "") };
+  }
   const ref = issueRef(p.issue);
   const head = title ? `${ref} ${title}` : ref;
   return { question: `${head}\nThe product manager proposes to ${p.what}.`, detail: `${p.why}${p.titles.length ? `\n\nPieces:\n${p.titles.map((t) => `- ${t}`).join("\n")}` : ""}` };
@@ -138,13 +222,13 @@ export function autoAccepts(p: Pick<IssueProposal, "move">, card: Pick<Card, "ts
   return !askedEveryTime(proposalPattern(p.move));
 }
 
-/** The open proposals by issue, for the Planning page's chips: each the card and the move. HR's own proposals are another kind. */
+/** The open proposals by issue, for the Planning page's chips: each the card and the move. HR's own proposals are another kind; a new issue is on none. */
 export function proposalsByIssue(cards: Array<Pick<Card, "id" | "kind" | "status">>, of: (card: Pick<Card, "id">) => IssueProposal | null): Map<string, Array<{ card: number; move: Move; what: string }>> {
   const out = new Map<string, Array<{ card: number; move: Move; what: string }>>();
   for (const card of cards) {
     if (card.kind !== "suggestion" || card.status !== "open") continue;
     const p = of(card);
-    if (!p || p.kind !== "issue") continue;
+    if (!p || p.kind !== "issue" || !p.issue) continue;
     const list = out.get(p.issue) ?? [];
     list.push({ card: card.id, move: p.move, what: p.what });
     out.set(p.issue, list);

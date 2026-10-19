@@ -19,7 +19,7 @@ import { BUILT_IN_ROLES, HR_PROMPT, PM_PROMPT, repoPaths } from "../src/paths.ts
 import { secretStore } from "../src/secrets.ts";
 import { pipelineView } from "../src/pipeline.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { NEXT_FREE, nowView, pmBrief, type WhatsNextView, whatsNextView } from "../src/whatsnext.ts";
+import { FILING_WORDS, NEXT_FREE, nowView, pmBrief, type WhatsNextView, whatsNextView } from "../src/whatsnext.ts";
 
 const P = "acme/widgets";
 const tmp = () => mkdtempSync(join(tmpdir(), "shogun-next-"));
@@ -114,7 +114,7 @@ function setup() {
     prompt: () => readFileSync(PM_PROMPT, "utf8"),
     fill: async () => {
       const audit = auditIssues({ tracker: TRACKER, issues: ISSUES, live: [], next: ["12"], newIssue: newIssue(TRACKER, P) });
-      return pmBrief({ goal: runs.goal(), issues: ISSUES, audit: audit.issues, next: ["12"], proposals: proposals().map((x) => x.proposal) });
+      return pmBrief({ goal: runs.goal(), issues: ISSUES, audit: audit.issues, next: ["12"], proposals: proposals().map((x) => x.proposal), canFile: true });
     },
     propose: async (message) => (await runs.propose(message, null)).map((p) => p.what),
   });
@@ -266,15 +266,16 @@ describe("the suggestions", () => {
 
 describe("the brief and the view (pure)", () => {
   it("says no goal yet and no issues plainly, and counts the issues it leaves out", () => {
-    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [] })).toEqual({ goal: "(no goal yet)", issues: "(no open issues)", suggestions: "(none open)" });
+    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: true })).toEqual({ goal: "(no goal yet)", issues: "(no open issues)", suggestions: "(none open)", filing: FILING_WORDS.can });
+    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: false }).filing).toBe(FILING_WORDS.cannot);
     const many = Array.from({ length: 160 }, (_, i) => issue(String(i + 1), `Issue ${i + 1}`));
-    expect(pmBrief({ goal: "g", issues: many, audit: [], next: [], proposals: [] }).issues).toMatch(/\n\n10 more open issues are not shown\.$/);
+    expect(pmBrief({ goal: "g", issues: many, audit: [], next: [], proposals: [], canFile: true }).issues).toMatch(/\n\n10 more open issues are not shown\.$/);
     const [open] = parseProposals("PROPOSE plan #4: needs a plan");
-    expect(pmBrief({ goal: "g", issues: [], audit: [], next: [], proposals: [open!] }).suggestions).toBe("- queue #4 to plan: needs a plan");
+    expect(pmBrief({ goal: "g", issues: [], audit: [], next: [], proposals: [open!], canFile: true }).suggestions).toBe("- queue #4 to plan: needs a plan");
   });
 
   it("names a Linear issue's state, and takes a suggestion's title from its card when the tracker did not answer", () => {
-    const brief = pmBrief({ goal: "g", issues: [issue("ENG-7", "Export to CSV", { state: "Backlog" })], audit: [], next: [], proposals: [] });
+    const brief = pmBrief({ goal: "g", issues: [issue("ENG-7", "Export to CSV", { state: "Backlog" })], audit: [], next: [], proposals: [], canFile: true });
     expect(brief.issues).toContain("- ENG-7 Export to CSV\n  not queued · state: Backlog");
     const [p] = parseProposals("PROPOSE later #9: next quarter");
     const view = whatsNextView({ goal: "", role: { exists: true, on: true }, proposals: [{ card: { id: 1, ts: 0, question: "#9 Export to CSV\nThe product manager proposes to move #9 to later." }, proposal: p! }], issues: null, next: null, error: "could not read the issues: offline", chat: { status: "none", messages: [], attach: null, quietSince: null } });

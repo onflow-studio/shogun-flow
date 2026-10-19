@@ -15,7 +15,7 @@ import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } fr
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
-import type { IssueProposal } from "../core/proposals.ts";
+import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
@@ -327,7 +327,7 @@ export function makeApi(d: ApiDeps): Hono {
       noteNewIssues(p, issues);
       const proposals: NonNullable<IssueAudit["proposals"]> = {};
       // A harness may serve a project with no run manager: then there are no proposals.
-      for (const { card, proposal } of typeof p.runs.proposals === "function" ? p.runs.proposals() : []) (proposals[proposal.issue] ??= []).push({ card: card.id, move: proposal.move, what: proposal.what });
+      for (const { card, proposal } of typeof p.runs.proposals === "function" ? p.runs.proposals() : []) if (proposal.issue) (proposals[proposal.issue] ??= []).push({ card: card.id, move: proposal.move, what: proposal.what });
       return { ...view, pull: pullView(p, view, next, live), proposals };
     })();
     auditCache.set(p.project, { at: Date.now(), audit: made });
@@ -1875,8 +1875,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (!accept) return p.runs.rejectProposal(card.id, "owner");
     await p.runs.acceptProposal(card.id, "owner");
     auditCache.delete(p.project);
-    // Queued to build or to plan: the next pass is now, not in a minute.
-    if (proposal.move === "build" || proposal.move === "plan") void d.dispatch();
+    // Queued to build or to plan (a new issue filed and built too): the next pass is now, not in a minute.
+    if (proposal.move === "build" || proposal.move === "plan" || (proposal.move === "file" && proposal.build)) void d.dispatch();
   };
   app.post("/api/p/:project/suggestions/:id/:answer{accept|reject}", async (c) => {
     const p = served(c);
@@ -2147,9 +2147,6 @@ const MERGE_TTL_MS = 20_000;
 const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
 const ISSUE_ID = /^[\w-]{1,64}$/;
-/** A new issue's title and description, within what GitHub and Linear take. */
-const TITLE_MAX = 250;
-const BODY_MAX = 20_000;
 
 /** What the guard answers a request that is not the board's own. */
 const NOT_ALLOWED = "not allowed: the board's API answers the board only";

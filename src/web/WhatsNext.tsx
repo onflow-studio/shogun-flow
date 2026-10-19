@@ -25,7 +25,7 @@ function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; on
     <li className="flex items-start gap-3 border-b border-border px-page py-2.5 last:border-b-0 max-md:flex-wrap" data-suggestion={s.card}>
       <div className="min-w-0 flex-1 max-md:basis-full">
         <div className="flex min-w-0 items-baseline gap-x-2 text-13 max-md:flex-wrap">
-          <span className="verbatim flex-none whitespace-nowrap text-12 text-muted">{issueRef(s.issue)}</span>
+          <span className="verbatim flex-none whitespace-nowrap text-12 text-muted">{s.issue ? issueRef(s.issue) : "new issue"}</span>
           {s.url ? (
             <a href={s.url} target="_blank" rel="noreferrer" className="verbatim min-w-0 text-text no-underline hover:underline md:truncate" title={s.title}>
               {s.title}
@@ -42,9 +42,14 @@ function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; on
         <div className="verbatim mt-0.5 text-12 text-muted">
           {s.why} · <Ago ts={s.ts} />
         </div>
+        {s.refused ? (
+          <div className="verbatim mt-0.5 text-12 text-danger" data-refused>
+            cannot be filed as written: {s.refused}
+          </div>
+        ) : null}
       </div>
       <span className="flex flex-none items-center gap-2 max-md:ml-auto">
-        <Button disabled={busy} onClick={() => onAnswer(s.card, true)}>
+        <Button disabled={busy || Boolean(s.refused)} onClick={() => onAnswer(s.card, true)}>
           accept
         </Button>
         <Button variant="ghost" disabled={busy} onClick={() => onAnswer(s.card, false)}>
