@@ -166,6 +166,10 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
             </a>
           )}
           <span className="verbatim text-muted">{run.branch}</span>
+          <span className="verbatim text-muted" data-agent={run.agent} data-account={run.account ?? undefined}>
+            {run.agent}
+            {run.account ? ` · ${run.account}` : ""}
+          </span>
           {run.stage && live && <span className="verbatim text-muted">{run.stage}</span>}
         </div>
         {(live || used > 0) && (

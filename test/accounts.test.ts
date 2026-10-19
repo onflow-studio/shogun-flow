@@ -3,6 +3,7 @@ import {
   type Account,
   type AccountState,
   type AccountUsage,
+  accountsOf,
   accountViews,
   anyOpen,
   atCap,
@@ -337,6 +338,36 @@ describe("the pool of accounts", () => {
     expect(balanceOf(HomeConfigSchema.parse({}))).toEqual(BALANCE);
     expect(balanceOf(HomeConfigSchema.parse({ balance: { full5: 70, burn: { high: 20 } } }))).toEqual({ ...BALANCE, full5: 70, burn: { ...BALANCE.burn, high: 20 } });
     expect(HomeConfigSchema.safeParse({ balance: { full5: 0 } }).success).toBe(false);
+  });
+});
+
+describe("a mixed pool", () => {
+  it("spans the kinds a run may take: the score picks across them, the line names each account's agent, and one kind alone sees only its own", () => {
+    const state = stateOf({ main: win(0.7, 4 * HOUR), spare: win(0.8, 4 * HOUR), "codex-one": win(0.2, 4 * HOUR) });
+    expect(accountsOf(pool, ["claude", "codex"]).map((a) => a.name)).toEqual(["main", "spare", "codex-one"]);
+    expect(accountsOf(pool, "codex").map((a) => a.name)).toEqual(["codex-one"]);
+    expect(accountsOf(pool, []).length).toBe(0);
+    // Both Claude accounts project full; the Codex one has room, so a run that may take either goes there.
+    const pick = pickAccount(pool, state, ["claude", "codex"], NOW);
+    expect(pick).toMatchObject({ account: { name: "codex-one", agent: "codex" }, taken: false });
+    expect(pick.ranked.map((s) => [s.name, s.agent, s.verdict])).toEqual([
+      ["codex-one", "codex", "ok"],
+      ["main", "claude", "full"],
+      ["spare", "claude", "full"],
+    ]);
+    expect(pickLine(pick)).toBe("account codex-one (codex) (ok, score 50: 5h 20% now, ~40% in 2 h, resets 16:00) over main (claude) full 90, spare (claude) full 100");
+    // Claude alone, the same accounts: nothing open, a run that must start is taken onto the least bad one, and the line names no agent.
+    const claude = pickAccount(pool, state, "claude", NOW);
+    expect(claude).toMatchObject({ account: { name: "main" }, taken: true });
+    expect(pickLine(claude)).toMatch(/^account main \(full, taken: no account is open, score 90: /);
+    expect(anyOpen(pool, state, "claude", NOW)).toBe(false);
+    expect(anyOpen(pool, state, ["claude", "codex"], NOW)).toBe(true);
+    expect(atCap(pool, state, ["claude", "codex"], NOW)).toBe(false);
+    // Every account of the two kinds held: the earliest reset among them.
+    const held = stateOf({ main: hit(NO_USAGE, NOW, NOW + 2 * HOUR), spare: hit(NO_USAGE, NOW, NOW + 3 * HOUR), "codex-one": hit(NO_USAGE, NOW, NOW + HOUR) });
+    expect(pickAccount(pool, held, ["claude", "codex"], NOW).account).toBeNull();
+    expect(nextReset(pool, held, ["claude", "codex"], NOW)).toBe(NOW + HOUR);
+    expect(nextReset(pool, held, "claude", NOW)).toBe(NOW + 2 * HOUR);
   });
 });
 

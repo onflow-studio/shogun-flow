@@ -4268,3 +4268,110 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     again.close();
   });
 });
+
+describe("a mixed pool: agent auto", () => {
+  const NOON = new Date(2026, 9, 10, 12, 0, 0, 0).getTime();
+  /** A five-hour window 90% spent, four hours from its reset: full for any new run. */
+  const full = { used: 0.9, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON };
+  const accounts = () => [
+    { name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main" },
+    { name: "cx", agent: "codex", home: "/home/sample/.shogun/accounts/cx" },
+  ];
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  const start = (id: string) => db.runEvents(id).find((e) => e.type === "run.start")!.summary;
+  /** What the Codex agent answers about loading its config in a checkout, and the checkouts it was asked about. */
+  let ready: string | null;
+  let asked: string[];
+  beforeEach(() => {
+    ready = null;
+    asked = [];
+    const codex = new CodexAgent();
+    codex.ready = async (workdir) => {
+      asked.push(workdir);
+      return ready;
+    };
+    deps.accounts = accounts;
+    deps.agents = { codex };
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, lanes, agent: "auto" });
+    extraRoles = [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}} with care.\n\n## codex\n\nWork on #{{number}} the Codex way.\n\n## Then\n\nPush.\n", "repository")];
+    runs = new RunManager(deps);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOON);
+  });
+
+  it("with the Claude accounts full, a builder starts on Codex with the role's codex section; the reviewer after it stays on Claude", async () => {
+    try {
+      review = true;
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex", account: "cx" });
+      expect(launchScript(run.id)).toContain("CODEX_HOME='/home/sample/.shogun/accounts/cx'");
+      expect(launchScript(run.id)).toContain("exec codex ");
+      expect(start(run.id)).toContain("· account cx (codex) (ok, score 70: 5h 50%? now, ~70% in 2 h) over main (claude) full 100 · on codex");
+      // Codex was asked once whether it loads its config in this checkout, before the run went there.
+      expect(asked).toEqual([run.workdir]);
+      // The prompt is the file's codex section, with its own headings; the body before it stays with Claude.
+      expect(prompt(run.id)).toContain("Work on #7 the Codex way.");
+      expect(prompt(run.id)).toContain("## Then");
+      expect(prompt(run.id)).not.toContain("with care");
+      // It pushes, and the reviewer that follows is Claude's, taken onto the full account rather than onto Codex.
+      tracker.checks = "green";
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+      const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+      expect(reviewer).toMatchObject({ agent: "claude", account: "main", pr: 41 });
+      expect(start(reviewer.id)).toContain("· account main (full, taken: no account is open, score 100:");
+      expect(start(reviewer.id)).not.toContain("on codex");
+      expect(launchScript(reviewer.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
+      expect(asked).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a repository whose Codex config is broken gets its builder on Claude, with a run.warn event, and the check is kept ten minutes", async () => {
+    try {
+      ready = "Failed to read config file /home/sample/.codex/config.toml: Operation not permitted";
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
+      expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")!.summary).toBe("codex does not load its config in this repository (Failed to read config file /home/sample/.codex/config.toml: Operation not permitted): the run goes on claude instead");
+      expect(start(run.id)).toContain("· account main (full, taken: no account is open");
+      expect(start(run.id)).not.toContain("on codex");
+      expect(prompt(run.id)).toContain("Work on #7 with care.");
+      expect(prompt(run.id)).not.toContain("Codex way");
+      // The next builder within ten minutes asks nothing again.
+      vi.setSystemTime(NOON + 5 * 60_000);
+      const other = await runs.start(OTHER, "dispatcher");
+      expect(db.getRun(other.id)).toMatchObject({ agent: "claude" });
+      expect(asked).toEqual([run.workdir]);
+      // Past them, it is asked again, and Codex now loading its config takes the run.
+      ready = null;
+      vi.setSystemTime(NOON + 11 * 60_000);
+      await runs.stop(run.id);
+      const third = await runs.start(ISSUE, "owner");
+      expect(asked).toHaveLength(2);
+      expect(db.getRun(third.id)).toMatchObject({ agent: "codex", account: "cx" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("every other place stays on Claude under auto: a planner takes the Claude account whatever Codex's room, and a role naming codex outright goes there", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const plan = await runs.plan({ ...ISSUE, labels: ["plan"] }, "owner");
+      expect(db.getRun(plan.id)).toMatchObject({ agent: "claude", account: "main", role: "planner" });
+      expect(asked).toEqual([]);
+      await runs.stop(plan.id);
+      extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}.", "repository")];
+      runs = new RunManager(deps);
+      const run = await runs.start(OTHER, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex", account: "cx" });
+      // Named outright, there is no fallback to check for.
+      expect(asked).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

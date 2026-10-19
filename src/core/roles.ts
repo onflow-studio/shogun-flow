@@ -1,10 +1,11 @@
 // A role is a markdown file: frontmatter (name, title, description, model, agent, on, default) and the
-// prompt a session starts with. The built-in ones ship in the package; a file of the same name in
+// prompt a session starts with; a `## codex` heading opens the prompt a Codex session gets instead. The built-in ones ship in the package; a file of the same name in
 // the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
 // when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { splitCodex } from "./auto.ts";
 import { eventWords, parseSlots, parseSpan, slotsText, type Slot } from "./schedule.ts";
 import { isTier, type Tier, TIERS } from "./tiers.ts";
 
@@ -49,7 +50,7 @@ export interface Role {
   title: string;
   description: string;
   model: string | null;
-  /** The agent the role runs on; null = the one in the configuration. */
+  /** The agent the role runs on (`claude`, `codex`, or `auto`: any agent with an account, at the `build` place; `src/core/auto.ts`); null = the one in the configuration. */
   agent: string | null;
   /** The account the role's runs are pinned to (`src/core/accounts.ts`); null = the pool's choice. */
   account: string | null;
@@ -71,7 +72,10 @@ export interface Role {
   defaultOff: boolean;
   /** `paths: src/web/**, *.css`: a role at `after-build` that reads only pull requests touching a matching file; one touching none passes it without a session. Null reads every pull request. */
   paths: string[] | null;
+  /** The prompt a session starts with: the body before its `## codex` heading, when it has one. */
   prompt: string;
+  /** The body from a `## codex` heading to the end of the file: what a Codex session gets in place of `prompt` (`promptFor`); null without one, and the same prompt goes to every agent. */
+  codexPrompt: string | null;
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
   source: "built-in" | "repository";
@@ -162,7 +166,7 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     only,
     defaultOff: /^(off|false|no|0)$/i.test(meta.default ?? ""),
     paths: paths.length ? paths : null,
-    prompt: (m ? m[2]! : text).trim(),
+    ...splitCodex(m ? m[2]! : text),
     version: createHash("sha256").update(text).digest("hex").slice(0, 8),
     source,
   };

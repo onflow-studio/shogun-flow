@@ -12,6 +12,7 @@ import { ConfigSchema, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, partsOn, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
@@ -1005,6 +1006,31 @@ describe("adapters and config", () => {
     expect(role).toMatchObject({ name: "builder", title: "Builder", model: "opus", source: "built-in" });
     expect(fillPrompt(role.prompt, { number: 4, repo: "acme/widgets" })).toBe("Work on #4 of acme/widgets. {{unknown}}");
     expect(parseRole("x.md", "just a prompt", "repository")).toMatchObject({ name: "x", prompt: "just a prompt" });
+  });
+
+  it("a role file's ## codex section is the prompt a Codex session gets, and agent: auto spans the agents for a builder alone", () => {
+    const role = parseRole("builder.md", "---\nname: builder\nagent: auto\n---\nWork on #{{number}}.\n\n## Codex\n\nWork on #{{number}}, Codex style.\n\n## Then\n\nPush.\n", "repository");
+    expect(role).toMatchObject({ agent: AUTO, prompt: "Work on #{{number}}.", codexPrompt: "Work on #{{number}}, Codex style.\n\n## Then\n\nPush." });
+    expect(promptFor(role, "codex")).toBe(role.codexPrompt);
+    expect(promptFor(role, "claude")).toBe(role.prompt);
+    // Without the section the same prompt goes to both; a heading written differently is prose.
+    const plain = parseRole("reviewer.md", "---\nname: reviewer\n---\nReview it.", "repository");
+    expect(plain.codexPrompt).toBeNull();
+    expect(promptFor(plain, "codex")).toBe("Review it.");
+    expect(splitCodex("Body\n\n##codex\nnot a heading\n")).toEqual({ prompt: "Body\n\n##codex\nnot a heading", codexPrompt: null });
+    // The version is the whole file's: a changed Codex section is a new version too.
+    expect(parseRole("builder.md", "---\nname: builder\n---\nWork.\n\n## codex\n\nWork, Codex style.\n", "repository").version).not.toBe(parseRole("builder.md", "---\nname: builder\n---\nWork.\n\n## codex\n\nWork, another way.\n", "repository").version);
+    // Where auto may land: every known agent at build, the base one anywhere else; an agent named outright is itself.
+    expect(agentKinds(AUTO, "build", ["claude", "codex"])).toEqual(["claude", "codex"]);
+    for (const place of ["plan", "before-build", "after-build", "red", "after-merge", null] as const) expect(agentKinds(AUTO, place, ["claude", "codex"]), String(place)).toEqual(["claude"]);
+    expect(agentKinds("codex", "after-build", ["claude", "codex"])).toEqual(["codex"]);
+    expect(agentKinds("claude", "build", ["claude", "codex"])).toEqual(["claude"]);
+    expect(baseAgent(AUTO)).toBe("claude");
+    expect(baseAgent("codex")).toBe("codex");
+    expect(expandKinds([AUTO, null, "codex"], ["claude", "codex"])).toEqual(["claude", "codex"]);
+    expect(agentsInUse(AUTO, [{ agent: null }])).toEqual(["claude", "codex"]);
+    expect(ConfigSchema.parse({ agent: { kind: "auto" } }).agent.kind).toBe("auto");
+    expect(ConfigSchema.safeParse({ agent: { kind: "any" } }).success).toBe(false);
   });
 
   it("reads when a role runs: a place in the pipeline or a schedule", () => {

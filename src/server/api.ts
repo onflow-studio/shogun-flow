@@ -10,7 +10,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
-import { AGENT_KINDS, agentsInUse } from "../adapters/agents.ts";
+import { AGENT_CHOICES, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
@@ -1940,7 +1940,7 @@ export function makeApi(d: ApiDeps): Hono {
       if (proposal.content === null) {
         if (existsSync(file)) unlinkSync(file);
       } else {
-        const checked = checkRole(proposal.name, proposal.content, p.roles(), AGENT_KINDS);
+        const checked = checkRole(proposal.name, proposal.content, p.roles(), AGENT_CHOICES);
         if ("error" in checked) throw new Error(checked.error);
         mkdirSync(p.rolesDir, { recursive: true });
         writeFileSync(file, proposal.content);
@@ -2016,7 +2016,7 @@ export function makeApi(d: ApiDeps): Hono {
     const p = hrSession(c);
     const name = c.req.param("name");
     const { content } = z.object({ content: z.string().min(1).max(60_000) }).parse(await c.req.json());
-    const checked = checkRole(name, content.endsWith("\n") ? content : `${content}\n`, p.roles(), AGENT_KINDS);
+    const checked = checkRole(name, content.endsWith("\n") ? content : `${content}\n`, p.roles(), AGENT_CHOICES);
     if ("error" in checked) throw new Error(checked.error);
     const file = join(p.rolesDir, `${name}.md`);
     if (ownersRole(name, checked.role, p.roles())) {

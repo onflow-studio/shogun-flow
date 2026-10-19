@@ -851,6 +851,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
   const linear = d("tracker.kind") === "linear";
   const codex = d("agent.kind") === "codex";
+  // Under auto a builder may land on Codex, so its key is offered; the permission texts stay Claude Code's, the agent every other role runs on.
+  const codexToo = codex || d("agent.kind") === "auto";
   const secret = (name: SecretView["name"]) => <Secret
       secret={secrets.find((s) => s.name === name)}
       onChange={(s) => {
@@ -921,11 +923,11 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
     agent: () => (
       <Panel {...head("agent")}>
-        <Line label="agent" hint="what every role runs on, unless its role names another" error={errors["agent.kind"]}>
+        <Line label="agent" hint="what every role runs on, unless its role names another; auto: a builder takes the account with the most room, claude code's or codex's, every other role runs on claude code" error={errors["agent.kind"]}>
           <Choice
             label="agent"
             value={d("agent.kind") as string}
-            options={[["claude", "claude code"], ["codex", "codex"]]}
+            options={[["claude", "claude code"], ["codex", "codex"], ["auto", "auto"]]}
             onChange={(k) => {
               // A model is one agent's: another agent starts on its own default.
               if (k !== d("agent.kind")) set("agent.model", null);
@@ -935,7 +937,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         </Line>
         <ModelPick key={String(d("agent.kind"))} kind={String(d("agent.kind"))} value={String(d("agent.model") ?? "")} error={errors["agent.model"]} onChange={(v) => set("agent.model", v)} />
         <TriageLine roles={roles} agent={String(d("agent.kind"))} off={(d("roles.off") as string[] | undefined) ?? []} />
-        {codex && secret("OPENAI_API_KEY")}
+        {codexToo && secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <McpServers value={saved.agent.mcpServers} />
         <div className="border-b border-border px-6 py-4 max-md:px-4">
