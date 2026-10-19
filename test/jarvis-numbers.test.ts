@@ -116,16 +116,19 @@ describe("Jarvis's numbers", () => {
     expect(await issueTokens.run({ project: "widgets", issue: "43" }, fake({ [`${W}/issues/43/runs`]: { runs: [] }, [`${W}/history?q=%2343`]: { runs: [] } }))).toBe("No run on issue 43 yet, so no tokens.");
   });
 
-  it("says the accounts' headroom and the usage limit", async () => {
+  it("says the accounts' verdicts in words, their windows, pace and runs, and the usage limit", async () => {
     const accounts: AccountView[] = [
-      { name: "personal", agent: "claude", headroom: 0.62, exhausted: false, resetsAt: null, heardAt: NOW, fiveHour: { used: 0.38, resetsAt: null }, sevenDay: { used: 0.2, resetsAt: null }, has5h: true, source: "statusline", runs: 2, tiers: ["high", "medium"], verdict: "ok", reason: "5h 38% now, ~98% in 2 h · 2 live", score: 118 },
-      { name: "work1", agent: "claude", headroom: 0, exhausted: true, resetsAt: NOW + 2 * HOUR, heardAt: NOW, fiveHour: { used: 1, resetsAt: NOW + 2 * HOUR }, sevenDay: { used: null, resetsAt: null }, has5h: true, source: "limit", runs: 0, tiers: [], pinned: true, verdict: "held", reason: "at its limit, resets 14:00", score: 100 },
+      { name: "personal", agent: "claude", headroom: 0.62, exhausted: false, resetsAt: NOW + HOUR, heardAt: NOW, fiveHour: { used: 0.38, resetsAt: NOW + HOUR }, sevenDay: { used: 0.2, resetsAt: null }, has5h: true, source: "statusline", runs: 2, tiers: ["high", "medium"], verdict: "ok", reason: "5h 38% now, ~98% in 2 h · 2 live", score: 118, used5: 38, projected5: 98, used7: 20, pace7: 12.4, words: "ok", pace: "+12% ahead of the week" },
+      { name: "work1", agent: "claude", headroom: 0, exhausted: true, resetsAt: NOW + 2 * HOUR, heardAt: NOW, fiveHour: { used: 1, resetsAt: NOW + 2 * HOUR }, sevenDay: { used: null, resetsAt: null }, has5h: true, source: "limit", runs: 0, tiers: [], pinned: true, verdict: "held", reason: "at its limit, resets 14:00", score: 100, used5: 100, projected5: 100, used7: null, pace7: null, words: "held until 20:00", pace: null },
+      { name: "codex-one", agent: "codex", headroom: 0.5, exhausted: false, resetsAt: null, heardAt: null, fiveHour: { used: null, resetsAt: null }, sevenDay: { used: null, resetsAt: null }, has5h: true, source: null, runs: 0, tiers: [], verdict: "pacing", reason: "5h 50%? now", score: 70, used5: null, projected5: 70, used7: null, pace7: null, words: "pacing", pace: null },
     ];
     const ctx = fake({ "/api/accounts": { accounts }, "/api/overview": { limit: "Claude's usage limit, resumes ~20:00" } });
     const said = await listAccounts.run({}, ctx);
     expect(said).toContain("Claude's usage limit, resumes about 20:00.");
-    expect(said).toContain("personal, claude: about 62 percent headroom, 2 runs on it now.");
-    expect(said).toContain("work1, claude, pinned: exhausted, back today at 20:00.");
+    expect(said).toContain("3 accounts.");
+    expect(said).toContain("personal, claude: ok; five hours 38 percent used, resets today at 19:00; week 20 percent used; 12 points ahead of the week; 2 runs on it now.");
+    expect(said).toContain("work1, claude, pinned: held, back today at 20:00.");
+    expect(said).toContain("codex-one, codex: pacing; no reading yet.");
     expect(await listAccounts.run({}, fake({ "/api/accounts": { accounts: [] }, "/api/overview": { limit: null } }))).toBe("No pool of accounts: each agent runs on your own login.");
   });
 

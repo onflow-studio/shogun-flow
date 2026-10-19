@@ -9,6 +9,7 @@ import { STAGE_MEANS } from "./define.ts";
 import type { HelpSection } from "./help.ts";
 import type { IssueState } from "./history.ts";
 import type { Run } from "../core/types.ts";
+import type { Verdict } from "../core/accounts.ts";
 
 /** A project's pulse on the header's strip, by name: the same strings `PULSES` in ProjectsStrip.tsx lists. */
 type Pulse = "moving" | "working" | "questions" | "stalled" | "off" | "setting-up";
@@ -53,7 +54,15 @@ export type ChipKind =
   | `flag:${AuditIssue["flags"][number]}`
   | `audit:${Exclude<AuditIssue["state"], "open">}`
   | `proposal:${Move}`
-  | `pulse:${Pulse}`;
+  | `pulse:${Pulse}`
+  | `verdict:${Verdict}`
+  | `window:5h`
+  | `window:7d`
+  | "pace"
+  | "score"
+  | "weight"
+  | "pinned"
+  | "live-runs";
 
 /** A line as a sentence: capitalised, with its full stop. */
 const sentence = (line: string) => `${line[0]!.toUpperCase()}${line.slice(1)}.`;
@@ -166,6 +175,19 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "pulse:stalled": { means: "The project stopped: nothing worked in the last 30 minutes, or something holds it.", next: "Home names the reason under the project.", help: "several-repositories" },
   "pulse:off": { means: "The project is off: nothing new starts there.", next: `${YOURS}go live from its header switch.`, help: "several-repositories" },
   "pulse:setting-up": { means: "The project was added but not started yet.", next: `${YOURS}finish its setup.`, help: "several-repositories" },
+
+  "verdict:ok": { means: "The account is open: a new run of its agent may take it, and the one with the lowest score does.", next: "Nothing to do.", help: "several-repositories" },
+  "verdict:pacing": { means: "The account is spending its week faster than an even pace, so it is the last resort: a new run takes it only when no account is ok.", next: `${NOTHING}it is ok again once the week catches up, or at the weekly reset.`, help: "several-repositories" },
+  "verdict:full": { means: "The account's five-hour window would be near its limit two hours into a new run, or its week is near the limit already, so no new run takes it.", next: `${NOTHING}runs on it go on; it opens again at its reset.`, help: "several-repositories" },
+  "verdict:busy": { means: "The account has as many live runs as its weight allows, so no new run takes it until one ends.", next: `${YOURS}raise its weight to let it take more at once; nothing has stalled.`, help: "several-repositories" },
+  "verdict:held": { means: "The account hit its usage limit: nothing starts on it, and a run that was on it moved to another account, until the time shown.", next: `${NOTHING}it opens again at its reset; the status line says when.`, help: "several-repositories" },
+  "window:5h": { means: "The five-hour window: how much of it the account has used, read from the agent's own words after each turn, and when it resets.", next: `${NOTHING}the daemon projects where it will be two hours into a new run before picking the account.`, help: "several-repositories" },
+  "window:7d": { means: "The weekly window: how much of it the account has used, and when it resets.", next: `${NOTHING}an account spending its week ahead of pace is the last one picked.`, help: "several-repositories" },
+  pace: { means: "How far the weekly window is ahead of or behind an even spend: at mid-week an even account is at 50%.", next: `${NOTHING}ahead by more than the pacing threshold makes the account the last resort.`, help: "several-repositories" },
+  score: { means: "The number the pick ranks accounts by: the five-hour % projected two hours into a new run, or the week's % plus how far it is ahead of pace, whichever is higher, plus ten points per live run. Lowest wins.", next: `${NOTHING}the run's start event says which account it took and why.`, help: "several-repositories" },
+  weight: { means: "How many live runs the account takes at once, in units of the pool's cap: ×2 takes twice as many before it reads as busy.", next: `${YOURS}change it here; it saves to the machine's config.`, help: "several-repositories" },
+  pinned: { means: "Pinned: every run of its agent takes this account while it is ok; the others are taken only when it is not.", next: `${YOURS}unpin it to let the pool pick by score again.`, help: "several-repositories" },
+  "live-runs": { means: "The runs on the account right now, each with its tier, over every project on this machine.", next: `${NOTHING}each one adds ten points to the account's score while it runs.`, help: "several-repositories" },
 };
 
 /** The checks' chip kind; null when the code host did not say. */

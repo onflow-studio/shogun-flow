@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Db } from "../src/core/db.ts";
-import { KEEP_METRICS_MS, POINTS, type Sample, sampleOf, slices, slicesOf, thin, windowHours } from "../src/core/metrics.ts";
+import { accountSeries, KEEP_METRICS_MS, POINTS, type Sample, sampleOf, slices, slicesOf, thin, windowHours } from "../src/core/metrics.ts";
 import { barShare } from "../src/web/Graphs.tsx";
 
 const T0 = Date.UTC(2026, 9, 8, 12);
@@ -37,6 +37,20 @@ describe("the machine's samples", () => {
     const s = sampleOf({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, machine: { loadPerCore: 0.8, freeMemory: 0.4 }, headroom: { main: 1.4, spare: -1 } });
     expect(s).toEqual({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, load: 0.8, memory: 0.4, headroom: { main: 1, spare: 0 } });
     expect(sampleOf({ ts: T0, agents: NaN, merges: 0, opened: 0, answered: 0, machine: null, headroom: {} })).toMatchObject({ agents: 0, load: 0, memory: 0 });
+  });
+
+  it("cut an account's readings into the graph's slices: each one's peak five-hour %, null with none, and what stands now", () => {
+    const spans = [{ from: T0, to: T0 + 2 * 3_600_000 }, { from: T0 + 2 * 3_600_000, to: T0 + 4 * 3_600_000 }, { from: T0 + 4 * 3_600_000, to: T0 + 6 * 3_600_000 }];
+    const samples = [
+      { at: T0 + 10 * MIN, fiveHour: 0.2 },
+      { at: T0 + 90 * MIN, fiveHour: 0.55 },
+      { at: T0 + 100 * MIN, fiveHour: 0.4 },
+      { at: T0 + 150 * MIN, fiveHour: null },
+      { at: T0 + 5 * 60 * MIN, fiveHour: 1.4 },
+    ];
+    const s = accountSeries({ name: "main", agent: "claude" }, spans, samples);
+    expect(s).toEqual({ name: "main", agent: "claude", points: [{ from: spans[0]!.from, to: spans[0]!.to, used5: 55 }, { from: spans[1]!.from, to: spans[1]!.to, used5: null }, { from: spans[2]!.from, to: spans[2]!.to, used5: 100 }], now: 100 });
+    expect(accountSeries({ name: "spare", agent: "codex" }, spans, []).now).toBeNull();
   });
 
   it("are kept in the database, counted off the events and cards, read back thinned, and swept past a week", () => {

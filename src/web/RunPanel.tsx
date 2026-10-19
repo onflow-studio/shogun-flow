@@ -6,6 +6,7 @@ import { usePoll } from "./poll.ts";
 import { Markdown } from "./Markdown.tsx";
 import { RevertButton } from "./Revert.tsx";
 import { Ago, Button, Elapsed, Empty, RoleSquare, RunMark, statusLabel } from "./ui.tsx";
+import { onWords, rehomeMove } from "../core/accounts.ts";
 
 /** The run panel's width when dragged from its edge (Development and History share it); untouched, it takes 1.4 parts of the row up to 60%. */
 export const RUN_PANEL_BOUNDS = { min: 360, max: 1200 };
@@ -98,6 +99,11 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
   // A finished run's summary takes the panel and its events fold under a header; with no summary, they show.
   const eventsOpen = eventsShown ?? !run.last_message;
   const shown = detail.screen.replace(/\n+$/, "") || "the session has not drawn anything yet";
+  // The moves to another account on a usage limit, from the run's own `run.rehome` events.
+  const moves = detail.events.filter((e) => e.type === "run.rehome").flatMap((e) => {
+    const m = rehomeMove(e.summary);
+    return m ? [{ id: e.id, at: e.ts, ...m }] : [];
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -166,12 +172,20 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
             </a>
           )}
           <span className="verbatim text-muted">{run.branch}</span>
-          <span className="verbatim text-muted" data-agent={run.agent} data-account={run.account ?? undefined}>
-            {run.agent}
-            {run.account ? ` · ${run.account}` : ""}
+          <span className="verbatim text-muted" data-agent={run.agent} data-account={run.account ?? undefined} data-tier={run.tier ?? undefined}>
+            {onWords(run)}
           </span>
           {run.stage && live && <span className="verbatim text-muted">{run.stage}</span>}
         </div>
+        {moves.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted" data-rehomed>
+            {moves.map((m) => (
+              <span key={m.id}>
+                moved from <span className="verbatim">{m.from}</span> to <span className="verbatim">{m.to}</span> on its usage limit, <Ago ts={m.at} /> ago
+              </span>
+            ))}
+          </div>
+        )}
         {(live || used > 0) && (
           <div className="mt-1 flex flex-wrap gap-x-4 text-12 text-muted">
             <span>
@@ -181,11 +195,6 @@ export function RunPanel({ project, base, id, tick, roleIndex, onError }: { proj
               cache {tokens(run.tokens_cache_read)} read · {tokens(run.tokens_cache_write)} written
             </span>
             {run.model && <span className="verbatim text-muted">{run.model}</span>}
-            {run.tier && (
-              <span className="verbatim text-muted" data-tier={run.tier}>
-                tier {run.tier}
-              </span>
-            )}
           </div>
         )}
       </div>

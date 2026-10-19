@@ -191,6 +191,54 @@ export function reorderProjects(list: string[], order: string[]): string[] | nul
   return list.map((r) => (order.includes(r) ? next.shift()! : r));
 }
 
+/** A folder on this machine an account's login may live in, as the add form suggests it. */
+export interface LoginFolder {
+  /** The folder, with `~` for the home directory. */
+  dir: string;
+  /** The absolute path, what the form sends. */
+  path: string;
+  agent: "claude" | "codex";
+  /** Whether a login file is there (`.credentials.json`, Codex's `auth.json`): the one fact read of the folder. */
+  login: boolean;
+  /** The account on the list that uses it already; null when free. */
+  inUse: string | null;
+}
+
+/** Claude Code's login file in a config folder, and Codex's in its home: their presence is all the daemon ever reads of a folder. */
+export const LOGIN_FILES = { claude: ".credentials.json", codex: "auth.json" } as const;
+
+/**
+ * The folders found on the machine where an agent's login may live, for the add form: `~/.claude` and `~/.codex`
+ * (the owner's own, always offered), every `~/.claude-*` or `~/.codex-*` that holds a login or the agent's own
+ * config (`.claude.json`, `config.toml`), and the folders under `~/.shogun/accounts/`. Nothing is read inside
+ * them but whether those files exist; the view names the account that uses each one already.
+ */
+export function loginFolders(userHome: string, accounts: Array<{ name: string; configDir?: string; home?: string }>, fs: { list(dir: string): string[]; exists(path: string): boolean }, accountsDir = join(userHome, ".shogun", "accounts")): LoginFolder[] {
+  const tilde = (path: string) => (path.startsWith(`${userHome}/`) ? `~${path.slice(userHome.length)}` : path);
+  const using = (path: string) => accounts.find((a) => (a.configDir ?? a.home) === path)?.name ?? null;
+  const one = (path: string, agent: "claude" | "codex"): LoginFolder => ({ dir: tilde(path), path, agent, login: fs.exists(join(path, LOGIN_FILES[agent])), inUse: using(path) });
+  const out: LoginFolder[] = [];
+  const names = fs.list(userHome).sort();
+  for (const agent of ["claude", "codex"] as const) {
+    const own = join(userHome, `.${agent}`);
+    if (fs.exists(own)) out.push(one(own, agent));
+    const config = agent === "claude" ? ".claude.json" : "config.toml";
+    for (const name of names.filter((n) => n.startsWith(`.${agent}-`))) {
+      const path = join(userHome, name);
+      const folder = one(path, agent);
+      if (folder.login || fs.exists(join(path, config))) out.push(folder);
+    }
+  }
+  if (fs.exists(accountsDir)) {
+    for (const name of fs.list(accountsDir).sort()) {
+      const path = join(accountsDir, name);
+      const agent = fs.exists(join(path, LOGIN_FILES.codex)) || fs.exists(join(path, "config.toml")) ? "codex" : "claude";
+      out.push(one(path, agent));
+    }
+  }
+  return out;
+}
+
 /** A daemon file's port, pid and token (an older daemon's file has none), when its process is alive. */
 export function aliveDaemon(file: string): { port: number; pid: number; token?: string } | null {
   if (!existsSync(file)) return null;

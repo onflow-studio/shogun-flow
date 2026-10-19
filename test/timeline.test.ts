@@ -108,6 +108,19 @@ describe("the timeline", () => {
     expect(v.days[0]!.items[0]!.runs.map((r) => r.tier)).toEqual(["medium", "high"]);
   });
 
+  it("says which account and agent each run is on, and a run moved to another account on its limit as a step", () => {
+    const moved = run("592", { account: "main", tier: "high", started_at: NOW - HOUR });
+    const own = run("593", { agent: "codex", started_at: NOW - 30 * MIN });
+    const rehome = { id: 1, project: "acme/widgets", run_id: moved.id, ts: NOW - 20 * MIN, actor: "shogun", type: "run.rehome", summary: "Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now) over codex-one (codex) ok 61" };
+    const v = view({ live: [moved, own] }, { rehomes: [rehome] });
+    expect(lines(v)).toEqual(["#592  building (high) → moved to main", "#593  building"]);
+    const items = v.days[0]!.items;
+    expect(items[0]!.steps.find((s) => s.text === "moved to main")).toMatchObject({ at: NOW - 20 * MIN, stage: "building" });
+    expect(items.map((x) => x.runs.map((r) => [r.agent, r.account]))).toEqual([[["claude", "main"]], [["codex", null]]]);
+    // An event that does not read as a move adds no step.
+    expect(lines(view({ live: [moved] }, { rehomes: [{ ...rehome, summary: "something else" }] }))).toEqual(["#592  building (high)"]);
+  });
+
   it("says what a run waits for: a card for the owner, the merge, red checks, its place in the line", () => {
     const asking = run("1", { status: "waiting" });
     const handed = run("2", { status: "done", outcome: "ready", pr: 40, started_at: NOW - 3 * HOUR, ended_at: NOW - 2 * HOUR });

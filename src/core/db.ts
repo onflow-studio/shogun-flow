@@ -524,6 +524,11 @@ export class Db {
     return (this.db.prepare(`SELECT * FROM events WHERE project IN (${projects.map(() => "?").join(",")}) AND type = ? ORDER BY id DESC LIMIT 1`).get(...projects, type) as unknown as EventRow | undefined) ?? null;
   }
 
+  /** A project's events of one type since `since`, oldest first: the runs re-homed this week, for the timeline. */
+  eventsOfType(project: string, type: string, since: number, limit = 500): EventRow[] {
+    return this.db.prepare("SELECT * FROM events WHERE project = ? AND type = ? AND ts >= ? ORDER BY id ASC LIMIT ?").all(project, type, since, limit) as unknown as EventRow[];
+  }
+
   events(limit = 100, project?: string): EventRow[] {
     return this.db.prepare("SELECT * FROM events WHERE (? IS NULL OR project = ?) ORDER BY id DESC LIMIT ?").all(project ?? null, project ?? null, limit) as unknown as EventRow[];
   }

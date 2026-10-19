@@ -61,10 +61,13 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
     const n = 50 + i;
     // The first waits on a card (when there are cards), the third watches its checks: the floor shows each in its own way.
     const status = i === 0 && cards ? "waiting" : i === 2 ? "checking" : "working";
-    const r = run(project, n, { role: ROLES[i % ROLES.length], status, outcome: null, ended_at: null, started_at: now - (i + 1) * 7 * MIN, last_message: null, pr: status === "checking" ? 600 + i : null });
+    // On the pool's accounts: two on main (one of them moved there from spare on its limit), one on codex-one, the rest on the owner's own login.
+    const on = i === 0 || i === 1 ? { account: "main", tier: i ? "medium" : "high" } : i === 2 ? { account: "codex-one", agent: "codex", tier: "low" } : { account: null };
+    const r = run(project, n, { role: ROLES[i % ROLES.length], status, outcome: null, ended_at: null, started_at: now - (i + 1) * 7 * MIN, last_message: null, pr: status === "checking" ? 600 + i : null, ...(on as Partial<Run>) });
     db.insertRun(r);
     // Its feed, oldest first: what a person reads on the floor and on Team.
     const t = (m: number) => now - m * MIN;
+    if (i === 1) db.addEvent(project, r.id, "shogun", "run.rehome", "Claude's usage limit, resumes ~15:00 on account spare: the run goes on on account main (ok, score 58: 5h 38% now, ~78% in 2 h, resets 15:00 · 7d 62%, 12 ahead of pace · 1 live) over codex-one (codex) ok 61", t(5));
     db.addEvent(project, r.id, r.role, "tool", "Read: src/widgets/list.ts", t(6));
     db.addEvent(project, r.id, r.role, "tool", "Grep: list", t(5));
     db.addEvent(project, r.id, r.role, "tool", "Edit: src/widgets/list.ts", t(4));
@@ -99,6 +102,11 @@ function sampleTwoDays(db: Db): void {
     const day = hour >= 9 && hour <= 18 ? 1 : 0.2;
     const wave = (Math.sin(t / 3_600_000) + 1) / 2;
     db.sample({ ts: t, agents: Math.round(4 * day * wave), merges: Math.round(3 * day * (1 - wave)), opened: Math.round(2 * day * wave), answered: Math.round(2 * day * (1 - wave) * 0.8), load: 0.3 + 1.2 * day * wave, memory: 0.6 - 0.3 * day * wave, headroom: { main: 1 - 0.6 * wave, spare: 0.9 } });
+    // Each account's windows as its agent reported them then: main climbs through each five-hour window, spare hit its limit this afternoon, codex-one idles.
+    const five = ((t / 3_600_000) % 5) / 5;
+    db.usageSample("main", t, Math.min(1, 0.1 + 0.8 * five * day), 0.62 - 0.1 * (now - t) / 86_400_000);
+    db.usageSample("spare", t, t > now - 3 * 3_600_000 ? 1 : Math.min(1, 0.3 + 0.7 * five), 0.4);
+    db.usageSample("codex-one", t, 0.05 + 0.1 * wave, 0.45);
   }
 }
 
@@ -117,11 +125,14 @@ export function fixtureApi(webDir?: string) {
   seed(db, PROJECTS[2]!, 0, 0);
   // This morning's digest, folded under Home's sentence: a merge, a deploy, a stall, the open questions, the accounts.
   db.addEvent(PROJECTS[0]!, null, "digest", "digest", digestEventText({ lines: [{ text: "Shipped: 2 merges: widgets #503, #506 · gadgets #100; 1 deploy live" }, { text: "Stuck: tools, no issues ready" }, { text: "3 decisions waiting on you", href: "#/inbox" }, { text: "widgets: Which table should sample issue 50 use?", href: "#/inbox/1" }, { text: "widgets: Which table should sample issue 51 use?", href: "#/inbox/2" }, { text: "widgets: Which table should sample issue 52 use?", href: "#/inbox/3" }, { text: "Headroom: main 62% left, spare out until 13:00" }] }), new Date().setHours(8, 30, 0, 0));
-  // Two accounts: one well into its window, one at its limit until the afternoon, so the rings differ.
-  db.setSetting("account:main:usage", JSON.stringify({ used: 0.38, resetsAt: Date.now() + 2 * 3_600_000, exhaustedAt: null, heardAt: Date.now() - 60_000 }));
-  db.setSetting("account:spare:usage", JSON.stringify({ used: 1, resetsAt: Date.now() + 3 * 3_600_000, exhaustedAt: Date.now() - 20 * 60_000, heardAt: Date.now() - 20 * 60_000 }));
+  // Three accounts, two Claude and one Codex: main well into its window and ahead of its week, spare at its limit until the
+  // afternoon, codex-one fresh with half its week gone; so the Machine page's bars, pace and verdicts differ.
+  db.setSetting("account:main:usage", JSON.stringify({ fiveHour: { used: 0.38, resetsAt: Date.now() + 2 * 3_600_000 }, sevenDay: { used: 0.62, resetsAt: Date.now() + 3.5 * 86_400_000 }, has5h: true, exhaustedAt: null, heardAt: Date.now() - 60_000, source: "statusline" }));
+  db.setSetting("account:spare:usage", JSON.stringify({ fiveHour: { used: 1, resetsAt: Date.now() + 3 * 3_600_000 }, sevenDay: { used: 0.4, resetsAt: Date.now() + 3.5 * 86_400_000 }, has5h: true, exhaustedAt: Date.now() - 20 * 60_000, heardAt: Date.now() - 20 * 60_000, source: "limit" }));
+  db.setSetting("account:codex-one:usage", JSON.stringify({ fiveHour: { used: 0.12, resetsAt: Date.now() + 4 * 3_600_000 }, sevenDay: { used: 0.45, resetsAt: Date.now() + 3.5 * 86_400_000 }, has5h: true, exhaustedAt: null, heardAt: Date.now() - 5 * 60_000, source: "agent" }));
   const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-fixture-")));
-  const sessions = empty<Sessions>("tmux");
+  // The run page wants a screen as text: the fixture records none, so it says so.
+  const sessions = Object.assign(empty<Sessions>("tmux"), { capture: async () => "the fixture records no screen", attachCommand: () => "tmux attach" });
   const served: Served[] = PROJECTS.map((project) => {
     // gadgets follows its deploys: its Done page says when each merge went live.
     const config = ConfigSchema.parse(project === PROJECTS[1] ? { codeHost: { deployWorkflow: "deploy.yml" } } : {});
@@ -145,7 +156,7 @@ export function fixtureApi(webDir?: string) {
     token: TOKEN, db, sessions, projects: () => served, problems: () => [], mode: () => "live", setMode: () => {},
     machine: () => ({ loadPerCore: 0.4, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }), maxAgents: () => 4,
     // Two teams, so the board shows its grouping: widgets and gadgets under "acme", tools under "labs".
-    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, accounts: [{ name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main", pinned: false }, { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: true, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
+    home: () => ({ maxAgents: 4, port: 4700, projects: served.map((p) => p.repo), hues: {}, teams: { [served[0]!.repo]: "acme", [served[1]!.repo]: "acme", [served[2]!.repo]: "labs" }, accounts: [{ name: "main", agent: "claude", configDir: "/home/sample/.shogun/accounts/main", pinned: true, weight: 2 }, { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" }, { name: "codex-one", agent: "codex", home: "/home/sample/.codex-one" }], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: true, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: false, server: "https://ntfy.sh" } }), saveHome: () => {},
     homeDir: "/home/sample/.shogun", userHome: "/home/sample",
     reserve: async () => {}, secrets: store, dispatch: async () => {}, reload: async () => {}, changed: () => {}, listeners: new Set(),
     service: async () => ({ installed: false, running: false }) as never, ...(webDir ? { webDir } : {}),

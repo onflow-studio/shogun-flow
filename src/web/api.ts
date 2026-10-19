@@ -15,7 +15,9 @@ import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, Tok
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
 export type { LinedUp, LinedUpIssue, Suggestion, WhatsNextView } from "../whatsnext.ts";
-export type { Sample, Slice } from "../core/metrics.ts";
+export type { AccountSeries, Sample, Slice } from "../core/metrics.ts";
+import type { LoginFolder } from "../home.ts";
+export type { LoginFolder };
 export type { FloorAgent, FloorView, DigestLine };
 import type { ChartRole } from "../chart.ts";
 import type { FeedRun } from "../team.ts";
@@ -192,6 +194,8 @@ export interface MachineView {
   accounts: AccountView[];
   /** Where an added account's login lives when the owner gives no folder. */
   accountsDir: string;
+  /** The folders found on this machine a login may live in, for the add form (`loginFolders` in `src/home.ts`). */
+  folders: LoginFolder[];
   /** The daemon's loops with their last tick (`src/core/loops.ts`). */
   loops: Array<{ name: string; everyMs: number; lastTick: number | null; lastDone: number | null; running: boolean; restarts: number }>;
   /** The worktrees no live run uses, over every project, each with the run that left it. */

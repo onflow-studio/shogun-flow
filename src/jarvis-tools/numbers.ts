@@ -230,7 +230,30 @@ export const issueTokens: JarvisTool = {
 /** The usage limit's line as said: `~11:00` is `about 11:00`. */
 export const limitSaid = (line: string) => line.replace(/~/g, "about ").replace(/^./, (c) => c.toUpperCase());
 
-/** The accounts in words: each one's headroom, exhausted until when, runs on it; and the usage limit when one holds. */
+/** A verdict as said: `ok`, `pacing`, `full`, `busy`, `held until 14:10` as the page says it, `held, back today at 14:10` for the ear. */
+function verdictSaid(a: AccountView, now: number): string {
+  if (a.verdict === "held") return `held${a.resetsAt != null && a.resetsAt > now ? `, back ${whenSaid(a.resetsAt, now)}` : ""}`;
+  return a.verdict;
+}
+
+/** A window as said: `38 percent used, resets at 14:00`; `not read yet`. */
+function windowSaid(used: number | null, resetsAt: number | null, now: number): string {
+  if (used == null) return "not read yet";
+  return `${Math.round(used)} percent used${resetsAt != null && resetsAt > now ? `, resets ${whenSaid(resetsAt, now)}` : ""}`;
+}
+
+/** The pace as said: `12 points ahead of the week`, `3 points behind`, `on pace`; nothing when the week is unknown. */
+function paceSaid(pace7: number | null): string | null {
+  if (pace7 == null) return null;
+  const n = Math.round(pace7);
+  if (Math.abs(n) < 1) return "on pace for the week";
+  return n > 0 ? `${plural(n, "point", "points")} ahead of the week` : `${plural(-n, "point", "points")} behind the week`;
+}
+
+/**
+ * The accounts in words, the Machine page's verdicts said aloud: each one's kind, verdict (held until when),
+ * its five-hour and weekly windows, its pace, the runs on it; and the usage limit when one holds.
+ */
 export function accountsText(accounts: AccountView[], limit: string | null, now: number): string {
   const out: string[] = [];
   if (limit) out.push(`${limitSaid(limit)}.`);
@@ -240,15 +263,23 @@ export function accountsText(accounts: AccountView[], limit: string | null, now:
   }
   out.push(`${plural(accounts.length, "account", "accounts")}.`);
   for (const a of accounts) {
-    const head = a.exhausted ? `exhausted${a.resetsAt ? `, back ${whenSaid(a.resetsAt, now)}` : ""}` : a.heardAt == null ? "no reading yet" : `about ${Math.round(a.headroom * 100)} percent headroom`;
-    out.push(`${a.name}, ${a.agent}${a.pinned ? ", pinned" : ""}: ${head}${a.runs ? `, ${plural(a.runs, "run", "runs")} on it now` : ""}.`);
+    const parts = [`${a.name}, ${a.agent}${a.pinned ? ", pinned" : ""}: ${verdictSaid(a, now)}`];
+    if (!a.exhausted && a.heardAt == null) parts.push("no reading yet");
+    else if (!a.exhausted) {
+      if (a.has5h) parts.push(`five hours ${windowSaid(a.used5, a.fiveHour.resetsAt, now)}`);
+      parts.push(`week ${windowSaid(a.used7, a.sevenDay.resetsAt, now)}`);
+      const pace = paceSaid(a.pace7);
+      if (pace) parts.push(pace);
+    }
+    if (a.runs) parts.push(`${plural(a.runs, "run", "runs")} on it now`);
+    out.push(`${parts.join("; ")}.`);
   }
   return out.join(" ");
 }
 
 export const listAccounts: JarvisTool = {
   name: "list_accounts",
-  description: "Says the agents' accounts: each one's headroom, whether it is exhausted and until when, how many runs are on it now, and the usage limit line when one holds. Use it when the owner asks about the accounts, the usage limit or how much room the agents have left.",
+  description: "Says the agents' accounts as the Machine page shows them: each one's verdict in words (ok, pacing, full, busy, held until when), its five-hour and weekly windows with their resets, its pace against the week, how many runs are on it now, and the usage limit line when one holds. Use it when the owner asks about the accounts, the usage limit, why a run went where it went, or how much room the agents have left.",
   parameters: { properties: {} },
   mark: () => "reading the accounts",
   async run(_args, ctx) {
