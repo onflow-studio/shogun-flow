@@ -482,7 +482,8 @@ export interface TokenStats extends Usage {
 
 /**
  * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
- * ready issue waits for an issue nobody queued; the dispatcher's, on no run.
+ * ready issue waits for an issue nobody queued (the dispatcher's, on no run), or a run moved
+ * between accounts twice within an hour and hit its usage limit again (on that run).
  */
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck";
 
