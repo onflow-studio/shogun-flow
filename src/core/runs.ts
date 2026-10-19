@@ -5,7 +5,8 @@
 // names that place; a role on a schedule runs on the project as a whole.
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWords } from "./deploys.ts";
@@ -218,10 +219,19 @@ const STOP_RUN = "stop the run";
 const REHOMED = "This session continues a run that stopped on its account's usage limit; it now runs on another account. Work on this branch is already in progress: check `git log`, `git status` and the open pull request, then carry on from there. Do not repeat work that is already done.";
 
 /** The environment an account's session runs with: where its login lives, for the agent that reads it, and the account's name, for the status line's report. */
+/**
+ * Whether a folder is the owner's own `~/.claude`. Claude Code keeps that login's state in `~/.claude.json`,
+ * beside the folder; named in `CLAUDE_CONFIG_DIR`, it reads `~/.claude/.claude.json` instead, a fresh file,
+ * and the session stops on the first-run theme screen.
+ */
+export function ownClaudeDir(dir: string, home = homedir()): boolean {
+  return resolve(dir.replace(/^~(?=$|\/)/, home)) === resolve(home, ".claude");
+}
+
 function accountEnv(account: Account | null): Record<string, string> {
   if (!account) return {};
   const name = { SHOGUN_ACCOUNT: account.name };
-  if (account.agent === "claude" && account.configDir) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
+  if (account.agent === "claude" && account.configDir && !ownClaudeDir(account.configDir)) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
   if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
   return name;
 }
