@@ -62,6 +62,19 @@ function view(p: Partial<PipelineInput> = {}, a: Partial<Omit<AttentionInput, "p
   return attentionView({ mode: pin.mode, pipeline: pipelineView(pin), cards: pin.cards, live: pin.live, free: 0, lastChange: NOW, redSince: new Map(), now: NOW, ...a });
 }
 
+describe("a project still on its setup page", () => {
+  it("has nothing stopped: no quiet run, no stuck issue, no usage limit; only what needs the owner", () => {
+    const quiet = run("31", { last_event_at: NOW - 2 * HOUR });
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("204", { blockedBy: ["331"] }), reason: "waits for #331" }] };
+    const limit = { line: "Claude's usage limit, resumes ~11:00", since: NOW - HOUR, runs: 1 };
+    expect(view({ live: [quiet], plan }, { limit }).stopped.length).toBeGreaterThan(0);
+    const setup = view({ live: [quiet], plan, cards: [card(quiet, "ask", "which table?")] }, { limit, started: false });
+    expect(setup.stopped).toEqual([]);
+    expect(setup.needs.map((x) => x.detail)).toEqual(["which table?"]);
+    expect(setup.headline).toBe("1 thing needs you.");
+  });
+});
+
 describe("a parked issue on home", () => {
   it("is held by the owner, never stalled, with the line saying what it waits for", () => {
     const v = view({}, { parks: [{ issue: "590", probe: { kind: "url", url: "https://x" }, since: NOW - HOUR, line: "waiting for https://x since Tuesday", what: "https://x" }] });
@@ -318,6 +331,7 @@ describe("GET /api/p/:project/home", () => {
     db.insertRun(red);
     db.addEvent("acme/widgets", red.id, "code-host", "pr.red", "checks on pull request #71 turned red");
     db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "ask", question: "which table?" });
+    db.setSetting("acme/widgets:started", "yes");
     const app = makeApi({
       token: "test-token",
       db,

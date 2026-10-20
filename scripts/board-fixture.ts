@@ -121,6 +121,11 @@ export function fixtureApi(webDir?: string) {
     const card = db.openCard({ project: PROJECTS[0]!, run_id: null, issue, kind: "suggestion", question: `#${issue} Sample issue ${issue}\nThe product manager proposes to ${what}.`, detail: why, choices: [{ label: "accept", description: "make the move the product manager proposes" }, { label: "reject", description: "leave the issue as it is" }], recommended: 0, replace: false });
     db.setSetting(`${PROJECTS[0]}:hr.proposal:${card.id}`, JSON.stringify({ kind: "issue", move, issue, rank, of: null, titles: [], why, what }));
   }
+  // The owner clicked merge on widgets' #500 while its checks ran: its card is no question, folded under the inbox's queued.
+  const handed = run(PROJECTS[0]!, 100, {});
+  db.openCard({ project: PROJECTS[0]!, run_id: handed.id, kind: "report", question: `PR #500 https://github.com/${PROJECTS[0]}/pull/500 is ready, reviewed, nothing must change` });
+  db.setSetting(`${PROJECTS[0]}:merge.owner:500`, "");
+  db.queueReports([handed.id], true);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   seed(db, PROJECTS[2]!, 0, 0);
   // This morning's digest, folded under Home's sentence: a merge, a deploy, a stall, the open questions, the accounts.

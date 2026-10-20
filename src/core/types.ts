@@ -610,3 +610,9 @@ export interface Notifier {
 
 /** A card set aside while its pull request is updated, checked or fixed (`Db.holdReports`): snoozed with no time to wake. */
 export const HELD = 8_640_000_000_000_000;
+/**
+ * A merge card whose pull request the owner already clicked merge on, queued until it is up to date and green
+ * (`Db.queueReports`, the setting `<project>:merge.owner:<pr>`): out of every count like a held one, folded under
+ * `queued` in the inbox, back as a question once the queued merge is refused or dropped.
+ */
+export const MERGE_QUEUED = HELD - 1;

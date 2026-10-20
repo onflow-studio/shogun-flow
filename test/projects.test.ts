@@ -316,8 +316,28 @@ describe("the API", () => {
     expect(body.cards.map((c) => c.project)).toEqual(["acme/widgets", "acme/gadgets"]);
   });
 
+  it("never counts a project still on its setup page as stopped or stalled: it says setup and nothing else", async () => {
+    const { db, get } = setup();
+    db.setSetting("acme/gadgets:started", "yes");
+    // acme/widgets is still being set up: a builder quiet for an hour there is no stop.
+    db.insertRun(run("aaaa0002", "acme/widgets", 8, { last_event_at: Date.now() - 3_600_000 }));
+    const body = (await (await get("/api/overview")).json()) as {
+      sentence: { kind: string; text: string };
+      pipeline: { stopped: number };
+      projects: Array<{ project: string; pipeline: { stopped: number; stoppedItems: unknown[] }; pulse: { state: string; sentence: { kind: string } } }>;
+    };
+    const widgets = body.projects.find((p) => p.project === "acme/widgets")!;
+    expect(widgets.pipeline).toMatchObject({ stopped: 0, stoppedItems: [] });
+    expect(widgets.pulse.state).toBe("setup");
+    expect(widgets.pulse.sentence.kind).not.toBe("stalled");
+    expect(body.pipeline.stopped).toBe(0);
+    expect(body.sentence.text).not.toMatch(/widgets/);
+  });
+
   it("adds every project's pipeline up on the overview: the combined numbers are the sum of the rows", async () => {
     const { db, get } = setup();
+    db.setSetting("acme/widgets:started", "yes");
+    db.setSetting("acme/gadgets:started", "yes");
     // A second builder in acme/widgets, quiet for an hour without a card: it has stopped.
     db.insertRun(run("aaaa0002", "acme/widgets", 8, { last_event_at: Date.now() - 3_600_000 }));
     type Stage = { key: string; count: number; state: string };

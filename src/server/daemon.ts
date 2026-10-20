@@ -621,6 +621,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const names = projects.map((p) => p.project);
     const stalls: DigestStall[] = [];
     for (const p of projects) {
+      // A project still on its setup page is not live yet: nothing of it is stuck.
+      if (!isStarted(db, p.project)) continue;
       const limit = limitOf(p);
       if (limit) stalls.push({ project: p.project, reason: limitLine(limit, now) });
       if (p.plan?.held) stalls.push({ project: p.project, reason: p.plan.held });

@@ -103,6 +103,8 @@ export interface AttentionInput {
   limit?: { line: string; since: number; runs: number } | null;
   /** Merged pull requests whose deploy failed, with the issue each came from and since when; absent while deploys are not followed or none failed. */
   deployFailed?: Array<{ pr: number; issue: string; title: string; run: string | null; since: number }>;
+  /** False while the project is still on its setup page (`isStarted`): nothing of it has stopped, it is not live yet. */
+  started?: boolean;
   now: number;
 }
 
@@ -231,6 +233,8 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the ${r.role} has shown no sign of work for ${duration(i.now - r.last_event_at)}, without an outcome`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: r.last_event_at });
   }
 
+  // A project still on its setup page has not started: nothing of it stopped, its issues are held by the owner.
+  if (i.started === false) stopped.length = 0;
   return { headline: headline(needs.length, stopped.length), needs, stopped, held, recent: recentOf(i.pipeline), next: nextOf(i) };
 }
 
@@ -388,7 +392,6 @@ function worked(p: Pick<PulseInput, "live" | "lastActivity">, now: number): bool
 
 /** Why a project with nothing stopped and nothing working stands still. */
 function quietReason(p: PulseInput, now: number): string {
-  if (!p.started) return "not set up yet";
   if (p.mode === "dry") return "off";
   if (p.live.length) return `nothing has moved for ${duration(now - Math.max(...p.live.map((r) => r.last_event_at)))}`;
   if (p.next.items.length) return `${count(p.next.items.length, "issue waits", "issues wait")} for the next pass`;
@@ -402,8 +405,9 @@ function stallReason(x: StoppedItem): string {
   return x.reason.replace(/: the failing ones fail on .* too$/, "");
 }
 
-/** The first thing that stalled a project: what stopped there (the usage limit first), else why nothing works; null while it moves. */
+/** The first thing that stalled a project: what stopped there (the usage limit first), else why nothing works; null while it moves, and for a project still being set up, which never stalls. */
 function stallOf(p: PulseInput, now: number): string | null {
+  if (!p.started) return null;
   const stopped = p.stopped.find((x) => x.kind === "limit") ?? p.stopped.find((x) => !x.quiet);
   if (stopped) return stallReason(stopped);
   return worked(p, now) ? null : quietReason(p, now);
@@ -412,7 +416,7 @@ function stallOf(p: PulseInput, now: number): string | null {
 /**
  * Home's one sentence over every project: `N questions for you` when anything waits on the owner (it opens the inbox),
  * else `Stalled: <one reason>` when a project stopped or nothing worked in the last 30 minutes (the project named with
- * more than one), else `Moving`.
+ * more than one), else `Moving`. A project still being set up never stalls: its row says `setup` and nothing else.
  */
 export function homeSentence(rows: PulseInput[], now: number): HomeSentence {
   const needs = rows.reduce((n, r) => n + r.needs, 0);

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
 import { sampleMinute, type UsageSample } from "./accounts.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, MERGE_QUEUED, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -81,7 +81,7 @@ function triageRule(r: Row): TriageRule {
   return { ...(r as unknown as TriageRule), cards: JSON.parse(String(r.cards)) as number[] };
 }
 
-export { HELD };
+export { HELD, MERGE_QUEUED };
 
 export class Db {
   private db: DatabaseSync;
@@ -629,6 +629,25 @@ export class Db {
       changed += Number(this.db.prepare(sql).run(HELD, id).changes);
     }
     return changed > 0;
+  }
+
+  /**
+   * Folds the open report cards of these runs while the owner's merge of their pull request is queued until it is up
+   * to date and green (`queued`), over a hold or a snooze; or brings them back once it is not (`!queued`). A queued
+   * card is out of every count as a held one is. The cards that changed.
+   */
+  queueReports(runIds: string[], queued: boolean): Card[] {
+    const changed: Card[] = [];
+    for (const id of runIds) {
+      const rows = queued
+        ? this.db.prepare("SELECT * FROM cards WHERE run_id = ? AND kind = 'report' AND status = 'open' AND (snoozed_until IS NULL OR snoozed_until != ?)").all(id, MERGE_QUEUED)
+        : this.db.prepare("SELECT * FROM cards WHERE run_id = ? AND kind = 'report' AND snoozed_until = ?").all(id, MERGE_QUEUED);
+      for (const c of (rows as Row[]).map(card)) {
+        this.db.prepare("UPDATE cards SET snoozed_until = ? WHERE id = ?").run(queued ? MERGE_QUEUED : null, c.id);
+        changed.push({ ...c, snoozed_until: queued ? MERGE_QUEUED : null });
+      }
+    }
+    return changed;
   }
 
   /** Snoozes an open card until `until`; false when it is not open. */

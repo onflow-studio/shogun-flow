@@ -70,6 +70,12 @@ describe("Jarvis's brief", () => {
     expect(spokenSpan(90 * 60_000)).toBe("1 hour");
   });
 
+  it("says the merges the owner queued apart from the cards: no question, they merge once green", () => {
+    const b = jarvisBrief(input({ cards: [], snoozed: 0, queued: 2 }));
+    expect(b).toContain("No card is open.");
+    expect(b).toContain("2 merges are queued by the owner: each merges once green, nothing to ask.");
+  });
+
   it("says the usage limit, and stays under its cap", () => {
     expect(jarvisBrief(input({ limit: "Claude's usage limit, resumes ~11:00" }))).toContain("Paused on the agents' usage limit: Claude's usage limit, resumes ~11:00.");
     const many = input({ cards: Array.from({ length: 500 }, (_, i) => ({ id: i, project: "acme/widgets", kind: "ask", issue: String(i), question: "x".repeat(150) })) });

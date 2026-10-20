@@ -10,7 +10,7 @@ import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
-import { Db, HELD } from "../src/core/db.ts";
+import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
@@ -3191,6 +3191,42 @@ describe("the owner's merge", () => {
     await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
     expect(db.runEvents(run.id).findLast((e) => e.type === "pr.merged")!.summary).toBe("pull request #41 merged (squash) by the owner, green, no conflicts, once it was up to date and green");
+    // Its card, folded while queued, is closed with the merge.
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards()).toEqual([]);
+  });
+
+  it("folds a queued merge's card out of every count, and brings it back as a question when the merge does not go through", async () => {
+    const run = await handed();
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    // No question: the owner already said merge. Out of the inbox and every count, under queued.
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", run_id: run.id, snoozed_until: MERGE_QUEUED }]);
+    expect(db.runEvents(run.id).findLast((e) => e.type === "card.queued")!.summary).toBe("pull request #41 merges once it is up to date and green: its card waits under queued");
+    // While its checks run it stays queued: the follow's hold does not take it over.
+    await runs.monitor();
+    expect(db.snoozedCards()).toMatchObject([{ snoozed_until: MERGE_QUEUED }]);
+    // Green, but the code host refuses the merge: the card is back as a question.
+    tracker.checks = "green";
+    tracker.refuses = "head commit changed";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(run.id).findLast((e) => e.type === "merge.failed")!.summary).toBe("pull request #41 was not merged: head commit changed");
+    expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["report"]);
+    expect(db.snoozedCards()).toEqual([]);
+    expect(db.runEvents(run.id).findLast((e) => e.type === "card.back")!.summary).toBe("pull request #41's queued merge did not go through: its card is back");
+  });
+
+  it("takes a queued merge's card out of the queued fold when its checks turn red", async () => {
+    const run = await handed();
+    tracker.checks = "pending";
+    await runs.mergeByOwner(41);
+    expect(db.openCards()).toEqual([]);
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(db.runEvents(run.id).some((e) => e.type === "merge.red")).toBe(true);
+    expect([...db.openCards(run.id), ...db.snoozedCards()].map((c) => c.snoozed_until ?? null)).not.toContain(MERGE_QUEUED);
   });
 
   it("queues the owner's click on a conflicting pull request: the ci-fixer resolves it, and it merges once green and up to date", async () => {
@@ -3206,7 +3242,9 @@ describe("the owner's merge", () => {
     tracker.mergeable = true;
     tracker.heads.set(41, "7d8e9f0");
     await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
-    expect(db.openCards().map((c) => [c.kind, c.run_id])).toEqual([["report", fixer.id]]);
+    // Its new hand-over is no question: the owner's merge is still queued.
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards().filter((c) => c.run_id === fixer.id).map((c) => [c.kind, c.snoozed_until])).toEqual([["report", MERGE_QUEUED]]);
     // Its base moved meanwhile: it is updated first, and merges once green on the update.
     tracker.behindBase.add(41);
     tracker.checks = "pending";
@@ -3319,7 +3357,8 @@ describe("a pull request waiting for the owner", () => {
     expect(merges()).toEqual([]);
     tracker.checks = "green";
     await runs.monitor();
-    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: again.id }]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.snoozedCards().filter((c) => c.run_id === again.id)).toMatchObject([{ kind: "report", snoozed_until: MERGE_QUEUED }]);
     await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 7d8e9f0"]);
     expect(db.getRun(again.id)!.merged_at).toBeTypeOf("number");

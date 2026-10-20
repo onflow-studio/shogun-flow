@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
-import { HELD } from "../core/types.ts";
+import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type BoardCard, get, type HomeView, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
 import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
@@ -97,14 +97,17 @@ const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour:
 
 /**
  * The cards out of the list for now, folded at its foot: the ones the owner snoozed, each with when it comes back, and
- * the merges set aside while their pull request is updated, checked or fixed (`HELD`), back once it can be merged.
+ * the merges set aside while their pull request is updated, checked or fixed (`HELD`), back once it can be merged, and
+ * the merges the owner already clicked, queued until green (`MERGE_QUEUED`), back only when that merge did not go through.
  * They are out of every count meanwhile, so the folds are the one place that still names them.
  */
 export function Snoozed({ cards, named, open = false }: { cards: BoardCard[]; named: boolean; open?: boolean }) {
   const held = cards.filter((c) => c.snoozed_until === HELD);
-  const snoozed = cards.filter((c) => c.snoozed_until !== HELD);
+  const queued = cards.filter((c) => c.snoozed_until === MERGE_QUEUED);
+  const snoozed = cards.filter((c) => c.snoozed_until !== HELD && c.snoozed_until !== MERGE_QUEUED);
   return (
     <>
+      <AsideFold name="inbox-queued" label="queued" cards={queued} named={named} open={open} back={() => "merges once green"} />
       <AsideFold name="inbox-checking" label="checking" cards={held} named={named} open={open} back={() => "back once it can be merged"} />
       <AsideFold name="inbox-snoozed" label="snoozed" cards={snoozed} named={named} open={open} back={(c) => (c.snoozed_until != null ? `back at ${clockOf(c.snoozed_until)}` : "")} />
     </>

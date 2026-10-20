@@ -33,7 +33,8 @@ describe("home's one sentence", () => {
     expect(homeSentence([project({ next: { line: "nothing can start: 1 issue waits · labelled blocked", items: [] } })], NOW).text).toBe("Stalled: nothing can start: 1 issue waits · labelled blocked");
     expect(homeSentence([project({ next: { line: "the next pass starts 2 issues", items: [{ issue: "1", title: "", plan: false }, { issue: "2", title: "", plan: false }] } })], NOW).text).toBe("Stalled: 2 issues wait for the next pass");
     expect(homeSentence([project({ mode: "dry" })], NOW).text).toBe("Stalled: off");
-    expect(homeSentence([project({ started: false })], NOW).text).toBe("Stalled: not set up yet");
+    // A project still on its setup page never stalls.
+    expect(homeSentence([project({ started: false })], NOW)).toEqual({ kind: "moving", text: "Moving" });
     expect(homeSentence([project({ live: [live({ last_event_at: NOW - 45 * MIN })] })], NOW).text).toBe("Stalled: nothing has moved for 45 min");
     // The agent's usage limit speaks first and as its own line; a pull request held by a red base says what it waits for.
     const limit = stopped("2 sessions wait on it and no new one starts; everything resumes on its own", { kind: "limit", issue: null, title: "stalled: Claude's usage limit, resumes ~11:00" });
@@ -41,6 +42,15 @@ describe("home's one sentence", () => {
     expect(homeSentence([project({ live: [live()], stopped: [stopped("pull request #41 waits for main's checks: the failing ones fail on main too", { kind: "pr", pr: 41 })] })], NOW).text).toBe("Stalled: pull request #41 waits for main's checks");
     // What only waits for a place is quiet, not a stall.
     expect(homeSentence([project({ lastActivity: NOW - MIN, stopped: [stopped("only waits for a place", { quiet: true })] })], NOW).kind).toBe("moving");
+  });
+
+  it("leaves a project still being set up out of the stall: no stop, no quiet clock, its row says setup", () => {
+    const setup = project({ project: "acme/tools", started: false, mode: "dry", live: [live({ last_event_at: NOW - 3 * HOUR })], stopped: [stopped("stuck: waits for #331, which isn't queued")] });
+    expect(homeSentence([setup, project({ lastActivity: NOW - MIN })], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(workingSentence([setup], NOW)).toEqual({ kind: "moving", text: "Moving" });
+    expect(projectPulse(setup, NOW)).toMatchObject({ state: "setup", doing: "setting up", line: "Setting up.", sentence: { kind: "moving" } });
+    // Its questions are still questions: the inbox shows them.
+    expect(homeSentence([{ ...setup, needs: 1 }], NOW)).toEqual({ kind: "questions", text: "1 question for you" });
   });
 
   it("names the project with more than one, and the first stalled one speaks", () => {

@@ -2798,10 +2798,33 @@ export class RunManager {
     return new Map(this.d.db.settingsLike(prefix).map((s) => [Number(s.key.slice(prefix.length)), s.value]));
   }
 
+  /**
+   * A merge card is no question once the owner clicked merge: while the merge is queued (`ownerMerges`) the cards of
+   * its pull request are folded (`Db.queueReports`, `card.queued`), out of every count; once the queued merge is
+   * refused or dropped they are back as a question (`card.back`). A merged or closed one is closed by its follow.
+   */
+  private syncQueued(): void {
+    const queued = this.ownerMerges();
+    for (const [pr, group] of this.handedOver()) {
+      const ids = group.map((r) => r.id);
+      const run = group.at(-1)!;
+      if (queued.has(pr)) {
+        if (this.d.db.queueReports(ids, true).length) {
+          this.event(run, "shogun", "card.queued", `pull request #${pr} merges once it is up to date and green: its card waits under queued`);
+          this.d.changed();
+        }
+      } else if (this.d.db.queueReports(ids, false).length) {
+        this.event(run, "shogun", "card.back", `pull request #${pr}'s queued merge did not go through: its card is back`);
+        this.d.changed();
+      }
+    }
+  }
+
   /** The owner's merge waits, without an update in flight, for green or for the run at work on it. */
   private queueForOwner(run: Run, why: string): "queued" {
     this.d.db.setSetting(`${this.d.project}:${OWNER_MERGE}${run.pr}`, "");
     this.event(run, "owner", "merge.queued", `pull request #${run.pr} waits to merge: ${why}; ${QUEUED}`);
+    this.syncQueued();
     this.d.changed();
     return "queued";
   }
@@ -2823,11 +2846,13 @@ export class RunManager {
       const reason = conflict ? CONFLICTS : (e as Error).message;
       this.d.db.deleteSetting(key);
       this.event(run, by, "merge.failed", `pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
+      this.syncQueued();
       this.d.changed();
       throw new Error(`pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
     }
     this.d.db.setSetting(key, state.head);
     this.event(run, by, "merge.update", `pull request #${pr} is behind ${base}: its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
+    this.syncQueued();
     this.d.changed();
     return "updating";
   }
@@ -2839,6 +2864,14 @@ export class RunManager {
    * pull request does, and is not merged; one a builder takes up again is not either.
    */
   private async ownerUpdates(): Promise<void> {
+    try {
+      await this.ownerUpdatesPass();
+    } finally {
+      this.syncQueued();
+    }
+  }
+
+  private async ownerUpdatesPass(): Promise<void> {
     const handed = this.handedOver();
     const base = this.d.baseBranch;
     for (const [pr, from] of this.ownerMerges()) {
@@ -2859,11 +2892,8 @@ export class RunManager {
       if (working.length || this.rereads().has(pr)) continue;
       const state = await this.d.codeHost.pr(pr).catch(() => null);
       if (!state) continue;
-      if (state.state !== "open") {
-        this.d.db.deleteSetting(key);
-        this.d.changed();
-        continue;
-      }
+      // Merged or closed elsewhere: its follow records it and closes its card; the key goes once it is no longer handed over.
+      if (state.state !== "open") continue;
       // The code host makes the merge commit a moment after it is asked.
       if (from && from !== UPDATED) {
         if (state.head === from) continue;
@@ -2916,6 +2946,9 @@ export class RunManager {
   private async mergedByOwner(group: Run[], pr: number, method: MergeMethod, after = ""): Promise<void> {
     const run = group.at(-1)!;
     const now = Date.now();
+    // A merge card folded while it was checked or queued is closed with the rest.
+    this.d.db.queueReports(group.map((r) => r.id), false);
+    this.d.db.holdReports(group.map((r) => r.id), false);
     for (const r of group) {
       this.d.db.updateRun(r.id, { merged_at: now });
       this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by the owner");
@@ -3040,7 +3073,7 @@ export class RunManager {
       if (busy) return;
       return this.mend(run, pr);
     }
-    if (this.d.db.holdReports(group.map((r) => r.id), false)) this.d.changed();
+    if (this.d.db.holdReports(group.map((r) => r.id), false) || this.d.db.queueReports(group.map((r) => r.id), false).length) this.d.changed();
     for (const kept of [KEEP_UP, KEEP_FIX, KEEP_READ]) this.d.db.deleteSetting(`${this.d.project}:${kept}${pr.number}`);
     const now = Date.now();
     // Merged off the board (the owner on the code host, another tool): the issue is done. A merge a run recorded already was said then.
@@ -3654,6 +3687,8 @@ export class RunManager {
     const role = TRIAGED.includes(kind) ? roleOnCards(this.d.roles(), this.d.settings().off) : null;
     const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
     const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open" });
+    // A new hand-over of a pull request the owner already clicked merge on is no question: folded under queued at once.
+    if (kind === "report" && !triage && run.pr != null && this.ownerMerges().has(run.pr)) this.d.db.queueReports([run.id], true);
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
     this.d.changed();
     // Not awaited: neither triage nor a slow send holds the run or the hook that reported.

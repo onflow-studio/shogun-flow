@@ -31,7 +31,7 @@ import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
-import { LIVE, noAnswer, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
+import { LIVE, MERGE_QUEUED, noAnswer, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
 import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
@@ -570,7 +570,8 @@ export function makeApi(d: ApiDeps): Hono {
       }),
       // A permission's question carries its command, which can hold a secret: only the tool's name, as on the phone.
       cards: inbox().map((c) => ({ id: c.id, project: c.project, kind: c.kind, issue: c.run?.issue ?? c.issue, question: c.kind === "permission" ? permissionWords(c.question) : c.question })),
-      snoozed: snoozed().length,
+      snoozed: snoozed().filter((c) => c.snoozed_until !== MERGE_QUEUED).length,
+      queued: snoozed().filter((c) => c.snoozed_until === MERGE_QUEUED).length,
       digest: digest ? digest.lines.map((l) => l.text) : null,
       catchUp,
     });
@@ -918,7 +919,7 @@ export function makeApi(d: ApiDeps): Hono {
       const e = db.latestEvent(r.id, ["checks.wait"]);
       return e?.summary === noAnswer(r.pr) ? [[r.id, e.ts] as const] : [];
     }));
-    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, codeHostWait, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
+    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, codeHostWait, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), started: isStarted(db, p.project), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));

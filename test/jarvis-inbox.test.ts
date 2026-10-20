@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Confirmations, runTool, type ToolCtx } from "../src/jarvis-tools/index.ts";
-import type { Card, Run } from "../src/core/types.ts";
+import { MERGE_QUEUED, type Card, type Run } from "../src/core/types.ts";
 
 const run = (over: Partial<Run> = {}): Run =>
   ({ id: "r1", project: "acme/widgets", issue: "42", title: "Fix the widget", url: "https://example.com/acme/widgets/issues/42", role: "builder", status: "waiting", workdir: "/tmp/wt/acme-widgets-42", pr: null, ...over }) as Run;
@@ -155,6 +155,13 @@ describe("Jarvis's inbox tools", () => {
     expect((await runTool("snooze_card", { card: "9" }, ctx, c)).text).toMatch(/snoozed already/);
     const { ctx: empty } = board([], undefined, [asleep]);
     expect((await runTool("list_cards", {}, empty, c)).text).toBe("Nothing waits for the owner. 1 snoozed: card 9; read_card reads one.");
+  });
+
+  it("says a merge the owner queued is no question: counted apart from the snoozed, read as merging once green", async () => {
+    const queued = card({ id: 10, kind: "report", snoozed_until: MERGE_QUEUED, question: "PR #108 is ready, reviewed, nothing must change", choices: [], run: run({ id: "r2", issue: "43", pr: 108, status: "done" }) });
+    const { ctx } = board([], undefined, [queued]);
+    expect((await runTool("list_cards", {}, ctx, new Confirmations())).text).toBe("Nothing waits for the owner. 1 merge queued by the owner, merging once green.");
+    expect((await runTool("read_card", { card: "10" }, ctx, new Confirmations())).text).toContain("Queued: the owner clicked merge, it merges once green");
   });
 
   it("dismisses a card after the yes, through the inbox's own dismiss", async () => {

@@ -2,7 +2,7 @@
 // an answer and a snooze. The cards come from `GET /api/inbox` and the answer goes through the very
 // endpoint the Inbox page's buttons post to, so triage's learning, the events and the run's resume
 // follow as they do for a click.
-import type { Card, Run } from "../core/types.ts";
+import { HELD, MERGE_QUEUED, type Card, type Run } from "../core/types.ts";
 import { inboxItem, inboxView, words, type InboxItem } from "../inbox.ts";
 import { noProject, permissionWords, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
 
@@ -96,9 +96,16 @@ export const listCards: JarvisTool = {
     if (arg && !project) return noProject(arg, ctx.projects());
     const inbox = await inboxCards(ctx);
     const cards = inbox.cards.filter((c) => !project || c.project === project);
-    const snoozed = inbox.snoozed.filter((c) => !project || c.project === project);
+    const aside = inbox.snoozed.filter((c) => !project || c.project === project);
+    const snoozed = aside.filter((c) => c.snoozed_until !== MERGE_QUEUED);
+    const queued = aside.length - snoozed.length;
     const items = inboxView(cards).flatMap((g) => g.items);
-    const asleep = snoozed.length ? `${snoozed.length} snoozed: ${snoozed.slice(0, LIST_MAX).map((c) => `card ${c.id}`).join(", ")}${snoozed.length > LIST_MAX ? " and more" : ""}; read_card reads one.` : "";
+    const asleep = [
+      snoozed.length ? `${snoozed.length} snoozed: ${snoozed.slice(0, LIST_MAX).map((c) => `card ${c.id}`).join(", ")}${snoozed.length > LIST_MAX ? " and more" : ""}; read_card reads one.` : "",
+      queued ? `${queued} ${queued === 1 ? "merge" : "merges"} queued by the owner, merging once green.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (!items.length) return [project ? `Nothing waits for the owner on ${short(project)}.` : "Nothing waits for the owner.", asleep].filter(Boolean).join(" ");
     const out = [`${items.length} ${items.length === 1 ? "card waits" : "cards wait"} for the owner.`];
     for (const item of items.slice(0, LIST_MAX)) {
@@ -128,7 +135,9 @@ export const readCard: JarvisTool = {
     }
     const { card } = item;
     const out = [`Card ${card.id}, ${short(card.project)}${item.issue ? `, issue ${item.issue.id}` : ""} "${spoken(item.title, 120)}", ${item.verb}.`];
-    if ((item.card.snoozed_until ?? 0) > ctx.now()) out.push("Snoozed: it comes back on its own later.");
+    if (item.card.snoozed_until === MERGE_QUEUED) out.push("Queued: the owner clicked merge, it merges once green; it comes back only if that merge does not go through.");
+    else if (item.card.snoozed_until === HELD) out.push("Being checked: it comes back once it can be merged.");
+    else if ((item.card.snoozed_until ?? 0) > ctx.now()) out.push("Snoozed: it comes back on its own later.");
     out.push(item.paused ? "The agent is paused until the owner answers." : "No agent is paused on it.");
     out.push(`Needs: ${spoken(needsOf(item), 400)}`);
     // A permission's message and note show the command: they stay on the board.

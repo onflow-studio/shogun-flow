@@ -120,6 +120,8 @@ export interface BriefInput {
   cards: BriefCard[];
   /** Cards the owner snoozed, out of the inbox until they wake. */
   snoozed: number;
+  /** Merge cards the owner already clicked merge on, queued until green: out of the inbox, no question. */
+  queued?: number;
   /** The latest digest's lines, when there is one. */
   digest: string[] | null;
   /** What changed since the owner's last talk, for this talk (`jarvisCatchUp`). */
@@ -219,12 +221,13 @@ export function jarvisBrief(input: BriefInput): string {
   if (input.limit) header.push(`Paused on the agents' usage limit: ${input.limit}.`);
   for (const p of m.problems) header.push(`The daemon cannot serve ${p.repo}: ${oneLine(p.error)}.`);
   const sections = [header.join("\n")];
-  if (input.cards.length || input.snoozed) {
+  if (input.cards.length || input.snoozed || input.queued) {
     const cards = ["## Waiting for the owner, oldest first"];
     for (const c of input.cards.slice(0, BRIEF_CARDS)) cards.push(`card ${c.id}, ${short(c.project)}${c.issue ? ` issue ${c.issue}` : ""}, ${c.kind}: ${oneLine(c.question)}`);
     if (input.cards.length > BRIEF_CARDS) cards.push(`And ${input.cards.length - BRIEF_CARDS} more: list_cards reads them.`);
     if (!input.cards.length) cards.push("No card is open.");
     if (input.snoozed) cards.push(`${plural(input.snoozed, "card is", "cards are")} snoozed.`);
+    if (input.queued) cards.push(`${plural(input.queued, "merge is", "merges are")} queued by the owner: ${input.queued === 1 ? "it merges" : "each merges"} once green, nothing to ask.`);
     sections.push(cards.join("\n"));
   } else sections.push("Nothing waits for the owner.");
   if (input.catchUp) sections.push(catchUpBrief(input.catchUp));
