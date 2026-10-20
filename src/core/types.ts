@@ -338,12 +338,26 @@ export interface Agent {
    */
   rateLimits?(account: { configDir?: string; home?: string }): Promise<UsageReport | null>;
   /**
-   * Why the agent cannot start a session in this checkout (its config does not load there: Codex's
-   * `codex mcp list --json` with the account's home), in a few words; null when it can. Asked before an
-   * `auto` builder lands on the agent (`src/core/auto.ts`), and the run goes on the base agent instead.
-   * An agent without it is taken to be ready.
+   * Why the agent cannot work in this checkout, in a few words; null when it can. Codex: its config
+   * does not load there (`codex mcp list --json` with the account's home), or a commit made the way a
+   * session makes one fails (`codexCommitReady`: signing that needs a closed path, a commit hook
+   * that writes outside the worktree). Asked before an `auto` builder lands on the agent
+   * (`src/core/auto.ts`), and the run goes on the base agent instead. An agent without it is taken to be ready.
    */
   ready?(workdir: string, account: { configDir?: string; home?: string } | null): Promise<string | null>;
+  /** How text typed into a session is submitted, when Enter after the text is not enough (`Sessions.sendText`). */
+  readonly typing?: Typing;
+}
+
+/** How text typed into an agent's input is submitted. */
+export interface Typing {
+  /**
+   * A space after the text, so a completion list its last word opens (Codex's `@` files, `$` skills)
+   * is closed before Enter, which would otherwise pick from it and leave the text unsent.
+   */
+  trailingSpace?: boolean;
+  /** Whether the screen still shows the text in the agent's input, unsent: Enter is then sent once more. */
+  unsent?(screen: string, text: string): boolean;
 }
 
 /** Where sessions live, so they outlive the daemon. */
@@ -351,7 +365,8 @@ export interface Sessions {
   start(name: string, cwd: string, script: string): Promise<void>;
   list(): Promise<Map<string, { dead: boolean; exitStatus: number | null }>>;
   capture(name: string, lines?: number): Promise<string>;
-  sendText(name: string, text: string): Promise<void>;
+  /** Types `text` into the session and submits it, the way the session's agent takes input (`typing`). */
+  sendText(name: string, text: string, typing?: Typing): Promise<void>;
   sendKeys(name: string, keys: string[]): Promise<void>;
   kill(name: string): Promise<void>;
   attachCommand(name: string): string;

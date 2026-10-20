@@ -57,11 +57,11 @@ describe("the setup page", () => {
 
   it("says up front how codex works differently", () => {
     const notes = section(setupView(input({ configIn: { agent: { kind: "codex" } } })), "agent").notes ?? [];
-    expect(notes).toHaveLength(5);
+    expect(notes).toHaveLength(6);
     // Its boundary first, plainly: gh's token is readable from inside its sandbox.
     expect(notes[0]).toBe(CODEX_BOUNDARY);
     expect(notes[0]).toMatch(/gh's token is readable from inside the sandbox/);
-    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted/);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted[\s\S]*commits are made inside codex.s sandbox/);
     expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });

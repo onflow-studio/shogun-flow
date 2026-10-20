@@ -2,12 +2,19 @@
 // attached from any terminal.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { Sessions } from "../core/types.ts";
+import type { Sessions, Typing } from "../core/types.ts";
 
 const pexec = promisify(execFile);
 /** Longer text is pasted, not typed: typed key by key it reaches an agent in bursts it can mangle. */
 const LONG_TEXT = 400;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** How long after Enter the screen is read for text still sitting in the input (`Typing.unsent`). */
+export const UNSENT_CHECK_MS = 800;
+
+/** What is typed for `text`: with `trailingSpace`, a space after it, so a completion list its last word opened closes before Enter. */
+export function typedText(text: string, typing?: Typing): string {
+  return typing?.trailingSpace && !/\s$/.test(text) ? `${text} ` : text;
+}
 
 export class Tmux implements Sessions {
   constructor(readonly socket: string) {}
@@ -47,17 +54,22 @@ export class Tmux implements Sessions {
     return this.t(["capture-pane", "-p", "-J", "-t", name, "-S", `-${lines}`]).catch(() => "");
   }
 
-  async sendText(name: string, text: string): Promise<void> {
-    if (text.length <= LONG_TEXT) {
-      await this.t(["send-keys", "-t", name, "-l", text]);
+  async sendText(name: string, text: string, typing?: Typing): Promise<void> {
+    const typed = typedText(text, typing);
+    if (typed.length <= LONG_TEXT) {
+      await this.t(["send-keys", "-t", name, "-l", typed]);
     } else {
       const buffer = `sf-${process.pid}-${Date.now().toString(36)}`;
-      await this.t(["set-buffer", "-b", buffer, "--", text]);
+      await this.t(["set-buffer", "-b", buffer, "--", typed]);
       await this.t(["paste-buffer", "-p", "-d", "-b", buffer, "-t", name]);
     }
     // A paste is shown collapsed once the input has taken it all: give it time before submitting.
-    await wait(text.length <= LONG_TEXT ? 150 : 600);
+    await wait(typed.length <= LONG_TEXT ? 150 : 600);
     await this.t(["send-keys", "-t", name, "Enter"]);
+    if (!typing?.unsent) return;
+    // An Enter the agent took for something else (a completion, a newline) leaves the text in its input: once more.
+    await wait(UNSENT_CHECK_MS);
+    if (typing.unsent(await this.capture(name, 60), text)) await this.t(["send-keys", "-t", name, "Enter"]);
   }
 
   /** tmux key names: Enter, Escape, Up, Down, 1, C-c … */

@@ -14,16 +14,18 @@
 // - progress: there is no hook for its plan, so a run shows no stage;
 // - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { codexReport, type UsageReport } from "../core/accounts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
-import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
+import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage, Typing } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
 import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
-import { envFileLines, shq, workdirLines } from "./exec.ts";
+import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -74,6 +76,15 @@ export function mcpServersConfig(servers: Record<string, McpServer> = {}): strin
   return `mcp_servers={${Object.entries(servers)
     .map(([name, s]) => `${toml(name)}=${entry(s)}`)
     .join(",")}}`;
+}
+
+/**
+ * The folder Codex trusts, as one `-c` value. Codex splits a `-c` key at every dot, quoted or not, so
+ * `projects."/a/.shogun/w".trust_level` never names the folder: the path goes in the value, an
+ * inline table, which TOML reads whole.
+ */
+export function trustConfig(dir: string): string {
+  return `projects={${toml(dir)}={trust_level="trusted"}}`;
 }
 
 /** What a Codex session sets for the processes it runs; a session started from inside one must not inherit them. */
@@ -228,6 +239,114 @@ export function codexReady(workdir: string, home: string | undefined, o: { bin?:
   });
 }
 
+/** How long each git step of the commit check gets: a commit hook may run the repository's checks. */
+export const COMMIT_CHECK_TIMEOUT_MS = 90_000;
+
+/** What a sandbox says when it refuses a file: only a failure that says so is the sandbox's doing. */
+const REFUSED = /operation not permitted|read-only file system|sandbox/i;
+
+/** Runs a program and never throws: its exit code (1 when it could not start or timed out) and its output, stdout then stderr. */
+function run(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout: number }): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { ...o, maxBuffer: 4 * 1024 * 1024 }, (e, stdout, stderr) => {
+      const code = !e ? 0 : typeof (e as { code?: unknown }).code === "number" ? (e as { code: number }).code : 1;
+      resolve({ code, out: `${stdout ?? ""}\n${stderr ?? ""}` });
+    });
+  });
+}
+
+/** The daemon's own git for the check: safe in a folder a session could change, and no hook of the repository's run by it. */
+const setupGit = (args: string[], cwd: string, noHooks: string) => run("git", [...Object.entries({ ...GIT_SAFE, "core.hooksPath": noHooks }).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], { cwd, timeout: COMMIT_CHECK_TIMEOUT_MS });
+
+/** The closed folder a path lies in, as the rules name it (`~/.ssh`); null when none. */
+export function closedFolderOf(path: string, closed: string[], home = homedir()): string | null {
+  const abs = path.replace(/^~(?=\/|$)/, home);
+  for (const rule of closed) {
+    const folder = rule.replace(/\/\*\*$/, "");
+    const at = folder.replace(/^~(?=\/|$)/, home);
+    if (abs === at || abs.startsWith(`${at}/`)) return folder;
+  }
+  return null;
+}
+
+/** The line of a failed commit's output that says what was refused, with the home folder as `~`, cut short. */
+export function refusedLine(out: string, home = homedir()): string {
+  const lines = out
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const line = lines.find((l) => REFUSED.test(l)) ?? lines.at(-1) ?? "";
+  return (home ? line.split(home).join("~") : line).replace(/^(fatal|error):\s*/i, "").replace(/^\S+: line \d+: /, "").slice(0, 160);
+}
+
+/**
+ * Why a commit fails in a Codex session of this checkout, or null: a throwaway commit made the way a
+ * session makes one, inside Codex's sandbox (`codex sandbox`) under the run's profile with the
+ * account's `CODEX_HOME`, where the closed paths stay closed and nothing outside the worktree, its
+ * git folder and the temp folders is written. It is made in a worktree of its own, detached at the
+ * checkout's commit in a temp folder, with its objects in a temp folder too (`GIT_OBJECT_DIRECTORY`,
+ * the repository's read as alternates), and that worktree is removed after: nothing is left in the
+ * repository. Only a failure the sandbox explains (a refused file) counts; a second commit with
+ * `--no-verify` then tells the commit hook (`the commit hook fails in codex's sandbox (…)`) from
+ * signing (`commit signing needs ~/.ssh`: the closed folder the signing key is in). Null too when
+ * the check cannot be made (no git folder, no worktree), which leaves the config check's word. `bin` and `env` are for tests.
+ */
+export async function codexCommitReady(workdir: string, home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; hosts?: string[] } = {}): Promise<string | null> {
+  const gitDir = gitCommonDir(workdir);
+  if (!gitDir) return null;
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "shogun-commit-check-")));
+  const dir = join(tmp, "worktree");
+  const objects = join(tmp, "objects");
+  const noHooks = join(tmp, "no-hooks");
+  mkdirSync(objects);
+  mkdirSync(noHooks);
+  const timeout = o.timeoutMs ?? COMMIT_CHECK_TIMEOUT_MS;
+  try {
+    if ((await setupGit(["worktree", "add", "--detach", "--quiet", dir, "HEAD"], workdir, noHooks)).code !== 0) return null;
+    const ownGitDir = worktreeGitDir(dir);
+    const req: LaunchRequest = { runId: "commit-check", name: "commit-check", runDir: join(tmp, "run"), workdir: dir, promptFile: join(tmp, "run", "prompt.txt"), permissions: "auto", model: null, env: {}, hookCommand: () => "", guardCommand: "", hosts: o.hosts, ...(home ? { account: { name: "check", home } } : {}) };
+    const closed = closedPaths(req, [], gitDir, ownGitDir);
+    const flags = ["-c", `default_permissions=${toml(PROFILE)}`, "-c", "features.network_proxy=true", "-c", permissionsConfig(req, closed, gitDir, ownGitDir)];
+    const env: NodeJS.ProcessEnv = { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(gitDir, "objects") };
+    for (const k of [...SESSION_MARKERS, ...TMUX_MARKERS]) delete env[k];
+    const commit = (extra: string[]) => run(o.bin ?? "codex", ["sandbox", ...flags, "--", "git", "commit", "--allow-empty", "--quiet", "-m", "shogun-flow commit check", ...extra], { cwd: dir, env, timeout });
+    const first = await commit([]);
+    if (first.code === 0 || !REFUSED.test(first.out)) return null;
+    const line = refusedLine(first.out);
+    if ((await commit(["--no-verify"])).code === 0) return `the commit hook fails in codex's sandbox (${line})`;
+    const signs = (await setupGit(["config", "--bool", "--get", "commit.gpgsign"], dir, noHooks)).out.trim() === "true";
+    if (!signs) return `a commit fails in codex's sandbox (${line})`;
+    const key = (await setupGit(["config", "--get", "user.signingkey"], dir, noHooks)).out.trim();
+    const folder = key ? closedFolderOf(key, closed.read) : null;
+    return folder ? `commit signing needs ${folder}` : `commit signing fails in codex's sandbox (${line})`;
+  } finally {
+    await setupGit(["worktree", "remove", "--force", dir], workdir, noHooks);
+    await setupGit(["worktree", "prune"], workdir, noHooks);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether Codex's input still holds `text` after Enter: its input is the screen's last line opening
+ * on `›` (above it, the conversation echoes what was sent), and it begins with the text, or with the
+ * placeholder Codex shows for a long paste.
+ */
+export function codexUnsent(screen: string, text: string): boolean {
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+  const input = screen
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("›"))
+    .at(-1);
+  if (!input) return false;
+  const shown = flat(input.slice(1));
+  const start = flat(text).slice(0, 24);
+  return (!!start && shown.startsWith(start)) || /^\[Pasted Content\b/i.test(shown);
+}
+
+/** How Codex takes typed text: a space after it closes the `@` and `$` completion lists, and an answer still in its input is sent again. */
+export const CODEX_TYPING: Typing = { trailingSpace: true, unsent: codexUnsent };
+
 /** One line saying what a tool call is about to do. */
 export function toolSummary(tool: string, input: Record<string, unknown>): string {
   const detail = commandOf(input) || (["description", "path", "file_path"].map((k) => input[k]).find((v) => typeof v === "string") as string | undefined) || "";
@@ -300,6 +419,7 @@ export class CodexAgent implements Agent {
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
     "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; 'Continue without trusting' keeps them off",
+    "commits are made inside codex's sandbox: one signed with a key in ~/.ssh, or whose commit hook writes outside the worktree, fails there, and under auto such a repository's builders go on claude",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
@@ -341,7 +461,9 @@ export class CodexAgent implements Agent {
       ...(req.effort ? [`-c ${shq(`model_reasoning_effort=${toml(req.effort)}`)}`] : []),
       `--cd ${shq(req.workdir)}`,
       // A worktree Codex has not seen would otherwise open on a question about trusting it.
-      `-c ${shq(`projects.${toml(req.workdir)}.trust_level="trusted"`)}`,
+      `-c ${shq(trustConfig(req.workdir))}`,
+      // Nor on a question about updating Codex.
+      `-c ${shq("check_for_update_on_startup=false")}`,
       `-c "$(cat ${shq(`${req.runDir}/hooks.toml`)})"`,
       `-c "$(cat ${shq(`${req.runDir}/mcp.toml`)})"`,
     ];
@@ -428,9 +550,12 @@ export class CodexAgent implements Agent {
     return codexRateLimits(account.home || undefined);
   }
 
-  /** Whether Codex loads its config in the checkout with the account's home (`codexReady`); why not, else null. */
-  ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
-    return codexReady(workdir, account?.home || undefined);
+  readonly typing = CODEX_TYPING;
+
+  /** Whether Codex loads its config in the checkout with the account's home (`codexReady`), then whether a session there can commit (`codexCommitReady`); why not, else null. */
+  async ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
+    const home = account?.home || undefined;
+    return (await codexReady(workdir, home)) ?? (await codexCommitReady(workdir, home));
   }
 
   /** Any answer from the API's host counts. */

@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
-import { CodexAgent } from "../src/adapters/codex.ts";
+import { CODEX_TYPING, CodexAgent } from "../src/adapters/codex.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 
 /** A second issue, whose pull request is #42. */
@@ -143,7 +143,12 @@ class FakeSessions implements Sessions {
   start = async (name: string) => void this.alive.set(name, { dead: false, exitStatus: null });
   list = async () => this.alive;
   capture = async () => this.screen;
-  sendText = async (_: string, text: string) => void this.sent.push(`text:${text}`);
+  /** How each text was to be typed (`Agent.typing`), beside `sent`. */
+  typings: (Typing | undefined)[] = [];
+  sendText = async (_: string, text: string, typing?: Typing) => {
+    this.sent.push(`text:${text}`);
+    this.typings.push(typing);
+  };
   sendKeys = async (_: string, keys: string[]) => void this.sent.push(`keys:${keys.join(",")}`);
   kill = async (name: string) => void this.alive.delete(name);
   attachCommand = (name: string) => `attach ${name}`;
@@ -4675,7 +4680,7 @@ describe("a mixed pool: agent auto", () => {
       const run = await runs.start(ISSUE, "dispatcher");
       expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
       expect(launchScript(run.id)).toContain("CLAUDE_CONFIG_DIR='/home/sample/.shogun/accounts/main'");
-      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")!.summary).toBe("codex does not load its config in this repository (Failed to read config file /home/sample/.codex/config.toml: Operation not permitted): the run goes on claude instead");
+      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")!.summary).toBe("codex cannot work in this repository (Failed to read config file /home/sample/.codex/config.toml: Operation not permitted): the run goes on claude instead");
       expect(start(run.id)).toContain("· account main (full, taken: no account is open");
       expect(start(run.id)).not.toContain("on codex");
       expect(prompt(run.id)).toContain("Work on #7 with care.");
@@ -4692,6 +4697,44 @@ describe("a mixed pool: agent auto", () => {
       const third = await runs.start(ISSUE, "owner");
       expect(asked).toHaveLength(2);
       expect(db.getRun(third.id)).toMatchObject({ agent: "codex", account: "cx" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a repository where a Codex session cannot commit gets its builder on Claude, the run.warn naming why, and the check is kept like the config's", async () => {
+    try {
+      ready = "commit signing needs ~/.ssh";
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
+      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")!.summary).toBe("codex cannot work in this repository (commit signing needs ~/.ssh): the run goes on claude instead");
+      vi.setSystemTime(NOON + 5 * 60_000);
+      ready = "the commit hook fails in codex's sandbox (~/.agent-test-slots/lease: Operation not permitted)";
+      const other = await runs.start(OTHER, "dispatcher");
+      // Kept: the second builder within ten minutes is not asked again, and goes on Claude for the same reason.
+      expect(asked).toEqual([run.workdir]);
+      expect(db.getRun(other.id)).toMatchObject({ agent: "claude" });
+      expect(db.runEvents(other.id).find((e) => e.type === "run.warn")!.summary).toContain("(commit signing needs ~/.ssh)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("text typed into a Codex session goes the way Codex takes it (CODEX_TYPING), and into a Claude one as it is", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex" });
+      await runs.reply(run.id, "Write the message to $TMPDIR");
+      expect(sessions.sent.at(-1)).toBe("text:Write the message to $TMPDIR");
+      expect(sessions.typings.at(-1)).toBe(CODEX_TYPING);
+      await runs.stop(run.id);
+      db.setSetting("account:main:usage", JSON.stringify({ ...full, used: 0.1 }));
+      const claude = await runs.start(OTHER, "dispatcher");
+      expect(db.getRun(claude.id)).toMatchObject({ agent: "claude" });
+      await runs.reply(claude.id, "Carry on");
+      expect(sessions.typings.at(-1)).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

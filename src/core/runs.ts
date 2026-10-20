@@ -1610,7 +1610,7 @@ export class RunManager {
     const seen = this.apiErrors.get(run.id)!;
     if (!(await this.agentOf(run.agent).reachable())) return;
     seen.carriedOn = true;
-    await this.d.sessions.sendText(run.session, CARRY_ON);
+    await this.d.sessions.sendText(run.session, CARRY_ON, this.agentOf(run.agent).typing);
     this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
     this.idleSince.delete(run.id);
     this.setStatus(run, "working");
@@ -1684,7 +1684,7 @@ export class RunManager {
     const resetsAt = seen.limit.resetsAt;
     if (resetsAt == null || now < resetsAt + LIMIT_GRACE_MS) return;
     if (!(await agent.reachable())) return;
-    await this.d.sessions.sendText(run.session, LIMIT_OVER);
+    await this.d.sessions.sendText(run.session, LIMIT_OVER, this.agentOf(run.agent).typing);
     this.endLimit(run, "the reset time passed", now);
     this.setStatus(run, "working");
   }
@@ -1709,7 +1709,7 @@ export class RunManager {
       return;
     }
     this.event(run, "shogun", "nudge", why);
-    await this.d.sessions.sendText(run.session, text);
+    await this.d.sessions.sendText(run.session, text, this.agentOf(run.agent).typing);
     this.setStatus(run, "working");
   }
 
@@ -2604,7 +2604,7 @@ export class RunManager {
       close();
       if (a.option === 1) return this.stop(run.id, by);
       this.nudges.delete(run.id);
-      await this.d.sessions.sendText(run.session, "Try again: fix what is failing, then end with READY PR <number>.");
+      await this.d.sessions.sendText(run.session, "Try again: fix what is failing, then end with READY PR <number>.", this.agentOf(run.agent).typing);
       return this.setStatus(run, "working");
     }
     const agent = this.agentOf(run.agent);
@@ -2612,12 +2612,12 @@ export class RunManager {
     const typed = card.kind === "ask" && agent.asksInText;
     const onScreen = !typed && (card.kind === "ask" || card.kind === "permission" || card.kind === "screen");
     if (a.option !== undefined && typed) {
-      await this.d.sessions.sendText(run.session, `${String.fromCharCode(65 + a.option)}) ${label}`);
+      await this.d.sessions.sendText(run.session, `${String.fromCharCode(65 + a.option)}) ${label}`, this.agentOf(run.agent).typing);
     } else if (a.option !== undefined && onScreen) {
       await this.d.sessions.sendKeys(run.session, agent.selectKeys(a.option));
     } else if (a.text) {
       if (onScreen) await this.d.sessions.sendKeys(run.session, agent.cancelKeys());
-      await this.d.sessions.sendText(run.session, a.text);
+      await this.d.sessions.sendText(run.session, a.text, this.agentOf(run.agent).typing);
     } else if (onScreen) {
       return;
     }
@@ -2683,7 +2683,7 @@ export class RunManager {
 
   async reply(runId: string, text: string, by = "owner"): Promise<void> {
     const run = this.live(runId);
-    await this.d.sessions.sendText(run.session, text);
+    await this.d.sessions.sendText(run.session, text, this.agentOf(run.agent).typing);
     this.event(run, by, "reply", firstLine(text));
     this.idleSince.delete(run.id);
     this.closeCards(run, ["idle"], "answered", "(replied in the run)");
@@ -3848,7 +3848,7 @@ export class RunManager {
         continue;
       }
       try {
-        await this.d.sessions.sendText(run.session, `NOTE FROM THE OWNER: ${note}`);
+        await this.d.sessions.sendText(run.session, `NOTE FROM THE OWNER: ${note}`, this.agentOf(run.agent).typing);
         sent++;
         this.event(run, by, "owner.note.sent", `typed into the session: ${firstLine(note)}`.slice(0, 300));
       } catch (e) {

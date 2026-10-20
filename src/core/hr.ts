@@ -283,7 +283,7 @@ export class Chat {
         await this.d.sessions.sendKeys(live.session, this.d.agent().cancelKeys());
         this.closeQuestions("answered");
       }
-      await this.d.sessions.sendText(live.session, text);
+      await this.d.sessions.sendText(live.session, text, this.d.agent().typing);
       this.setStatus("working");
     }
     this.d.changed();

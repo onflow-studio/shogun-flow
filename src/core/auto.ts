@@ -57,10 +57,10 @@ export function promptFor(role: Pick<Role, "prompt" | "codexPrompt">, kind: stri
   return kind === "codex" && role.codexPrompt ? role.codexPrompt : role.prompt;
 }
 
-/** How long a repository's Codex config check holds before it is run again. */
+/** How long a repository's Codex check (its config loads, a session can commit) holds before it is run again. */
 export const AGENT_READY_MS = 10 * 60_000;
 
-/** The `run.warn` line when a Codex builder goes on the base agent instead: why Codex cannot start there. */
+/** The `run.warn` line when a Codex builder goes on the base agent instead: why Codex cannot work there (its config, a commit). */
 export function notReadyLine(kind: string, reason: string): string {
-  return `${kind} does not load its config in this repository (${reason}): the run goes on ${BASE_AGENT} instead`;
+  return `${kind} cannot work in this repository (${reason}): the run goes on ${BASE_AGENT} instead`;
 }
