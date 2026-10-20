@@ -103,7 +103,16 @@ export function keepsChoices(card: Pick<Card, "kind" | "choices">): boolean {
  * the owner reads triage's plain words and not the agent's report. Any other verdict is as given.
  */
 export function fitted(v: Verdict, card: Pick<Card, "kind">): Verdict {
-  return v.verdict === "note" && REWRITE_ONLY.includes(card.kind) ? { ...v, verdict: "question", choices: [], answer: null } : v;
+  const verdict = v.verdict === "note" && REWRITE_ONLY.includes(card.kind) ? { ...v, verdict: "question" as const, choices: [], answer: null } : v;
+  if (verdict.verdict !== "question" && verdict.verdict !== "note") return verdict;
+  const max = card.kind === "report" ? REPORT_LINE_MAX : LINE_MAX;
+  return { ...verdict, line: verdict.line.split("\n").map((line) => {
+    const plain = oneLine(line);
+    if (plain.length <= max) return plain;
+    const prefix = plain.slice(0, max - 1);
+    const boundary = prefix.lastIndexOf(" ");
+    return `${(boundary > 0 ? prefix.slice(0, boundary) : prefix).trimEnd()}…`;
+  }).join("\n") };
 }
 
 export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, live: boolean): string | null {

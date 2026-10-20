@@ -71,6 +71,14 @@ describe("a parked issue on home", () => {
 });
 
 describe("home's headline", () => {
+  it("shows a code host outage after the wait threshold without asking the owner", () => {
+    const checking = run("7", { status: "checking", pr: 41 });
+    expect(view({ live: [checking] }, { codeHostWait: new Map([[checking.id, NOW - 14 * MIN]]) }).stopped).toEqual([]);
+    const home = view({ live: [checking] }, { codeHostWait: new Map([[checking.id, NOW - 16 * MIN]]) });
+    expect(home.needs).toEqual([]);
+    expect(home.stopped).toMatchObject([{ kind: "run", run: checking.id, reason: "the code host has not answered about pull request #41 for 16 min" }]);
+  });
+
   it("says nothing needs you when nothing does", () => {
     expect(headline(0, 0)).toBe("Nothing needs you, nothing has stopped.");
     expect(headline(2, 1)).toBe("2 things need you, 1 has stopped.");

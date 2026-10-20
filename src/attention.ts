@@ -3,7 +3,7 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import { type ParkView } from "./core/park.ts";
 import type { Mode } from "./core/dispatcher.ts";
-import { type Card, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
+import { type Card, NO_CHECKS_MS, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { issueRef } from "./core/outcome.ts";
 import { holdOf, mergedLine, type PipelineItem, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
@@ -91,6 +91,8 @@ export interface AttentionInput {
   redSince: Map<number, number>;
   /** For a pull request whose failing checks fail on the base branch too, when the hold began; absent when it is not held. */
   baseRed?: Map<number, number>;
+  /** First failed code-host read for each run still waiting on that host. */
+  codeHostWait?: Map<string, number>;
   /** The base branch's name, for what a held pull request waits for. */
   baseBranch?: string;
   /** Whether the tracker lets an issue be queued to plan; with the planner on, a stuck issue offers it. */
@@ -204,6 +206,10 @@ export function attentionView(i: AttentionInput): AttentionView {
   }
   for (const r of i.live.filter((r) => r.status === "checking" && byBase(r.pr) != null)) {
     stopped.push({ kind: "pr", issue: r.issue, title: r.title, reason: `pull request #${r.pr} ${waitsForBase}`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since: byBase(r.pr)! });
+  }
+  for (const r of i.live.filter((r) => r.status === "checking")) {
+    const since = i.codeHostWait?.get(r.id);
+    if (since != null && i.now - since >= NO_CHECKS_MS) stopped.push({ kind: "run", issue: r.issue, title: r.title, reason: `the code host has not answered about pull request #${r.pr} for ${duration(i.now - since)}`, quiet: false, run: r.id, pr: r.pr, page: `/development/${r.id}`, since });
   }
 
   // Merged pull requests whose deploy failed: the merge is in, the change is not live; the card on its issue asks what to do.

@@ -29,7 +29,7 @@ import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
-import { LIVE, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { LIVE, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -270,8 +270,7 @@ const KEEP_FIX = "keep.fix:";
 const KEEP_READ = "keep.read:";
 /** Why the code host cannot merge a pull request that conflicts with its base. */
 const CONFLICTS = "it conflicts with its base branch";
-/** How long a reviewed pull request waits for checks that have not started, in a repository whose pull requests get them. */
-export const NO_CHECKS_MS = 15 * 60_000;
+export { NO_CHECKS_MS };
 /** Why a reviewed pull request without checks is handed over, when the repository runs none. */
 const NO_CHECKS_HERE = "this repository runs no checks";
 /** Why one is handed over when the repository runs checks but none started on it. */
@@ -1258,7 +1257,9 @@ export class RunManager {
     this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
     run.last_message = message.slice(-LAST_MESSAGE_MAX);
     const place = this.placeOfRun(run);
-    const outcome = classifyMessage(message);
+    let outcome = classifyMessage(message);
+    const missing = this.d.db.latestEvent(run.id, ["nudge"]);
+    if (outcome.kind === "none" && missing?.summary === `pull request #${run.pr} was not found` && run.pr != null && new RegExp(`(?:^|\\D)#?${run.pr}(?!\\d)`).test(message)) outcome = { kind: "ready", pr: run.pr };
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
     const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
@@ -1409,8 +1410,21 @@ export class RunManager {
   }
 
   private async verify(run: Run, prNumber: number): Promise<void> {
-    const pr = await this.d.codeHost.pr(prNumber).catch(() => null);
-    if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
+    let pr: PrState | null;
+    try {
+      pr = await this.d.codeHost.pr(prNumber);
+    } catch {
+      this.d.db.updateRun(run.id, { pr: prNumber });
+      run.pr = prNumber;
+      if (run.status !== "checking" || !this.unanswered(run)) this.event(run, "shogun", CHECKS_WAIT, noAnswer(prNumber));
+      this.setStatus(run, "checking");
+      return;
+    }
+    if (!pr) {
+      this.d.db.updateRun(run.id, { pr: prNumber });
+      run.pr = prNumber;
+      return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
+    }
     // Only the pull request on the run's own branch is its own: another branch's is never handed over.
     if (pr.branch !== run.branch) {
       const own = await this.d.codeHost.prForBranch(run.branch).catch(() => null);
@@ -1430,7 +1444,7 @@ export class RunManager {
     const late = pr.checks === "none" && this.waitedForFresh(run) < NO_CHECKS_MS && (await this.checksExpected());
     if (pr.checks === "pending" || late) return this.waitForChecks(run, pr);
     if (pr.checks === "green" || pr.checks === "none") {
-      const why = pr.checks === "none" ? (this.d.db.latestEvent(run.id, [CHECKS_WAIT]) ? NO_CHECKS_LATE : "it has no checks") : "its checks are green";
+      const why = pr.checks === "none" ? (this.d.db.latestEvent(run.id, [CHECKS_WAIT]) && !this.unanswered(run) ? NO_CHECKS_LATE : "it has no checks") : "its checks are green";
       // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge, or a pull request red on its builder's push.
       const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE, FIX_FRESH]) != null;
       return reread && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
@@ -1439,16 +1453,21 @@ export class RunManager {
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
   }
 
-  /** The run waits for its pull request's checks, live in `checking`; the wait for late ones is counted from the first time. */
+  /** The run waits for its pull request's checks, live in `checking`; the wait for late ones is counted from the first time, or from the code host's first answer after it did not. */
   private waitForChecks(run: Run, pr: PrState): void {
-    if (run.status !== "checking" || !this.d.db.latestEvent(run.id, [CHECKS_WAIT])) this.event(run, "shogun", CHECKS_WAIT, `pull request #${pr.number}: waiting for its checks${pr.checks === "none" ? " to start" : ""}`);
+    if (run.status !== "checking" || !this.d.db.latestEvent(run.id, [CHECKS_WAIT]) || this.unanswered(run)) this.event(run, "shogun", CHECKS_WAIT, `pull request #${pr.number}: waiting for its checks${pr.checks === "none" ? " to start" : ""}`);
     this.setStatus(run, "checking");
   }
 
-  /** How long a run in `checking` has waited for its pull request's checks, from when it was last told to wait. */
+  /** How long a run in `checking` has waited for its pull request's checks, from when it was last told to wait; none while the code host was not answering. */
   private waitedForFresh(run: Run): number {
     const since = this.d.db.latestEvent(run.id, [CHECKS_WAIT]);
-    return since && run.status === "checking" ? Date.now() - since.ts : 0;
+    return since && run.status === "checking" && !this.unanswered(run) ? Date.now() - since.ts : 0;
+  }
+
+  /** Whether the run's last wait is the code host not answering about its pull request. */
+  private unanswered(run: Run): boolean {
+    return this.d.db.latestEvent(run.id, [CHECKS_WAIT])?.summary === noAnswer(run.pr);
   }
 
   /**
