@@ -24,7 +24,8 @@ import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage, Typing } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
-import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
+import { runCommit } from "../../bin/shogun-guard.mjs";
+import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -241,9 +242,8 @@ export function codexReady(workdir: string, home: string | undefined, o: { bin?:
 
 /** How long each git step of the commit check gets: a commit hook may run the repository's checks. */
 export const COMMIT_CHECK_TIMEOUT_MS = 90_000;
-
-/** What a sandbox says when it refuses a file: only a failure that says so is the sandbox's doing. */
-const REFUSED = /operation not permitted|read-only file system|sandbox/i;
+/** How long Codex gives the guard's hook on a shell command, a commit the guard makes among them (`runCommit`'s own limit is under it). */
+export const COMMIT_HOOK_TIMEOUT_S = 330;
 
 /** Runs a program and never throws: its exit code (1 when it could not start or timed out) and its output, stdout then stderr. */
 function run(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout: number }): Promise<{ code: number; out: string }> {
@@ -258,40 +258,29 @@ function run(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.Proces
 /** The daemon's own git for the check: safe in a folder a session could change, and no hook of the repository's run by it. */
 const setupGit = (args: string[], cwd: string, noHooks: string) => run("git", [...Object.entries({ ...GIT_SAFE, "core.hooksPath": noHooks }).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], { cwd, timeout: COMMIT_CHECK_TIMEOUT_MS });
 
-/** The closed folder a path lies in, as the rules name it (`~/.ssh`); null when none. */
-export function closedFolderOf(path: string, closed: string[], home = homedir()): string | null {
-  const abs = path.replace(/^~(?=\/|$)/, home);
-  for (const rule of closed) {
-    const folder = rule.replace(/\/\*\*$/, "");
-    const at = folder.replace(/^~(?=\/|$)/, home);
-    if (abs === at || abs.startsWith(`${at}/`)) return folder;
-  }
-  return null;
-}
-
-/** The line of a failed commit's output that says what was refused, with the home folder as `~`, cut short. */
+/** A failed commit's line that says why: the first that names an error, else its last, with the home folder as `~`, cut short. */
 export function refusedLine(out: string, home = homedir()): string {
   const lines = out
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
-  const line = lines.find((l) => REFUSED.test(l)) ?? lines.at(-1) ?? "";
+  const line = lines.find((l) => /^(fatal|error):|not permitted|denied|failed/i.test(l)) ?? lines.at(-1) ?? "";
   return (home ? line.split(home).join("~") : line).replace(/^(fatal|error):\s*/i, "").replace(/^\S+: line \d+: /, "").slice(0, 160);
 }
 
 /**
- * Why a commit fails in a Codex session of this checkout, or null: a throwaway commit made the way a
- * session makes one, inside Codex's sandbox (`codex sandbox`) under the run's profile with the
- * account's `CODEX_HOME`, where the closed paths stay closed and nothing outside the worktree, its
- * git folder and the temp folders is written. It is made in a worktree of its own, detached at the
- * checkout's commit in a temp folder, with its objects in a temp folder too (`GIT_OBJECT_DIRECTORY`,
- * the repository's read as alternates), and that worktree is removed after: nothing is left in the
- * repository. Only a failure the sandbox explains (a refused file) counts; a second commit with
- * `--no-verify` then tells the commit hook (`the commit hook fails in codex's sandbox (…)`) from
- * signing (`commit signing needs ~/.ssh`: the closed folder the signing key is in). Null too when
- * the check cannot be made (no git folder, no worktree), which leaves the config check's word. `bin` and `env` are for tests.
+ * Why a commit fails in a Codex session of this checkout, or null: a throwaway commit made the way the
+ * guard makes a session's lone `git commit` (`runCommit` in bin/shogun-guard.mjs, `--commit`): outside
+ * Codex's sandbox, with the hooks pinned to the git folder's own and `GIT_SAFE` (`hooksPinned`), so
+ * signing with a key in `~/.ssh` and a commit hook that writes outside the worktree work as they do for
+ * Claude Code. It is made in a worktree of its own, detached at the checkout's commit in a temp folder,
+ * with its objects in a temp folder too (`GIT_OBJECT_DIRECTORY`, the repository's read as alternates),
+ * and that worktree is removed after: nothing is left in the repository. On a failure a second commit
+ * with `--no-verify` tells the commit hook (`the commit hook fails (…)`) from signing (`commit signing
+ * fails (…)`). Null too when the check cannot be made (no git folder, no worktree), which leaves the
+ * config check's word. `env` is for tests.
  */
-export async function codexCommitReady(workdir: string, home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; hosts?: string[] } = {}): Promise<string | null> {
+export async function codexCommitReady(workdir: string, o: { env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   const gitDir = gitCommonDir(workdir);
   if (!gitDir) return null;
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "shogun-commit-check-")));
@@ -300,25 +289,17 @@ export async function codexCommitReady(workdir: string, home: string | undefined
   const noHooks = join(tmp, "no-hooks");
   mkdirSync(objects);
   mkdirSync(noHooks);
-  const timeout = o.timeoutMs ?? COMMIT_CHECK_TIMEOUT_MS;
   try {
     if ((await setupGit(["worktree", "add", "--detach", "--quiet", dir, "HEAD"], workdir, noHooks)).code !== 0) return null;
-    const ownGitDir = worktreeGitDir(dir);
-    const req: LaunchRequest = { runId: "commit-check", name: "commit-check", runDir: join(tmp, "run"), workdir: dir, promptFile: join(tmp, "run", "prompt.txt"), permissions: "auto", model: null, env: {}, hookCommand: () => "", guardCommand: "", hosts: o.hosts, ...(home ? { account: { name: "check", home } } : {}) };
-    const closed = closedPaths(req, [], gitDir, ownGitDir);
-    const flags = ["-c", `default_permissions=${toml(PROFILE)}`, "-c", "features.network_proxy=true", "-c", permissionsConfig(req, closed, gitDir, ownGitDir)];
-    const env: NodeJS.ProcessEnv = { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(gitDir, "objects") };
+    const env: NodeJS.ProcessEnv = { ...(o.env ?? process.env), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(gitDir, "objects") };
     for (const k of [...SESSION_MARKERS, ...TMUX_MARKERS]) delete env[k];
-    const commit = (extra: string[]) => run(o.bin ?? "codex", ["sandbox", ...flags, "--", "git", "commit", "--allow-empty", "--quiet", "-m", "shogun-flow commit check", ...extra], { cwd: dir, env, timeout });
-    const first = await commit([]);
-    if (first.code === 0 || !REFUSED.test(first.out)) return null;
-    const line = refusedLine(first.out);
-    if ((await commit(["--no-verify"])).code === 0) return `the commit hook fails in codex's sandbox (${line})`;
+    const commit = (extra: string[]) => runCommit(["commit", "--allow-empty", "--quiet", "-m", "shogun-flow commit check", ...extra], { cwd: dir, pinned: hooksPinned(gitDir), env, timeoutMs: COMMIT_CHECK_TIMEOUT_MS });
+    const first = commit([]);
+    if (first.code === 0) return null;
+    const line = refusedLine(first.output);
+    if (commit(["--no-verify"]).code === 0) return `the commit hook fails (${line})`;
     const signs = (await setupGit(["config", "--bool", "--get", "commit.gpgsign"], dir, noHooks)).out.trim() === "true";
-    if (!signs) return `a commit fails in codex's sandbox (${line})`;
-    const key = (await setupGit(["config", "--get", "user.signingkey"], dir, noHooks)).out.trim();
-    const folder = key ? closedFolderOf(key, closed.read) : null;
-    return folder ? `commit signing needs ${folder}` : `commit signing fails in codex's sandbox (${line})`;
+    return signs ? `commit signing fails (${line})` : `a commit fails (${line})`;
   } finally {
     await setupGit(["worktree", "remove", "--force", dir], workdir, noHooks);
     await setupGit(["worktree", "prune"], workdir, noHooks);
@@ -419,7 +400,7 @@ export class CodexAgent implements Agent {
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
     "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; 'Continue without trusting' keeps them off",
-    "commits are made inside codex's sandbox: one signed with a key in ~/.ssh, or whose commit hook writes outside the worktree, fails there, and under auto such a repository's builders go on claude",
+    "a git commit alone on its line is made by shogun-flow's guard outside codex's sandbox, as claude code's is, so it signs and its hooks run with your rights; a commit on a line with others runs inside, where signing with a key in ~/.ssh fails",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
@@ -435,7 +416,10 @@ export class CodexAgent implements Agent {
         ...(req.permissions === "ask" ? [forward("PreToolUse")] : []),
         // Codex has no file rules: the guard takes Claude Code's, the ones closed to reading for its
         // shell commands, the ones closed to changing for its file edits.
-        { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}` },
+        // A git commit alone on its line the guard makes itself, outside the sandbox (`--commit`, with what git is set to for it), as Claude Code runs one: given the time a commit hook takes.
+        req.readOnly || !gitDir
+          ? { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}` }
+          : { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))} --commit ${shq(JSON.stringify(hooksPinned(gitDir)))}`, timeout: COMMIT_HOOK_TIMEOUT_S },
         req.readOnly
           ? { matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }
           : { matcher: `^(${FILE_TOOLS})$`, command: `${req.guardCommand} --files --closed ${shq(JSON.stringify(closed.write))}` },
@@ -494,6 +478,9 @@ export class CodexAgent implements Agent {
         return [{ kind: "prompt", text: String(p.prompt ?? "") }];
       case "PreToolUse":
         return [{ kind: "tool", summary: toolSummary(String(p.tool_name ?? "tool"), input) }];
+      // The guard made a git commit outside the sandbox (`--commit`) and says how it went.
+      case "GuardCommit":
+        return [{ kind: "guard-commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "" }];
       case "PostToolUse": {
         if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(commandOf(input))) {
           const pr = findPr(JSON.stringify(p.tool_response ?? ""));
@@ -555,7 +542,7 @@ export class CodexAgent implements Agent {
   /** Whether Codex loads its config in the checkout with the account's home (`codexReady`), then whether a session there can commit (`codexCommitReady`); why not, else null. */
   async ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
     const home = account?.home || undefined;
-    return (await codexReady(workdir, home)) ?? (await codexCommitReady(workdir, home));
+    return (await codexReady(workdir, home)) ?? (await codexCommitReady(workdir));
   }
 
   /** Any answer from the API's host counts. */

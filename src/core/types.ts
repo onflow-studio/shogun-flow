@@ -202,6 +202,8 @@ export type AgentSignal =
   /** What a shell command of the session printed, as its hook carried it out: the sandbox probe's result travels in it (`SandboxProbe.offer`). */
   | { kind: "output"; text: string; toolUseId: string | null }
   | { kind: "permission"; message: string }
+  /** A git commit the guard made outside the sandbox for the session (a Codex session's lone `git commit`): its exit status and its first line. */
+  | { kind: "guard-commit"; exit: number; line: string }
   | { kind: "progress"; stage: string }
   | { kind: "pr"; number: number }
   | { kind: "turn-end"; message: string }

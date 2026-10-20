@@ -4721,6 +4721,18 @@ describe("a mixed pool: agent auto", () => {
     }
   });
 
+  it("a commit the guard made for a Codex session is a guard.commit event with its exit status", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex" });
+      await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", exit: 0, line: "[shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
+      expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ actor: "guard", summary: "git commit outside the sandbox, exit 0: [shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("text typed into a Codex session goes the way Codex takes it (CODEX_TYPING), and into a Claude one as it is", async () => {
     try {
       db.setSetting("account:main:usage", JSON.stringify(full));

@@ -1,17 +1,21 @@
-// Codex as a builder: whether a session can commit in a checkout (`codexCommitReady`, the readiness
-// check's second half), how text typed into its input is submitted (`codexUnsent`, `typedText`), and
-// the folder it trusts (`trustConfig`).
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+// Codex as a builder: the git commit the guard makes for a session outside the sandbox (`--commit`:
+// `loneCommit`, `runCommit`), whether a session can commit in a checkout (`codexCommitReady`, the
+// readiness check's second half), how text typed into its input is submitted (`codexUnsent`,
+// `typedText`), and the folder it trusts (`trustConfig`).
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CODEX_TYPING, CodexAgent, closedFolderOf, codexCommitReady, codexUnsent, refusedLine, trustConfig } from "../src/adapters/codex.ts";
+import { commitResult, loneCommit, runCommit } from "../bin/shogun-guard.mjs";
+import { hooksPinned } from "../src/adapters/claude.ts";
+import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexUnsent, refusedLine, trustConfig } from "../src/adapters/codex.ts";
 import { typedText } from "../src/adapters/tmux.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 
+const GUARD = join(import.meta.dirname, "..", "bin", "shogun-guard.mjs");
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "shogun-codex-commit-")));
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: cwd } }).trim();
 
 /** A repository with one commit, its identity and signing set in its own config, so the machine's own config does not count. */
 function repo(): string {
@@ -27,106 +31,186 @@ function repo(): string {
   return dir;
 }
 
-/**
- * A stand-in for `codex sandbox`: it notes its arguments, its folder and CODEX_HOME, then runs the
- * command after `--` unsandboxed. What the sandbox would refuse, the repository's own hook or signing
- * program says, in the sandbox's words.
- */
-function fakeCodex(dir: string): { bin: string; seen: string } {
-  const bin = join(dir, "codex");
-  const seen = join(dir, "seen.jsonl");
+/** Commits signed by a stand-in for ssh-keygen: it writes a signature where git asks for one, or fails as a closed key would. */
+function signs(dir: string, ok: boolean): void {
+  const signer = join(tmp(), "ssh-keygen");
   writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, cwd: process.cwd(), home: process.env.CODEX_HOME ?? null, objects: process.env.GIT_OBJECT_DIRECTORY ?? null }) + "\\n");
-const at = args.indexOf("--");
-const r = spawnSync(args[at + 1], args.slice(at + 2), { stdio: "inherit" });
-process.exit(r.status ?? 1);
-`,
+    signer,
+    ok ? `#!/bin/sh\nfor f; do :; done\nprintf -- '-----BEGIN SSH SIGNATURE-----\\nc2FtcGxl\\n-----END SSH SIGNATURE-----\\n' > "$f.sig"\n` : `#!/bin/sh\necho "Couldn't load public key /home/sample/.ssh/id_sample.pub: Operation not permitted" >&2\nexit 255\n`,
     { mode: 0o755 },
   );
-  return { bin, seen };
+  git(dir, "config", "commit.gpgsign", "true");
+  git(dir, "config", "gpg.format", "ssh");
+  git(dir, "config", "gpg.ssh.program", signer);
+  git(dir, "config", "user.signingkey", "/home/sample/.ssh/id_sample.pub");
 }
 
-const seenOf = (file: string) =>
-  readFileSync(file, "utf8")
-    .trim()
-    .split("\n")
-    .map((l) => JSON.parse(l) as { args: string[]; cwd: string; home: string | null; objects: string | null });
-const checks = () => readdirSync(tmpdir()).filter((n) => n.startsWith("shogun-commit-check-"));
+/** A pre-commit hook in the repository's own git folder that takes a lease in a folder outside the worktree, as a test-slot hook does. */
+function leaseHook(dir: string): string {
+  const lease = join(tmp(), "agent-test-slots", "lease");
+  writeFileSync(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\nmkdir -p "${join(lease, "..")}" && date > "${lease}"\n`, { mode: 0o755 });
+  return lease;
+}
 
-describe("codexCommitReady: a throwaway commit the way a Codex session makes one", { timeout: 30_000 }, () => {
-  it("passes where a commit works, inside codex's sandbox under the run's profile with the account's home, and leaves nothing behind", async () => {
+const env = (home: string) => ({ PATH: process.env.PATH ?? "", HOME: home });
+const checks = () => readdirSync(tmpdir()).filter((n) => n.startsWith("shogun-commit-check-"));
+const worktrees = (dir: string) => git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length;
+
+describe("loneCommit: the git commit lines the guard makes itself", () => {
+  it("takes git commit alone, its words as bash passes them", () => {
+    expect(loneCommit(`git commit -m "Add the health endpoint"`)).toEqual({ args: ["commit", "-m", "Add the health endpoint"] });
+    expect(loneCommit("git commit --no-edit")).toEqual({ args: ["commit", "--no-edit"] });
+    expect(loneCommit("git --no-pager commit -am 'it\\'s'")).toBeTruthy();
+    expect(loneCommit("  git commit -m x  ")).toEqual({ args: ["commit", "-m", "x"] });
+    // --no-verify too: Claude Code's lone commit may pass it.
+    expect(loneCommit("git commit --no-verify -m x")).toEqual({ args: ["commit", "--no-verify", "-m", "x"] });
+    expect(loneCommit("git commit -F $TMPDIR/msg.txt", "/tmp/run-1")).toEqual({ args: ["commit", "-F", "/tmp/run-1/msg.txt"] });
+  });
+
+  it("leaves every other line to the sandbox: another command, anything chained, redirected or worked out when it runs", () => {
+    for (const line of [
+      "git push origin HEAD",
+      "git status",
+      "git add -A && git commit -m x",
+      "git commit -m x; git push",
+      "git commit -m x | cat",
+      "git commit -m x > /tmp/out",
+      "git commit -m x\ngit push",
+      'git commit -m "$(cat msg)"',
+      "git commit -m `date`",
+      "git commit -m $HOME",
+      "git commit -m {a,b}",
+      "/usr/bin/git commit -m x",
+      "env git commit -m x",
+      "FOO=1 git commit -m x",
+      "git -C /elsewhere commit -m x",
+      "cd sub && git commit -m x",
+    ])
+      expect(loneCommit(line, "/tmp/run-1"), line).toBeNull();
+  });
+
+  it("refuses a lone commit it could not pass on as bash would", () => {
+    expect(loneCommit("git commit -F $TMPDIR/msg.txt", "")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
+    expect(loneCommit("git commit -m '$TMPDIR' -F $TMPDIR/m", "/tmp/run-1")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
+    expect(loneCommit("git commit -F ~/msg.txt")).toMatchObject({ why: expect.stringContaining("~") });
+  });
+
+  it("makes it with the hooks pinned to the git folder's own, and says the result as the command's", () => {
     const dir = repo();
-    const { bin, seen } = fakeCodex(tmp());
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    // A hooks folder in the worktree, as husky sets it: pinned away, it does not run.
+    mkdirSync(join(dir, ".husky"));
+    writeFileSync(join(dir, ".husky", "pre-commit"), "#!/bin/sh\necho husky ran >&2\nexit 1\n", { mode: 0o755 });
+    git(dir, "config", "core.hooksPath", ".husky");
+    const lease = leaseHook(dir);
+    const r = runCommit(["commit", "-m", "Add a"], { cwd: dir, pinned: hooksPinned(join(dir, ".git")), env: env(dir) });
+    expect(r.code).toBe(0);
+    expect(r.output).not.toContain("husky ran");
+    expect(existsSync(lease)).toBe(true);
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("Add a");
+    expect(commitResult(r)).toMatch(/^shogun-flow ran this commit outside the sandbox: \[main [0-9a-f]+\] Add a[\s\S]*do not run it again\.$/);
+    expect(commitResult({ code: 1, output: "nothing to commit" })).toBe("shogun-flow ran this commit outside the sandbox: nothing to commit\nIt exited with status 1: fix what it says, then run git commit again, alone on its line.");
+  });
+});
+
+describe("the guard making a Codex session's commit (--commit)", () => {
+  /** The guard as Codex runs it on a shell command: the payload on stdin, the run's environment, `--commit` with what git is set to. */
+  const guard = (dir: string, command: string, extra: Record<string, string> = {}) => {
+    const r = spawnSync(process.execPath, [GUARD, "--closed", "[]", "--commit", JSON.stringify(hooksPinned(join(dir, ".git")))], { input: JSON.stringify({ cwd: dir, tool_name: "Bash", tool_input: { command } }), env: { ...env(dir), SHOGUN_WORKTREE: dir, ...extra }, encoding: "utf8" });
+    return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+  };
+
+  it("makes a signed commit whose hook writes outside the worktree, and hands back its output as a denied call's reason", () => {
+    const dir = repo();
+    signs(dir, true);
+    const lease = leaseHook(dir);
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    const runDir = tmp();
+    const r = guard(dir, 'git commit -m "Add a"', { SHOGUN_RUN_ID: "r1", SHOGUN_RUN_DIR: runDir, SHOGUN_PORT_FILE: join(runDir, "no-daemon.json") });
+    expect(r.status).toBe(0);
+    // Told to the daemon through the run's hook forwarder; with no daemon there, it waits in the run's spool.
+    const spooled = JSON.parse(readFileSync(join(runDir, "spool.jsonl"), "utf8").trim()) as { event: string; payload: { exit: number; line: string } };
+    expect(spooled).toMatchObject({ event: "GuardCommit", payload: { exit: 0, line: expect.stringMatching(/^\[main [0-9a-f]+\] Add a$/) } });
+    const out = JSON.parse(r.out) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } };
+    expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(out.hookSpecificOutput.permissionDecisionReason).toMatch(/^shogun-flow ran this commit outside the sandbox: /);
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("Add a");
+    expect(git(dir, "cat-file", "-p", "HEAD")).toContain("BEGIN SSH SIGNATURE");
+    expect(existsSync(lease)).toBe(true);
+  });
+
+  it("says a failed commit's output and status the same way", () => {
+    const dir = repo();
+    const r = guard(dir, "git commit -m nothing");
+    expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toMatch(/nothing to commit[\s\S]*exited with status 1/);
+  });
+
+  it("lets everything else go to the sandbox, refuses what the guard refuses on any commit, and makes none for a session that only reads", () => {
+    const dir = repo();
+    const head = git(dir, "rev-parse", "HEAD");
+    expect(guard(dir, "git commit --allow-empty -m x && git push")).toMatchObject({ status: 0, out: "" });
+    expect(guard(dir, "git status")).toMatchObject({ status: 0, out: "" });
+    expect(guard(dir, "git commit --allow-empty -F /etc/hosts")).toMatchObject({ status: 2 });
+    expect(guard(dir, "git commit --allow-empty -m x", { SHOGUN_READ_ONLY: "1" })).toMatchObject({ status: 2, err: expect.stringContaining("only reads") });
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("is passed to the guard of a Codex session that writes, with git's settings and a hook timeout a commit fits in", () => {
+    const dir = repo();
+    const req = (readOnly: boolean): LaunchRequest => ({ runId: "r1", name: "sf-r1", runDir: join(tmp(), "r1"), workdir: dir, promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", readOnly });
+    const hooks = new CodexAgent().launch(req(false)).files["hooks.toml"]!;
+    expect(hooks).toContain(`--commit '${JSON.stringify(hooksPinned(realpathSync(join(dir, ".git"))))}'`.replace(/"/g, '\\"'));
+    expect(hooks).toContain(`timeout=${COMMIT_HOOK_TIMEOUT_S}`);
+    expect(new CodexAgent().launch(req(true)).files["hooks.toml"]!).not.toContain("--commit");
+  });
+
+  it("is told to the daemon as a guard-commit signal", () => {
+    expect(new CodexAgent().signals("GuardCommit", { exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" })).toEqual([{ kind: "guard-commit", exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" }]);
+  });
+});
+
+describe("codexCommitReady: a throwaway commit the way the guard makes a Codex session's", { timeout: 30_000 }, () => {
+  it("passes where a commit works, and leaves nothing behind", async () => {
+    const dir = repo();
     const head = git(dir, "rev-parse", "HEAD");
     const objects = git(dir, "count-objects");
     const before = checks();
-    expect(await codexCommitReady(dir, "/home/sample/.shogun/accounts/cx", { bin })).toBeNull();
-    const [call] = seenOf(seen);
-    expect(call!.args.slice(0, 2)).toEqual(["sandbox", "-c"]);
-    expect(call!.args).toContain('default_permissions="shogun"');
-    expect(call!.args.find((a) => a.startsWith("permissions.shogun="))).toContain('"~/.ssh"="deny"');
-    expect(call!.args.slice(call!.args.indexOf("--") + 1, call!.args.indexOf("--") + 3)).toEqual(["git", "commit"]);
-    expect(call!.home).toBe("/home/sample/.shogun/accounts/cx");
-    // Its own worktree in a temp folder, its objects in another: the repository keeps its commit, its objects and its one worktree.
-    expect(call!.cwd).not.toBe(dir);
-    expect(call!.objects).toBeTruthy();
+    expect(await codexCommitReady(dir, { env: env(dir) })).toBeNull();
     expect(git(dir, "rev-parse", "HEAD")).toBe(head);
     expect(git(dir, "count-objects")).toBe(objects);
-    expect(git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(worktrees(dir)).toBe(1);
     expect(git(dir, "status", "--porcelain")).toBe("");
     expect(checks()).toEqual(before);
   });
 
-  it("says commit signing needs ~/.ssh when the signing key is in a folder the sandbox closes", async () => {
+  it("passes with signing and a hook that writes outside the worktree, which the guard's commit covers", async () => {
     const dir = repo();
-    const { bin, seen } = fakeCodex(tmp());
-    const signer = join(tmp(), "ssh-keygen");
-    writeFileSync(signer, `#!/bin/sh\necho "Couldn't load public key ${homedir()}/.ssh/id_sample.pub: Operation not permitted" >&2\nexit 255\n`, { mode: 0o755 });
-    git(dir, "config", "commit.gpgsign", "true");
-    git(dir, "config", "gpg.format", "ssh");
-    git(dir, "config", "gpg.ssh.program", signer);
-    git(dir, "config", "user.signingkey", "~/.ssh/id_sample.pub");
-    const head = git(dir, "rev-parse", "HEAD");
-    expect(await codexCommitReady(dir, undefined, { bin })).toBe("commit signing needs ~/.ssh");
-    // Asked twice: with the hooks, then without them, which fails the same way.
-    expect(seenOf(seen).map((c) => c.args.includes("--no-verify"))).toEqual([false, true]);
-    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
-    expect(git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    signs(dir, true);
+    const lease = leaseHook(dir);
+    expect(await codexCommitReady(dir, { env: env(dir) })).toBeNull();
+    expect(existsSync(lease)).toBe(true);
+    expect(worktrees(dir)).toBe(1);
   });
 
-  it("says the commit hook fails when it writes outside what the sandbox opens, and a commit without it works", async () => {
-    const dir = repo();
-    const { bin } = fakeCodex(tmp());
-    writeFileSync(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\necho "$0: line 2: ${homedir()}/.agent-test-slots/lease: Operation not permitted" >&2\nexit 1\n`, { mode: 0o755 });
-    expect(await codexCommitReady(dir, undefined, { bin })).toBe("the commit hook fails in codex's sandbox (~/.agent-test-slots/lease: Operation not permitted)");
-    expect(git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  it("still says what a commit cannot do: signing that fails, a hook that fails", async () => {
+    const signing = repo();
+    signs(signing, false);
+    expect(await codexCommitReady(signing, { env: env(signing) })).toBe("commit signing fails (Couldn't load public key /home/sample/.ssh/id_sample.pub: Operation not permitted)");
+    const hook = repo();
+    writeFileSync(join(hook, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho 'error: lint found 3 problems' >&2\nexit 1\n", { mode: 0o755 });
+    expect(await codexCommitReady(hook, { env: env(hook) })).toBe("the commit hook fails (lint found 3 problems)");
+    expect(worktrees(hook)).toBe(1);
+    expect(await codexCommitReady(tmp(), { env: env(hook) })).toBeNull();
   });
 
-  it("does not hold Codex back for a failure the sandbox does not explain, nor where there is no repository", async () => {
-    const dir = repo();
-    const { bin } = fakeCodex(tmp());
-    writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho 'lint failed: 3 problems' >&2\nexit 1\n", { mode: 0o755 });
-    expect(await codexCommitReady(dir, undefined, { bin })).toBeNull();
-    expect(await codexCommitReady(tmp(), undefined, { bin })).toBeNull();
-  });
-
-  it("names the closed folder a path is in, and the refused line with the home folder as ~", () => {
-    expect(closedFolderOf("~/.ssh/id_rsa.pub", ["~/.aws/**", "~/.ssh/**"], "/home/sample")).toBe("~/.ssh");
-    expect(closedFolderOf("/home/sample/.ssh/id_rsa.pub", ["~/.ssh/**"], "/home/sample")).toBe("~/.ssh");
-    expect(closedFolderOf("/home/sample/keys/agent.pub", ["~/.ssh/**"], "/home/sample")).toBeNull();
-    expect(closedFolderOf("key::ssh-ed25519 AAAA", ["~/.ssh/**"], "/home/sample")).toBeNull();
+  it("reads why from the failed commit's lines, with the home folder as ~", () => {
     expect(refusedLine("hint: x\nerror: Couldn't load public key /home/sample/.ssh/a.pub: Operation not permitted\nfatal: failed to write commit object\n", "/home/sample")).toBe("Couldn't load public key ~/.ssh/a.pub: Operation not permitted");
   });
 
-  it("is the second half of CodexAgent.ready, after the config check", async () => {
-    const agent = new CodexAgent();
-    expect(typeof agent.ready).toBe("function");
-    expect(agent.typing).toBe(CODEX_TYPING);
+  it("is CodexAgent's, with how Codex takes typed text", () => {
+    expect(new CodexAgent().typing).toBe(CODEX_TYPING);
   });
 });
 

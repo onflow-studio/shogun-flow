@@ -1201,6 +1201,11 @@ export class RunManager {
         this.d.probeOutput?.(run.id, s.text, s.toolUseId);
         break;
 
+      case "guard-commit":
+        // The guard made the session's git commit outside the sandbox: said with its exit status and git's first line.
+        this.event(run, "guard", "guard.commit", `git commit outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
+        break;
+
       case "permission": {
         if (db.openCards(run.id).some((c) => c.kind === "ask" || c.kind === "permission")) break;
         const screen = await this.d.sessions.capture(run.session, 40);

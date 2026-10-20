@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // shogun-guard: vets a shell command before an agent runs it (a PreToolUse hook). Exit 2 refuses
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -925,6 +925,61 @@ export function signingRefusal(command) {
   return null;
 }
 
+/** git's options before `commit` that leave it the same command, as outside the sandbox lets them (`gitOutsideRefusal`). */
+const COMMIT_LEADS = ["--no-pager", "-P", "--no-optional-locks"];
+
+/**
+ * A Codex session's `git commit` the guard makes itself, outside the sandbox (`--commit`), as Claude
+ * Code runs a lone one there: the line is git commit alone, git named plainly, nothing before or after
+ * it (no `;`, `&&`, pipe, redirection, new line), nothing the shell would work out (`$(…)`, backticks,
+ * a variable but `$TMPDIR`, braces, wildcards). Null for any other line, which runs in the sandbox as
+ * it would; `{ args }`, git's arguments as bash would pass them, `$TMPDIR` put in; `{ why }` for a
+ * lone commit the guard cannot pass on as bash would (`$TMPDIR` beside single quotes, a `~`).
+ */
+export function loneCommit(command, tmp = process.env.TMPDIR ?? "") {
+  const line = command.trim();
+  const { tokens, found } = lex(line);
+  if (!tokens.length || tokens.some((t) => t.op || t.expands)) return null;
+  if (found.backtick || found.substitution || found.variable || found.brace || found.glob) return null;
+  if (/[<>]/.test(line.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ""))) return null;
+  let words = tokens.map((t) => t.word);
+  if (words[0] !== "git") return null;
+  let i = 1;
+  while (COMMIT_LEADS.includes(words[i])) i++;
+  if (words[i] !== "commit") return null;
+  if (words.some((w) => /\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])/.test(w))) {
+    if (!tmp || line.includes("'")) return { why: "write $TMPDIR's path out in this git commit: shogun-flow makes it outside the sandbox and cannot tell a quoted $TMPDIR from one bash would expand" };
+    words = words.map((w) => w.replace(/\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])/g, tmp));
+  }
+  if (words.some((w) => w.startsWith("~"))) return { why: "write the path out instead of ~ in this git commit: shogun-flow makes it outside the sandbox, without a shell" };
+  return { args: words.slice(1) };
+}
+
+/** How long a commit the guard makes may take, its hooks included. The hook that runs it is given more (`COMMIT_HOOK_TIMEOUT_S` in codex.ts). */
+export const COMMIT_TIMEOUT_MS = 300_000;
+/** The most of a commit's output handed back to the session. */
+const COMMIT_OUTPUT_MAX = 4_000;
+
+/**
+ * Makes a commit outside the sandbox: git with `args` in `cwd`, with `pinned` set for it (the hooks
+ * pinned to the git folder's own and `GIT_SAFE`, as `hooksPinned` gives them), no editor and no
+ * prompt. Its exit status and its output, stdout then stderr, cut to the last `COMMIT_OUTPUT_MAX` characters.
+ */
+export function runCommit(args, { cwd, pinned = {}, env = process.env, timeoutMs = COMMIT_TIMEOUT_MS }) {
+  const r = spawnSync("git", args, { cwd, env: { ...env, ...pinned, GIT_EDITOR: "true", GIT_TERMINAL_PROMPT: "0" }, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+  const output = [r.stdout, r.stderr, r.error ? `git did not finish: ${r.error.message}` : ""]
+    .map((t) => (t ?? "").trim())
+    .filter(Boolean)
+    .join("\n");
+  return { code: r.error ? 1 : (r.status ?? 1), output: output.length > COMMIT_OUTPUT_MAX ? `…${output.slice(-COMMIT_OUTPUT_MAX)}` : output };
+}
+
+/** What the session reads as the command's result: the commit's output and whether to run it again. */
+export function commitResult({ code, output }) {
+  const after = code === 0 ? "The commit is made: this is the command's own result, do not run it again." : `It exited with status ${code}: fix what it says, then run git commit again, alone on its line.`;
+  return `shogun-flow ran this commit outside the sandbox: ${output || "(no output)"}\n${after}`;
+}
+
 /**
  * Why a command is refused, or null when it may run. `baseBranch`: the branch nothing pushes to.
  * `readOnly`: a session that may not push at all. `envFile`: the project's environment file, which
@@ -1340,6 +1395,8 @@ const direct = process.argv[1] && realpathSync(process.argv[1]) === fileURLToPat
 if (direct) {
   let why = null;
   let payload = null;
+  /** A lone git commit of a Codex session the guard makes itself (`--commit`). */
+  let commit = null;
   try {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
@@ -1380,6 +1437,16 @@ if (direct) {
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
       why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_NO_COMMANDS === "1" ? noCommandRefusal() : env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
+      // `--commit <json>`: a Codex session, whose sandbox closes the signing key and what a commit hook writes
+      // outside the worktree. A vetted git commit alone on its line is made here, outside it, as Claude Code
+      // runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).
+      const commitAt = process.argv.indexOf("--commit");
+      if (!why && commitAt > 0 && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1") {
+        const lone = loneCommit(text, env.TMPDIR ?? "");
+        if (lone?.why) why = lone.why;
+        else if (lone && env.SHOGUN_READ_ONLY === "1") why = "this session only reads: committing is refused";
+        else if (lone) commit = { args: lone.args, cwd, pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
+      }
     }
   } catch {
     // An unreadable payload is not a reason to stop the agent, unless it is HR's: it may run nothing it was not let.
@@ -1390,6 +1457,19 @@ if (direct) {
   if (why) {
     console.error(`shogun-flow refused this command: ${why}.`);
     process.exit(2);
+  }
+  if (commit) {
+    const result = runCommit(commit.args, { cwd: commit.cwd, pinned: commit.pinned });
+    // The daemon writes a guard.commit event from it, through the run's own hook forwarder.
+    const line = result.output.split("\n").find((l) => l.trim()) ?? "";
+    try {
+      spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "shogun-hook.mjs"), "GuardCommit"], { input: JSON.stringify({ hook_event_name: "GuardCommit", exit: result.code, line: line.slice(0, 200) }), stdio: ["pipe", "ignore", "ignore"], timeout: 5_000 });
+    } catch {
+      /* the event is lost, not the commit */
+    }
+    // Codex reads a denied call's reason as the command's result: the commit is not run again in the sandbox.
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: commitResult(result) } }));
+    process.exit(0);
   }
   // The probe runs in the sandbox as the command it is put in front of: Claude Code takes the new line.
   const env = process.env;
