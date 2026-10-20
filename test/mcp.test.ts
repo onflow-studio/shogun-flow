@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { listedServers, mcpValue } from "../bin/shogun-codex-mcp.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createElement as h } from "react";
@@ -57,17 +58,30 @@ describe("a Claude Code session's MCP servers", () => {
 });
 
 describe("a Codex session's MCP servers", () => {
-  it("replaces the owner's with none, and refuses any MCP tool", () => {
+  it("turns off every server Codex's layers name, with no plugin, and refuses any MCP tool", () => {
     const { script, files } = new CodexAgent().launch(req());
-    expect(script).toContain(`-c "$(cat '/tmp/r1/mcp.toml')"`);
-    expect(files["mcp.toml"]).toBe("mcp_servers={}\n");
+    // Listed at launch with the session's own flags, in its worktree: Codex merges `-c mcp_servers` into the owner's table.
+    expect(script).toMatch(/\nmcp="\$\('[^']*node[^']*' '[^']*bin\/shogun-codex-mcp\.mjs' '\/tmp\/r1\/mcp\.json' -- '--disable' 'plugins' '-c' 'projects=/);
+    expect(script.indexOf('mcp="$(')).toBeGreaterThan(script.indexOf("cd '/tmp/w'"));
+    expect(script).toContain(`-c "$mcp"`);
+    expect(script).toContain("'--disable' 'plugins'");
+    expect(files["mcp.json"]).toBe("{}\n");
     expect(files["hooks.toml"]).toContain(`matcher="^mcp__"`);
+    expect(mcpValue({}, ["linear", "context7", "linear"])).toBe('mcp_servers={"linear"={enabled=false},"context7"={enabled=false}}');
   });
 
-  it("gets the servers the project names", () => {
-    const { files } = new CodexAgent().launch(req({ mcpServers: { ...GITHUB, docs: { type: "http", url: "https://docs.example.com/mcp" } } }));
-    expect(files["mcp.toml"]).toBe(`mcp_servers={"github"={command="github-mcp-server",args=["stdio"]},"docs"={url="https://docs.example.com/mcp"}}\n`);
+  it("gets the servers the project names, the rest off", () => {
+    const servers = { ...GITHUB, docs: { type: "http" as const, url: "https://docs.example.com/mcp" } };
+    const { files } = new CodexAgent().launch(req({ mcpServers: servers }));
+    expect(JSON.parse(files["mcp.json"]!)).toEqual(servers);
+    expect(mcpValue(servers, ["github", "linear"])).toBe('mcp_servers={"github"={command="github-mcp-server",args=["stdio"]},"docs"={url="https://docs.example.com/mcp"},"linear"={enabled=false}}');
     expect(files["hooks.toml"]).not.toContain("^mcp__");
+  });
+
+  it("reads the names codex mcp list --json prints, and fails on anything else", () => {
+    expect(listedServers(JSON.stringify([{ name: "linear", enabled: true }, { name: "vercel", enabled: false }]))).toEqual(["linear", "vercel"]);
+    expect(() => listedServers("{}")).toThrow();
+    expect(() => listedServers("not json")).toThrow();
   });
 });
 

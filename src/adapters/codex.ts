@@ -14,7 +14,7 @@
 // - progress: there is no hook for its plan, so a run shows no stage;
 // - an API error: a turn that fails on one (no connection, a usage limit) fires no Stop hook, so
 //   it is read off the screen once the session has stayed quiet, as with Claude Code.
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -25,6 +25,7 @@ import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage, Typing } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
 import { runCommit } from "../../bin/shogun-guard.mjs";
+import { PKG_ROOT } from "../paths.ts";
 import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
@@ -69,15 +70,11 @@ export function permissionsConfig(req: LaunchRequest, closed: Pick<ClosedPaths, 
 }
 
 /**
- * The `mcp_servers` table, as one `-c` value: the project's servers alone, which replaces the owner's
- * (`~/.codex/config.toml`) for the session. MCP tools run outside the sandbox and the guard.
+ * The script that turns off every MCP server Codex's config layers name but the project's own
+ * (`bin/shogun-codex-mcp.mjs`): `-c mcp_servers={…}` is merged into the lower layers' table, not put
+ * in its place, so the owner's servers would start otherwise. MCP tools run outside the sandbox and the guard.
  */
-export function mcpServersConfig(servers: Record<string, McpServer> = {}): string {
-  const entry = (s: McpServer) => ("url" in s ? `{url=${toml(s.url)}}` : `{command=${toml(s.command)},args=[${s.args.map(toml).join(",")}]}`);
-  return `mcp_servers={${Object.entries(servers)
-    .map(([name, s]) => `${toml(name)}=${entry(s)}`)
-    .join(",")}}`;
-}
+export const MCP_BIN = join(PKG_ROOT, "bin", "shogun-codex-mcp.mjs");
 
 /**
  * The folder Codex trusts, as one `-c` value. Codex splits a `-c` key at every dot, quoted or not, so
@@ -86,6 +83,33 @@ export function mcpServersConfig(servers: Record<string, McpServer> = {}): strin
  */
 export function trustConfig(dir: string): string {
   return `projects={${toml(dir)}={trust_level="trusted"}}`;
+}
+
+/** The flags every Codex command of shogun-flow's starts with, beside the run's own: no plugin (their skills, apps and MCP servers), and the worktree trusted. */
+export function baseFlags(workdir: string): string[] {
+  return ["--disable", "plugins", "-c", trustConfig(workdir), "-c", "check_for_update_on_startup=false"];
+}
+
+/**
+ * Takes the branch's own `.codex/` out of a worktree before Codex starts there, so the project
+ * layer Codex would load from it (config, MCP servers, rules, hooks) does not exist: a trusted folder
+ * loads it, an untrusted one opens on a question. Its tracked files are marked `--skip-worktree` in
+ * the worktree's own index, so git sees nothing changed and a commit never deletes them, and the
+ * folder is removed. The sandbox keeps the session from making it again (`.codex` is read only there).
+ */
+export function hideProjectCodex(workdir: string): void {
+  const dir = join(workdir, ".codex");
+  if (!existsSync(dir)) return;
+  const safe = Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+  try {
+    const files = execFileSync("git", [...safe, "ls-files", "-z", "--", ".codex"], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .split("\0")
+      .filter(Boolean);
+    if (files.length) execFileSync("git", [...safe, "update-index", "--skip-worktree", "--", ...files], { cwd: workdir, stdio: "ignore" });
+  } catch {
+    /* not a checkout git can read: the folder goes all the same */
+  }
+  rmSync(dir, { recursive: true, force: true });
 }
 
 /** What a Codex session sets for the processes it runs; a session started from inside one must not inherit them. */
@@ -195,11 +219,11 @@ export const READY_TIMEOUT_MS = 15_000;
  * load bootstrap configuration …`), or that it did not answer in time or is not installed. The daemon
  * reads nothing of the config itself. `bin` and `env` are for tests.
  */
-export function codexReady(workdir: string, home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<string | null> {
+export function codexReady(workdir: string, home: string | undefined, o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; flags?: string[] } = {}): Promise<string | null> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(o.bin ?? "codex", ["mcp", "list", "--json"], { cwd: workdir, env: { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}) }, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(o.bin ?? "codex", [...(o.flags ?? []), "mcp", "list", "--json"], { cwd: workdir, env: { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}) }, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       resolve(`codex did not start: ${(e as Error).message}`.slice(0, 200));
       return;
@@ -399,7 +423,7 @@ export class CodexAgent implements Agent {
     "questions: codex has no question tool, so an agent asks by ending its turn with lettered options, which become a card",
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
-    "a repository's own codex hooks are not trusted: a session on a branch with hooks in .codex/ waits on codex's hook review, a card for you; 'Continue without trusting' keeps them off",
+    "a branch's own .codex/ (config, mcp servers, rules, hooks) is never loaded: it is taken out of the worktree before codex starts, and no plugin or mcp server of yours starts either, but the project's own",
     "a git commit alone on its line is made by shogun-flow's guard outside codex's sandbox, as claude code's is, so it signs and its hooks run with your rights; a commit on a line with others runs inside, where signing with a key in ~/.ssh fails",
   ];
 
@@ -407,7 +431,10 @@ export class CodexAgent implements Agent {
     const forward = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), command: req.hookCommand(event) });
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.toml", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir);
+    // The branch's own `.codex/` is not loaded: taken out of the worktree before the session starts, and closed to its file edits.
+    hideProjectCodex(req.workdir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.json", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir);
+    closed.write.push(`${req.workdir}/.codex/**`);
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -444,12 +471,11 @@ export class CodexAgent implements Agent {
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       ...(req.effort ? [`-c ${shq(`model_reasoning_effort=${toml(req.effort)}`)}`] : []),
       `--cd ${shq(req.workdir)}`,
-      // A worktree Codex has not seen would otherwise open on a question about trusting it.
-      `-c ${shq(trustConfig(req.workdir))}`,
-      // Nor on a question about updating Codex.
-      `-c ${shq("check_for_update_on_startup=false")}`,
+      // No plugin; the worktree trusted, or it would open on a question about trusting it; no question about updating Codex.
+      ...baseFlags(req.workdir).map(shq),
       `-c "$(cat ${shq(`${req.runDir}/hooks.toml`)})"`,
-      `-c "$(cat ${shq(`${req.runDir}/mcp.toml`)})"`,
+      // The project's MCP servers, and every other one Codex's layers name turned off (`MCP_BIN`).
+      `-c "$mcp"`,
     ];
     const script = [
       "#!/bin/bash",
@@ -462,11 +488,12 @@ export class CodexAgent implements Agent {
       // An exported OPENAI_API_KEY wins; otherwise one set on the board, read at launch and never written here.
       ...(req.secretCommand ? [`[ -n "\${OPENAI_API_KEY:-}" ] || { k="$(${req.secretCommand("OPENAI_API_KEY")})"; [ -z "$k" ] || export OPENAI_API_KEY="$k"; unset k; }`] : []),
       ...workdirLines(req.workdir),
+      `mcp="$(${shq(process.execPath)} ${shq(MCP_BIN)} ${shq(`${req.runDir}/mcp.json`)} -- ${baseFlags(req.workdir).map(shq).join(" ")})"`,
       // The owner's notes come after the prompt, read at the exec like it, from the run's own file.
       req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)}${notes ? `; printf '\\n\\n'; cat ${shq(`${req.runDir}/${NOTES_FILE}`)}` : ""})"`,
       "",
     ].join("\n");
-    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.toml": `${mcpServersConfig(req.mcpServers)}\n`, ...(notes ? { [NOTES_FILE]: `${notes}\n` } : {}) }, script };
+    return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.json": `${JSON.stringify(req.mcpServers ?? {})}\n`, ...(notes ? { [NOTES_FILE]: `${notes}\n` } : {}) }, script };
   }
 
   signals(event: string, p: Record<string, unknown>): AgentSignal[] {
@@ -542,7 +569,9 @@ export class CodexAgent implements Agent {
   /** Whether Codex loads its config in the checkout with the account's home (`codexReady`), then whether a session there can commit (`codexCommitReady`); why not, else null. */
   async ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
     const home = account?.home || undefined;
-    return (await codexReady(workdir, home)) ?? (await codexCommitReady(workdir));
+    // As the session will find it: without the branch's own `.codex/`.
+    hideProjectCodex(workdir);
+    return (await codexReady(workdir, home, { flags: baseFlags(workdir) })) ?? (await codexCommitReady(workdir));
   }
 
   /** Any answer from the API's host counts. */

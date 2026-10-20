@@ -1128,8 +1128,9 @@ describe("the Codex agent", () => {
     expect(script).toContain(`--ask-for-approval never -c 'default_permissions="shogun"' -c 'features.network_proxy=true' -c "$(cat '/tmp/r1/permissions.toml')" --model 'gpt-5-codex' --cd '/tmp/w'`);
     // `--sandbox` would win over the profile.
     expect(script).not.toMatch(/--sandbox|danger-full-access|dangerously/);
-    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" -c "$(cat '/tmp/r1/mcp.toml')" "$(cat '/tmp/r1/prompt.txt')"`);
-    expect(script).toContain(`projects={"/tmp/w"={trust_level="trusted"}}`);
+    expect(script).toContain(`-c "$(cat '/tmp/r1/hooks.toml')" -c "$mcp" "$(cat '/tmp/r1/prompt.txt')"`);
+    expect(script).toContain(`'projects={"/tmp/w"={trust_level="trusted"}}'`);
+    expect(script).toContain("'--disable' 'plugins'");
     expect(script.indexOf("unset CODEX_THREAD_ID")).toBeLessThan(script.indexOf("exec codex"));
     const hooks = files["hooks.toml"]!;
     expect(hooks.startsWith("hooks={SessionStart=[{hooks=[{type=\"command\",command=\"hook SessionStart\",timeout=5}]}]")).toBe(true);

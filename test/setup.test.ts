@@ -61,7 +61,7 @@ describe("the setup page", () => {
     // Its boundary first, plainly: gh's token is readable from inside its sandbox.
     expect(notes[0]).toBe(CODEX_BOUNDARY);
     expect(notes[0]).toMatch(/gh's token is readable from inside the sandbox/);
-    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own codex hooks are not trusted[\s\S]*made by shogun-flow.s guard outside codex.s sandbox/);
+    expect(notes.join("\n")).toMatch(/question tool[\s\S]*no live stage[\s\S]*read off the screen[\s\S]*own .codex.*is never loaded[\s\S]*made by shogun-flow.s guard outside codex.s sandbox/);
     expect(section(setupView(input({ configIn: { agent: { kind: "claude" } } })), "agent").notes).toBeUndefined();
     expect(setupView(input({ configIn: { agent: { permissions: "ask" } } })).blockers).toEqual([]);
   });

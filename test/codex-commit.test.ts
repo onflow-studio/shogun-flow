@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commitResult, loneCommit, runCommit } from "../bin/shogun-guard.mjs";
 import { hooksPinned } from "../src/adapters/claude.ts";
-import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexUnsent, refusedLine, trustConfig } from "../src/adapters/codex.ts";
+import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexReady, codexUnsent, hideProjectCodex, MCP_BIN, refusedLine, trustConfig } from "../src/adapters/codex.ts";
 import { typedText } from "../src/adapters/tmux.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 
@@ -240,8 +240,69 @@ describe("the folder Codex trusts", () => {
   it("goes in the value, since Codex splits a -c key at every dot and a worktree's path has them", () => {
     expect(trustConfig("/home/sample/code/acme.widgets/.shogun/worktrees/issue-7")).toBe('projects={"/home/sample/code/acme.widgets/.shogun/worktrees/issue-7"={trust_level="trusted"}}');
     const { script } = new CodexAgent().launch(req("/home/sample/code/widgets/.shogun/worktrees/issue-7"));
-    expect(script).toContain(`-c 'projects={"/home/sample/code/widgets/.shogun/worktrees/issue-7"={trust_level="trusted"}}'`);
+    expect(script).toContain(`'-c' 'projects={"/home/sample/code/widgets/.shogun/worktrees/issue-7"={trust_level="trusted"}}'`);
     expect(script).not.toContain(".trust_level=");
-    expect(script).toContain("-c 'check_for_update_on_startup=false'");
+    expect(script).toContain("'-c' 'check_for_update_on_startup=false'");
+  });
+});
+
+describe("the branch's own .codex/", () => {
+  /** A repository whose branch ships a `.codex/` that would clash with the owner's config. */
+  const shipsCodex = () => {
+    const dir = repo();
+    mkdirSync(join(dir, ".codex", "rules"), { recursive: true });
+    writeFileSync(join(dir, ".codex", "config.toml"), '[mcp_servers.linear]\nurl = "https://mcp.example.com/mcp"\n');
+    writeFileSync(join(dir, ".codex", "rules", "allow.rules"), 'prefix_rule(pattern=["bash"], decision="allow")\n');
+    git(dir, "add", ".codex");
+    git(dir, "commit", "--quiet", "-m", "codex setup");
+    return dir;
+  };
+
+  it("is taken out of the worktree before Codex starts, with git seeing nothing changed and a commit deleting nothing", () => {
+    const dir = shipsCodex();
+    const req: LaunchRequest = { runId: "r1", name: "sf-r1", runDir: join(tmp(), "r1"), workdir: dir, promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: () => "hook", guardCommand: "guard" };
+    const { files } = new CodexAgent().launch(req);
+    expect(existsSync(join(dir, ".codex"))).toBe(false);
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    // Closed to its file edits, so it is not made again there.
+    expect(files["hooks.toml"]).toContain(`${dir}/.codex/**`.replace(/"/g, '\\"'));
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "--quiet", "-m", "Add a");
+    expect(git(dir, "ls-tree", "-r", "--name-only", "HEAD")).toContain(".codex/config.toml");
+    // Again on a worktree that has none: nothing to do.
+    expect(() => hideProjectCodex(dir)).not.toThrow();
+  });
+
+  it("is out of the readiness check too, which passes where it would break Codex's start", async () => {
+    const dir = shipsCodex();
+    const fake = join(tmp(), "codex");
+    // A stand-in that fails as codex 0.162.1 does when it loads the branch's config over a clashing owner's.
+    writeFileSync(fake, `#!/bin/sh\nif [ -e .codex/config.toml ]; then echo 'Error: url is not supported for stdio' >&2; echo '    in \`mcp_servers.linear\`' >&2; exit 1; fi\necho '[]'\n`, { mode: 0o755 });
+    expect(await codexReady(dir, undefined, { bin: fake, env: env(dir) })).toBe("in `mcp_servers.linear`");
+    hideProjectCodex(dir);
+    expect(await codexReady(dir, undefined, { bin: fake, env: env(dir) })).toBeNull();
+  });
+});
+
+describe("the MCP servers a Codex session starts with (bin/shogun-codex-mcp.mjs)", () => {
+  it("lists every server with the session's flags and turns off all but the project's own", () => {
+    const dir = tmp();
+    const bin = join(dir, "codex");
+    writeFileSync(bin, `#!/bin/sh\necho "$@" > ${JSON.stringify(join(dir, "args"))}\necho '[{"name":"linear","enabled":true},{"name":"docs","enabled":true},{"name":"vercel","enabled":false}]'\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "mcp.json"), JSON.stringify({ docs: { type: "http", url: "https://docs.example.com/mcp" } }));
+    const r = spawnSync(process.execPath, [MCP_BIN, join(dir, "mcp.json"), "--", "--disable", "plugins"], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}` } });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe('mcp_servers={"docs"={url="https://docs.example.com/mcp"},"linear"={enabled=false},"vercel"={enabled=false}}');
+    expect(readFileSync(join(dir, "args"), "utf8").trim()).toBe("--disable plugins mcp list --json");
+  });
+
+  it("fails with Codex's own words when Codex cannot list them, so the session does not start", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "codex"), "#!/bin/sh\necho 'Error: failed to load bootstrap configuration' >&2\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(dir, "mcp.json"), "{}");
+    const r = spawnSync(process.execPath, [MCP_BIN, join(dir, "mcp.json"), "--"], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}` } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("could not list codex's MCP servers to turn them off: Error: failed to load bootstrap configuration");
   });
 });
