@@ -24,6 +24,7 @@ import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage, Typing } from "../core/types.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
+import { listedServers, mcpValue } from "../../bin/shogun-codex-mcp.mjs";
 import { runCommit } from "../../bin/shogun-guard.mjs";
 import { PKG_ROOT } from "../paths.ts";
 import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
@@ -352,6 +353,38 @@ export function codexUnsent(screen: string, text: string): boolean {
 /** How Codex takes typed text: a space after it closes the `@` and `$` completion lists, and an answer still in its input is sent again. */
 export const CODEX_TYPING: Typing = { trailingSpace: true, unsent: codexUnsent };
 
+/**
+ * The `mcp_servers` value a session in this checkout starts with, as its launch script makes it
+ * (`MCP_BIN`): the project's servers, every other server `codex <flags> mcp list --json` names off.
+ * Null when Codex cannot list them, which the config check says. `bin` and `env` are for tests.
+ */
+export function codexMcpValue(workdir: string, home: string | undefined, own: Record<string, McpServer>, flags: string[], o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(o.bin ?? "codex", [...flags, "mcp", "list", "--json"], { cwd: workdir, env: { ...(o.env ?? process.env), ...(home ? { CODEX_HOME: home } : {}) }, timeout: o.timeoutMs ?? READY_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (e, stdout) => {
+      try {
+        resolve(e ? null : mcpValue(own, listedServers(stdout)));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+/**
+ * Why a session would not start with the project's MCP servers and every other one off, or null: the
+ * config check again with that value (`codexMcpValue`). Codex merges a server the project names into
+ * one of the same name its own config defines, so a project's `url` server over the owner's `command`
+ * one clashes: said as such.
+ */
+export async function codexServersReady(workdir: string, home: string | undefined, own: Record<string, McpServer>, flags: string[], o: { bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<string | null> {
+  const value = await codexMcpValue(workdir, home, own, flags, o);
+  if (!value) return null;
+  const why = await codexReady(workdir, home, { ...o, flags: [...flags, "-c", value] });
+  if (!why) return null;
+  const clash = Object.keys(own).find((n) => why.includes(`mcp_servers.${n}\``) || why.includes(`mcp_servers.${n} `));
+  return clash ? `the project's MCP server ${clash} clashes with one of the same name in codex's own config (${why})` : `codex does not start with its MCP servers turned off (${why})`;
+}
+
 /** One line saying what a tool call is about to do. */
 export function toolSummary(tool: string, input: Record<string, unknown>): string {
   const detail = commandOf(input) || (["description", "path", "file_path"].map((k) => input[k]).find((v) => typeof v === "string") as string | undefined) || "";
@@ -567,11 +600,12 @@ export class CodexAgent implements Agent {
   readonly typing = CODEX_TYPING;
 
   /** Whether Codex loads its config in the checkout with the account's home (`codexReady`), then whether a session there can commit (`codexCommitReady`); why not, else null. */
-  async ready(workdir: string, account: { home?: string } | null): Promise<string | null> {
+  async ready(workdir: string, account: { home?: string } | null, o: { mcpServers?: Record<string, McpServer> } = {}): Promise<string | null> {
     const home = account?.home || undefined;
-    // As the session will find it: without the branch's own `.codex/`.
+    // As the session will find it: without the branch's own `.codex/`, with no plugin and every MCP server but the project's off.
     hideProjectCodex(workdir);
-    return (await codexReady(workdir, home, { flags: baseFlags(workdir) })) ?? (await codexCommitReady(workdir));
+    const flags = baseFlags(workdir);
+    return (await codexReady(workdir, home, { flags })) ?? (await codexServersReady(workdir, home, o.mcpServers ?? {}, flags)) ?? (await codexCommitReady(workdir));
   }
 
   /** Any answer from the API's host counts. */

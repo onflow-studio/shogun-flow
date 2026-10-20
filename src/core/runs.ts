@@ -520,7 +520,7 @@ export class RunManager {
     const kept = this.readiness.get(account.name);
     const now = Date.now();
     if (kept && now - kept.at < AGENT_READY_MS) return kept.reason;
-    const reason = await agent.ready(workdir, account).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
+    const reason = await agent.ready(workdir, account, { mcpServers: this.d.settings().mcpServers }).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
     this.readiness.set(account.name, { at: now, reason });
     return reason;
   }

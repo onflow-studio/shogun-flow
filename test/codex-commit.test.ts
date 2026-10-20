@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commitResult, loneCommit, runCommit } from "../bin/shogun-guard.mjs";
 import { hooksPinned } from "../src/adapters/claude.ts";
-import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexReady, codexUnsent, hideProjectCodex, MCP_BIN, refusedLine, trustConfig } from "../src/adapters/codex.ts";
+import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexReady, codexServersReady, codexUnsent, hideProjectCodex, MCP_BIN, refusedLine, trustConfig } from "../src/adapters/codex.ts";
 import { typedText } from "../src/adapters/tmux.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 
@@ -304,5 +304,28 @@ describe("the MCP servers a Codex session starts with (bin/shogun-codex-mcp.mjs)
     const r = spawnSync(process.execPath, [MCP_BIN, join(dir, "mcp.json"), "--"], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}` } });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("could not list codex's MCP servers to turn them off: Error: failed to load bootstrap configuration");
+  });
+});
+
+describe("the readiness check's MCP step", () => {
+  /** A stand-in for codex mcp list: lists the owner's linear (a command) and vercel, and fails as 0.162.1 does when a value puts a url on linear. */
+  const fake = () => {
+    const dir = tmp();
+    const bin = join(dir, "codex");
+    writeFileSync(bin, `#!/bin/sh\ncase "$*" in *'"linear"={url='*) echo 'Error: url is not supported for stdio' >&2; echo '    in \`mcp_servers.linear\`' >&2; exit 1;; esac\necho "$*" >> ${JSON.stringify(join(dir, "calls"))}\necho '[{"name":"linear","enabled":true},{"name":"vercel","enabled":true}]'\n`, { mode: 0o755 });
+    return { bin, calls: join(dir, "calls") };
+  };
+
+  it("starts Codex with the value the launch makes, and passes when it loads", async () => {
+    const dir = repo();
+    const { bin, calls } = fake();
+    expect(await codexServersReady(dir, undefined, {}, ["--disable", "plugins"], { bin })).toBeNull();
+    expect(readFileSync(calls, "utf8").trim().split("\n").at(-1)).toBe('--disable plugins -c mcp_servers={"linear"={enabled=false},"vercel"={enabled=false}} mcp list --json');
+  });
+
+  it("names a project's server that clashes with one of the same name in codex's own config", async () => {
+    const dir = repo();
+    const { bin } = fake();
+    expect(await codexServersReady(dir, undefined, { linear: { type: "http", url: "https://mcp.example.com/mcp" } }, [], { bin })).toBe("the project's MCP server linear clashes with one of the same name in codex's own config (in `mcp_servers.linear`)");
   });
 });
