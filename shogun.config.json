@@ -14,7 +14,7 @@
     "wontDoLabel": "wont-do"
   },
   "agent": {
-    "kind": "auto",
+    "kind": "claude",
     "model": null,
     "permissions": "auto",
     "envFile": null,
