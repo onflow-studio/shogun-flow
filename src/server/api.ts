@@ -914,7 +914,11 @@ export function makeApi(d: ApiDeps): Hono {
     const { redSince, baseRed } = redOf(handed, live);
     const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
-    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
+    const codeHostWait = new Map(live.filter((r) => r.status === "checking").flatMap((r) => {
+      const e = db.latestEvent(r.id, ["checks.wait"]);
+      return e?.summary === `pull request #${r.pr}: the code host did not answer` ? [[r.id, e.ts] as const] : [];
+    }));
+    const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, codeHostWait, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
     return { ...attention, stages: view.stages };
   };
   app.get("/api/p/:project/home", (c) => c.json(homeOf(served(c), Date.now())));

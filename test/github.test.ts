@@ -76,7 +76,14 @@ describe("GitHub as the code host", () => {
   });
 
   it("answers null for a pull request gh does not find", async () => {
-    expect(await host({ code: 1, stderr: "no pull requests found" }).t.pr(41)).toBeNull();
+    expect(await host({ code: 1, stderr: "GraphQL: Could not resolve to a PullRequest with the number of 41. (repository.pullRequest)" }).t.pr(41)).toBeNull();
+    expect(await host({ code: 1, stderr: "HTTP 404: Not Found" }).t.pr(41)).toBeNull();
+  });
+
+  it("throws when gh cannot read the pull request", async () => {
+    for (const stderr of ["dial tcp: network is unreachable", "TLS handshake timeout", "HTTP 503: Service Unavailable", "HTTP 403: rate limit exceeded"]) {
+      await expect(host({ code: 1, stderr }).t.pr(41)).rejects.toThrow(stderr);
+    }
   });
 
   it("merges only the commit it is given", async () => {

@@ -309,7 +309,10 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   async pr(number: number): Promise<PrState | null> {
     const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"], this.repo);
-    if (r.code !== 0) return null;
+    if (r.code !== 0) {
+      if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
+      throw new Error(`gh pr view: ${r.stderr.trim().slice(0, 300)}`);
+    }
     const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number };
     const files = (pr.files ?? []).map((f) => f.path);
     return {

@@ -164,7 +164,7 @@ describe("the verdict", () => {
     expect(checkVerdict(note, report, false)).toMatch(/can only be rewritten/);
     expect(fitted(note, report)).toMatchObject({ verdict: "question", choices: [] });
     expect(checkVerdict(fitted(note, report), report, false)).toBeNull();
-    expect(fitted(note, blockedCard)).toBe(note);
+    expect(fitted(note, blockedCard)).toEqual(note);
     // A card with choices of its own keeps them: the agent's are not checked.
     expect(checkVerdict({ ...ok, choices: [] }, { kind: "blocked", choices: [{ label: "try again" }, { label: "stop the run" }] }, true)).toBeNull();
     expect(checkVerdict({ ...ok, choices: [] }, { kind: "failed", choices: [{ label: "retry" }, { label: "leave it" }] }, false)).toBeNull();
@@ -174,6 +174,10 @@ describe("the verdict", () => {
     // A report's lines are read on the board: each may run to 240 characters.
     expect(checkVerdict({ ...ok, line: `${"a".repeat(240)}\nNothing is on you.`, choices: [] }, { kind: "report", choices: [] }, false)).toBeNull();
     expect(checkVerdict({ ...ok, line: `${"a".repeat(241)}\nNothing is on you.`, choices: [] }, { kind: "report", choices: [] }, false)).toMatch(/241 characters, over 240/);
+    const longReport = fitted({ ...ok, line: `${"The endpoint is built and reviewed. ".repeat(9)}\nNothing is on you.` }, report);
+    expect(checkVerdict(longReport, report, false)).toBeNull();
+    expect(longReport.line.split("\n")[0]).toMatch(/…$/);
+    expect(longReport.line.split("\n")[0]!.length).toBeLessThanOrEqual(240);
     // Handled needs an answer and someone to give it to.
     const handled = { ...ok, verdict: "handled" as const, answer: "Bring main in and carry on.", choices: [] };
     expect(checkVerdict(handled, blockedCard, true)).toBeNull();
@@ -341,12 +345,14 @@ describe("triage on a card", () => {
     expect(events("triage.again")).toHaveLength(1);
   });
 
-  it("a verdict that does not fit, or no verdict, fails the same way", async () => {
-    verdict = async () => json({ verdict: "question", line: "x".repeat(200), choices: ["a", "b"] });
+  it("cuts a long question at a word boundary, and still fails without a verdict", async () => {
+    verdict = async () => json({ verdict: "question", line: `#7: ${"the builder found the pull request and its checks are green ".repeat(4)}`, choices: ["a", "b"] });
     const { run, card } = await blocked();
     await triaged(card.id);
-    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed" });
-    expect(events("triage.failed")[0]!.summary).toMatch(/200 characters, over 160/);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "question", question: expect.stringMatching(/…$/) });
+    expect(db.getCard(card.id)!.question.length).toBeLessThanOrEqual(160);
+    expect(db.getCard(card.id)!.question).toMatch(/(?:request|its|checks|are|green)…$/);
+    expect(events("triage.failed")).toEqual([]);
     verdict = async () => ({ text: "I could not decide." });
     await runs.stop(run.id);
     const second = await blocked("something else");
@@ -358,6 +364,15 @@ describe("triage on a card", () => {
     await triaged(third.card.id);
     expect(events("triage.failed").map((e) => e.summary)).toContain("blocked: the session ended without an answer: not logged in");
     expect(phone.got).toHaveLength(3);
+  });
+
+  it("cuts a long note before it closes the card", async () => {
+    verdict = async () => json({ verdict: "note", line: `The builder is waiting for the code host to answer. ${"The owner has nothing to do while the request retries. ".repeat(4)}` });
+    const { card } = await blocked();
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", triage: "note", answer: expect.stringMatching(/…$/) });
+    expect(db.getCard(card.id)!.answer!.length).toBeLessThanOrEqual(160);
+    expect(events("triage.failed")).toEqual([]);
   });
 
   it("a card closed while triage reads it is left closed", async () => {

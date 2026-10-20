@@ -127,6 +127,7 @@ export interface CodeHost {
   /** Makes what the code host needs (the hold label); returns what it created. */
   setup(): Promise<string[]>;
   prForBranch(branch: string): Promise<number | null>;
+  /** Null only when the pull request does not exist; throw when the code host could not answer. */
   pr(number: number): Promise<PrState | null>;
   /** Merges the pull request if `head` is still its head commit; throws with the reason when the code host refuses. */
   merge(pr: number, method: MergeMethod, head: string): Promise<void>;

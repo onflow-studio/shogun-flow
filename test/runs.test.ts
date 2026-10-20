@@ -320,6 +320,39 @@ describe("a run", () => {
     expect(tracker.log).toEqual(["claim 7"]);
   });
 
+  it("waits without a nudge or card when the code host cannot answer, then hands over", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const read = tracker.pr;
+    tracker.pr = async () => { throw new Error("network is unreachable"); };
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "checking", pr: 41 });
+    expect(db.runEvents(run.id).filter((e) => e.type === "checks.wait").map((e) => e.summary)).toEqual(["pull request #41: the code host did not answer"]);
+    await runs.monitor();
+    expect(db.runEvents(run.id).filter((e) => e.type === "checks.wait")).toHaveLength(1);
+    expect(sessions.sent).toEqual([]);
+    expect(db.openCards()).toEqual([]);
+    tracker.pr = read;
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toContain("handOver 7 41");
+  });
+
+  it("nudges a genuinely missing pull request, then reads the agent's same-number reply", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const read = tracker.pr;
+    tracker.pr = async () => null;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(status(run.id)).toBe("working");
+    expect(sessions.sent).toHaveLength(1);
+    expect(sessions.sent[0]).toContain("Pull request #41 was not found");
+    tracker.pr = read;
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "It exists at https://github.com/acme/widgets/pull/41." });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(db.runEvents(run.id).filter((e) => e.type === "nudge")).toHaveLength(1);
+    expect(db.openCards().map((c) => c.kind)).toEqual(["report"]);
+    expect(tracker.log).toContain("handOver 7 41");
+  });
+
   it("waits for checks that have not started yet where pull requests get them, and goes on when none start", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

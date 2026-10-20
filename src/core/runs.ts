@@ -1258,7 +1258,9 @@ export class RunManager {
     this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
     run.last_message = message.slice(-LAST_MESSAGE_MAX);
     const place = this.placeOfRun(run);
-    const outcome = classifyMessage(message);
+    let outcome = classifyMessage(message);
+    const missing = this.d.db.latestEvent(run.id, ["nudge"]);
+    if (outcome.kind === "none" && missing?.summary === `pull request #${run.pr} was not found` && run.pr != null && new RegExp(`(?:^|\\D)#?${run.pr}(?!\\d)`).test(message)) outcome = { kind: "ready", pr: run.pr };
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
     const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
@@ -1409,8 +1411,21 @@ export class RunManager {
   }
 
   private async verify(run: Run, prNumber: number): Promise<void> {
-    const pr = await this.d.codeHost.pr(prNumber).catch(() => null);
-    if (!pr) return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
+    let pr: PrState | null;
+    try {
+      pr = await this.d.codeHost.pr(prNumber);
+    } catch {
+      this.d.db.updateRun(run.id, { pr: prNumber });
+      run.pr = prNumber;
+      if (run.status !== "checking" || this.d.db.latestEvent(run.id, [CHECKS_WAIT])?.summary !== `pull request #${prNumber}: the code host did not answer`) this.event(run, "shogun", CHECKS_WAIT, `pull request #${prNumber}: the code host did not answer`);
+      this.setStatus(run, "checking");
+      return;
+    }
+    if (!pr) {
+      this.d.db.updateRun(run.id, { pr: prNumber });
+      run.pr = prNumber;
+      return this.nudge(run, `Pull request #${prNumber} was not found. Open the pull request, then end with READY PR <number>.`, `pull request #${prNumber} was not found`);
+    }
     // Only the pull request on the run's own branch is its own: another branch's is never handed over.
     if (pr.branch !== run.branch) {
       const own = await this.d.codeHost.prForBranch(run.branch).catch(() => null);
