@@ -3,9 +3,8 @@
 // with the reason in plain words. Pure: the API gathers the inputs.
 import { type ParkView } from "./core/park.ts";
 import type { Mode } from "./core/dispatcher.ts";
-import { type Card, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
+import { type Card, NO_CHECKS_MS, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { issueRef } from "./core/outcome.ts";
-import { NO_CHECKS_MS } from "./core/runs.ts";
 import { holdOf, mergedLine, type PipelineItem, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
 
 /** Something that needs the owner: an open card, or a pull request waiting for them. */

@@ -337,6 +337,32 @@ describe("a run", () => {
     expect(tracker.log).toContain("handOver 7 41");
   });
 
+  it("waits afresh once the code host answers again, so neither Home nor the wait for late checks counts the outage", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      tracker.runsChecks = true;
+      tracker.checks = "none";
+      const run = await runs.start(ISSUE, "dispatcher");
+      const read = tracker.pr;
+      tracker.pr = async () => { throw new Error("network is unreachable"); };
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+      vi.setSystemTime(Date.now() + NO_CHECKS_MS + 60_000);
+      tracker.pr = read;
+      await runs.monitor();
+      expect(status(run.id)).toBe("checking");
+      expect(db.latestEvent(run.id, ["checks.wait"])!.summary).toBe("pull request #41: waiting for its checks to start");
+      vi.setSystemTime(Date.now() + NO_CHECKS_MS - 60_000);
+      await runs.monitor();
+      expect(status(run.id)).toBe("checking");
+      vi.setSystemTime(Date.now() + 120_000);
+      await runs.monitor();
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready" });
+      expect(db.runEvents(run.id).filter((e) => e.type === "checks.wait").map((e) => e.summary)).toEqual(["pull request #41: waiting for its checks to start", "pull request #41: the code host did not answer"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("nudges a genuinely missing pull request, then reads the agent's same-number reply", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     const read = tracker.pr;

@@ -371,6 +371,10 @@ export type RunStatus =
 export const ON_BACKGROUND = "waiting on its background job";
 /** The line a run shows while its session is stopped on the agent's usage limit: it resumes on its own. */
 export const ON_LIMIT = "stopped on the usage limit";
+/** How long a pull request waits for checks that have not started, in a repository whose pull requests get them; and how long the code host may not answer before Home calls it a stall. */
+export const NO_CHECKS_MS = 15 * 60_000;
+/** The `checks.wait` line of a run whose pull request the code host could not be asked about. */
+export const noAnswer = (pr: number | null) => `pull request #${pr}: the code host did not answer`;
 
 export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
 

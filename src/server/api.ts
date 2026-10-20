@@ -31,7 +31,7 @@ import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
-import { LIVE, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
+import { LIVE, noAnswer, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
 import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
@@ -916,7 +916,7 @@ export function makeApi(d: ApiDeps): Hono {
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
     const codeHostWait = new Map(live.filter((r) => r.status === "checking").flatMap((r) => {
       const e = db.latestEvent(r.id, ["checks.wait"]);
-      return e?.summary === `pull request #${r.pr}: the code host did not answer` ? [[r.id, e.ts] as const] : [];
+      return e?.summary === noAnswer(r.pr) ? [[r.id, e.ts] as const] : [];
     }));
     const attention = attentionView({ mode, pipeline: view, parks: p.runs.parks(now), cards, live, free: p.plan?.free ?? 0, lastChange: times.length ? Math.max(...times) : null, redSince, baseRed, codeHostWait, baseBranch: p.baseBranch, canPlan: true, howToQueue: howToQueue(p.config), limit: limitOf(p, now), deployFailed: deployFailedOf(p), now });
     return { ...attention, stages: view.stages };
