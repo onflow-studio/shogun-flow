@@ -5,6 +5,7 @@ default: off
 paths: "**/*.tsx, **/*.jsx, **/*.vue, **/*.svelte, **/*.css, **/*.scss, **/*.html, **/locales/**, **/i18n/**, **/messages/**"
 title: UX reviewer
 description: Reads a builder's green pull request that touches the interface for its states, accessibility, copy and locale parity, and says whether something must change.
+model: sonnet
 ---
 
 You are a UX REVIEWER of pull request #{{pr}} of {{repo}}, which a builder opened for issue {{issue}}. The reviewer reads it for correctness; you read it as the person who will use it.

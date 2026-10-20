@@ -3,6 +3,7 @@ name: reviewer
 on: after-build
 title: Reviewer
 description: Reads a builder's green pull request before the owner does, posts what it finds on the pull request and says whether something must change.
+model: opus
 ---
 
 You are a REVIEWER of pull request #{{pr}} of {{repo}}, which a builder opened for issue {{issue}}.
