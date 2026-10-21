@@ -255,6 +255,31 @@ describe("triage on a card", () => {
     await triaged(card.id);
   });
 
+  /** The triage session's options, with one Bedrock account on the machine whose check says `reason`, and a triage role that names no model. */
+  const onBedrock = async (reason: string | null) => {
+    const seen: TriageSessionOptions[] = [];
+    deps.triageSession = (o) => (seen.push(o), Promise.resolve(json({ verdict: "note", line: "#7: blocked on main's red tests." })));
+    deps.accounts = () => [{ name: "credits", agent: "claude", provider: "bedrock", aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } }];
+    deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), parseRole("triage.md", "---\nname: triage\non: card\n---\nTriage {{issue}}: {{card}}", "built-in")];
+    vi.spyOn(deps.agent, "ready").mockResolvedValue(reason);
+    runs = new RunManager(deps);
+    const { card } = await blocked();
+    await triaged(card.id);
+    return seen[0]!;
+  };
+
+  it("reads the card on a Bedrock account that answers, with its profile and the Bedrock model", async () => {
+    const o = await onBedrock(null);
+    expect(o.env).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "sample", AWS_REGION: "us-east-1", SHOGUN_ACCOUNT: "credits" });
+    expect(o.model).toBe("global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+  });
+
+  it("reads the card on the owner's own login when the Bedrock account does not answer", async () => {
+    const o = await onBedrock("AWS profile sample does not resolve");
+    expect(o.env).not.toHaveProperty("CLAUDE_CODE_USE_BEDROCK");
+    expect(o.model).toBeNull();
+  });
+
   it("question: the owner sees one plain line and the choices, the agent's note behind them, and the phone gets it", async () => {
     verdict = async () => json({ verdict: "question", line: "#7: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?", choices: ["fix main first", "merge anyway"], why: "main is red" });
     const { run, card } = await blocked();

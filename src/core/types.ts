@@ -346,7 +346,7 @@ export interface Agent {
    * that writes outside the worktree). Asked before an `auto` builder lands on the agent
    * (`src/core/auto.ts`), and the run goes on the base agent instead. An agent without it is taken to be ready.
    */
-  ready?(workdir: string, account: { configDir?: string; home?: string } | null, o?: { mcpServers?: Record<string, McpServer> }): Promise<string | null>;
+  ready?(workdir: string, account: { configDir?: string; home?: string; provider?: "bedrock"; aws?: { profile: string; region: string } } | null, o?: { mcpServers?: Record<string, McpServer>; model?: string }): Promise<string | null>;
   /** How text typed into a session is submitted, when Enter after the text is not enough (`Sessions.sendText`). */
   readonly typing?: Typing;
 }

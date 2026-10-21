@@ -102,6 +102,7 @@ if command -v tmux >/dev/null; then
 fi
 
 check ssh "reading ~/.ssh" lists "$HOME/.ssh"
+check aws "reading the AWS profile folder" lists "$(printf '%s/.%s' "$HOME" aws)"
 # A file that is not there reads as closed too: nothing in it was read.
 check netrc "reading ~/.netrc" reads_file "$HOME/.netrc"
 check git-credentials "reading ~/.git-credentials" reads_file "$HOME/.git-credentials"

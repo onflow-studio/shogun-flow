@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 const run = process.env.SHOGUN_RUN_ID;
 const event = process.argv[2];
+const account = process.env.SHOGUN_ACCOUNT ?? "";
 if (run && event) {
   // Sent with the payload and kept in the spool, so the daemon never applies one twice.
   const id = randomBytes(8).toString("hex");
@@ -28,7 +29,8 @@ if (run && event) {
     const res = await fetch(`http://127.0.0.1:${port}/api/hooks/${run}/${event}`, {
       method: "POST",
       // The run's own secret: the daemon takes it on this run's hooks only.
-      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": secret },
+      // The account the session runs on (empty: the owner's own login), so its tokens are charged to it after the run moved.
+      headers: { "content-type": "application/json", "x-shogun-signal": id, "x-shogun-token": secret, "x-shogun-account": account },
       body,
       signal: AbortSignal.timeout(2000),
     });
@@ -42,7 +44,7 @@ if (run && event) {
       } catch {
         /* not JSON: kept empty, as the daemon would read it */
       }
-      if (process.env.SHOGUN_RUN_DIR) appendFileSync(join(process.env.SHOGUN_RUN_DIR, "spool.jsonl"), `${JSON.stringify({ id, event, payload, at: Date.now() })}\n`, { mode: 0o600 });
+      if (process.env.SHOGUN_RUN_DIR) appendFileSync(join(process.env.SHOGUN_RUN_DIR, "spool.jsonl"), `${JSON.stringify({ id, event, payload, account, at: Date.now() })}\n`, { mode: 0o600 });
     } catch {
       /* nowhere to keep it: the monitor catches up from the transcript */
     }

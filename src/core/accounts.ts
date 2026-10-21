@@ -24,6 +24,9 @@ export interface Account {
   name: string;
   /** The agent's kind: `claude`, `codex`. */
   agent: string;
+  provider?: "bedrock";
+  aws?: { profile: string; region: string };
+  budget?: { credit: number; expires: string };
   /** Claude Code: the folder `CLAUDE_CONFIG_DIR` names; empty or missing for the owner's own login (`~/.claude`). */
   configDir?: string;
   /** Codex: the folder `CODEX_HOME` names; empty or missing for the owner's own (`~/.codex`). */
@@ -164,6 +167,16 @@ export function accountsOf(accounts: Account[], agent: Kinds): Account[] {
   return accounts.filter((a) => kinds.includes(a.agent));
 }
 
+/**
+ * The accounts dispatch weighs (`anyOpen`, `atCap`, `nextReset`): those of the kinds, but a Bedrock
+ * account out of credit or past its expiry. No reset brings one back and the pick never takes it
+ * (`pickAccount`), so it is never a reason to wait: a pool of only such accounts is no pool, and the
+ * runs go on the owner's own login as they did before it was added.
+ */
+export function dispatchPool(accounts: Account[], state: (name: string) => AccountState, agent: Kinds, now: number, balance: Balance = BALANCE): Account[] {
+  return accountsOf(accounts, agent).filter((a) => !(a.provider === "bedrock" && scoreAccount(a, state(a.name), now, DEFAULT_TIER, balance).verdict === "full"));
+}
+
 // ---- the score ----
 
 /** The constants of the pick, the machine's (`balance` in `~/.shogun/config.json`). */
@@ -263,13 +276,18 @@ export function observedBurn(samples: BurnSample[], now: number, resetsAt: numbe
   return Math.round((rise / hours / live) * 10) / 10;
 }
 
-export type Verdict = "ok" | "pacing" | "full" | "busy" | "held";
+export type Verdict = "ok" | "spend" | "pacing" | "full" | "busy" | "held";
 
 /** What the score knows of one account: its usage, the live runs on it, its samples. */
 export interface AccountState {
   usage: AccountUsage;
   live: number;
   samples?: BurnSample[];
+  /** Estimated Bedrock charges from this account's recorded run tokens. */
+  spent?: number;
+  /** Observed dollars per day, over the account's recorded runs. */
+  burnPerDay?: number;
+  unknownSpend?: boolean;
 }
 
 /** One account scored: its verdict, the numbers behind it and the reason in words. */
@@ -305,6 +323,22 @@ const hoursWords = (h: number) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} m
 
 /** One account's score at `now`, for a new run of `tier`. */
 export function scoreAccount(account: Account, state: AccountState, now: number, tier: Tier = DEFAULT_TIER, balance: Balance = BALANCE): AccountScore {
+  if (account.provider === "bedrock" && account.budget) {
+    const { credit, expires } = account.budget;
+    const left = Math.max(0, credit - (state.spent ?? 0));
+    const expiry = Date.parse(`${expires}T23:59:59.999Z`);
+    const days = Math.max(0, (expiry - now) / 86_400_000);
+    const daily = state.burnPerDay ?? 0;
+    const unused = Math.max(0, left - days * daily);
+    const live = Math.max(0, state.live);
+    const weight = account.weight && account.weight > 0 ? account.weight : 1;
+    const verdict: Verdict = left <= 0 || days <= 0 ? "full" : live >= weight * balance.busyAt ? "busy" : unused > 0 ? "spend" : "ok";
+    const date = new Date(expiry).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    // A model the price table does not know was charged at the highest rate: the credit left is a floor, never a reason to stop.
+    const reason = `credit expires ${date} · $${left.toFixed(2)} left${state.unknownSpend ? " (some at the highest rate)" : ""}${daily > 0 ? ` · $${daily.toFixed(2)}/day` : ""}${unused > 0 ? ` · ~$${unused.toFixed(0)} unused at this pace` : ""}`;
+    // Prepaid credit ranks before every subscription while it lasts (their scores are never below 0).
+    return { name: account.name, agent: account.agent, verdict, score: Math.round(-left * 10) / 10, live, used5: null, projected5: 0, used7: null, pace7: null, burn: 0, observed: daily > 0, resetsAt: null, reason };
+  }
   const { usage } = state;
   const live = Math.max(0, state.live);
   const weight = account.weight && account.weight > 0 ? account.weight : 1;
@@ -343,7 +377,7 @@ export function scoreAccount(account: Account, state: AccountState, now: number,
 }
 
 /** The verdicts a run may start on. */
-export const OPEN: Verdict[] = ["ok", "pacing"];
+export const OPEN: Verdict[] = ["spend", "ok", "pacing"];
 
 /**
  * The accounts of `agent` (one kind, or the kinds of a mixed pool) scored and ranked for a new run of `tier`: the open ones first (`ok` before
@@ -355,7 +389,7 @@ export function rankAccounts(accounts: Account[], state: (name: string) => Accou
   const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
   const order = new Map(mine.map((a, i) => [a.name, i]));
   const scored = mine.map((a) => scoreAccount(a, state(a.name), now, tier, balance));
-  const rank = (v: Verdict) => (v === "ok" ? 0 : v === "pacing" ? 1 : v === "held" ? 3 : 2);
+  const rank = (v: Verdict) => (v === "spend" ? -1 : v === "ok" ? 0 : v === "pacing" ? 1 : v === "held" ? 3 : 2);
   return scored.sort((a, b) => rank(a.verdict) - rank(b.verdict) || (rank(a.verdict) < 3 ? a.score - b.score || a.live - b.live : 0) || order.get(a.name)! - order.get(b.name)!);
 }
 
@@ -381,10 +415,10 @@ export function pickAccount(accounts: Account[], state: (name: string) => Accoun
   const mine = accountsOf(accounts, agent).filter((a) => !avoid.includes(a.name));
   const byName = (name: string) => mine.find((a) => a.name === name) ?? null;
   const pinned = mine.find((a) => a.pinned);
-  if (pinned && ranked.find((s) => s.name === pinned.name)?.verdict === "ok") return { account: pinned, ranked, taken: false };
+  if (pinned && ranked.find((s) => s.name === pinned.name && (s.verdict === "ok" || s.verdict === "spend"))) return { account: pinned, ranked, taken: false };
   const best = ranked.find((s) => OPEN.includes(s.verdict));
   if (best) return { account: byName(best.name), ranked, taken: false };
-  const least = ranked.find((s) => s.verdict !== "held");
+  const least = ranked.find((s) => s.verdict !== "held" && !(mine.find((a) => a.name === s.name)?.provider === "bedrock" && s.verdict === "full"));
   return { account: least ? byName(least.name) : null, ranked, taken: least != null };
 }
 
@@ -397,7 +431,7 @@ export function pickLine(pick: AccountPick): string {
   if (!chosen) return pick.ranked.length ? `no open account: ${pick.ranked.map((s) => `${named(s)} ${s.verdict}`).join(", ")}` : "the owner's own login";
   const others = pick.ranked.filter((s) => s.name !== chosen.name).map((s) => `${named(s)} ${s.verdict}${s.verdict === "held" ? "" : ` ${s.score}`}`);
   const how = pick.taken ? `${chosen.verdict}, taken: no account is open` : `${chosen.verdict}${pick.account?.pinned ? ", pinned" : ""}`;
-  return `account ${named(chosen)} (${how}, score ${chosen.score}: ${chosen.reason})${others.length ? ` over ${others.join(", ")}` : ""}`;
+  return `account ${named(chosen)} (${how}, score ${chosen.score}: ${chosen.verdict === "spend" ? "spend: " : ""}${chosen.reason})${others.length ? ` over ${others.join(", ")}` : ""}`;
 }
 
 /** Whether the agent has any account a run may start on (`ok` or `pacing`): when none, dispatch pauses as it does without a pool. */
@@ -562,6 +596,9 @@ export const sampleMinute = (at: number) => Math.floor(at / 60_000) * 60_000;
 
 /** One account as the board shows it: its headroom, its windows, when it resets, whether a run may take it now, its verdict and why. */
 export interface AccountView extends Account {
+  creditLeft?: number;
+  burnPerDay?: number;
+  runsOutAt?: number | null;
   headroom: number;
   exhausted: boolean;
   /** The five-hour window's reset, as before. */
@@ -593,14 +630,16 @@ export interface AccountView extends Account {
   pace: string | null;
 }
 
-export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => [], samples: (name: string) => BurnSample[] = () => [], balance: Balance = BALANCE): AccountView[] {
+export function accountViews(accounts: Account[], usage: (name: string) => AccountUsage, runsOn: (name: string) => number, now: number, tiersOn: (name: string) => string[] = () => [], samples: (name: string) => BurnSample[] = () => [], balance: Balance = BALANCE, spend: (name: string) => { spent: number; burnPerDay: number; unknown: boolean } = () => ({ spent: 0, burnPerDay: 0, unknown: false })): AccountView[] {
   return accounts.map((a) => {
     const u = usage(a.name);
-    const s = scoreAccount(a, { usage: u, live: runsOn(a.name), samples: samples(a.name) }, now, DEFAULT_TIER, balance);
-    const out = exhausted(u, now);
+    const cost = a.provider === "bedrock" ? spend(a.name) : null;
+    const s = scoreAccount(a, { usage: u, live: runsOn(a.name), samples: samples(a.name), spent: cost?.spent, burnPerDay: cost?.burnPerDay, unknownSpend: cost?.unknown }, now, DEFAULT_TIER, balance);
+    const out = a.provider === "bedrock" ? s.verdict === "full" : exhausted(u, now);
     return {
       ...a,
-      headroom: headroomOf(u, now),
+      headroom: a.provider === "bedrock" && a.budget ? Math.max(0, 1 - (cost?.spent ?? 0) / a.budget.credit) : headroomOf(u, now),
+      ...(a.provider === "bedrock" && a.budget ? { creditLeft: Math.max(0, a.budget.credit - (cost?.spent ?? 0)), burnPerDay: cost?.burnPerDay ?? 0, runsOutAt: cost?.burnPerDay ? now + Math.max(0, a.budget.credit - (cost?.spent ?? 0)) / cost.burnPerDay * 86_400_000 : null } : {}),
       exhausted: out,
       resetsAt: u.fiveHour.resetsAt,
       heardAt: u.heardAt,
@@ -617,7 +656,7 @@ export function accountViews(accounts: Account[], usage: (name: string) => Accou
       projected5: s.projected5,
       used7: s.used7,
       pace7: s.pace7,
-      words: verdictWords({ verdict: s.verdict, resetsAt: out ? exhaustedUntil(u) : null }, now),
+      words: verdictWords({ verdict: s.verdict, resetsAt: out && a.provider !== "bedrock" ? exhaustedUntil(u) : null }, now),
       pace: paceWords(s.pace7),
     };
   });
@@ -678,6 +717,11 @@ export interface AccountRow {
 export function accountRow(a: AccountView, now: number): AccountRow {
   const weight = a.weight && a.weight > 0 ? a.weight : 1;
   const limit = a.resetsAt != null && a.resetsAt > now ? ` · resets ${resetWords(a.resetsAt, now)}` : "";
+  if (a.provider === "bedrock") {
+    const expires = a.budget?.expires ?? "?";
+    const out = a.runsOutAt != null ? `spends out ~${new Date(a.runsOutAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : "run-out unknown";
+    return { name: a.name, kind: "claude / bedrock", weight: `×${weight}`, fiveHour: `$${(a.creditLeft ?? 0).toFixed(2)} credit left`, sevenDay: `expires ${expires}`, pace: `$${(a.burnPerDay ?? 0).toFixed(2)}/day · ${out}`, live: a.runs ? `${a.runs} live` : "none live", score: String(a.score), verdict: `${a.words}${a.pinned ? " · pinned" : ""}` };
+  }
   return {
     name: a.name,
     kind: a.agent,

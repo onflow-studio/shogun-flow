@@ -1,3 +1,7 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   type Account,
@@ -18,6 +22,7 @@ import {
   atCap,
   BALANCE,
   codexReport,
+  dispatchPool,
   EXHAUSTED_FOR_MS,
   exhausted,
   headroomOf,
@@ -49,6 +54,7 @@ import {
 } from "../src/core/accounts.ts";
 import { Db } from "../src/core/db.ts";
 import { balanceOf, HomeConfigSchema, loginFolders } from "../src/home.ts";
+import { bedrockCost, bedrockSpend, readBedrockThrottle } from "../src/core/bedrock.ts";
 
 const NOW = new Date(2026, 9, 10, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -58,6 +64,7 @@ const pool: Account[] = [
   { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" },
   { name: "codex-one", agent: "codex", home: "/home/sample/.shogun/accounts/codex-one" },
 ];
+const bedrock: Account = { name: "credits", agent: "claude", provider: "bedrock", aws: { profile: "credits", region: "us-east-1" }, budget: { credit: 100, expires: "2026-12-31" } };
 const usageOf = (table: Record<string, Partial<AccountUsage>>) => (name: string): AccountUsage => ({ ...NO_USAGE, ...table[name] });
 /** A reading of both windows, as the status line gives it. */
 const read = (five: number, seven: number, resetsAt: number | null = null) => ({ fiveHour: { used: five, resetsAt }, sevenDay: { used: seven, resetsAt: null }, has5h: true });
@@ -170,6 +177,92 @@ describe("the pool of accounts", () => {
     expect(JSON.stringify(s)).not.toMatch(/token|secret|credential/i);
     expect(scoreAccount(pool[0]!, { usage: win(0.62, 4 * HOUR), live: 0 }, NOW, "xhigh").projected5).toBe(100);
     expect(scoreAccount(pool[0]!, { usage: win(0.62, 4 * HOUR), live: 0 }, NOW, "low", { ...BALANCE, horizonHours: 1 }).projected5).toBe(68);
+  });
+
+  it("spends expiring Bedrock credit before an open subscription, then stops at its budget", () => {
+    const state = (name: string): AccountState => name === "credits" ? { usage: NO_USAGE, live: 0, spent: 12, burnPerDay: 0.5 } : { usage: win(0.1, 4 * HOUR), live: 0 };
+    const picked = pickAccount([pool[0]!, bedrock], state, "claude", NOW);
+    expect(picked.account?.name).toBe("credits");
+    expect(picked.ranked[0]?.verdict).toBe("spend");
+    expect(pickLine(picked)).toContain("spend: credit expires");
+    expect(pickAccount([{ ...pool[0]!, pinned: true }, bedrock], state, "claude", NOW).account?.name).toBe("main");
+    expect(pickAccount([bedrock, pool[0]!], (n) => n === "credits" ? { ...state(n), spent: 100 } : state(n), "claude", NOW).account?.name).toBe("main");
+    const view = accountViews([bedrock], () => NO_USAGE, () => 0, NOW, undefined, undefined, undefined, () => ({ spent: 12, burnPerDay: 0.5, unknown: false }))[0]!;
+    expect(view.creditLeft).toBe(88);
+    expect(accountRow(view, NOW)).toMatchObject({ fiveHour: "$88.00 credit left", pace: expect.stringContaining("$0.50/day"), verdict: "spend" });
+  });
+
+  it("leaves a Bedrock account out of credit or past its expiry out of dispatch's pool, so it never holds dispatch", () => {
+    const spent = (name: string): AccountState => (name === "credits" ? { usage: NO_USAGE, live: 0, spent: 100, burnPerDay: 1 } : { usage: win(0.1, 4 * HOUR), live: 0 });
+    // Alone, a spent credit is no pool: nothing open, nothing at its cap, and no reset to wait for; the runs go on the owner's own login.
+    expect(anyOpen([bedrock], spent, "claude", NOW)).toBe(false);
+    expect(nextReset([bedrock], spent, "claude", NOW)).toBeNull();
+    expect(dispatchPool([bedrock], spent, "claude", NOW)).toEqual([]);
+    expect(pickAccount([bedrock], spent, "claude", NOW).account).toBeNull();
+    // Past its expiry, the same.
+    const late = Date.parse("2027-01-02T12:00:00Z");
+    expect(dispatchPool([bedrock], () => ({ usage: NO_USAGE, live: 0, spent: 0 }), "claude", late)).toEqual([]);
+    // Beside a subscription, the pool is the subscription, whose own verdict decides.
+    expect(dispatchPool([bedrock, pool[0]!], spent, "claude", NOW).map((a) => a.name)).toEqual(["main"]);
+    // With credit, or merely busy, it stays: a busy credit is a pool at its cap, not a stall.
+    expect(dispatchPool([bedrock], () => ({ usage: NO_USAGE, live: 0, spent: 12 }), "claude", NOW).map((a) => a.name)).toEqual(["credits"]);
+    const busy = () => ({ usage: NO_USAGE, live: 5, spent: 12 });
+    expect(dispatchPool([bedrock], busy, "claude", NOW).map((a) => a.name)).toEqual(["credits"]);
+    expect(atCap(dispatchPool([bedrock], busy, "claude", NOW), busy, "claude", NOW)).toBe(true);
+  });
+
+  it("gives each usage row of an older database the account of its run, once", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-usage-")), "shogun.db");
+    const old = new DatabaseSync(file);
+    old.exec("CREATE TABLE runs (id TEXT PRIMARY KEY, project TEXT NOT NULL, issue TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, started_at INTEGER NOT NULL, last_event_at INTEGER NOT NULL, account TEXT)");
+    old.exec("CREATE TABLE run_usage (run_id TEXT NOT NULL, source TEXT NOT NULL, model TEXT, ts INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, PRIMARY KEY (run_id, source))");
+    old.exec("INSERT INTO runs VALUES ('aaaa0001', 'acme/widgets', '7', 't', 'u', 'builder', 'v', 'claude', 'done', 'b', '/w', 's', 1, 1, 'credits')");
+    old.exec("INSERT INTO run_usage VALUES ('aaaa0001', 't', 'opus', 1, 1000000, 0, 0, 0)");
+    old.close();
+    const db = new Db(file);
+    expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([1_000_000]);
+    // A new reading of the same transcript keeps its account, whatever the run's account is now.
+    db.updateRun("aaaa0001", { account: "main" });
+    db.recordUsage("aaaa0001", { source: "t", model: "opus", input: 2_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([2_000_000]);
+    expect(db.bedrockTokens("main")).toEqual([]);
+  });
+
+  it("accepts a Bedrock profile and budget without a login folder", () => {
+    expect(HomeConfigSchema.parse({ accounts: [bedrock] }).accounts[0]).toMatchObject(bedrock);
+    expect(HomeConfigSchema.safeParse({ accounts: [{ ...bedrock, configDir: "/tmp/login" }] }).success).toBe(false);
+    expect(HomeConfigSchema.safeParse({ accounts: [{ ...bedrock, aws: undefined }] }).success).toBe(false);
+  });
+
+  it("prices recorded Bedrock tokens once, including cache reads and writes", () => {
+    const row = { model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, at: NOW - DAY };
+    expect(bedrockCost(row)).toBeCloseTo(22.05);
+    expect(bedrockSpend([row], NOW)).toMatchObject({ spent: 22.05, burnPerDay: 22.05, unknown: false });
+    expect(bedrockCost({ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(0);
+    expect(bedrockSpend([{ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }], NOW)).toMatchObject({ spent: 0, unknown: false });
+    // Haiku and the Opus aliases are priced; a model the table does not know, or none, at the highest rate.
+    const million = { ...row, output: 0, cacheRead: 0, cacheWrite: 0 };
+    expect(bedrockCost({ ...million, model: "global.anthropic.claude-haiku-4-5-20251001-v1:0" })).toBe(1);
+    expect(bedrockCost({ ...million, model: "opus" })).toBe(5);
+    expect(bedrockCost({ ...million, model: "anthropic.claude-opus-4-1-20250805-v1:0" })).toBe(15);
+    expect(bedrockCost({ ...million, model: "anthropic.claude-future-9" })).toBe(15);
+    expect(bedrockCost({ ...million, model: null })).toBe(15);
+    expect(bedrockSpend([{ ...million, model: "anthropic.claude-future-9" }], NOW)).toMatchObject({ spent: 15, unknown: true });
+  });
+
+  it("keeps a Bedrock account open after a model the price table does not know, its credit charged at the highest rate", () => {
+    const spend = bedrockSpend([{ model: "anthropic.claude-future-9", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, at: NOW - DAY }], NOW);
+    const s = scoreAccount(bedrock, { usage: NO_USAGE, live: 0, spent: spend.spent, burnPerDay: spend.burnPerDay, unknownSpend: spend.unknown }, NOW);
+    // At $15 a day it would spend out before the expiry: open, not full.
+    expect(s.verdict).toBe("ok");
+    expect(s.score).toBe(-85);
+    expect(s.reason).toContain("$85.00 left (some at the highest rate)");
+  });
+
+  it("reads only Claude Code's Bedrock throttle error near the end", () => {
+    expect(readBedrockThrottle("API Error: ThrottlingException: Rate exceeded", NOW)).toEqual({ what: "Bedrock throttled requests", resetsAt: NOW + 5 * 60_000 });
+    expect(readBedrockThrottle("test output: 429 Too Many Requests", NOW)).toBeNull();
+    expect(readBedrockThrottle(`API Error: ThrottlingException\n${"later output\n".repeat(12)}`, NOW)).toBeNull();
   });
 
   it("with three accounts at different usage and live runs, a new run takes the lowest score", () => {

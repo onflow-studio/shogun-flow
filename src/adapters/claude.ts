@@ -6,6 +6,8 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFile } from "../../bin/shogun-env.mjs";
 import { readStatusLine } from "../core/accounts.ts";
+import { bedrockReady } from "../core/bedrock-ready.ts";
+import { DEFAULT_TIERS } from "../core/tiers.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -720,6 +722,12 @@ export class ClaudeAgent implements Agent {
   readonly setup = { install: "install Claude Code: https://claude.com/claude-code", status: ["auth", "status"], login: "run: claude, then /login" };
   readonly sandboxNeeds = { linux: { bins: ["bwrap", "socat"], install: "install bubblewrap and socat (Debian: apt install bubblewrap socat, Fedora: dnf install bubblewrap socat)" } };
   readonly ask = "ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.";
+
+  async ready(_workdir: string, account: { provider?: "bedrock"; aws?: { profile: string; region: string } } | null, options?: { model?: string }): Promise<string | null> {
+    if (account?.provider !== "bedrock") return null;
+    if (!account.aws) return "Bedrock account has no AWS profile or region";
+    return bedrockReady(account.aws, options?.model ?? DEFAULT_TIERS.medium.claude.bedrockModel);
+  }
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
     const hook = (event: string, matcher?: string) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: req.hookCommand(event), timeout: 5 }] });

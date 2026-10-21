@@ -53,6 +53,7 @@ import { withoutPrompt } from "../jarvis-tools/runs.ts";
 import { CATCHUP_WINDOW_MS, type CatchUp, jarvisCatchUp, LAST_TALK } from "../jarvis-catchup.ts";
 import { EMPTY_MEMORY, MEMORY_SETTING, memoryText, readMemory, remember } from "../jarvis-memory.ts";
 import { ACCOUNT_NAME, accountViews, type AccountView, readSamples, readUsage, samplesKey, usageKey } from "../core/accounts.ts";
+import { bedrockSpend } from "../core/bedrock.ts";
 import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
 import { accountSeries, slices, slicesOf, windowHours } from "../core/metrics.ts";
@@ -849,7 +850,9 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const run = db.getRun(c.req.param("runId"));
     const p = run && d.projects().find((x) => x.project === run.project);
-    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"));
+    // The account the session runs on, as its forwarder says: empty for the owner's own login, missing from an older forwarder.
+    const account = c.req.header("x-shogun-account");
+    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"), false, account === undefined ? undefined : account || null);
     return c.json({ ok: true });
   });
 
@@ -1603,7 +1606,7 @@ export function makeApi(d: ApiDeps): Hono {
     const usage = (name: string) => readUsage(db.setting(usageKey(name)));
     const runsOn = (name: string) => db.liveRuns().filter((r) => r.account === name).length;
     const tiersOn = (name: string) => db.liveRuns().filter((r) => r.account === name && r.tier).map((r) => r.tier!).sort((a, b) => TIERS.indexOf(b) - TIERS.indexOf(a));
-    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(d.home()));
+    return accountViews(d.home().accounts, usage, runsOn, now, tiersOn, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(d.home()), (name) => bedrockSpend(db.bedrockTokens(name), now));
   };
   /** The worktrees no live run uses, over every served project, each with the run that left it. */
   const worktreesLeft = async () => {
@@ -1700,10 +1703,20 @@ export function makeApi(d: ApiDeps): Hono {
    * terminal). Nothing is logged in here: the page says the command to run.
    */
   app.post("/api/machine/accounts", async (c) => {
-    const body = z.object({ name: z.string().trim(), agent: z.enum(["claude", "codex"]), dir: z.string().trim().optional() }).parse(await c.req.json());
+    const body = z.object({ name: z.string().trim(), agent: z.enum(["claude", "codex"]), provider: z.literal("bedrock").optional(), aws: z.object({ profile: z.string().trim().min(1), region: z.string().trim().min(1) }).optional(), budget: z.object({ credit: z.number().positive(), expires: z.iso.date() }).optional(), dir: z.string().trim().optional() }).parse(await c.req.json());
     if (!ACCOUNT_NAME.test(body.name)) throw new FieldError("name", "letters, digits and dashes, 40 at most");
     const home = d.home();
     if (home.accounts.some((a) => a.name === body.name)) throw new FieldError("name", `${body.name} is on the list already`);
+    if (body.provider === "bedrock") {
+      if (body.agent !== "claude" || !body.aws || !body.budget || body.dir) throw new FieldError("provider", "Bedrock needs Claude, an AWS profile, region, credit and expiry, without a login folder");
+      const account = { name: body.name, agent: "claude" as const, provider: "bedrock" as const, aws: body.aws, budget: body.budget };
+      const parsed = HomeConfigSchema.safeParse({ ...home, accounts: [...home.accounts, account] });
+      if (!parsed.success) throw new FieldError("provider", parsed.error.issues.map((i) => i.message).join("; "));
+      d.saveHome(parsed.data);
+      for (const p of d.projects()) db.addEvent(p.project, null, "owner", "account.add", `account ${body.name} (claude on Bedrock) added in ${body.aws.region}`);
+      d.changed();
+      return c.json({ accounts: accountsView(), login: "uses the named AWS profile; run shogun-flow doctor to check it" });
+    }
     const dir = body.dir || join(d.homeDir ?? homeDir(), "accounts", body.name);
     const expanded = expandPath(dir, d.userHome ?? homedir());
     if (!expanded) throw new FieldError("dir", "the folder must be absolute, or start with ~/");

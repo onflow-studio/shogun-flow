@@ -15,7 +15,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
@@ -25,7 +25,8 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, tierLaunch, tierOf } from "./tiers.ts";
+import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
@@ -231,6 +232,7 @@ export function ownClaudeDir(dir: string, home = homedir()): boolean {
 function accountEnv(account: Account | null): Record<string, string> {
   if (!account) return {};
   const name = { SHOGUN_ACCOUNT: account.name };
+  if (account.provider === "bedrock" && account.aws) return { ...name, CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: account.aws.profile, AWS_REGION: account.aws.region };
   if (account.agent === "claude" && account.configDir && !ownClaudeDir(account.configDir)) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
   if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
   return name;
@@ -514,14 +516,15 @@ export class RunManager {
   private readiness = new Map<string, { at: number; reason: string | null }>();
 
   /** Why the account's agent cannot start in `workdir` (`Agent.ready`), asked once per `AGENT_READY_MS` per account; null when it can, or the agent has no check. */
-  private async notReady(account: Account, workdir: string): Promise<string | null> {
+  private async notReady(account: Account, workdir: string, model?: string): Promise<string | null> {
     const agent = this.agentOf(account.agent);
     if (!agent.ready) return null;
-    const kept = this.readiness.get(account.name);
+    const key = `${account.name}:${model ?? ""}`;
+    const kept = this.readiness.get(key);
     const now = Date.now();
     if (kept && now - kept.at < AGENT_READY_MS) return kept.reason;
-    const reason = await agent.ready(workdir, account, { mcpServers: this.d.settings().mcpServers }).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
-    this.readiness.set(account.name, { at: now, reason });
+    const reason = await agent.ready(workdir, account, { mcpServers: this.d.settings().mcpServers, model }).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
+    this.readiness.set(key, { at: now, reason });
     return reason;
   }
 
@@ -531,11 +534,17 @@ export class RunManager {
     let pick = this.pickAccountFor(kinds, role, tier, avoid);
     let warn: string | null = null;
     // A mixed pool landed on another agent than the base one: that agent must load its config in this checkout, else the base agent takes the run.
-    if (kinds.length > 1 && pick.account && pick.account.agent !== this.d.agent.kind) {
-      const reason = await this.notReady(pick.account, workdir);
+    if (pick.account && (pick.account.provider === "bedrock" || (kinds.length > 1 && pick.account.agent !== this.d.agent.kind))) {
+      const selected = pick.account.provider === "bedrock" ? this.bedrockModelFor(role.model, tier) : undefined;
+      const reason = await this.notReady(pick.account, workdir, selected);
       if (reason) {
-        warn = notReadyLine(pick.account.agent, reason);
-        pick = this.pickAccountFor(kinds.filter((k) => k !== pick.account!.agent), role, tier, avoid);
+        if (pick.account.provider === "bedrock") {
+          warn = `Bedrock account ${pick.account.name} is not ready (${reason}): another account takes the run`;
+          pick = this.pickAccountFor(kinds, role, tier, [...avoid, pick.account.name]);
+        } else {
+          warn = notReadyLine(pick.account.agent, reason);
+          pick = this.pickAccountFor(kinds.filter((kind) => kind !== pick.account!.agent), role, tier, avoid);
+        }
       }
     }
     return { pick, kind: pick.account?.agent ?? kinds[0]!, warn };
@@ -550,9 +559,24 @@ export class RunManager {
     this.d.db.setSetting(usageKey(name), JSON.stringify(usage));
   }
 
+  /** The model a session on a Bedrock account launches with, and the one its readiness check invokes: `agent.model` counts only when Claude is the project's agent, as at launch. */
+  private bedrockModelFor(roleModel: string | null | undefined, tier: Tier | null): string {
+    const settings = this.d.settings();
+    return bedrockLaunchModel({ role: roleModel, table: settings.tiers, tier, base: this.agentOf("claude") === this.d.agent ? settings.model : null });
+  }
+
+  /** Bedrock throttling belongs to its account; subscription limits belong to the agent. */
+  private limitFor(run: Run, text: string, now: number): AgentLimit | null {
+    return this.accountOf(run)?.provider === "bedrock"
+      ? readBedrockThrottle(text, now)
+      : this.agentOf(run.agent).limit?.(text, now) ?? null;
+  }
+
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
   private accountState(name: string): AccountState {
-    return { usage: this.usageOf(name), live: this.d.db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(this.d.db.setting(samplesKey(name))) };
+    const account = this.d.accounts?.().find((a) => a.name === name);
+    const spend = account?.provider === "bedrock" ? bedrockSpend(this.d.db.bedrockTokens(name), Date.now()) : null;
+    return { usage: this.usageOf(name), live: this.d.db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(this.d.db.setting(samplesKey(name))), spent: spend?.spent, burnPerDay: spend?.burnPerDay, unknownSpend: spend?.unknown };
   }
 
   /**
@@ -593,12 +617,22 @@ export class RunManager {
    */
   windowsReported(run: Pick<Run, "account" | "agent">, report: UsageReport, account: string | null, now: number): boolean {
     if (!run.account || (account && account !== run.account)) return false;
+    if (this.accountOf(run)?.provider === "bedrock") return false;
     const before = this.usageOf(run.account);
     const after = usageReported(before, now, report, "statusline");
     this.setUsage(run.account, after);
     this.d.db.usageSample(run.account, now, after.fiveHour.used, after.sevenDay.used);
     if (usageChanged(before, after)) this.d.changed();
     return true;
+  }
+
+  /** Whether the run was ever on the account (null: the owner's own login): where it is now, or either side of one of its moves. A session names only an account its run was on. */
+  private wasOn(run: Pick<Run, "id" | "account">, account: string | null): boolean {
+    if ((run.account ?? null) === account) return true;
+    return this.d.db.runEvents(run.id).some((e) => {
+      const move = e.type === "run.rehome" ? rehomeMove(e.summary) : null;
+      return move != null && (move.from === account || move.to === account);
+    });
   }
 
   /** How many times the run moved between accounts within the last `REHOME_WINDOW_MS`: its `run.rehome` events. */
@@ -950,7 +984,9 @@ export class RunManager {
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
-    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier);
+    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
+    const configuredModel = role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null);
+    const launchModel = account?.provider === "bedrock" ? this.bedrockModelFor(role?.model, run.tier ?? null) : configuredModel;
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -959,7 +995,7 @@ export class RunManager {
       promptFile,
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
-      model: role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null),
+      model: launchModel,
       effort: tiered?.effort ?? null,
       env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
@@ -1039,9 +1075,12 @@ export class RunManager {
 
   /**
    * One of the agent's hooks. `signalId` is the forwarder's id for it, the same in the spool, so a
-   * signal is applied once. What the spool kept from while the daemon was away goes first.
+   * signal is applied once. What the spool kept from while the daemon was away goes first. `account`
+   * is the one the session runs on, as its forwarder says (`SHOGUN_ACCOUNT`; null: the owner's own
+   * login; undefined from a forwarder that does not say), so a session that ends after its run moved
+   * still charges its tokens to its own account.
    */
-  async onHook(runId: string, event: string, payload: Record<string, unknown>, signalId?: string, spooled = false): Promise<void> {
+  async onHook(runId: string, event: string, payload: Record<string, unknown>, signalId?: string, spooled = false, account?: string | null): Promise<void> {
     const started = this.d.db.getRun(runId);
     if (!started) return;
     if (signalId) {
@@ -1062,7 +1101,7 @@ export class RunManager {
     // Kept after the run ends too: the session's last turn and its end still count.
     const usage = agent.usage?.(payload);
     if (usage) {
-      this.d.db.recordUsage(runId, usage);
+      this.d.db.recordUsage(runId, usage, account !== undefined && this.wasOn(started, account) ? account : undefined);
       this.d.changed();
     }
     for (const signal of agent.signals(event, payload)) {
@@ -1097,14 +1136,15 @@ export class RunManager {
       }
       const entries = lines.flatMap((line) => {
         try {
-          const e = JSON.parse(line) as { id?: unknown; event?: unknown; payload?: unknown };
-          return typeof e.event === "string" ? [{ id: typeof e.id === "string" ? e.id : undefined, event: e.event, payload: (e.payload ?? {}) as Record<string, unknown> }] : [];
+          const e = JSON.parse(line) as { id?: unknown; event?: unknown; payload?: unknown; account?: unknown };
+          const account = typeof e.account === "string" ? e.account || null : e.account === null ? null : undefined;
+          return typeof e.event === "string" ? [{ id: typeof e.id === "string" ? e.id : undefined, event: e.event, payload: (e.payload ?? {}) as Record<string, unknown>, account }] : [];
         } catch {
           return [];
         }
       });
       if (entries.length) this.d.db.addEvent(this.d.project, runId, "shogun", "spool.read", `${entries.length} signal${entries.length === 1 ? "" : "s"} sent while the daemon was away`);
-      for (const e of entries) await this.onHook(runId, e.event, e.payload, e.id, true);
+      for (const e of entries) await this.onHook(runId, e.event, e.payload, e.id, true, e.account);
     } finally {
       this.spooling.delete(runId);
     }
@@ -1267,7 +1307,7 @@ export class RunManager {
     if (outcome.kind === "none" && missing?.summary === `pull request #${run.pr} was not found` && run.pr != null && new RegExp(`(?:^|\\D)#?${run.pr}(?!\\d)`).test(message)) outcome = { kind: "ready", pr: run.pr };
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
-    const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
+    const limit = !review && !plan && outcome.kind === "none" ? this.limitFor(run, message, Date.now()) : null;
     const apiError = !review && !plan && !limit && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     // An agent without a question tool asks by ending its turn on the question and lettered options.
@@ -1640,7 +1680,7 @@ export class RunManager {
     this.apiErrors.delete(run.id);
     if (!seen && !this.resuming.has(run.id)) {
       // The account is exhausted until its reset: no new run takes it, and the pick passes it over.
-      if (run.account) this.setUsage(run.account, usageHit(this.usageOf(run.account), now, limit.resetsAt));
+      if (run.account && this.accountOf(run)?.provider !== "bedrock") this.setUsage(run.account, usageHit(this.usageOf(run.account), now, limit.resetsAt));
       // A pool with headroom elsewhere, across the role's agents: the run moves instead of waiting, but never a third time within the hour.
       if (this.movesWithin(run, now) >= REHOME_MAX) await this.movedTooOften(run, limit, now);
       else if (await this.rehome(run, limit, now)) return;
@@ -3494,7 +3534,7 @@ export class RunManager {
           this.waitOnBackground(run, what);
           continue;
         }
-        const limit = this.agentOf(run.agent).limit?.(screen, now);
+        const limit = this.limitFor(run, screen, now);
         if (limit) {
           await this.stoppedOnLimit(run, limit, now);
           continue;
@@ -3510,7 +3550,7 @@ export class RunManager {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
-          const limit = this.agentOf(run.agent).limit?.(screen, now);
+          const limit = this.limitFor(run, screen, now);
           if (limit) {
             await this.stoppedOnLimit(run, limit, now);
             continue;
@@ -3719,6 +3759,17 @@ export class RunManager {
     return card;
   }
 
+  /**
+   * The account a triage session takes: a Bedrock account the pool picks for the role and that answers,
+   * so its credit reads cards too; anything else stays on the owner's own login, as triage always did.
+   */
+  private async triageAccount(agent: Agent, role: Role, workdir: string): Promise<Account | null> {
+    const pick = this.pickAccountFor(agent.kind, role, null);
+    const account = pick.account;
+    if (account?.provider !== "bedrock" || pick.taken) return null;
+    return (await this.notReady(account, workdir, this.bedrockModelFor(role.model, null))) ? null : account;
+  }
+
   /** The notifiers get an open card; a failed send is an event, never an error. */
   private notify(card: Card, run: Run): void {
     for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${card.kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
@@ -3738,14 +3789,16 @@ export class RunManager {
     try {
       const settings = this.d.settings();
       const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role));
+      const agent = this.agentOf(role.agent ?? null);
+      const account = await this.triageAccount(agent, role, run.workdir);
       const session = (this.d.triageSession ?? triageSession)({
-        agent: this.agentOf(role.agent ?? null),
+        agent,
         run,
         role,
         prompt,
         permissions: settings.permissions,
-        model: role.model ?? settings.model,
-        env: this.d.env(run.id),
+        model: account ? this.bedrockModelFor(role.model, null) : (role.model ?? settings.model),
+        env: { ...this.d.env(run.id), ...accountEnv(account) },
         guardCommand: this.d.guardCommand,
         envFile: this.d.envFile?.() ?? null,
         closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],

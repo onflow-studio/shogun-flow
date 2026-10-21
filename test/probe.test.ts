@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -55,6 +55,13 @@ function setupInput(probe: SetupInput["probe"]): SetupInput {
 }
 
 describe("the sandbox probe's result", () => {
+  it("includes the AWS profile folder check in the shell probe and its verdict", () => {
+    expect(readFileSync(PROBE_BIN, "utf8")).toMatch(/check aws .* lists /);
+    const parsed = parseProbe("closed  aws             reading the AWS profile folder\ndone\n")!;
+    expect(parsed.checks).toEqual([{ key: "aws", what: "reading the AWS profile folder", open: false }]);
+    expect(probeCheck({ at: Date.now(), version: null, project: "acme/widgets", run: "aaaa0001", ...parsed }).detail).toContain("AWS profiles closed");
+    expect(probeCheck({ at: Date.now(), version: null, project: "acme/widgets", run: "aaaa0001", checks: [{ ...parsed.checks[0]!, open: true }], unsandboxed: false }).detail).toContain("open in the sandbox: reading the AWS profile folder");
+  });
   it("is read once it is finished, each check closed or open; one skipped (a hard link that could not cross a filesystem) is no answer", () => {
     expect(parseProbe(CLOSED.replace("done\n", ""))).toBeNull();
     const r = parseProbe(LEAKED)!;

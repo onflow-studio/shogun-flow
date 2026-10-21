@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup, phoneConfig } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
-import { printChecks, repoRoot, runChecks } from "./checks.ts";
+import { printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles, triggerText } from "./core/roles.ts";
@@ -23,6 +23,9 @@ import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteL
 import { TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
+import { bedrockReady } from "./core/bedrock-ready.ts";
+import { bedrockLaunchModel } from "./core/tiers.ts";
+import { bedrockSpend } from "./core/bedrock.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -253,7 +256,16 @@ export async function main(args: string[]): Promise<void> {
 
   if (command === "doctor") {
     const kinds = await agentKinds(process.cwd());
-    const checks = await runChecks(process.cwd(), kinds, (await configOf(process.cwd()))?.config);
+    const config = (await configOf(process.cwd()))?.config;
+    const machineAccounts = loadHome().accounts;
+    const checks = withBedrockNote(await runChecks(process.cwd(), kinds, config), machineAccounts);
+    // The model a builder's session at the medium tier launches with, as the run manager picks it.
+    const model = bedrockLaunchModel({ table: config?.tiers, tier: "medium", base: config && ["claude", "auto"].includes(config.agent.kind) ? config.agent.model : null });
+    for (const account of machineAccounts) {
+      if (account.provider !== "bedrock" || !account.aws) continue;
+      const reason = await bedrockReady(account.aws, model);
+      checks.push({ name: `bedrock ${account.name}`, ok: reason == null, detail: reason ?? `${account.aws.profile} in ${account.aws.region}: profile and model answer` });
+    }
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
@@ -400,6 +412,13 @@ export async function main(args: string[]): Promise<void> {
     const now = Date.now();
     // Without the daemon, the list from the file with nothing read: every window `no reading`, as the page would show it.
     let views: AccountView[] = accountViews(home.accounts, () => NO_USAGE, () => 0, now);
+    if (existsSync(homePaths().db)) {
+      try {
+        const db = new Db(homePaths().db);
+        try { views = accountViews(home.accounts, () => NO_USAGE, () => 0, now, undefined, undefined, undefined, (name) => bedrockSpend(db.bedrockTokens(name), now)); }
+        finally { db.close(); }
+      } catch { /* The live daemon may still answer below. */ }
+    }
     if (running?.token) {
       try {
         const r = await fetch(`http://127.0.0.1:${running.port}/api/accounts`, { headers: { [TOKEN_HEADER]: running.token } });

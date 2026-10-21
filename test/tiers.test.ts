@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { burnOf, DEFAULT_TIERS, estimateTier, labelTier, planTier, stepUp, tierLaunch, tierOf, TIERS } from "../src/core/tiers.ts";
+import { bedrockLaunchModel, burnOf, DEFAULT_TIERS, estimateTier, labelTier, planTier, stepUp, tierLaunch, tierOf, TIERS } from "../src/core/tiers.ts";
 import type { Issue } from "../src/core/types.ts";
 
 const LANES = [{ name: "db", paths: ["packages/db/migrations/*"] }];
@@ -104,9 +104,10 @@ describe("the tier table in shogun.config.json", () => {
 
   it("fills what a table leaves out with the defaults, so one field can be changed alone", () => {
     const { tiers } = ConfigSchema.parse({ tiers: { high: { claude: { effort: "max" }, burn: 20 } } });
-    expect(tiers).toEqual({ ...DEFAULT_TIERS, high: { claude: { model: "opus", effort: "max" }, codex: DEFAULT_TIERS.high.codex, burn: 20 } });
+    expect(tiers).toEqual({ ...DEFAULT_TIERS, high: { claude: { ...DEFAULT_TIERS.high.claude, effort: "max" }, codex: DEFAULT_TIERS.high.codex, burn: 20 } });
     expect(ConfigSchema.parse({ tiers: {} }).tiers).toEqual(DEFAULT_TIERS);
-    expect(ConfigSchema.parse({ tiers: { low: { claude: { model: "claude-haiku-4-5" } } } }).tiers!.low.claude).toEqual({ model: "claude-haiku-4-5", effort: "low" });
+    expect(ConfigSchema.parse({ tiers: { low: { claude: { model: "claude-haiku-4-5" } } } }).tiers!.low.claude).toEqual({ ...DEFAULT_TIERS.low.claude, model: "claude-haiku-4-5" });
+    expect(tierLaunch(DEFAULT_TIERS, "claude", "high", true)?.model).toBe("global.anthropic.claude-opus-4-5-20251101-v1:0");
   });
 
   it("refuses a bad model name, effort or tier, naming the key", () => {
@@ -118,5 +119,15 @@ describe("the tier table in shogun.config.json", () => {
     expect(ConfigSchema.safeParse({ tiers: { low: { claude: { effort: "minimal" } } } }).success).toBe(false);
     expect(ConfigSchema.safeParse({ tiers: { huge: {} } }).success).toBe(false);
     expect(ConfigSchema.safeParse({ tiers: { low: { burn: 150 } } }).success).toBe(false);
+  });
+
+  it("gives a Bedrock session one model: the role's, the table's Bedrock id, agent.model when Claude's, else the tier's default", () => {
+    const sonnet = DEFAULT_TIERS.medium.claude.bedrockModel;
+    expect(bedrockLaunchModel({ tier: "medium" })).toBe(sonnet);
+    expect(bedrockLaunchModel({ tier: "high" })).toBe(DEFAULT_TIERS.high.claude.bedrockModel);
+    expect(bedrockLaunchModel({ tier: "medium", base: "opus" })).toBe(DEFAULT_TIERS.high.claude.bedrockModel);
+    expect(bedrockLaunchModel({ role: "sonnet", tier: "high", base: "opus" })).toBe(sonnet);
+    const table = ConfigSchema.parse({ tiers: { medium: { claude: { bedrockModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" } } } }).tiers;
+    expect(bedrockLaunchModel({ table, tier: "medium", base: "opus" })).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
   });
 });

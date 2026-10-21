@@ -1000,6 +1000,17 @@ describe("a usage limit", () => {
   });
   const types = (id: string) => db.runEvents(id).map((e) => e.type);
 
+  it("does not stop a subscription run for a command's Too Many Requests output", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "The test command printed 429 Too Many Requests. I will inspect it." });
+      expect(types(run.id)).not.toContain("limit.hit");
+      expect(db.getRun(run.id)?.stage ?? "").not.toContain("usage limit");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says so on the run, opens no card, pings nobody, and lifts when the agent resumes the session", async () => {
     try {
       const run = await runs.start(ISSUE, "dispatcher");
@@ -1131,6 +1142,106 @@ describe("a pool of accounts", () => {
     // The first account, with a run on it and 80% of a window that resets in four hours, is full by then.
     expect(db.runEvents(other.id).find((e) => e.type === "run.start")!.summary).toContain("· account spare (ok, score 70: 5h 50%? now, ~70% in 2 h) over main full 110");
     vi.useRealTimers();
+  });
+
+  it("starts Claude on Bedrock with its profile and model, then stops picking it when recorded tokens spend its credit", async () => {
+    const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 1, expires: "2030-12-31" } };
+    deps.accounts = () => [access, ...accounts()];
+    vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+    runs = new RunManager(deps);
+    const first = await runs.start(ISSUE, "dispatcher");
+    expect(first.account).toBe("credits");
+    expect(launchScript(first.id)).toContain("CLAUDE_CODE_USE_BEDROCK='1'");
+    expect(launchScript(first.id)).toContain("AWS_PROFILE='sample'");
+    expect(launchScript(first.id)).toContain("AWS_REGION='us-east-1'");
+    expect(launchScript(first.id)).toContain("--model 'global.anthropic.claude-sonnet-4-5-20250929-v1:0'");
+    expect(db.runEvents(first.id).find((e) => e.type === "run.start")?.summary).toContain("spend: credit expires");
+    db.recordUsage(first.id, { source: "transcript", model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    const second = await runs.start(OTHER, "dispatcher");
+    expect(second.account).toBe("main");
+    vi.useRealTimers();
+  });
+
+  it("charges each transcript to the account its session ran on when the run moves between a subscription and Bedrock", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.accounts = () => [{ ...accounts()[0]!, pinned: true }, access];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      vi.spyOn(deps.agent, "usage").mockImplementation((p) => (typeof p.transcript_path === "string" ? { source: p.transcript_path, model, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } : null));
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(run.account).toBe("main");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      // The subscription's session reads its transcript at the turn's end, then moves to the credit.
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/first.jsonl", last_assistant_message: LIMIT }, undefined, false, "main");
+      expect(db.getRun(run.id)!.account).toBe("credits");
+      // Its session ends after the move: read again, and one transcript never read before, both stay the subscription's.
+      await runs.onHook(run.id, "SessionEnd", { transcript_path: "/sessions/first.jsonl" }, undefined, false, "main");
+      await runs.onHook(run.id, "SessionEnd", { transcript_path: "/sessions/side.jsonl" }, undefined, false, "main");
+      // The Bedrock session's own transcript is the credit's; a name the run was never on is not taken.
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/second.jsonl" }, undefined, false, "credits");
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/forged.jsonl" }, undefined, false, "spare");
+      expect(db.bedrockTokens("main").map((t) => t.input)).toEqual([1_000_000, 1_000_000]);
+      expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([1_000_000, 1_000_000]);
+      expect(db.bedrockTokens("spare")).toEqual([]);
+      // The run's totals still count every transcript.
+      expect(db.getRun(run.id)!.tokens_in).toBe(4_000_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps choosing Bedrock after a failed first turn recorded no tokens", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 1, expires: "2030-12-31" } };
+      deps.accounts = () => [access, ...accounts()];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      runs = new RunManager(deps);
+      const first = await runs.start(ISSUE, "dispatcher");
+      db.recordUsage(first.id, { source: "transcript", model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+      const second = await runs.start(OTHER, "dispatcher");
+      expect(second.account).toBe("credits");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps choosing Bedrock after a run on a model the price table does not know: charged at the highest rate", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.accounts = () => [access, ...accounts()];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      runs = new RunManager(deps);
+      const first = await runs.start(ISSUE, "dispatcher");
+      db.recordUsage(first.id, { source: "transcript", model: "anthropic.claude-future-9", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+      const second = await runs.start(OTHER, "dispatcher");
+      expect(second.account).toBe("credits");
+      expect(db.runEvents(second.id).find((e) => e.type === "run.start")?.summary).toContain("$85.00 left (some at the highest rate)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks Bedrock with the model the launch uses, not another agent's agent.model", async () => {
+    try {
+      const claude = new ClaudeAgent();
+      const ready = vi.spyOn(claude, "ready").mockResolvedValue(null);
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.agent = new CodexAgent();
+      deps.agents = { claude };
+      deps.accounts = () => [access];
+      deps.settings = () => ({ permissions: "auto", model: "gpt-5.3-codex", off: off(), merge, lanes });
+      deps.roles = () => [parseRole("builder.md", "---\nname: builder\nagent: claude\n---\nWork on #{{number}}: {{title}}", "built-in")];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(run.account).toBe("credits");
+      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      expect(ready).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ name: "credits" }), expect.objectContaining({ model }));
+      expect(launchScript(run.id)).toContain(`--model '${model}'`);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
@@ -4738,6 +4849,21 @@ describe("a mixed pool: agent auto", () => {
       const third = await runs.start(ISSUE, "owner");
       expect(asked).toHaveLength(2);
       expect(db.getRun(third.id)).toMatchObject({ agent: "codex", account: "cx" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to Claude after a failed Codex readiness check even with another Codex account", async () => {
+    try {
+      ready = "commit signing needs a key";
+      deps.accounts = () => [...accounts(), { name: "cy", agent: "codex", home: "/home/sample/.shogun/accounts/cy" }];
+      runs = new RunManager(deps);
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
+      expect(asked).toHaveLength(1);
+      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")?.summary).toContain("the run goes on claude instead");
     } finally {
       vi.useRealTimers();
     }
