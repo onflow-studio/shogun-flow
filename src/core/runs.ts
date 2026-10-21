@@ -15,7 +15,7 @@ import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
+import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
@@ -626,6 +626,15 @@ export class RunManager {
     return true;
   }
 
+  /** Whether the run was ever on the account (null: the owner's own login): where it is now, or either side of one of its moves. A session names only an account its run was on. */
+  private wasOn(run: Pick<Run, "id" | "account">, account: string | null): boolean {
+    if ((run.account ?? null) === account) return true;
+    return this.d.db.runEvents(run.id).some((e) => {
+      const move = e.type === "run.rehome" ? rehomeMove(e.summary) : null;
+      return move != null && (move.from === account || move.to === account);
+    });
+  }
+
   /** How many times the run moved between accounts within the last `REHOME_WINDOW_MS`: its `run.rehome` events. */
   private movesWithin(run: Run, now: number): number {
     return this.d.db.runEvents(run.id).filter((e) => e.type === "run.rehome" && now - e.ts < REHOME_WINDOW_MS).length;
@@ -1066,9 +1075,12 @@ export class RunManager {
 
   /**
    * One of the agent's hooks. `signalId` is the forwarder's id for it, the same in the spool, so a
-   * signal is applied once. What the spool kept from while the daemon was away goes first.
+   * signal is applied once. What the spool kept from while the daemon was away goes first. `account`
+   * is the one the session runs on, as its forwarder says (`SHOGUN_ACCOUNT`; null: the owner's own
+   * login; undefined from a forwarder that does not say), so a session that ends after its run moved
+   * still charges its tokens to its own account.
    */
-  async onHook(runId: string, event: string, payload: Record<string, unknown>, signalId?: string, spooled = false): Promise<void> {
+  async onHook(runId: string, event: string, payload: Record<string, unknown>, signalId?: string, spooled = false, account?: string | null): Promise<void> {
     const started = this.d.db.getRun(runId);
     if (!started) return;
     if (signalId) {
@@ -1089,7 +1101,7 @@ export class RunManager {
     // Kept after the run ends too: the session's last turn and its end still count.
     const usage = agent.usage?.(payload);
     if (usage) {
-      this.d.db.recordUsage(runId, usage);
+      this.d.db.recordUsage(runId, usage, account !== undefined && this.wasOn(started, account) ? account : undefined);
       this.d.changed();
     }
     for (const signal of agent.signals(event, payload)) {
@@ -1124,14 +1136,15 @@ export class RunManager {
       }
       const entries = lines.flatMap((line) => {
         try {
-          const e = JSON.parse(line) as { id?: unknown; event?: unknown; payload?: unknown };
-          return typeof e.event === "string" ? [{ id: typeof e.id === "string" ? e.id : undefined, event: e.event, payload: (e.payload ?? {}) as Record<string, unknown> }] : [];
+          const e = JSON.parse(line) as { id?: unknown; event?: unknown; payload?: unknown; account?: unknown };
+          const account = typeof e.account === "string" ? e.account || null : e.account === null ? null : undefined;
+          return typeof e.event === "string" ? [{ id: typeof e.id === "string" ? e.id : undefined, event: e.event, payload: (e.payload ?? {}) as Record<string, unknown>, account }] : [];
         } catch {
           return [];
         }
       });
       if (entries.length) this.d.db.addEvent(this.d.project, runId, "shogun", "spool.read", `${entries.length} signal${entries.length === 1 ? "" : "s"} sent while the daemon was away`);
-      for (const e of entries) await this.onHook(runId, e.event, e.payload, e.id, true);
+      for (const e of entries) await this.onHook(runId, e.event, e.payload, e.id, true, e.account);
     } finally {
       this.spooling.delete(runId);
     }

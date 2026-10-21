@@ -1162,6 +1162,36 @@ describe("a pool of accounts", () => {
     vi.useRealTimers();
   });
 
+  it("charges each transcript to the account its session ran on when the run moves between a subscription and Bedrock", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.accounts = () => [{ ...accounts()[0]!, pinned: true }, access];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      vi.spyOn(deps.agent, "usage").mockImplementation((p) => (typeof p.transcript_path === "string" ? { source: p.transcript_path, model, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } : null));
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(run.account).toBe("main");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      // The subscription's session reads its transcript at the turn's end, then moves to the credit.
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/first.jsonl", last_assistant_message: LIMIT }, undefined, false, "main");
+      expect(db.getRun(run.id)!.account).toBe("credits");
+      // Its session ends after the move: read again, and one transcript never read before, both stay the subscription's.
+      await runs.onHook(run.id, "SessionEnd", { transcript_path: "/sessions/first.jsonl" }, undefined, false, "main");
+      await runs.onHook(run.id, "SessionEnd", { transcript_path: "/sessions/side.jsonl" }, undefined, false, "main");
+      // The Bedrock session's own transcript is the credit's; a name the run was never on is not taken.
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/second.jsonl" }, undefined, false, "credits");
+      await runs.onHook(run.id, "Stop", { transcript_path: "/sessions/forged.jsonl" }, undefined, false, "spare");
+      expect(db.bedrockTokens("main").map((t) => t.input)).toEqual([1_000_000, 1_000_000]);
+      expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([1_000_000, 1_000_000]);
+      expect(db.bedrockTokens("spare")).toEqual([]);
+      // The run's totals still count every transcript.
+      expect(db.getRun(run.id)!.tokens_in).toBe(4_000_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps choosing Bedrock after a failed first turn recorded no tokens", async () => {
     try {
       const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 1, expires: "2030-12-31" } };

@@ -21,7 +21,7 @@ import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
-import { type Account, type AccountState, accountsOf, accountViews, anyOpen, atCap, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
+import { type Account, type AccountState, accountViews, anyOpen, atCap, dispatchPool, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
 import { bedrockSpend } from "../core/bedrock.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
@@ -194,11 +194,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const limitOf = (p: Served): LimitState | null => {
     const kinds = buildKinds(p);
     const byAgent = limitsByAgent([...served.values()].flatMap((s) => s.runs.limits()));
-    const pool = accountsOf(home().accounts, kinds);
-    // No pool: the runs are on the owner's own login of the base agent, and its limit is the hold.
-    if (!pool.length) return byAgent.get(baseAgent(p.config.agent.kind)) ?? null;
     const now = Date.now();
     const balance = balanceOf(home());
+    const pool = dispatchPool(home().accounts, accountState, kinds, now, balance);
+    // No pool (or only Bedrock credit that is spent): the runs are on the owner's own login of the base agent, and its limit is the hold.
+    if (!pool.length) return byAgent.get(baseAgent(p.config.agent.kind)) ?? null;
     if (anyOpen(pool, accountState, kinds, now, balance) || atCap(pool, accountState, kinds, now, balance)) return null;
     const l = kinds.map((k) => byAgent.get(k)).find((x) => x) ?? null;
     const named = kinds.join(" or ");
@@ -209,7 +209,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const l = limitOf(p);
     if (l) return limitLine(l, now);
     const kinds = buildKinds(p);
-    const pool = accountsOf(home().accounts, kinds);
+    const pool = dispatchPool(home().accounts, accountState, kinds, now, balanceOf(home()));
     return pool.length && atCap(pool, accountState, kinds, now, balanceOf(home())) ? `every ${kinds.join(" or ")} account is at its cap of live runs (a weight on the Machine page takes more)` : null;
   };
   /**

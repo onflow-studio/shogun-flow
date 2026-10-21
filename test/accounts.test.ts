@@ -1,3 +1,7 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   type Account,
@@ -18,6 +22,7 @@ import {
   atCap,
   BALANCE,
   codexReport,
+  dispatchPool,
   EXHAUSTED_FOR_MS,
   exhausted,
   headroomOf,
@@ -185,6 +190,42 @@ describe("the pool of accounts", () => {
     const view = accountViews([bedrock], () => NO_USAGE, () => 0, NOW, undefined, undefined, undefined, () => ({ spent: 12, burnPerDay: 0.5, unknown: false }))[0]!;
     expect(view.creditLeft).toBe(88);
     expect(accountRow(view, NOW)).toMatchObject({ fiveHour: "$88.00 credit left", pace: expect.stringContaining("$0.50/day"), verdict: "spend" });
+  });
+
+  it("leaves a Bedrock account out of credit or past its expiry out of dispatch's pool, so it never holds dispatch", () => {
+    const spent = (name: string): AccountState => (name === "credits" ? { usage: NO_USAGE, live: 0, spent: 100, burnPerDay: 1 } : { usage: win(0.1, 4 * HOUR), live: 0 });
+    // Alone, a spent credit is no pool: nothing open, nothing at its cap, and no reset to wait for; the runs go on the owner's own login.
+    expect(anyOpen([bedrock], spent, "claude", NOW)).toBe(false);
+    expect(nextReset([bedrock], spent, "claude", NOW)).toBeNull();
+    expect(dispatchPool([bedrock], spent, "claude", NOW)).toEqual([]);
+    expect(pickAccount([bedrock], spent, "claude", NOW).account).toBeNull();
+    // Past its expiry, the same.
+    const late = Date.parse("2027-01-02T12:00:00Z");
+    expect(dispatchPool([bedrock], () => ({ usage: NO_USAGE, live: 0, spent: 0 }), "claude", late)).toEqual([]);
+    // Beside a subscription, the pool is the subscription, whose own verdict decides.
+    expect(dispatchPool([bedrock, pool[0]!], spent, "claude", NOW).map((a) => a.name)).toEqual(["main"]);
+    // With credit, or merely busy, it stays: a busy credit is a pool at its cap, not a stall.
+    expect(dispatchPool([bedrock], () => ({ usage: NO_USAGE, live: 0, spent: 12 }), "claude", NOW).map((a) => a.name)).toEqual(["credits"]);
+    const busy = () => ({ usage: NO_USAGE, live: 5, spent: 12 });
+    expect(dispatchPool([bedrock], busy, "claude", NOW).map((a) => a.name)).toEqual(["credits"]);
+    expect(atCap(dispatchPool([bedrock], busy, "claude", NOW), busy, "claude", NOW)).toBe(true);
+  });
+
+  it("gives each usage row of an older database the account of its run, once", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "shogun-usage-")), "shogun.db");
+    const old = new DatabaseSync(file);
+    old.exec("CREATE TABLE runs (id TEXT PRIMARY KEY, project TEXT NOT NULL, issue TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, role TEXT NOT NULL, role_version TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, branch TEXT NOT NULL, workdir TEXT NOT NULL, session TEXT NOT NULL, started_at INTEGER NOT NULL, last_event_at INTEGER NOT NULL, account TEXT)");
+    old.exec("CREATE TABLE run_usage (run_id TEXT NOT NULL, source TEXT NOT NULL, model TEXT, ts INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, PRIMARY KEY (run_id, source))");
+    old.exec("INSERT INTO runs VALUES ('aaaa0001', 'acme/widgets', '7', 't', 'u', 'builder', 'v', 'claude', 'done', 'b', '/w', 's', 1, 1, 'credits')");
+    old.exec("INSERT INTO run_usage VALUES ('aaaa0001', 't', 'opus', 1, 1000000, 0, 0, 0)");
+    old.close();
+    const db = new Db(file);
+    expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([1_000_000]);
+    // A new reading of the same transcript keeps its account, whatever the run's account is now.
+    db.updateRun("aaaa0001", { account: "main" });
+    db.recordUsage("aaaa0001", { source: "t", model: "opus", input: 2_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(db.bedrockTokens("credits").map((t) => t.input)).toEqual([2_000_000]);
+    expect(db.bedrockTokens("main")).toEqual([]);
   });
 
   it("accepts a Bedrock profile and budget without a login folder", () => {

@@ -850,7 +850,9 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const run = db.getRun(c.req.param("runId"));
     const p = run && d.projects().find((x) => x.project === run.project);
-    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"));
+    // The account the session runs on, as its forwarder says: empty for the owner's own login, missing from an older forwarder.
+    const account = c.req.header("x-shogun-account");
+    if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"), false, account === undefined ? undefined : account || null);
     return c.json({ ok: true });
   });
 

@@ -167,6 +167,16 @@ export function accountsOf(accounts: Account[], agent: Kinds): Account[] {
   return accounts.filter((a) => kinds.includes(a.agent));
 }
 
+/**
+ * The accounts dispatch weighs (`anyOpen`, `atCap`, `nextReset`): those of the kinds, but a Bedrock
+ * account out of credit or past its expiry. No reset brings one back and the pick never takes it
+ * (`pickAccount`), so it is never a reason to wait: a pool of only such accounts is no pool, and the
+ * runs go on the owner's own login as they did before it was added.
+ */
+export function dispatchPool(accounts: Account[], state: (name: string) => AccountState, agent: Kinds, now: number, balance: Balance = BALANCE): Account[] {
+  return accountsOf(accounts, agent).filter((a) => !(a.provider === "bedrock" && scoreAccount(a, state(a.name), now, DEFAULT_TIER, balance).verdict === "full"));
+}
+
 // ---- the score ----
 
 /** The constants of the pick, the machine's (`balance` in `~/.shogun/config.json`). */

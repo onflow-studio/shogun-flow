@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS run_usage (
   run_id TEXT NOT NULL, source TEXT NOT NULL, model TEXT, ts INTEGER NOT NULL,
-  input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+  input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, account TEXT,
   PRIMARY KEY (run_id, source)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -106,6 +106,12 @@ export class Db {
     if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
     // The product manager's open proposals were inbox cards (`proposal`); they are What's next's suggestions now.
     this.db.exec(`UPDATE cards SET kind = 'suggestion' WHERE kind = 'proposal' AND status IN ('open', 'pending') AND EXISTS (SELECT 1 FROM settings s WHERE s.key = cards.project || ':hr.proposal:' || cards.id AND s.value LIKE '{"kind":"issue"%')`);
+    // Each transcript is charged to the account its session ran on; an older row takes its run's account, the best known.
+    const usageColumns = (this.db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!usageColumns.includes("account")) {
+      this.db.exec("ALTER TABLE run_usage ADD COLUMN account TEXT");
+      this.db.exec("UPDATE run_usage SET account = (SELECT account FROM runs WHERE runs.id = run_usage.run_id)");
+    }
     const chatColumns = (this.db.prepare("PRAGMA table_info(hr_messages)").all() as Array<{ name: string }>).map((c) => c.name);
     if (!chatColumns.includes("chat")) this.db.exec("ALTER TABLE hr_messages ADD COLUMN chat TEXT NOT NULL DEFAULT 'hr'");
   }
@@ -342,15 +348,19 @@ export class Db {
 
   /**
    * A session's usage so far replaces what was kept for the same source, and the run's totals
-   * become the sum over its sources: reading a transcript again never counts it twice.
+   * become the sum over its sources: reading a transcript again never counts it twice. A source is
+   * one session's transcript, so one account's: `account` (null: the owner's own login) is the one
+   * its session ran on, else the run's at the first reading; a later reading never moves it, so a run
+   * that moved between accounts charges each transcript to its own.
    */
-  recordUsage(runId: string, u: SessionUsage): void {
+  recordUsage(runId: string, u: SessionUsage, account?: string | null): void {
     this.db
       .prepare(
-        `INSERT INTO run_usage (run_id, source, model, ts, input, output, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO run_usage (run_id, source, model, ts, input, output, cache_read, cache_write, account)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN ? ELSE (SELECT account FROM runs WHERE id = ?) END)
          ON CONFLICT (run_id, source) DO UPDATE SET model = COALESCE(excluded.model, model), ts = excluded.ts, input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_write = excluded.cache_write`,
       )
-      .run(runId, u.source, u.model, Date.now(), u.input, u.output, u.cacheRead, u.cacheWrite);
+      .run(runId, u.source, u.model, Date.now(), u.input, u.output, u.cacheRead, u.cacheWrite, account !== undefined ? 1 : 0, account ?? null, runId);
     this.db
       .prepare(
         `UPDATE runs SET
@@ -362,10 +372,10 @@ export class Db {
       .run(runId);
   }
 
-  /** Token readings for every run charged to one pool account, across projects. */
+  /** Token readings for every transcript charged to one pool account, across projects: each by the account its session ran on (`recordUsage`), never the run's account now. */
   bedrockTokens(account: string): BedrockTokens[] {
     return (this.db.prepare(`SELECT COALESCE(u.model, r.model) AS model, u.input, u.output, u.cache_read AS cacheRead, u.cache_write AS cacheWrite, u.ts AS at
-      FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE r.account = ?`).all(account) as unknown as BedrockTokens[]);
+      FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE u.account = ?`).all(account) as unknown as BedrockTokens[]);
   }
 
   /** Tokens over the pull requests merged since `since`, counted over the same runs as their touches. */
