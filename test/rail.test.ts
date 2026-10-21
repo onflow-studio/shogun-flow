@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, setupHref, splitProjects } from "../src/web/rail.ts";
+import { boardHref, parseRoute } from "../src/web/route.ts";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -109,5 +110,42 @@ describe("the rail's order by team", () => {
     expect(railOrder(teamFirst(all, "acme/d", teamOf), teamOf)).toEqual(["acme/b", "acme/d", "acme/a", "acme/c", "acme/loose"]);
     expect(teamFirst(all, "acme/a", teamOf)).toEqual(["acme/a", "acme/c", "acme/b", "acme/d", "acme/loose"]);
     expect(teamFirst(all, "acme/loose", teamOf)).toEqual(all);
+  });
+});
+
+describe("the navigation's two columns", () => {
+  it("keeps the view when a project is picked: a board view filtered, a project's page in the new project, the rest on Now", () => {
+    expect(pickTarget("acme/widgets", "now", null, true)).toBe("#/now?project=acme/widgets");
+    expect(pickTarget(null, "now", null, true)).toBe("#/");
+    expect(pickTarget("acme/widgets", "inbox", "12", true)).toBe("#/inbox?project=acme/widgets");
+    expect(pickTarget(null, "done", null, true)).toBe("#/done");
+    expect(pickTarget("acme/widgets", "team", null, true)).toBe("#/p/acme/widgets/team");
+    expect(pickTarget("acme/widgets", "settings", "agent", true)).toBe("#/p/acme/widgets/settings/agent");
+    expect(pickTarget(null, "team", null, true)).toBe("#/");
+    expect(pickTarget("acme/widgets", "machine", null, true)).toBe("#/now?project=acme/widgets");
+    expect(setupHref("acme/widgets")).toBe("#/p/acme/widgets/settings");
+    expect(setupHref(null)).toBe("#/machine");
+  });
+
+  it("puts the projects where a card waits or agents work, and the one picked, under Active; the rest under Quiet", () => {
+    const signals = [
+      { project: "acme/widgets", needs: 2, live: 0 },
+      { project: "acme/gadgets", needs: 0, live: 1 },
+      { project: "acme/tools", needs: 0, live: 0 },
+    ];
+    expect(splitProjects(["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs"], signals, null)).toEqual({ active: ["acme/widgets", "acme/gadgets"], quiet: ["acme/tools", "acme/labs"] });
+    expect(splitProjects(["acme/widgets", "acme/tools"], signals, "acme/tools").active).toEqual(["acme/widgets", "acme/tools"]);
+    expect(projectDot(signals[0])).toBe("needs");
+    expect(projectDot(signals[1])).toBe("live");
+    expect(projectDot(signals[2])).toBeNull();
+  });
+
+  it("writes a board view's address with its filter", () => {
+    expect(boardHref("now", null)).toBe("#/");
+    expect(boardHref("now", "acme/widgets")).toBe("#/now?project=acme/widgets");
+    expect(boardHref("inbox", "acme/widgets", "12")).toBe("#/inbox/12?project=acme/widgets");
+    expect(parseRoute("#/inbox/12?project=acme/widgets")).toMatchObject({ view: "inbox", id: "12", filter: "acme/widgets" });
+    expect(parseRoute("#/?project=acme/widgets")).toMatchObject({ view: "now", filter: "acme/widgets" });
+    expect(parseRoute("#/p/acme/widgets/now")).toMatchObject({ view: "now", moved: "#/now?project=acme/widgets", filter: "acme/widgets" });
   });
 });

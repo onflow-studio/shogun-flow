@@ -1,89 +1,32 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
-import { Activity, activityLink } from "./Activity.tsx";
+import { Activity } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
-import { Done } from "./Done.tsx";
+import { HeaderDispatch } from "./Dispatch.tsx";
+import { DoneView } from "./DoneView.tsx";
 import { History } from "./History.tsx";
 import { Merge } from "./Merge.tsx";
-import { get, HOME, type HomeSentence, issueRef, link, type Overview as OverviewData, post, type Role, scoped, useBoard } from "./api.ts";
-import { useExplain } from "./Explain.tsx";
+import { get, issueRef, link, post, type Role, scoped, useBoard } from "./api.ts";
 import { Help } from "./Help.tsx";
 import { type HelpSection, OPEN_HELP } from "./help.ts";
-import { pageStage, stageHue } from "./hues.ts";
-import { Inbox, inboxStopped, lastMerged } from "./Inbox.tsx";
+import { InboxView } from "./InboxView.tsx";
+import { HoverCardHost, learnIssues, setHoverRuns } from "./IssueHover.tsx";
 import { Jarvis } from "./Jarvis.tsx";
-import { RailAccounts } from "./Accounts.tsx";
 import { Machine } from "./Machine.tsx";
+import { NextView } from "./NextView.tsx";
+import { NowView } from "./NowView.tsx";
 import { Overview, Status } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
-import { ProjectSelector } from "./ProjectSelector.tsx";
-import { applyWidth, dragWidth, MORE_PAGES, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, type RailWidth, railPx, readWidth, stepWidth, writeWidth } from "./rail.ts";
-import { missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
+import { pickTarget, readFolded, stepProject, writeFolded } from "./rail.ts";
+import { boardHref, isBoardView, missingProject, parseRoute, type Route, type View, unknownNotice } from "./route.ts";
 import { SECTION_NAMES, Settings, settingsTab } from "./Settings.tsx";
+import { type BoardViewProps, Nav, PageHeader } from "./Shell.tsx";
 import { Setup, setupStepName } from "./Setup.tsx";
 import { Team } from "./Team.tsx";
 import { Timeline } from "./Timeline.tsx";
-import { WhatsNext } from "./WhatsNext.tsx";
-import { Button, Empty, Ninja, ProjectName, Ticks, typing } from "./ui.tsx";
-
-const ICONS: Record<View | "more", string> = {
-  // A microphone: the board to talk to.
-  jarvis: "M8 3h4v8H8zM5 9.5a5 5 0 0 0 10 0M10 14.5V17M7 17h6",
-  // A pulse: the whole army at a glance.
-  overview: "M2 10h4l2-5 4 10 2-5h4",
-  status: "M3 16h14M5 13V9M9 13V5M13 13v-3",
-  // A line of time with its stops.
-  timeline: "M3 10h14M6 7v6M10 7v6M14 7v6",
-  // A signpost: which way next.
-  next: "M10 3v14M10 4.5h5.5l2 2-2 2H10M10 10.5H4.5l-2 2 2 2H10",
-  inbox: "M3 12.5h4l1.5 2.5h3l1.5-2.5h4M3 12.5 5.5 5h9L17 12.5V16H3z",
-  planning: "M5 3h10v14H5zM8 7h4M8 10h4M8 13h2",
-  development: "M3 4h14v12H3zM6 8l2.5 2L6 12M10.5 12.5h3.5",
-  merge: "M6 3v14M14 11v6M6 6c0 4 8 1 8 5",
-  done: "M4 10.5l4 4 8-9",
-  history: "M4 10a6 6 0 1 0 12 0a6 6 0 1 0-12 0M10 7v3l2 2",
-  // The log: a column of lines.
-  activity: "M4 5h12M4 8.5h9M4 12h12M4 15.5h7",
-  // The owner on top, the roles below.
-  team: "M8 3h4v4H8zM10 7v3M4 10h12M4 10v3M10 10v3M16 10v3M2.5 13h3v3h-3zM8.5 13h3v3h-3zM14.5 13h3v3h-3z",
-  settings: "M3 6h8M14 6h3M3 14h3M9 14h8M11 4v4M6 12v4",
-  // A list with its first item checked.
-  setup: "M3 5.5l1.5 1.5L7 4.5M9.5 6H17M4 10h3M9.5 10H17M4 14h3M9.5 14H17",
-  add: "M10 4v12M4 10h12",
-  // A screen on its stand.
-  machine: "M3 4h14v9H3zM7 16h6M10 13v3",
-  // Three dots: what the rail keeps behind `more`.
-  more: "M4 10h.5M10 10h.5M16 10h.5",
-};
-const Icon = ({ view }: { view: View | "more" }) => (
-  <svg viewBox="0 0 20 20" aria-hidden="true">
-    <path d={ICONS[view]} />
-  </svg>
-);
-/** The board's own pages on top of the rail: Jarvis when it is on, Home, then the Inbox. */
-const TOP: Array<{ view: View; label: string; key: string }> = [
-  { view: "jarvis", label: "Jarvis", key: "k" },
-  { view: "overview", label: "Home", key: "h" },
-  { view: "status", label: "Status", key: "u" },
-  { view: "inbox", label: "Inbox", key: "i" },
-];
-/** A project's pages under the selector: the timeline first, then What's next, Team and Settings; the rest wait behind `more`. */
-const VIEWS: Array<{ view: View; label: string; key: string }> = [
-  { view: "timeline", label: "Timeline", key: "l" },
-  { view: "next", label: "What's next", key: "w" },
-  { view: "team", label: "Team", key: "t" },
-  { view: "settings", label: "Settings", key: "s" },
-];
-const MORE: Array<{ view: View; label: string; key: string }> = [
-  { view: "planning", label: "Planning", key: "p" },
-  { view: "development", label: "Development", key: "d" },
-  { view: "merge", label: "Merge", key: "m" },
-  { view: "done", label: "Done", key: "n" },
-  { view: "history", label: "History", key: "y" },
-  { view: "activity", label: "Activity", key: "v" },
-];
+import { Button, Empty, ProjectName, Ticks, typing } from "./ui.tsx";
 
 /**
  * `#/<view>/<id>`, or `#/p/<owner>/<name>/<view>/<id>` for a project's own pages. A view left out
@@ -104,29 +47,59 @@ function useRoute(): Route {
   return route;
 }
 
+
+/** `g` then a letter: the four views first, then the pages Setup reaches. */
+const KEYS: Array<{ key: string; view: View }> = [
+  { key: "i", view: "inbox" },
+  { key: "w", view: "next" },
+  { key: "h", view: "now" },
+  { key: "a", view: "now" },
+  { key: "n", view: "done" },
+  { key: "k", view: "jarvis" },
+  { key: "u", view: "status" },
+  { key: "l", view: "timeline" },
+  { key: "t", view: "team" },
+  { key: "s", view: "settings" },
+  { key: "p", view: "planning" },
+  { key: "d", view: "development" },
+  { key: "r", view: "development" },
+  { key: "m", view: "merge" },
+  { key: "y", view: "history" },
+  { key: "v", view: "activity" },
+];
+
 export function App() {
   const route = useRoute();
-  const { state, overview, projects, offline, empty, outdated, tick, reload, reorder, setTeam } = useBoard(route.project);
+  const picked = route.project ?? route.filter ?? null;
+  const { state, overview, projects, offline, empty, outdated, tick, reload, setTeam } = useBoard(picked);
   // "later" hides the reload banner until the page loads again.
   const [later, setLater] = useState(false);
   const many = projects.length > 1;
-  // The board opens on Home (`overview`, one sentence and a row per project); a project's page names it, Home and the whole inbox do not.
-  const view: View = route.view ?? "overview";
+  // The board opens on Now.
+  const view: View = route.view ?? "now";
   const id = route.id;
-  const across = many && !route.project && (view === "jarvis" || view === "overview" || view === "status" || view === "inbox" || view === "activity" || view === "machine");
+  const board = isBoardView(view);
+  const across = board || (many && !route.project && (view === "jarvis" || view === "overview" || view === "status" || view === "activity" || view === "machine"));
   // An address naming a project the board does not serve shows that, never another project's pages.
-  const missing = missingProject(route, projects);
+  const missing = missingProject(route, projects) ?? (route.filter && projects.length && !projects.includes(route.filter) ? route.filter : null);
   const lost = unknownNotice(route);
   const [roles, setRoles] = useState<Role[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmLive, setConfirmLive] = useState(false);
-  /** Moves each time `g j` asks the project selector to open. */
-  const [picking, setPicking] = useState(0);
+  const [folded, setFolded] = useState(readFolded);
+  const [query, setQuery] = useState("");
   /** The help open (at a section, from a page's "how this works"), or closed. */
   const [help, setHelp] = useState<boolean | HelpSection>(false);
   const onError = useCallback((e: string) => setError(e), []);
   const roleIndex = useCallback((role: string) => Math.max(0, roles.findIndex((r) => r.name === role)), [roles]);
+  const fold = useCallback((f: boolean) => {
+    setFolded(f);
+    writeFolded(f);
+  }, []);
+
+  // The search is the view's: another view or another project starts it empty.
+  useEffect(() => setQuery(""), [view, picked]);
 
   const project = state?.project;
   useEffect(() => {
@@ -135,6 +108,14 @@ export function App() {
       .then((r) => setRoles(r.roles))
       .catch(() => {});
   }, [view, project]);
+
+  // The hover card names the agent on an issue, and finds a Linear key's project by its prefix.
+  useEffect(() => {
+    if (!overview) return;
+    setHoverRuns(overview.runs);
+    for (const r of overview.runs) learnIssues(r.project, [r.issue]);
+    for (const c of overview.cards) learnIssues(c.project, [c.issue ?? c.run?.issue ?? ""]);
+  }, [overview]);
 
   useEffect(() => {
     if (!error) return;
@@ -158,6 +139,20 @@ export function App() {
     [reload],
   );
 
+  // ⌘K (Ctrl+K) focuses the page header's search box.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey)) return;
+      const box = document.querySelector<HTMLInputElement>("[data-board-search]");
+      if (!box) return;
+      e.preventDefault();
+      box.focus();
+      box.select();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // `g` then a letter: the `g` arms it (after the page had its say), the next key is taken before any page sees it.
   useEffect(() => {
     let armed = false;
@@ -168,11 +163,11 @@ export function App() {
       if (!armed) return;
       armed = false;
       if (typing(n)) return;
-      const hit = [...TOP, ...VIEWS, ...MORE, { view: "overview" as View, key: "a" }, { view: "development" as View, key: "r" }].find((v) => v.key === n.key);
-      if (n.key === "j") setPicking((x) => x + 1);
-      // The Inbox is every project's; Activity is the project's from one of its pages, else every project's.
-      else if (hit) location.hash = hit.view === "overview" ? HOME : hit.view === "inbox" || (hit.view === "activity" && !parseRoute(location.hash).project) ? `#/${hit.view}` : link(`/${hit.view}`);
-      else return;
+      const to = KEYS.find((k) => k.key === n.key)?.view;
+      if (!to) return;
+      const r = parseRoute(location.hash);
+      const filter = r.project ?? r.filter ?? null;
+      location.hash = isBoardView(to) ? boardHref(to, filter) : to === "jarvis" || to === "status" ? `#/${to}` : to === "activity" && !r.project ? "#/activity" : link(`/${to}`);
       n.preventDefault();
       n.stopPropagation();
     };
@@ -182,6 +177,23 @@ export function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keydown", next, true);
     };
+  }, []);
+
+  // `[` and `]`: the previous and next project, on the same view.
+  const stepRef = useRef({ projects, view, id, overview });
+  stepRef.current = { projects, view, id, overview };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "[" && e.key !== "]") || typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const { projects: list, view: v, id: i, overview: o } = stepRef.current;
+      const r = parseRoute(location.hash);
+      const to = stepProject(list, r.project ?? r.filter ?? null, e.key === "[" ? -1 : 1);
+      if (!to) return;
+      e.preventDefault();
+      location.hash = pickTarget(to, v, i, o?.projects.find((x) => x.project === to)?.started ?? true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // `?` opens the help on every page and Esc closes it; while it is open, no other shortcut acts behind it.
@@ -201,14 +213,14 @@ export function App() {
     window.addEventListener(OPEN_HELP, on);
     return () => window.removeEventListener(OPEN_HELP, on);
   }, []);
-  const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} {...(typeof help === "string" ? { at: help } : {})} onClose={() => setHelp(false)} />;
   const helpButton = (
-    <button type="button" className="help-key flex-none text-muted hover:text-text" aria-label="help" title="help: shortcuts, labels, cards and the guard" onClick={() => setHelp(true)}>
+    <button type="button" className="help-key shell-help" aria-label="help" title="help: shortcuts, labels, cards and the guard" onClick={() => setHelp(true)}>
       ?
     </button>
   );
+  const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} {...(typeof help === "string" ? { at: help } : {})} onClose={() => setHelp(false)} />;
 
-  const needs = many ? (overview?.cards.length ?? 0) : (state?.cards.length ?? 0);
+  const needs = overview?.cards.length ?? state?.cards.length ?? 0;
   useEffect(() => {
     document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
   }, [needs]);
@@ -225,38 +237,27 @@ export function App() {
     if (empty && !offline && view !== "add") location.replace("#/add");
   }, [empty, offline, view]);
 
+  const toasts = (
+    <div className="shell-toasts" role="status">
+      {offline && <span className="text-warning">The daemon is not answering. Retrying; start it again with shogun-flow start.</span>}
+      {error && <span className="verbatim text-danger">{error}</span>}
+      {notice && !error && <span className="verbatim text-warning"><Ticks text={notice} /></span>}
+    </div>
+  );
+  const nav = <Nav view={view} id={id} project={across ? (route.filter ?? null) : picked} projects={projects} overview={overview} folded={folded} onFold={fold} foot={helpButton} />;
+
   // After a switch, the old project's state stays until the new one arrives: show loading instead.
   const stale = !!state && !!route.project && projects.includes(route.project) && state.project !== route.project;
   // No repository served at all: the board opens on adding one, as a project being set up.
   if (empty && !offline && !state)
     return (
-      <div className="flex h-full flex-col">
-        <header className="header-band flex h-12 flex-none items-center gap-3 px-3">
-          <span className="flex flex-none items-center gap-2 text-15 font-semibold">
-            <Ninja />
-            <span className="max-md:hidden">shogun-flow</span>
-          </span>
-          <span className="text-dim" aria-hidden="true">/</span>
-          <Crumbs trail={ADD_CRUMBS} />
-        </header>
-        <div className="flex min-h-0 flex-1">
-          <nav className="rail flex flex-none flex-col">
-            <a href="#/add" className="rail-row no-underline" aria-current="page" title="Setup">
-              <Icon view="setup" />
-              <span className="flex-1 folded:hidden">Setup</span>
-            </a>
-            <RailEdge />
-          </nav>
-          <main className="min-w-0 flex-1 overflow-auto">
-            <AddRepo canBack={false} onAdded={onAdded} />
-          </main>
-        </div>
-        <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-          <span className="text-warning">setting up</span>
-          <span className="text-muted">no repository yet</span>
-          <span className="flex-1" />
-          {helpButton}
-        </footer>
+      <div className="shell" data-folded={folded || undefined}>
+        {nav}
+        <main className="shell-main">
+          <PageHeader title="Add a repository" />
+          <AddRepo canBack={false} onAdded={onAdded} />
+        </main>
+        {toasts}
         {helpOverlay}
       </div>
     );
@@ -268,7 +269,6 @@ export function App() {
     );
 
   const live = state.mode === "live";
-  const agents = [...new Set(roles.map((r) => r.agent ?? "claude"))];
   // A project never started shows its setup (`#/setup/step-N`) in place of every page of its own but
   // the settings; the effect above moves the address there, and a started project's setup to its home.
   const adding = view === "add";
@@ -281,244 +281,78 @@ export function App() {
   const wouldStart = state.plan?.start.length ?? 0;
   const run = (view === "development" || view === "history") && id ? [...state.runs, ...state.recent].find((r) => r.id === id) : undefined;
   const crumbs: Array<{ label: string; href?: string }> = missing ? [{ label: "No project" }] : adding ? ADD_CRUMBS : setup ? [{ label: "Setup", href: link("/setup") }, { label: setupStepName(view === "setup" ? id : null, state.project) }] : [
-    { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? HOME : (view === "inbox" || view === "activity") && across ? `#/${view}` : link(`/${view}`) } : {}) },
-    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : view === "inbox" ? [] : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
+    { label: VIEW_NAMES[view], ...(id ? { href: view === "overview" ? "#/overview" : view === "activity" && across ? `#/${view}` : link(`/${view}`) } : {}) },
+    ...(view === "settings" ? [{ label: SECTION_NAMES[settingsTab(id)] }] : view === "activity" ? (isKind(id) ? [{ label: KIND_NAMES[id] }] : []) : id ? [{ label: run ? `${issueRef(run.issue)} ${run.title}` : view === "planning" && id === "not-queued" ? "Not queued yet" : id }] : []),
   ];
   if (view === "settings" && crumbs[0]) crumbs[0].href = link("/settings");
-  // A stage page (Planning, Development, Merge, Done) wears its stage's hue: on its name and as a moving edge under the header.
-  const stage = setup || adding || across ? null : pageStage(view);
-  const hue = stage ? stageHue(stage) : undefined;
-  const panels = across || settingUp || adding || missing ? null : (
-    <>
-      <RailAccounts agents={agents} limit={overview?.limit ?? null} tick={tick} />
-    </>
-  );
-
-  return (
-    <div className="flex h-full flex-col">
-      <header className="header-band flex h-12 flex-none items-center gap-3 px-3">
-        <a href="#/" className="flex flex-none items-center gap-2 text-15 font-semibold no-underline">
-          <Ninja />
-          <span className="max-md:hidden">shogun-flow</span>
-        </a>
-        <span className="text-dim" aria-hidden="true">/</span>
-        <Crumbs trail={crumbs} hue={hue} />
-        <span className="flex-1" />
-        {panels && <HeaderDispatch live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} />}
-      </header>
-      {hue && <div className="flow-edge flow-edge-top h-0.5 flex-none" style={{ "--hue": hue } as CSSProperties} data-stage-edge={stage} aria-hidden="true" />}
-
-      <div className="flex min-h-0 flex-1">
-        {many ? (
-          <ProjectsRail projects={projects} overview={overview} project={state.project} here={!(across || adding || missing)} view={view} id={id} setup={setup} picking={picking} panels={panels} onReorder={(order) => reorder(order).catch((e: Error) => onError(`the order was not kept: ${e.message}`))} onTeam={(project, team) => setTeam(project, team).catch((e: Error) => onError(`the team was not kept: ${e.message}`))} />
-        ) : (
-          <nav className="rail flex flex-none flex-col" aria-label="menu">
-            <div className="rail-top">
-              <RailTop view={view} needs={needs} jarvis={!!overview?.jarvis} />
-            </div>
-            {(settingUp || (adding && !state.started)) && (
-              <a href={link("/setup")} className="rail-row no-underline" aria-current={setup ? "page" : undefined} title="Setup">
-                <Icon view="setup" />
-                <span className="flex-1 folded:hidden">Setup</span>
-              </a>
-            )}
-            {!settingUp && !(adding && !state.started) && <ProjectPages project={state.project} view={view} working={state.runs.length} />}
-            {panels}
-            {(settingUp || (adding && !state.started)) && (
-              <a href={link("/settings")} className="rail-row no-underline" aria-current={view === "settings" ? "page" : undefined} title="Settings">
-                <Icon view="settings" />
-                <span className="flex-1 folded:hidden">Settings</span>
-              </a>
-            )}
-            <span className="flex-1" />
-            <AddLink adding={adding} />
-            <RailEdge />
-          </nav>
-        )}
-
-        <main className="min-w-0 flex-1 overflow-auto">
-          <PageBoundary page={`${route.project ?? ""}/${view}/${id ?? ""}`} outdated={outdated}>
-            {missing ? (
-              <NoProject project={missing} projects={projects} many={many} />
-            ) : (
-              <>
-            {lost && (
-              <p className="border-b border-border px-6 py-2 text-13 text-warning" role="status">
-                {lost}
-              </p>
-            )}
-            {view === "jarvis" && <Jarvis onError={onError} />}
-            {view === "overview" && overview && <Overview data={overview} tick={tick} />}
-            {view === "status" && overview && <Status data={overview} tick={tick} />}
-            {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
-            {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
-            {!setup && view === "inbox" && <Inbox openId={id} cards={many ? (overview?.cards ?? []) : state.cards} snoozed={many ? (overview?.snoozed ?? []) : (state.snoozed ?? [])} projects={projects} filter={many ? (route.filter ?? null) : null} runs={many ? (overview?.runs ?? []).filter((r) => !route.filter || r.project === route.filter) : state.runs} merged={lastMerged(many ? overview : null, many ? (route.filter ?? null) : state.project, state)} dry={!across && !live} stopped={many ? inboxStopped(overview, route) : undefined} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
-            {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
-            {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
-            {!setup && view === "done" && <Done project={state.project} tick={tick} onError={onError} />}
-            {!setup && view === "next" && <WhatsNext project={state.project} tick={tick} onError={onError} />}
-            {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
-            {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
-            {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
-            {view === "machine" && <Machine onError={onError} overview={overview} onTeam={(project, team) => setTeam(project, team).catch((e: Error) => onError(`the team was not kept: ${e.message}`))} />}
-              </>
-            )}
-          </PageBoundary>
-        </main>
-      </div>
-
-      {!offline && overview && <HeadsUp sentence={overview.sentence} projects={overview.projects} />}
-      <footer className="flex h-8 flex-none items-center gap-3 border-t border-border bg-status px-3 text-12">
-        {offline ? <span className="flex-none whitespace-nowrap text-warning" role="status">daemon not answering · retrying · start it again: shogun-flow</span> : across || missing ? <span className="flex-none whitespace-nowrap text-muted">all projects</span> : settingUp ? <span className="flex-none whitespace-nowrap text-warning">setting up</span> : <span className={`flex-none ${live ? "text-accent" : "text-warning"}`}>{live ? "live" : "off"}</span>}
-        {!offline && overview && <StatusSentence sentence={overview.sentence} />}
-        {error && <span className="verbatim truncate text-danger">{error}</span>}
-        {notice && !error && <span className="verbatim truncate text-warning"><Ticks text={notice} /></span>}
-        <span className="flex-1" />
-        {helpButton}
-      </footer>
-      {outdated && !later && <ReloadBanner onLater={() => setLater(true)} />}
-      {helpOverlay}
-    </div>
-  );
-}
-
-/** The heartbeat on the status line, ticking every second. */
-/** The header's auto-merge chip: it opens Settings, Roles, where it is turned off, and explains itself. */
-function AutoMergeChip() {
-  const explain = useExplain("auto-merge");
-  return (
-    <a href={link("/settings/roles")} {...explain.props} className="explains flex-none rounded-[2px] border border-warning/40 px-1.5 text-11 text-warning no-underline hover:bg-raised" data-auto-merge>
-      auto-merge
-      {explain.nodes}
-    </a>
-  );
-}
-
-/** The status line's one sentence, Home's: a link to the inbox when it counts questions, in the warning colour when stalled. */
-function StatusSentence({ sentence }: { sentence: HomeSentence }) {
-  if (sentence.kind === "questions")
-    return (
-      <a href="#/inbox" className="truncate text-signal no-underline" data-status-sentence={sentence.kind}>
-        {sentence.text}
-      </a>
-    );
-  return (
-    <a href={HOME} className={`truncate no-underline ${sentence.kind === "stalled" ? "text-warning" : "text-muted"}`} data-status-sentence={sentence.kind}>
-      {sentence.text}
-    </a>
-  );
-}
-
-/** The rail's dispatch panel: the project's off / live switch as a segmented control, the agents at work out of its cap under it, and going live confirmed in place. */
-/** The header's dispatch for the open project: the auto-merge label when on, the places at work, and the off / live switch, going live asked once below it. */
-function HeaderDispatch({ live, working, cap, autoMerge, confirm, wouldStart, prompts, onLive, onOff, onAsk, onNotYet }: { live: boolean; working: number; cap: number; autoMerge: boolean; confirm: boolean; wouldStart: number; prompts: "auto" | "ask" | null; onLive(): void; onOff(): void; onAsk(): void; onNotYet(): void }) {
-  return (
-    <section className="relative flex flex-none items-center gap-3" aria-label="dispatch" data-dispatch>
-      {autoMerge && <AutoMergeChip />}
-      <span className="text-12 text-muted max-md:hidden" title="agents at work / the project's cap">
-        <span className={`mono font-semibold ${working >= cap ? "text-warning" : "text-text"}`}>{working}</span>/<span className="mono">{cap}</span> building
-      </span>
-      <div className="mode-switch" role="group" aria-label="mode">
-        <span role="button" tabIndex={0} data-on={!live} onClick={onOff} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOff()} title="off: nothing new starts; live runs finish">
-          off
-        </span>
-        <span role="button" tabIndex={0} data-on={live} className={live ? "flow-bar" : undefined} onClick={() => (live ? undefined : onAsk())} onKeyDown={(e) => !live && (e.key === "Enter" || e.key === " ") && onAsk()} title="live: ready issues start">
-          live
-        </span>
-      </div>
-      {confirm && (
-        <div className="absolute right-0 top-full z-30 mt-2 flex w-64 flex-col gap-2 rounded-[2px] border border-border bg-raised p-3 text-12 text-muted" data-confirm-live>
-          <span>
-            {wouldStart ? `${wouldStart} ${wouldStart === 1 ? "agent starts" : "agents start"} now` : "agents start as issues become ready"}, {prompts === "auto" ? "prompts off" : "prompts on"}
-          </span>
-          <div className="flex gap-2">
-            <Button variant="primary" onClick={onLive}>
-              go live
-            </Button>
-            <Button variant="ghost" onClick={onNotYet}>
-              not yet
-            </Button>
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** The heads-up bar above the status line, only while something stalled: the reason and where to look. */
-function HeadsUp({ sentence, projects }: { sentence: HomeSentence; projects: OverviewData["projects"] }) {
-  if (sentence.kind !== "stalled") return null;
-  const stalled = projects.find((r) => r.pulse.sentence.kind === "stalled");
-  return (
-    <div className="heads-up flex h-8 flex-none items-center gap-3 px-3 text-12" role="status" data-heads-up>
-      <span className="label-caps text-warning">heads-up</span>
-      <span className="min-w-0 truncate text-text">{sentence.text.replace(/^Stalled: /, "")}</span>
-      <span className="flex-1" />
-      {stalled && (
-        <a href={link("/timeline", stalled.project)} className="flex-none text-12 text-warning no-underline hover:underline">
-          timeline →
-        </a>
-      )}
-    </div>
-  );
-}
-
-/** The rail's top: Home and the Inbox, the board's own pages. */
-function RailTop({ view, needs, here = true, jarvis = false }: { view: View; needs: number; here?: boolean; jarvis?: boolean }) {
-  return (
-    <>
-      {TOP.filter((v) => v.view !== "jarvis" || jarvis || view === "jarvis").map((v) => (
-        <a key={v.view} href={v.view === "overview" ? HOME : `#/${v.view}`} className="rail-row no-underline" aria-current={view === v.view && (v.view !== "inbox" || here) ? "page" : undefined} title={v.view === "inbox" ? "Inbox: every project" : v.label}>
-          <Icon view={v.view} />
-          <span className="flex-1 folded:hidden">{v.label}</span>
-          {v.view === "inbox" && needs > 0 && <span className="rail-count text-12 font-medium text-signal">{needs}</span>}
+  // A project's own page names its project before the page.
+  if (!across && !missing && !adding && many) crumbs.unshift({ label: state.project.slice(state.project.indexOf("/") + 1), href: boardHref("now", state.project) });
+  // Setup carries the open project's dispatch: the auto-merge label when on, the places at work, and the off / live switch.
+  const dispatch = view === "settings" && state.started && !missing ? <HeaderDispatch live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} /> : null;
+  // Setup's corner: the project's Settings and Team, and the machine, a click apart.
+  const setupLinks = view === "settings" || view === "team" || view === "machine" ? (
+    <nav className="setup-links" aria-label="setup">
+      {(["settings", "team"] as View[]).map((v) => (
+        <a key={v} href={link(`/${v}`, state.project)} aria-current={view === v ? "page" : undefined}>
+          {VIEW_NAMES[v]}
         </a>
       ))}
-    </>
-  );
-}
+      <a href="#/machine" aria-current={view === "machine" ? "page" : undefined}>
+        Machine
+      </a>
+    </nav>
+  ) : null;
+  const props: BoardViewProps = { project: route.filter ?? null, projects, overview, state, id, search: { query, onQuery: setQuery, project: route.filter ?? null }, tick, roleIndex, onError };
 
-/** Whether the rail's `more` is open, kept in this browser. */
-function readMore(): boolean {
-  try {
-    return localStorage.getItem("shogun.rail.more") === "open";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * A project's pages in the rail: Timeline, Team and Settings, then `more`, which unfolds Planning, Development, Merge,
- * Done, History and Activity. It stays open while one of them is the page, and is remembered in this browser otherwise.
- */
-function ProjectPages({ project, view, working, page = view, compact = false }: { project: string; view: View; working: number; page?: View | null; /** Under the project in the rail's list: smaller rows. */ compact?: boolean }) {
-  const [more, setMore] = useState(readMore);
-  const inMore = page != null && MORE_PAGES.includes(page);
-  const open = more || inMore;
-  const toggle = () => {
-    setMore(!open);
-    try {
-      localStorage.setItem("shogun.rail.more", open ? "closed" : "open");
-    } catch {}
-  };
-  const row = (v: { view: View; label: string }) => (
-    <a key={v.view} href={link(`/${v.view}`, project)} className={`rail-row no-underline ${compact ? "rail-sub" : ""}`} aria-current={page === v.view ? "page" : undefined} title={`${project}: ${v.label}`}>
-      <Icon view={v.view} />
-      <span className="flex-1 folded:hidden">{v.label}</span>
-      {v.view === "development" && working > 0 && <span className="text-12 text-muted folded:hidden">{working}</span>}
-    </a>
-  );
   return (
-    <div className={compact ? "pb-1" : "min-h-0 flex-1 overflow-y-auto"} aria-label={`${project}: pages`} role="group">
-      {VIEWS.map(row)}
-      <button type="button" className={`rail-row text-muted ${compact ? "rail-sub" : ""}`} aria-expanded={open} aria-controls="rail-more" onClick={toggle} title={open ? "fewer pages" : "more pages: planning, development, merge, done, history, activity"} data-rail-more>
-        <Icon view="more" />
-        <span className="flex-1 folded:hidden">{open ? "less" : "more"}</span>
-      </button>
-      {open && <div id="rail-more">{MORE.map(row)}</div>}
+    <div className="shell" data-folded={folded || undefined}>
+      {nav}
+      <main className="shell-main">
+        <PageBoundary page={`${route.project ?? ""}/${view}/${id ?? ""}/${route.filter ?? ""}`} outdated={outdated}>
+          {missing ? (
+            <>
+              <PageHeader title="No project" />
+              <NoProject project={missing} projects={projects} many={many} />
+            </>
+          ) : board ? (
+            <div className="board-view normal-case">
+              {lost && (
+                <p className="board-notice" role="status">
+                  {lost}
+                </p>
+              )}
+              {view === "now" && <NowView {...props} />}
+              {view === "inbox" && <InboxView {...props} />}
+              {view === "next" && <NextView {...props} />}
+              {view === "done" && <DoneView {...props} />}
+            </div>
+          ) : (
+            <div className="old-page">
+              <PageHeader title={<Crumbs trail={crumbs} />} right={setupLinks || dispatch ? <>{setupLinks}{dispatch}</> : null} />
+              <div className="old-page-body">
+              {view === "jarvis" && <Jarvis onError={onError} />}
+              {view === "overview" && overview && <Overview data={overview} tick={tick} />}
+              {view === "status" && overview && <Status data={overview} tick={tick} />}
+              {setup && <Setup state={state} step={view === "setup" ? id : null} onError={onError} onStarted={reload} />}
+              {!setup && view === "timeline" && <Timeline state={state} openIssue={id} tick={tick} />}
+              {!setup && view === "planning" && <Planning state={state} focus={id} onError={onError} />}
+              {!setup && view === "development" && <Development state={state} openId={id} tick={tick} roleIndex={roleIndex} onError={onError} />}
+              {!setup && view === "activity" && <Activity project={across ? null : state.project} filter={id} tick={tick} roleIndex={roleIndex} />}
+              {!setup && view === "history" && <History project={state.project} openId={id} tick={tick} role={route.role ?? null} roleIndex={roleIndex} onError={onError} />}
+              {!setup && view === "merge" && <Merge project={state.project} tick={tick} roleIndex={roleIndex} onError={onError} />}
+              {!setup && view === "team" && <Team project={state.project} openRole={id} tick={tick} />}
+              {adding && <AddRepo canBack={history.length > 1} onAdded={onAdded} />}
+              {view === "settings" && <Settings state={state} tab={id} onError={onError} onAgain={reload} />}
+              {view === "machine" && <Machine onError={onError} overview={overview} onTeam={(project, team) => setTeam(project, team).catch((e: Error) => onError(`the team was not kept: ${e.message}`))} />}
+              </div>
+            </div>
+          )}
+        </PageBoundary>
+      </main>
+      {toasts}
+      {outdated && !later && <ReloadBanner onLater={() => setLater(true)} />}
+      <HoverCardHost />
+      {helpOverlay}
     </div>
   );
 }
@@ -533,7 +367,7 @@ function NoProject({ project, projects, many }: { project: string; projects: str
       <p className="mt-2 text-muted">The address names a repository that is not on the list. Nothing of another project is shown in its place.</p>
       <ul className="mt-6 flex flex-col gap-2">
         <li>
-          <a href="#/">{many ? "the overview" : "the board"}</a>
+          <a href="#/">Now</a>
         </li>
         {projects.map((p) => (
           <li key={p}>
@@ -550,136 +384,15 @@ function NoProject({ project, projects, many }: { project: string; projects: str
   );
 }
 
-/**
- * The rail's edge: dragged to resize the rail, past the narrowest to fold it to its icons; arrow keys move
- * it a step, a double click sets it back. The width goes straight onto the page while dragging (no render
- * of the rail on the way) and is kept in this browser when let go. Hidden where the rail is icons anyway.
- */
-function RailEdge() {
-  const [width, setWidth] = useState<RailWidth>(readWidth);
-  const drag = useRef<{ x: number; from: number; to: RailWidth; frame: number } | null>(null);
-  const set = (w: RailWidth) => {
-    setWidth(w);
-    applyWidth(w);
-    writeWidth(w);
-  };
-  const end = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    drag.current = null;
-    cancelAnimationFrame(d.frame);
-    e.currentTarget.removeAttribute("data-dragging");
-    document.documentElement.removeAttribute("data-rail-dragging");
-    set(d.to);
-  };
-  return (
-    <div
-      className="rail-edge"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="resize the menu"
-      aria-valuemin={RAIL_MIN}
-      aria-valuemax={RAIL_MAX}
-      aria-valuenow={width === "icons" ? RAIL_MIN : width}
-      aria-valuetext={width === "icons" ? "icons only" : `${width} pixels`}
-      tabIndex={0}
-      title="drag to resize, double-click to reset"
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        e.currentTarget.setAttribute("data-dragging", "");
-        document.documentElement.setAttribute("data-rail-dragging", "");
-        drag.current = { x: e.clientX, from: railPx(width), to: width, frame: 0 };
-      }}
-      onPointerMove={(e) => {
-        const d = drag.current;
-        if (!d) return;
-        const next = dragWidth(d.from + e.clientX - d.x);
-        if (next === d.to) return;
-        d.to = next;
-        cancelAnimationFrame(d.frame);
-        d.frame = requestAnimationFrame(() => applyWidth(next));
-      }}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onDoubleClick={() => set(RAIL_DEFAULT)}
-      onKeyDown={(e) => {
-        const next = e.key === "ArrowLeft" ? stepWidth(width, -1) : e.key === "ArrowRight" ? stepWidth(width, 1) : e.key === "Home" ? "icons" : e.key === "End" ? RAIL_MAX : null;
-        if (next === null) return;
-        e.preventDefault();
-        set(next);
-      }}
-    />
-  );
-}
-
-/** Adding a repository: the rail's last row, quiet until it is the page. */
-function AddLink({ adding }: { adding: boolean }) {
-  return (
-    <a href="#/add" className={`rail-row text-13 no-underline ${adding ? "text-text" : "text-muted hover:text-text"}`} aria-current={adding ? "page" : undefined} title="add a repository">
-      <Icon view="add" />
-      <span className="flex-1 folded:hidden">add a repository</span>
-    </a>
-  );
-}
-
-/**
- * The rail with more than one project: Home and every project's Inbox on top, then the project selector, then
- * that project's pages (no inbox of its own: the main one, filtered, is its): Timeline, Team, Settings and `more`.
- * A project being set up has Setup and Settings.
- */
-function ProjectsRail({ projects, overview, project, here, view, id, setup, picking, panels, onReorder, onTeam }: { projects: string[]; overview: OverviewData | null; project: string; here: boolean; view: View; id: string | null; setup: boolean; picking: number; panels?: ReactNode; onReorder(order: string[]): void; onTeam(project: string, team: string | null): void }) {
-  const all = overview?.cards.length ?? 0;
-  const row = overview?.projects.find((r) => r.project === project) ?? null;
-  const started = row?.started ?? true;
-  const working = row?.runs ?? 0;
-  const page = here ? (setup ? "setup" : view) : null;
-  return (
-    <nav className="rail flex flex-none flex-col" aria-label="menu">
-      <div className="rail-top">
-        <RailTop view={view} needs={all} here={!here} jarvis={!!overview?.jarvis} />
-      </div>
-      <ProjectSelector
-        projects={projects}
-        rows={overview?.projects ?? []}
-        current={project}
-        view={view}
-        id={id}
-        picking={picking}
-        onReorder={onReorder}
-        onTeam={onTeam}
-        pages={
-          started ? (
-            <ProjectPages project={project} view={view} working={working} page={page} compact />
-          ) : (
-            <div className="pb-1" aria-label={`${project}: pages`} role="group">
-              {(["setup", "settings"] as View[]).map((v) => (
-                <a key={v} href={link(`/${v}`, project)} className="rail-row rail-sub no-underline" aria-current={page === v ? "page" : undefined} title={`${project}: ${VIEW_NAMES[v]}`}>
-                  <Icon view={v} />
-                  <span className="flex-1 folded:hidden">{VIEW_NAMES[v]}</span>
-                </a>
-              ))}
-            </div>
-          )
-        }
-      />
-      {started && panels}
-      <AddLink adding={view === "add"} />
-      <RailEdge />
-    </nav>
-  );
-}
-
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", next: "What's next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", next: "Next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 
 /** Where you are: the view, then what is open in it. The last one is not a link. */
 function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>; hue?: string }) {
   return (
-    <nav className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb">
+    <span className="flex min-w-0 items-center gap-3 normal-case" aria-label="breadcrumb" role="navigation">
       {trail.map((c, i) => {
         const last = i === trail.length - 1;
         return (
@@ -697,7 +410,7 @@ function Crumbs({ trail, hue }: { trail: Array<{ label: string; href?: string }>
           </span>
         );
       })}
-    </nav>
+    </span>
   );
 }
 

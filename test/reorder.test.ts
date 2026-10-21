@@ -155,19 +155,22 @@ describe("reordering on the board", () => {
     return { el, done: () => act(() => root.unmount()) };
   };
 
-  it("shows the general items, every project and the current one's pages under it, and keeps the page when switching", async () => {
+  it("shows the places and every project, and keeps the page when switching", async () => {
     const { el, done } = await mount("#/p/acme/gadgets/merge");
     const nav = el.querySelector("nav[aria-label=menu]")!;
-    const rows = [...nav.querySelectorAll<HTMLAnchorElement>("a.rail-row")].map((a) => a.textContent);
-    // Merge is behind `more`, so `more` is open and the six pages show under Timeline, Team and Settings.
-    expect(rows).toEqual(["Home", "Status", "Inbox", "Timeline", "What's next", "Team", "Settings", "Planning", "Development", "Merge", "Done", "History", "Activity", "add a repository"]);
-    // Every project is on the rail, the current one's pages under it, smaller than the board's own.
-    expect([...nav.querySelectorAll("a.rail-project")].map((a) => a.getAttribute("data-project"))).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
-    expect(nav.querySelector("a.rail-project[aria-current=true]")!.closest("li")!.querySelectorAll("a.rail-sub")).toHaveLength(10);
-    expect(nav.querySelector("[data-rail-more]")!.getAttribute("aria-expanded")).toBe("true");
-    expect(nav.querySelector("[data-group]")).toBeNull();
-    expect(el.querySelector("header [aria-haspopup]")).toBeNull();
-    expect(nav.querySelector("a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/p/acme/gadgets/merge");
+    // The places: the four views, then Jarvis and Setup at the foot; a project's old page lights Setup.
+    expect([...nav.querySelectorAll(".nav-place .label")].map((a) => a.textContent)).toEqual(["Inbox", "Next", "Now", "Done", "Jarvis", "Setup"]);
+    expect(nav.querySelector("a.nav-place[aria-current=page]")!.getAttribute("href")).toBe("#/p/acme/gadgets/settings");
+    // All projects, then every project once, the picked one current; picking another keeps the page.
+    const projects = [...nav.querySelectorAll<HTMLAnchorElement>("a.nav-project")];
+    expect(projects.map((a) => a.dataset.project)).toEqual(expect.arrayContaining(["", "acme/widgets", "acme/gadgets", "acme/tools"]));
+    expect(projects).toHaveLength(4);
+    expect(projects[0]!.textContent).toBe("All projects");
+    expect(nav.querySelector("a.nav-project[aria-current=true]")!.getAttribute("data-project")).toBe("acme/gadgets");
+    expect(nav.querySelector<HTMLAnchorElement>('a.nav-project[data-project="acme/tools"]')!.getAttribute("href")).toBe("#/p/acme/tools/merge");
+    expect(nav.querySelector<HTMLAnchorElement>('a.nav-project[data-project=""]')!.getAttribute("href")).toBe("#/");
+    // No team headings: only the two groups.
+    expect([...nav.querySelectorAll(".nav-group")].map((g) => g.textContent).every((t) => t === "Active" || t === "Quiet")).toBe(true);
 
     // `]` and `[` step through the projects on the same page, going round.
     await key("]");
@@ -179,68 +182,47 @@ describe("reordering on the board", () => {
     await key("[");
     await settle();
     expect(location.hash).toBe("#/p/acme/tools/merge");
-
-    // `g j` focuses the current project on the rail; the arrows move between the projects; each keeps the page.
-    await key("g");
-    await key("j");
-    await settle();
-    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/tools");
-    await key("ArrowUp", {}, document.activeElement!);
-    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/gadgets");
-    await key("ArrowUp", {}, document.activeElement!);
-    expect(document.activeElement?.getAttribute("data-project")).toBe("acme/widgets");
-    expect(document.activeElement?.getAttribute("href")).toBe("#/p/acme/widgets/merge");
-    expect(el.querySelector("[role=dialog]")).toBeNull();
     done();
   });
 
-  it("sends a project's old inbox address to the main Inbox filtered to it", async () => {
-    const { el, done } = await mount("#/p/acme/gadgets/home");
-    // A project's page carries its dispatch switch in the header.
+  it("sends a project's old inbox address to the Inbox filtered to it, and keeps the dispatch in Setup", async () => {
+    const { el, done } = await mount("#/p/acme/gadgets/settings");
+    // Setup (a project's Settings) carries its dispatch switch in the page header.
     expect(el.querySelector("header [data-dispatch] [aria-label=mode]")).not.toBeNull();
     location.hash = "#/p/acme/gadgets/inbox";
     await settle();
     expect(location.hash).toBe("#/inbox?project=acme/gadgets");
-    expect(el.querySelector("nav[aria-label=menu] a.rail-row[aria-current=page]")!.getAttribute("href")).toBe("#/inbox");
-    // Across projects the header carries no project's dispatch.
+    expect(el.querySelector("nav[aria-label=menu] a.nav-place[aria-current=page]")!.getAttribute("href")).toBe("#/inbox?project=acme/gadgets");
+    expect(el.querySelector("nav[aria-label=menu] a.nav-project[aria-current=true]")!.getAttribute("data-project")).toBe("acme/gadgets");
+    // The views carry no dispatch and no status line.
     expect(el.querySelector("header [data-dispatch]")).toBeNull();
-    expect(el.querySelector("[data-inbox-filter]")!.textContent).toContain("all projects");
+    expect(el.querySelector("footer")).toBeNull();
+    expect(el.querySelector<HTMLInputElement>("[data-board-search]")!.placeholder).toBe("Search gadgets");
     done();
   });
 
-  it("moves a project in the rail's list with Alt+arrows or a drag, keeps its hue and its focus, and says where it went", async () => {
-    // The projects are on the rail on the pages across projects too.
-    const { el, done } = await mount("#/inbox");
-    const list = () => [...el.querySelectorAll<HTMLElement>("a.rail-project")].map((o) => o.dataset.project);
-    const option = (p: string) => el.querySelector<HTMLAnchorElement>(`a.rail-project[data-project="${p}"]`)!;
-    const square = (p: string) => (option(p).querySelector(".inline-block.size-2") as HTMLElement).style.background;
-    expect(list()).toEqual(["acme/widgets", "acme/gadgets", "acme/tools"]);
-    const hue = square("acme/widgets");
-    option("acme/widgets").focus();
-    await key("ArrowDown", { altKey: true }, option("acme/widgets"));
+  it("filters the open view by the project picked, keeps the view, and folds the places to icons", async () => {
+    const { el, done } = await mount("#/now");
+    const nav = () => el.querySelector("nav[aria-label=menu]")!;
+    expect(el.querySelector(".page-header h1")!.textContent).toBe("Now");
+    expect(nav().querySelector("a.nav-project[aria-current=true]")!.getAttribute("data-project")).toBe("");
+    expect(nav().querySelector<HTMLAnchorElement>('a.nav-project[data-project="acme/widgets"]')!.getAttribute("href")).toBe("#/now?project=acme/widgets");
+    location.hash = "#/done?project=acme/widgets";
     await settle();
-    expect(list()).toEqual(["acme/gadgets", "acme/widgets", "acme/tools"]);
-    expect(loadHome(home).projects).toEqual([served[1]!.repo, served[0]!.repo, served[2]!.repo]);
-    expect(el.querySelector("nav[aria-label=menu] [aria-live]")!.textContent).toBe("moved widgets to 2 of 3");
-    expect(document.activeElement).toBe(option("acme/widgets"));
-    expect(square("acme/widgets")).toBe(hue);
-
-    // A drag by the mouse: the project lifts once the pointer moves, the others move under it, and the drop is kept.
-    const pointer = (type: string, y: number) => new PointerEvent(type, { pointerId: 1, pointerType: "mouse", button: 0, clientY: y, bubbles: true });
-    const tools = option("acme/tools");
-    await act(async () => void tools.dispatchEvent(pointer("pointerdown", 100)));
-    await act(async () => void tools.dispatchEvent(pointer("pointermove", 90)));
-    await act(async () => void tools.dispatchEvent(pointer("pointermove", -10)));
-    expect(el.querySelector("[data-moving]")?.getAttribute("data-project")).toBe("acme/tools");
-    expect(list()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
-    await act(async () => void tools.dispatchEvent(pointer("pointerup", -10)));
-    // The click that ends a drag does not pick the project.
-    await act(async () => tools.click());
-    await settle();
-    expect(location.hash).toBe("#/inbox");
-    expect(el.querySelector("[data-moving]")).toBeNull();
-    expect(list()).toEqual(["acme/tools", "acme/gadgets", "acme/widgets"]);
-    expect(loadHome(home).projects).toEqual([served[2]!.repo, served[1]!.repo, served[0]!.repo]);
+    expect(el.querySelector(".page-header h1")!.textContent).toBe("Done");
+    expect(el.querySelector<HTMLInputElement>("[data-board-search]")!.placeholder).toBe("Search widgets");
+    // The places keep the filter: Inbox opens widgets' inbox.
+    expect(nav().querySelector<HTMLAnchorElement>('a.nav-place[title="Inbox"]')!.getAttribute("href")).toBe("#/inbox?project=acme/widgets");
+    // ⌘K focuses the search box.
+    await key("k", { metaKey: true });
+    expect(document.activeElement?.hasAttribute("data-board-search")).toBe(true);
+    (document.activeElement as HTMLElement).blur();
+    // Folding is remembered in this browser.
+    await act(async () => nav().querySelector<HTMLButtonElement>(".nav-brand .fold")!.click());
+    expect(nav().hasAttribute("data-folded")).toBe(true);
+    expect(localStorage.getItem("shogun.nav.folded")).toBe("1");
+    await act(async () => nav().querySelector<HTMLButtonElement>(".nav-brand .mark")!.click());
+    expect(nav().hasAttribute("data-folded")).toBe(false);
     done();
   });
 

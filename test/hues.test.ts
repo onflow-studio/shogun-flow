@@ -152,7 +152,7 @@ describe("the frame", () => {
     expect(css).toMatch(/\.flow-edge::before,\s*\.rail-row\[aria-current="page"\]::before\s*\{\s*inset: 0 auto 0 0;/);
     expect(css).not.toMatch(/\.rail-row\[aria-current="page"\]::before\s*\{[^}]*var\(--light\)/);
     const app = readFileSync(new URL("../src/web/App.tsx", import.meta.url), "utf8");
-    expect(app).toContain('className={live ? "flow-bar" : undefined}');
+    expect(readFileSync(new URL("../src/web/Dispatch.tsx", import.meta.url), "utf8")).toContain('className={live ? "flow-bar" : undefined}');
     expect(app).toContain('<span className="flow-text font-medium">a new version of the board is ready</span>');
   });
 

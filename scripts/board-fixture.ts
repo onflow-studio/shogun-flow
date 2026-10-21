@@ -110,6 +110,18 @@ function sampleTwoDays(db: Db): void {
   }
 }
 
+/** Now's shapes on widgets: a parent held for its two parts (queued for a place), one waiting on another issue, and a task for the owner. */
+function nowExtras(project: string): Array<{ issue: Issue; reason: string }> {
+  const issue = (n: number, title: string, more: Partial<Issue> = {}): Issue => ({ id: String(n), title, body: "", url: `https://github.com/${project}/issues/${n}`, labels: ["ready"], ...more });
+  return [
+    { issue: issue(94, "[Export] Export the list in three formats", { openChildren: ["95", "96"] }), reason: "waits for its sub-issues (#95, #96)" },
+    { issue: issue(95, "Export the list as JSON"), reason: "the cap of 4 is reached" },
+    { issue: issue(96, "Export the list as a spreadsheet"), reason: "the cap of 4 is reached" },
+    { issue: issue(97, "Rotate the staging keys", { labels: ["ready", "human task"] }), reason: "labelled human task" },
+    { issue: issue(98, "Link the export from the list", { blockedBy: ["95"] }), reason: "waits for #95" },
+  ];
+}
+
 export function fixtureApi(webDir?: string) {
   const db = new Db(":memory:");
   // widgets: five agents at work, three questions open and pull requests waiting; gadgets: everything merged, the last a moment ago; tools: never ran anything.
@@ -126,7 +138,16 @@ export function fixtureApi(webDir?: string) {
   db.openCard({ project: PROJECTS[0]!, run_id: handed.id, kind: "report", question: `PR #500 https://github.com/${PROJECTS[0]}/pull/500 is ready, reviewed, nothing must change` });
   db.setSetting(`${PROJECTS[0]}:merge.owner:500`, "");
   db.queueReports([handed.id], true);
+  // The Inbox's other kinds on widgets: a permission, a pull request held from auto-merge, and a task for the owner on no run.
+  const ago = (card: { id: number }, min: number) => (db as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db.prepare("UPDATE cards SET ts = ? WHERE id = ?").run(Date.now() - min * MIN, card.id);
+  ago(db.openCard({ project: PROJECTS[0]!, run_id: run(PROJECTS[0]!, 51, { role: "reviewer" }).id, kind: "permission", question: "allow: pnpm db:migrate --env staging", detail: "Bash command\n\n  pnpm db:migrate --env staging\n  Apply the pending migrations to staging\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No", choices: [{ label: "Yes" }, { label: "No" }] }), 35);
+  const held = run(PROJECTS[0]!, 103, {});
+  ago(db.openCard({ project: PROJECTS[0]!, run_id: held.id, kind: "report", question: `PR #503 https://github.com/${PROJECTS[0]}/pull/503 is ready, reviewed, nothing must change; not merged on its own: it changes the agents' own setup: CLAUDE.md`, detail: `https://github.com/${PROJECTS[0]}/pull/503\n\nThe list keeps its order on a refresh now. I also added a line to \`CLAUDE.md\` about the sort key, so the next builder finds it.\n\n- \`src/widgets/list.ts\`: the sort is stable\n- \`test/list.test.ts\`: a refresh keeps the order\n\n\`\`\`\npnpm test -- list\n\`\`\`\n\nIt follows on from #90.` }), 180);
+  ago(db.openCard({ project: PROJECTS[0]!, run_id: null, issue: "120", kind: "ask", question: "#120 Rotate the staging keys after the move\nLabelled a task for a person, so no agent takes it. Mark it done when it is, or hand it to an agent if one can do it after all.", choices: [{ label: "Done" }, { label: "Give it to an agent" }, { label: "Later" }] }), 26 * 60);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
+  // Done's filter of the dropped and failed: on gadgets, one issue whose builder failed and one the owner stopped this morning.
+  db.insertRun(run(PROJECTS[1]!, 80, { title: "Sample issue 80: import the gadget catalogue", status: "failed", outcome: null, last_message: null, started_at: Date.now() - 300 * MIN, ended_at: Date.now() - 280 * MIN }));
+  db.insertRun(run(PROJECTS[1]!, 81, { title: "Sample issue 81: rename the gadget fields", status: "stopped", outcome: null, last_message: null, started_at: Date.now() - 200 * MIN, ended_at: Date.now() - 190 * MIN }));
   seed(db, PROJECTS[2]!, 0, 0);
   // This morning's digest, folded under Home's sentence: a merge, a deploy, a stall, the open questions, the accounts.
   db.addEvent(PROJECTS[0]!, null, "digest", "digest", digestEventText({ lines: [{ text: "Shipped: 2 merges: widgets #503, #506 · gadgets #100; 1 deploy live" }, { text: "Stuck: tools, no issues ready" }, { text: "3 decisions waiting on you", href: "#/inbox" }, { text: "widgets: Which table should sample issue 50 use?", href: "#/inbox/1" }, { text: "widgets: Which table should sample issue 51 use?", href: "#/inbox/2" }, { text: "widgets: Which table should sample issue 52 use?", href: "#/inbox/3" }, { text: "Headroom: main 62% left, spare out until 13:00" }] }), new Date().setHours(8, 30, 0, 0));
@@ -146,7 +167,18 @@ export function fixtureApi(webDir?: string) {
     if (project === PROJECTS[0]) {
       const titles: Record<number, string> = { 90: "paginate the widget list", 91: "sort by last change", 92: "export the list as CSV", 93: "rework the filters", 96: "tidy the widget list", 97: "name the empty state", 98: "cache the catalogue", 99: "retry a failed upload", 100: "explain the filter chips", 101: "log the slow queries" };
       const open = Object.keys(titles).map(Number).map((n) => ({ id: String(n), title: `Sample issue ${n}: ${titles[n]}`, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n < 93 ? ["ready"] : n === 93 ? ["shogun:plan"] : n > 98 ? ["next"] : [], ...(n === 90 ? { blockedBy: ["51"] } : {}) }));
+      // Next's backlog: more open issues with an area prefix, one large, one a parent, one parked until next week.
+      const more: Array<[number, string, Partial<Issue>]> = [[102, "[Export] Add a PDF export", { body: `## Done when\n\n${"- [ ] a step\n".repeat(14)}` }], [103, "[Filters] Save a filter as a view", { openChildren: ["104"] }], [104, "[Filters] Name a saved view", {}], [105, "[Search] Search inside widget notes", {}], [106, "[Billing] Show the plan on the account page", {}], [107, "[Search] Highlight the words found", {}], [108, "[Billing] Wait for the payments SDK 4", { labels: ["shogun:waiting"] }]];
+      for (const [n, title, over] of more) open.push({ id: String(n), title, body: "", url: `https://github.com/${project}/issues/${n}`, labels: [], ...over });
+      db.setSetting(`${project}:park:108`, JSON.stringify({ probe: { kind: "date", until: Date.now() + 6 * 86_400_000 }, since: Date.now() - 86_400_000 }));
       Object.assign(tracker, { open: async () => open, next: async () => open.filter((i) => i.labels.includes("next")), ready: async () => [], toPlan: async () => [] });
+      // The Inbox's issue cards: any issue by its id, and #120, a task for the owner with its description in sections.
+      const task = { id: "120", title: "Rotate the staging keys after the move", body: "Owner-only (access). The keys live in the vault only the owner opens. Goal. New keys in staging and the old ones revoked, with the staging deploy still green. Done when. The staging deploy passes on the new keys.", url: `https://github.com/${project}/issues/120`, labels: ["human task", "area: infra", "shogun:working"] };
+      Object.assign(tracker, { issue: async (id: string) => (id === "120" ? task : (open.find((i) => i.id === id) ?? { id, title: `Sample issue ${id}: tidy the widget list`, body: "What. The widget list keeps its order when the page refreshes, so a sorted list stays sorted.", url: `https://github.com/${project}/issues/${id}`, labels: ["ready"] })) });
+    }
+    if (project === PROJECTS[1]) {
+      const open = [["40", "[Docs] Document the gadget API"], ["41", "[Setup] Check the config on start"], ["42", "Rename the gadget export"]].map(([id, title]) => ({ id: id!, title: title!, body: "", url: `https://github.com/${project}/issues/${id}`, labels: [] as string[] }));
+      Object.assign(tracker, { open: async () => open, next: async () => [], ready: async () => [], toPlan: async () => [] });
     }
     const roles = () => loadRoles(BUILT_IN_ROLES, join(tmpdir(), "shogun-fixture-no-roles"));
     // The first project has one worktree left behind by a run of last week, which the Machine page lists.
@@ -155,7 +187,7 @@ export function fixtureApi(webDir?: string) {
       db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace, agent: new ClaudeAgent(), sessions, notifiers: [], roles,
       settings: () => ({ permissions: "auto", model: null, off: [], merge: { auto: false, method: "squash" } }), mayStart: () => false, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", env: () => ({}), changed: () => {},
     });
-    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 1, "waits for #51"), ...waiting(project, 91, 2, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan")] : [], free: 0, held: null, at: Date.now(), error: null } };
+    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 1, "waits for #51"), ...waiting(project, 91, 2, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan"), ...nowExtras(project)] : [], free: 0, held: null, at: Date.now(), error: null } };
   });
   sampleTwoDays(db);
   return makeApi({

@@ -54,8 +54,8 @@ export function inboxStopped(overview: Pick<Overview, "pipeline" | "projects"> |
 }
 
 /** The merge page's view of the pull requests the inbox asks to merge, per project. */
-type MergeFact = { item: MergeItem; method: string; holdLabel: string };
-type MergeFacts = Map<string, MergeFact>;
+export type MergeFact = { item: MergeItem; method: string; holdLabel: string };
+export type MergeFacts = Map<string, MergeFact>;
 /** The last merge: across projects from the overview's recent, or one project's from its finished runs. */
 export function lastMerged(overview: Pick<Overview, "pipeline"> | null, project: string | null, state: Pick<State, "project" | "recent"> | null): LastMerged | null {
   if (overview) {
@@ -66,12 +66,12 @@ export function lastMerged(overview: Pick<Overview, "pipeline"> | null, project:
   return run ? { issue: run.issue, title: run.title, pr: run.pr, at: run.merged_at!, project: run.project } : null;
 }
 
-const factKey = (project: string, pr: number) => `${project}#${pr}`;
+export const factKey = (project: string, pr: number) => `${project}#${pr}`;
 
 /** How often the merge facts are read again while the inbox asks to merge: checks turn green, conflicts come and go. */
 const MERGE_FACTS_EVERY = 10_000;
 
-function useMergeFacts(items: InboxItem[]): MergeFacts {
+export function useMergeFacts(items: InboxItem[]): MergeFacts {
   const [facts, setFacts] = useState<MergeFacts>(new Map());
   const merges = items.filter((i) => i.verb === "MERGE");
   const wanted = [...new Set(merges.map((i) => i.card.project))].sort();
