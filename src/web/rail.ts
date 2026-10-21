@@ -218,15 +218,14 @@ export interface ProjectSignal {
 }
 
 /**
- * The projects column's two groups, each in the owner's order: active (a card waits, agents work, or it is the one picked)
- * and quiet (every other).
+ * The projects column's three groups, each in the owner's order: questions (a card waits for the owner), active (agents
+ * work, or it is the one picked) and quiet (every other).
  */
-export function splitProjects(projects: string[], signals: ProjectSignal[], picked: string | null): { active: string[]; quiet: string[] } {
-  const loud = (p: string) => {
-    const s = signals.find((x) => x.project === p);
-    return p === picked || (!!s && (s.needs > 0 || s.live > 0));
-  };
-  return { active: projects.filter(loud), quiet: projects.filter((p) => !loud(p)) };
+export function splitProjects(projects: string[], signals: ProjectSignal[], picked: string | null): { questions: string[]; active: string[]; quiet: string[] } {
+  const of = (p: string) => signals.find((x) => x.project === p);
+  const asks = (p: string) => (of(p)?.needs ?? 0) > 0;
+  const works = (p: string) => !asks(p) && (p === picked || (of(p)?.live ?? 0) > 0);
+  return { questions: projects.filter(asks), active: projects.filter(works), quiet: projects.filter((p) => !asks(p) && !works(p)) };
 }
 
 /** The project's dot in the column: magenta while a card waits, cyan while agents work, none otherwise. */

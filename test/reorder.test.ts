@@ -169,8 +169,8 @@ describe("reordering on the board", () => {
     expect(nav.querySelector("a.nav-project[aria-current=true]")!.getAttribute("data-project")).toBe("acme/gadgets");
     expect(nav.querySelector<HTMLAnchorElement>('a.nav-project[data-project="acme/tools"]')!.getAttribute("href")).toBe("#/p/acme/tools/merge");
     expect(nav.querySelector<HTMLAnchorElement>('a.nav-project[data-project=""]')!.getAttribute("href")).toBe("#/");
-    // No team headings: only the two groups.
-    expect([...nav.querySelectorAll(".nav-group")].map((g) => g.textContent).every((t) => t === "Active" || t === "Quiet")).toBe(true);
+    // No team headings: only the three groups.
+    expect([...nav.querySelectorAll(".nav-group")].map((g) => g.textContent).every((t) => t === "Questions" || t === "Active" || t === "Quiet")).toBe(true);
 
     // `]` and `[` step through the projects on the same page, going round.
     await key("]");

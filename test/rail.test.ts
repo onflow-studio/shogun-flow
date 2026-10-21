@@ -127,14 +127,15 @@ describe("the navigation's two columns", () => {
     expect(setupHref(null)).toBe("#/machine");
   });
 
-  it("puts the projects where a card waits or agents work, and the one picked, under Active; the rest under Quiet", () => {
+  it("puts the projects where a card waits under Questions, where agents work or the one picked under Active, the rest under Quiet", () => {
     const signals = [
       { project: "acme/widgets", needs: 2, live: 0 },
       { project: "acme/gadgets", needs: 0, live: 1 },
       { project: "acme/tools", needs: 0, live: 0 },
     ];
-    expect(splitProjects(["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs"], signals, null)).toEqual({ active: ["acme/widgets", "acme/gadgets"], quiet: ["acme/tools", "acme/labs"] });
-    expect(splitProjects(["acme/widgets", "acme/tools"], signals, "acme/tools").active).toEqual(["acme/widgets", "acme/tools"]);
+    expect(splitProjects(["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs"], signals, null)).toEqual({ questions: ["acme/widgets"], active: ["acme/gadgets"], quiet: ["acme/tools", "acme/labs"] });
+    expect(splitProjects(["acme/widgets", "acme/tools"], signals, "acme/tools")).toEqual({ questions: ["acme/widgets"], active: ["acme/tools"], quiet: [] });
+    expect(splitProjects(["acme/widgets"], [{ project: "acme/widgets", needs: 1, live: 3 }], "acme/widgets").questions).toEqual(["acme/widgets"]);
     expect(projectDot(signals[0])).toBe("needs");
     expect(projectDot(signals[1])).toBe("live");
     expect(projectDot(signals[2])).toBeNull();

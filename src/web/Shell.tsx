@@ -112,7 +112,7 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
   const signals = projectSignals(overview);
   const needs = overview?.cards.length ?? 0;
   const live = overview?.runs.length ?? 0;
-  const { active, quiet } = splitProjects(projects, signals, project);
+  const { questions, active, quiet } = splitProjects(projects, signals, project);
   const started = (p: string) => overview?.projects.find((r) => r.project === p)?.started ?? true;
   const row = (p: string | null) => {
     const dot = p ? projectDot(signals.find((s) => s.project === p)) : null;
@@ -160,6 +160,12 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
       </div>
       <div className="nav-projects">
         <ul>{row(null)}</ul>
+        {questions.length > 0 && (
+          <>
+            <div className="section-label nav-group">Questions</div>
+            <ul>{questions.map(row)}</ul>
+          </>
+        )}
         {active.length > 0 && (
           <>
             <div className="section-label nav-group">Active</div>
