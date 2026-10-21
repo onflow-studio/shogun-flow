@@ -18,7 +18,7 @@ import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
-import { orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
+import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
@@ -2516,9 +2516,10 @@ export class RunManager {
   }
 
   /**
-   * Housekeeping, in the sweep and on the first pass after a start: the processes still working in
-   * a worktree that is gone or whose run ended over an hour ago are ended (`sweep.reaped`, one
-   * event each naming the command), and the worktrees of ended runs that `cleanup` missed go
+   * Housekeeping, in the sweep and on the first pass after a start: the processes a run started
+   * still working in a worktree that is gone or whose run ended over an hour ago are ended
+   * (`sweep.reaped`, one event each naming the command), those no run started are only named
+   * (`sweep.left`, one event), and the worktrees of ended runs that `cleanup` missed go
    * (`worktree.removed`). Never a process outside the worktrees' root, never a live run's.
    */
   async housekeep(now = Date.now()): Promise<void> {
@@ -2530,6 +2531,11 @@ export class RunManager {
         const gone = await this.d.endProcess(o.pid).catch(() => false);
         const run = states.find((w) => w.name === o.worktree)?.run?.id ?? null;
         this.d.db.addEvent(this.d.project, run, "shogun", "sweep.reaped", `${gone ? "ended" : "could not end"} ${o.command} (pid ${o.pid}) in ${o.worktree}: ${o.why}`);
+      }
+      const left = leftAlone(procs, states, root, [process.pid]);
+      if (left.length) {
+        const names = left.slice(0, 5).map((l) => `${l.command} (pid ${l.pid}) in ${l.worktree}`);
+        this.d.db.addEvent(this.d.project, null, "shogun", "sweep.left", `left alone ${left.length} process${left.length === 1 ? "" : "es"} no run started: ${names.join("; ")}${left.length > 5 ? "; …" : ""}`);
       }
     }
     for (const w of staleWorktrees(states)) {

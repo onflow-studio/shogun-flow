@@ -2627,17 +2627,18 @@ describe("a finished run", () => {
     expect(db.events(100, "acme/widgets").filter((e) => e.type === "sweep").map((e) => e.summary)).toEqual(["kept 30 days: removed 0 run folders"]);
   });
 
-  it("reaps a process left in a worktree that is gone, or whose run ended over an hour ago, with an event each, and never a live run's", async () => {
+  it("reaps a process a run left in a worktree that is gone, or whose run ended over an hour ago, with an event each, and never a live run's or one no run started", async () => {
     const HOUR = 3_600_000;
     const live = await runs.start(ISSUE, "dispatcher");
     const over = await runs.start({ ...ISSUE, id: "8", title: "Add a version endpoint" }, "dispatcher");
     await runs.onHook(over.id, "Stop", { last_assistant_message: "READY PR 42" });
     db.updateRun(over.id, { ended_at: Date.now() - 2 * HOUR });
     const procs = [
-      { pid: 11, ppid: 1, command: "node server.js", cwd: live.workdir },
-      { pid: 12, ppid: 1, command: "pnpm vitest --watch --token=abc123", cwd: `${over.workdir}/apps` },
-      { pid: 13, ppid: 1, command: "chrome --headless", cwd: join(workspace.root, "issue-5") },
-      { pid: 14, ppid: 1, command: "vim", cwd: "/somewhere/else" },
+      { pid: 11, ppid: 1, command: "node server.js", cwd: live.workdir, run: live.id },
+      { pid: 12, ppid: 1, command: "pnpm vitest --watch --token=abc123", cwd: `${over.workdir}/apps`, run: over.id },
+      { pid: 13, ppid: 1, command: "chrome --headless", cwd: join(workspace.root, "issue-5"), run: "gone" },
+      { pid: 14, ppid: 1, command: "vim", cwd: "/somewhere/else", run: null },
+      { pid: 15, ppid: 1, command: "docker mcp gateway run", cwd: over.workdir, run: null },
     ];
     const ended: number[] = [];
     const swept = new RunManager({ ...deps, workspace: Object.assign(workspace, { list: async () => [{ name: `issue-${live.issue}`, dir: live.workdir }, { name: "issue-8", dir: over.workdir }] }), processes: async () => procs, endProcess: async (pid) => (ended.push(pid), pid !== 13) });
@@ -2649,6 +2650,8 @@ describe("a finished run", () => {
       [null, "could not end chrome --headless (pid 13) in issue-5: the worktree is gone"],
       [over.id, "ended pnpm vitest --watch --token=… (pid 12) in issue-8: its run ended"],
     ]);
+    // A process no run started is named, never ended.
+    expect(db.events(100, "acme/widgets").filter((e) => e.type === "sweep.left").map((e) => e.summary)).toEqual(["left alone 1 process no run started: docker mcp gateway run (pid 15) in issue-8"]);
   });
 
   it("removes the worktree of a run that ended an hour ago and cleanup missed, lists what no run names, and refuses a live run's", async () => {

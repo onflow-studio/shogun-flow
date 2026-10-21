@@ -12,6 +12,10 @@ export interface Proc {
   command: string;
   /** Its working directory; null when it could not be read. */
   cwd: string | null;
+  /** The run that started it, from the `SHOGUN_RUN_ID` its session and children inherit; null when unread (a sandboxed command hides its environment) or absent. */
+  run?: string | null;
+  /** When it started; null when it could not be read. */
+  started?: number | null;
 }
 
 /** A worktree under the workspace's root, with the run that used it last. */
@@ -21,6 +25,8 @@ export interface WorktreeState {
   /** The run on it, by its workdir; null for a folder no run of the database names. */
   run: Pick<Run, "id" | "issue" | "status" | "ended_at"> | null;
   live: boolean;
+  /** When the runs on it worked there: each one's start and end. */
+  worked?: Array<[number, number | null]>;
 }
 
 export interface Orphan {
@@ -57,18 +63,43 @@ function worktreeOf(path: string, root: string): string {
   return relative(root, path).split(sep)[0]!;
 }
 
+/** The run a process belongs to: its own `SHOGUN_RUN_ID`, else the nearest ancestor's. */
+function runOf(p: Proc, byPid: Map<number, Proc>): string | null {
+  const seen = new Set<number>();
+  for (let q: Proc | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
+    if (q.run) return q.run;
+    seen.add(q.pid);
+  }
+  return null;
+}
+
 /**
- * The processes to end: those working under the worktrees' root whose worktree is gone, or whose
- * run ended more than `ORPHAN_AFTER_MS` ago. A live run's processes, the daemon's own (`self`), and
- * anything outside the root are never touched: this reaps only what shogun-flow's own runs left.
+ * A run's process: one carrying a run's marker or descending from one, or, as a sandboxed command
+ * hides its environment, one that started while a run worked in that worktree. A process that
+ * started after (the owner's own session that went into the folder) is never a run's.
+ */
+function runs(p: Proc, byPid: Map<number, Proc>, w: WorktreeState | undefined): boolean {
+  if (runOf(p, byPid)) return true;
+  if (!w || p.started == null) return false;
+  const at = p.started;
+  return (w.worked ?? []).some(([from, to]) => at >= from && (to === null || at <= to));
+}
+
+/**
+ * The processes to end: a run's (`runs`) working under the worktrees' root whose worktree is gone,
+ * or whose run ended more than `ORPHAN_AFTER_MS` ago. A live run's processes, the daemon's own
+ * (`self`), one no run started (`leftAlone` lists those) and anything outside the root are never
+ * touched.
  */
 export function orphansOf(procs: Proc[], worktrees: WorktreeState[], root: string, now: number, self: number[] = []): Orphan[] {
   const byName = new Map(worktrees.map((w) => [w.name, w]));
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
   const out: Orphan[] = [];
   for (const p of procs) {
     if (!p.cwd || self.includes(p.pid) || !under(p.cwd, root)) continue;
     const name = worktreeOf(p.cwd, root);
     const w = byName.get(name);
+    if (!runs(p, byPid, w)) continue;
     if (!w) {
       out.push({ pid: p.pid, command: commandLine(p.command), worktree: name, why: "the worktree is gone" });
       continue;
@@ -80,16 +111,30 @@ export function orphansOf(procs: Proc[], worktrees: WorktreeState[], root: strin
   return out.sort((a, b) => a.pid - b.pid);
 }
 
+/** The processes no run started working in a worktree no live run uses: listed for the owner, never ended. */
+export function leftAlone(procs: Proc[], worktrees: WorktreeState[], root: string, self: number[] = []): Array<Pick<Orphan, "pid" | "command" | "worktree">> {
+  const byName = new Map(worktrees.map((w) => [w.name, w]));
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
+  return procs
+    .filter((p) => {
+      if (!p.cwd || self.includes(p.pid) || !under(p.cwd, root)) return false;
+      const w = byName.get(worktreeOf(p.cwd, root));
+      return !w?.live && !runs(p, byPid, w);
+    })
+    .map((p) => ({ pid: p.pid, command: commandLine(p.command), worktree: worktreeOf(p.cwd!, root) }))
+    .sort((a, b) => a.pid - b.pid);
+}
+
 /** The worktrees no live run uses: those of ended runs `cleanup` missed, and folders no run names. */
 export function staleWorktrees(worktrees: WorktreeState[]): WorktreeState[] {
   return worktrees.filter((w) => !w.live);
 }
 
 /** The worktrees as the folder and the runs give them: each folder with the newest run whose workdir it is. */
-export function worktreeStates(dirs: string[], runs: Array<Pick<Run, "id" | "issue" | "status" | "ended_at" | "workdir">>, live: (status: Run["status"]) => boolean): WorktreeState[] {
+export function worktreeStates(dirs: string[], runs: Array<Pick<Run, "id" | "issue" | "status" | "started_at" | "ended_at" | "workdir">>, live: (status: Run["status"]) => boolean): WorktreeState[] {
   return dirs.map((dir) => {
     const mine = runs.filter((r) => r.workdir === dir).sort((a, b) => (b.ended_at ?? Number.MAX_SAFE_INTEGER) - (a.ended_at ?? Number.MAX_SAFE_INTEGER));
     const run = mine.find((r) => live(r.status)) ?? mine[0] ?? null;
-    return { name: basename(dir), dir, run: run ? { id: run.id, issue: run.issue, status: run.status, ended_at: run.ended_at } : null, live: run ? live(run.status) : false };
+    return { name: basename(dir), dir, run: run ? { id: run.id, issue: run.issue, status: run.status, ended_at: run.ended_at } : null, live: run ? live(run.status) : false, worked: mine.map((r) => [r.started_at, r.ended_at] as [number, number | null]) };
   });
 }

@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { LoopHealth, loopLine, STUCK_AFTER } from "../src/core/loops.ts";
-import { commandLine, ORPHAN_AFTER_MS, orphansOf, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
+import { runIn } from "../src/adapters/processes.ts";
+import { commandLine, leftAlone, ORPHAN_AFTER_MS, orphansOf, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
 
 const ROOT = "/tmp/repo/.shogun/worktrees";
 const HOUR = 3_600_000;
-const proc = (pid: number, cwd: string | null, command = "node server.js"): Proc => ({ pid, ppid: 1, command, cwd });
+const proc = (pid: number, cwd: string | null, command = "node server.js", run: string | null = "r1"): Proc => ({ pid, ppid: 1, command, cwd, run });
 const tree = (name: string, over: Partial<WorktreeState> = {}): WorktreeState => ({ name, dir: `${ROOT}/${name}`, run: null, live: false, ...over });
 
 describe("what counts as an orphan", () => {
   const now = 10 * HOUR;
   const trees = [
     tree("issue-7", { live: true, run: { id: "r7", issue: "7", status: "working", ended_at: null } }),
-    tree("issue-8", { run: { id: "r8", issue: "8", status: "done", ended_at: now - 2 * HOUR } }),
+    tree("issue-8", { run: { id: "r8", issue: "8", status: "done", ended_at: now - 2 * HOUR }, worked: [[now - 3 * HOUR, now - 2 * HOUR]] }),
     tree("issue-9", { run: { id: "r9", issue: "9", status: "done", ended_at: now - 10 * 60_000 } }),
   ];
 
@@ -35,6 +36,28 @@ describe("what counts as an orphan", () => {
     expect(orphansOf([proc(102, `${ROOT}/issue-9`)], trees, ROOT, now + ORPHAN_AFTER_MS, []).map((o) => o.pid)).toEqual([102]);
   });
 
+  it("never ends a process no run started, and lists those in a worktree no live run uses", () => {
+    const procs = [
+      { ...proc(200, `${ROOT}/issue-8`, "docker mcp gateway run", null), started: now - HOUR }, // the owner's session went in after the run
+      proc(201, `${ROOT}/issue-5`, "chrome --type=renderer", null), // worktree gone, nothing says a run's
+      proc(202, `${ROOT}/issue-7`, "vim", null), // a live run's worktree: not listed either
+      proc(203, `${ROOT}/issue-8`, "pnpm dev"), // marked: a run's
+      { ...proc(204, `${ROOT}/issue-8`, "next dev", null), ppid: 203 }, // its child, sandboxed: no marker shown
+      { ...proc(205, `${ROOT}/issue-8`, "vite", null), started: now - 150 * 60_000 }, // started while the run worked
+    ];
+    expect(orphansOf(procs, trees, ROOT, now).map((o) => o.pid)).toEqual([203, 204, 205]);
+    expect(leftAlone(procs, trees, ROOT)).toEqual([
+      { pid: 200, command: "docker mcp gateway run", worktree: "issue-8" },
+      { pid: 201, command: "chrome --type=renderer", worktree: "issue-5" },
+    ]);
+  });
+
+  it("reads the run off a process's environment", () => {
+    expect(runIn(["PATH=/bin", "SHOGUN_RUN_ID=abc123", "HOME=/x"])).toBe("abc123");
+    expect(runIn(["node", "server.js", "PATH=/bin"])).toBeNull();
+    expect(runIn(["SHOGUN_RUN_ID="])).toBeNull();
+  });
+
   it("keeps the command line short and never a value that looks like a secret", () => {
     expect(commandLine("node app.js --token=abcdef123456 --api-key=xyz")).toBe("node app.js --token=… --api-key=…");
     expect(commandLine(`node app.js ${"a".repeat(40)}`)).toBe("node app.js …");
@@ -52,15 +75,15 @@ describe("what counts as an orphan", () => {
 
   it("builds each worktree's state from the folder and the runs on it, the live run first, and lists the stale ones", () => {
     const runs = [
-      { id: "old", issue: "7", status: "done" as const, ended_at: 1, workdir: `${ROOT}/issue-7` },
-      { id: "live", issue: "7", status: "working" as const, ended_at: null, workdir: `${ROOT}/issue-7` },
-      { id: "r8", issue: "8", status: "failed" as const, ended_at: 5, workdir: `${ROOT}/issue-8` },
+      { id: "old", issue: "7", status: "done" as const, started_at: 0, ended_at: 1, workdir: `${ROOT}/issue-7` },
+      { id: "live", issue: "7", status: "working" as const, started_at: 2, ended_at: null, workdir: `${ROOT}/issue-7` },
+      { id: "r8", issue: "8", status: "failed" as const, started_at: 3, ended_at: 5, workdir: `${ROOT}/issue-8` },
     ];
     const states = worktreeStates([`${ROOT}/issue-7`, `${ROOT}/issue-8`, `${ROOT}/issue-99`], runs, (s) => s === "working");
     expect(states).toEqual([
-      { name: "issue-7", dir: `${ROOT}/issue-7`, run: { id: "live", issue: "7", status: "working", ended_at: null }, live: true },
-      { name: "issue-8", dir: `${ROOT}/issue-8`, run: { id: "r8", issue: "8", status: "failed", ended_at: 5 }, live: false },
-      { name: "issue-99", dir: `${ROOT}/issue-99`, run: null, live: false },
+      { name: "issue-7", dir: `${ROOT}/issue-7`, run: { id: "live", issue: "7", status: "working", ended_at: null }, live: true, worked: [[2, null], [0, 1]] },
+      { name: "issue-8", dir: `${ROOT}/issue-8`, run: { id: "r8", issue: "8", status: "failed", ended_at: 5 }, live: false, worked: [[3, 5]] },
+      { name: "issue-99", dir: `${ROOT}/issue-99`, run: null, live: false, worked: [] },
     ]);
     expect(staleWorktrees(states).map((w) => w.name)).toEqual(["issue-8", "issue-99"]);
   });
