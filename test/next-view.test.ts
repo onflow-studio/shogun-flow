@@ -8,8 +8,8 @@ import { loadHome, saveHome } from "../src/home.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi } from "../src/server/api.ts";
 import { describe, expect, it } from "vitest";
-import type { AuditIssue, IssueAudit, ParkView } from "../src/web/api.ts";
-import { groupRows, matches, nextLists, pmCounts, pmOpening, pmProject, projectLists, unusualFlags, waitWords } from "../src/web/next.ts";
+import type { AuditIssue, IssueAudit, ParkView, PipelineView } from "../src/web/api.ts";
+import { groupRows, matches, nextLists, onNow, pmCounts, pmOpening, pmProject, projectLists, unusualFlags, waitWords } from "../src/web/next.ts";
 
 const issue = (id: string, state: AuditIssue["state"], over: Partial<AuditIssue> = {}): AuditIssue => ({ id, title: `Sample issue ${id}`, url: `https://github.com/acme/widgets/issues/${id}`, labels: [], state, waits: null, flags: [], ...over });
 const audit = (issues: AuditIssue[], over: Partial<IssueAudit> = {}): IssueAudit => ({ counts: { open: issues.length, ready: 0, plan: 0, working: 0, review: 0, skipped: 0, waiting: 0 }, findings: [], issues, skipLabels: ["blocked"], canPlan: true, newIssue: { url: "", where: "github" }, ...over });
@@ -40,6 +40,15 @@ describe("Next's lists", () => {
       ["8", "held by “Blocked”"],
       ["10", "waiting until 27 Oct"],
     ]);
+  });
+
+  it("leaves out an issue already on Now, though the audit still calls it open, but not a merged one", () => {
+    const item = (issue: string) => ({ issue, title: "", url: "", run: null, role: null, pr: null, held: null }) as unknown as PipelineView["stages"][number]["items"][number];
+    const stage = (key: string, items: string[]) => ({ key, count: items.length, detail: "", state: "moving", items: items.map(item) }) as unknown as PipelineView["stages"][number];
+    const pipeline = { stages: [stage("ready", ["7"]), stage("building", ["6"]), stage("merged", ["5"])], merged: { day: 0, week: 0, auto: 0 } } as PipelineView;
+    const l = projectLists("acme/widgets", a, [park("10")], onNow(pipeline));
+    expect(l.upNext.map((r) => r.issue.id)).toEqual(["5"]);
+    expect(l.backlog).toEqual([]);
   });
 
   it("ranks by the audit's own next issues where the tracker has no pull", () => {

@@ -2,7 +2,7 @@
 // (the ranked next list), the backlog nobody queued, and what waits; the issues already in motion (queued to
 // build or plan, at work, under review) are Now's and left out.
 
-import type { AuditIssue, IssueAudit, ParkView } from "./api.ts";
+import type { AuditIssue, IssueAudit, ParkView, PipelineView } from "./api.ts";
 import { issueRef } from "./api.ts";
 
 /** An issue on one of Next's lists, with its project and, on Waiting, what holds it. */
@@ -34,8 +34,13 @@ export function matches(issue: Pick<AuditIssue, "id" | "title">, query: string):
   return issue.id.toLowerCase().includes(q.replace(/^#/, "")) || issueRef(issue.id).toLowerCase().includes(q) || issue.title.toLowerCase().includes(q);
 }
 
-/** A project's three lists from its audit and its parks. */
-export function projectLists(project: string, audit: IssueAudit, parks: ParkView[] = []): NextLists {
+/** The issues a project's pipeline holds (Now's cards), but the merged: the audit can still call one open while its pull request waits. */
+export function onNow(pipeline: PipelineView | undefined): Set<string> {
+  return new Set((pipeline?.stages ?? []).filter((s) => s.key !== "merged").flatMap((s) => s.items.map((i) => i.issue)));
+}
+
+/** A project's three lists from its audit and its parks, leaving out what is on Now. */
+export function projectLists(project: string, audit: IssueAudit, parks: ParkView[] = [], now: ReadonlySet<string> = new Set()): NextLists {
   const parked = new Map(parks.map((p) => [p.issue, p]));
   const byId = new Map(audit.issues.map((i) => [i.id, i]));
   const human = (i: AuditIssue) => i.labels.some((l) => l.toLowerCase() === "human task");
@@ -43,13 +48,13 @@ export function projectLists(project: string, audit: IssueAudit, parks: ParkView
 
   // The ranked list: the pull's order when the tracker has a next list, else the audit's own next issues in its order.
   const ranked = audit.pull ? audit.pull.next.map((id) => byId.get(id)).filter((i): i is AuditIssue => !!i) : audit.issues.filter((i) => i.state === "next");
-  const upNext = ranked.filter((i) => i.state === "next" && !parked.has(i.id)).map((issue) => ({ project, issue }));
+  const upNext = ranked.filter((i) => i.state === "next" && !parked.has(i.id) && !now.has(i.id)).map((issue) => ({ project, issue }));
   const lined = new Set(upNext.map((r) => r.issue.id));
 
   const waiting: NextRow[] = [];
   const backlog: NextRow[] = [];
   for (const issue of audit.issues) {
-    if (IN_MOTION.has(issue.state) || lined.has(issue.id)) continue;
+    if (IN_MOTION.has(issue.state) || lined.has(issue.id) || now.has(issue.id)) continue;
     const park = parked.get(issue.id);
     if (park) waiting.push({ project, issue, why: park.line });
     else if (issue.state === "skipped") {
@@ -62,12 +67,12 @@ export function projectLists(project: string, audit: IssueAudit, parks: ParkView
 }
 
 /** Every project's lists, filtered by the search box's words, in the projects' order. */
-export function nextLists(projects: string[], audits: Record<string, IssueAudit | undefined>, parks: Record<string, ParkView[] | undefined>, query = ""): NextLists {
+export function nextLists(projects: string[], audits: Record<string, IssueAudit | undefined>, parks: Record<string, ParkView[] | undefined>, query = "", pipelines: Record<string, PipelineView | undefined> = {}): NextLists {
   const out: NextLists = { upNext: [], backlog: [], waiting: [] };
   for (const project of projects) {
     const audit = audits[project];
     if (!audit) continue;
-    const lists = projectLists(project, audit, parks[project]);
+    const lists = projectLists(project, audit, parks[project], onNow(pipelines[project]));
     for (const k of ["upNext", "backlog", "waiting"] as const) out[k].push(...lists[k].filter((r) => matches(r.issue, query)));
   }
   return out;

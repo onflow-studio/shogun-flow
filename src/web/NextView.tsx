@@ -4,10 +4,10 @@
 // its parked issues, read again on the board's tick; the issues already in motion are Now's and left out.
 
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { get, type IssueAudit, type ParkView, post, scoped } from "./api.ts";
+import { get, type IssueAudit, type ParkView, type PipelineView, post, scoped } from "./api.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { IssueRef } from "./IssueHover.tsx";
-import { groupRows, type NextRow, nextLists, pmCounts, pmProject, projectLists, unusualFlags, waitWords } from "./next.ts";
+import { groupRows, type NextRow, nextLists, onNow, pmCounts, pmProject, projectLists, unusualFlags, waitWords } from "./next.ts";
 import { PmPanel } from "./PmPanel.tsx";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
@@ -34,6 +34,7 @@ function useNextData(projects: string[], tick: number) {
   const [audits, setAudits] = useState<Record<string, IssueAudit | undefined>>({});
   const [parks, setParks] = useState<Record<string, ParkView[] | undefined>>({});
   const [failed, setFailed] = useState<Record<string, string | undefined>>({});
+  const [pipelines, setPipelines] = useState<Record<string, PipelineView | undefined>>({});
   const key = projects.join("\n");
   useEffect(() => {
     const c = new AbortController();
@@ -44,10 +45,13 @@ function useNextData(projects: string[], tick: number) {
       get<{ parks: ParkView[] }>(scoped("/parks", p), c.signal)
         .then((r) => setParks((m) => ({ ...m, [p]: r.parks })))
         .catch(() => {});
+      get<PipelineView>(scoped("/pipeline", p), c.signal)
+        .then((v) => setPipelines((m) => ({ ...m, [p]: v })))
+        .catch(() => {});
     }
     return () => c.abort();
   }, [key, tick]);
-  return { audits, parks, failed, setAudit: (p: string, a: IssueAudit) => setAudits((m) => ({ ...m, [p]: a })), setPark: (p: string, list: ParkView[]) => setParks((m) => ({ ...m, [p]: list })) };
+  return { audits, parks, pipelines, failed, setAudit: (p: string, a: IssueAudit) => setAudits((m) => ({ ...m, [p]: a })), setPark: (p: string, list: ParkView[]) => setParks((m) => ({ ...m, [p]: list })) };
 }
 
 const keyOf = (r: NextRow) => `${r.project}|${r.issue.id}`;
@@ -186,7 +190,7 @@ function ProjectHead({ project, n }: { project: string; n: number }) {
 
 export function NextView({ project, projects, search, tick, onError }: BoardViewProps) {
   const shown = useMemo(() => (project ? [project] : projects), [project, projects]);
-  const { audits, parks, failed, setAudit, setPark } = useNextData(shown, tick);
+  const { audits, parks, pipelines, failed, setAudit, setPark } = useNextData(shown, tick);
   const [menu, setMenu] = useState<string | null>(null);
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [hidden, setHidden] = useState(readHidden);
@@ -202,16 +206,16 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
     return () => narrow.removeEventListener("change", wide);
   }, []);
 
-  const lists = nextLists(shown, audits, parks, search.query);
+  const lists = nextLists(shown, audits, parks, search.query, pipelines);
   // A row's place on its project's next list, kept while the search hides the rows above it.
   const ranks = new Map<string, number>();
-  for (const r of nextLists(shown, audits, parks).upNext) ranks.set(keyOf(r), [...ranks.keys()].filter((k) => k.startsWith(`${r.project}|`)).length + 1);
+  for (const r of nextLists(shown, audits, parks, "", pipelines).upNext) ranks.set(keyOf(r), [...ranks.keys()].filter((k) => k.startsWith(`${r.project}|`)).length + 1);
   const all = !project;
   const loading = shown.some((p) => !audits[p] && !failed[p]);
 
   // The product manager's project: the one picked, else the owner's choice in the panel, else the one with the most open issues.
   const pm = project ?? (pmPicked && projects.includes(pmPicked) ? pmPicked : pmProject(null, projects, audits, parks));
-  const pmLists = pm && audits[pm] ? projectLists(pm, audits[pm]!, parks[pm]) : { upNext: [], backlog: [], waiting: [] };
+  const pmLists = pm && audits[pm] ? projectLists(pm, audits[pm]!, parks[pm], onNow(pipelines[pm])) : { upNext: [], backlog: [], waiting: [] };
   const counts = pmCounts(pmLists);
 
   const setHide = (h: boolean) => {

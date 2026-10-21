@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type InboxItem, inboxView } from "../inbox.ts";
 import { type BoardCard, issueRef, post, scoped } from "./api.ts";
-import { projectHue, shortProject } from "./cards.tsx";
+import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { factKey, type MergeFact, useMergeFacts } from "./Inbox.tsx";
 import { agentText, askOf, inSections, isHumanTask, kindLabel, matches, shortAge, shownLabels, sourceName, writer } from "./inboxView.ts";
 import { fetchCard, type IssueCardData, IssueRef, withRefs } from "./IssueHover.tsx";
@@ -86,7 +86,7 @@ function AsideFold({ name, label, why, cards, named, query, back }: { name: stri
           {items.map((i) => (
             <li key={i.card.id} className="ix-item" data-snoozed-card={i.card.id}>
               <span className="ix-kind">{kindLabel(i.verb)}</span>
-              <span className="ix-title">{i.title}</span>
+              <span className="ix-title">{splitArea(i.title).title}</span>
               <span className="ix-meta">
                 {named && (
                   <>
@@ -138,7 +138,7 @@ function ItemRow({ item, labels, selected, named, now, onSelect }: { item: Inbox
       <span className="ix-kind" data-task={task || undefined}>
         {kindLabel(item.verb, labels)}
       </span>
-      <span className="ix-title">{item.title}</span>
+      <span className="ix-title">{splitArea(item.title).title}</span>
       <span className="ix-meta">
         {named && (
           <>
@@ -260,7 +260,7 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
           <div className="ix-kind" data-task={task || undefined}>
             {kindLabel(item.verb, labels)}
           </div>
-          <h2 className="ix-h">{item.title}</h2>
+          <h2 className="ix-h">{splitArea(item.title).title}</h2>
           {!task && ask.purpose && (
             <p className="ix-for" data-purpose>
               {ask.purpose}
