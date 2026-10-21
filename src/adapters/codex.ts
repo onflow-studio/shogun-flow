@@ -476,7 +476,7 @@ export class CodexAgent implements Agent {
         ...(req.permissions === "ask" ? [forward("PreToolUse")] : []),
         // Codex has no file rules: the guard takes Claude Code's, the ones closed to reading for its
         // shell commands, the ones closed to changing for its file edits.
-        // A git commit alone on its line the guard makes itself, outside the sandbox (`--commit`, with what git is set to for it), as Claude Code runs one: given the time a commit hook takes.
+        // A git commit or push alone on its line the guard runs itself, outside the sandbox (`--commit`, with what git is set to for it), as Claude Code runs one: given the time a commit or pre-push hook takes.
         req.readOnly || !gitDir
           ? { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}` }
           : { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))} --commit ${shq(JSON.stringify(hooksPinned(gitDir)))}`, timeout: COMMIT_HOOK_TIMEOUT_S },
@@ -538,9 +538,9 @@ export class CodexAgent implements Agent {
         return [{ kind: "prompt", text: String(p.prompt ?? "") }];
       case "PreToolUse":
         return [{ kind: "tool", summary: toolSummary(String(p.tool_name ?? "tool"), input) }];
-      // The guard made a git commit outside the sandbox (`--commit`) and says how it went.
+      // The guard ran a git commit or push outside the sandbox (`--commit`) and says how it went.
       case "GuardCommit":
-        return [{ kind: "guard-commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "" }];
+        return [{ kind: "guard-commit", verb: p.verb === "push" ? "push" : "commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "" }];
       case "PostToolUse": {
         if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(commandOf(input))) {
           const pr = findPr(JSON.stringify(p.tool_response ?? ""));

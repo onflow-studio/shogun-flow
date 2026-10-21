@@ -1,5 +1,5 @@
 // Codex as a builder: the git commit the guard makes for a session outside the sandbox (`--commit`:
-// `loneCommit`, `runCommit`), whether a session can commit in a checkout (`codexCommitReady`, the
+// `loneGit`, `runCommit`), whether a session can commit in a checkout (`codexCommitReady`, the
 // readiness check's second half), how text typed into its input is submitted (`codexUnsent`,
 // `typedText`), and the folder it trusts (`trustConfig`).
 import { execFileSync, spawnSync } from "node:child_process";
@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commitResult, loneCommit, runCommit } from "../bin/shogun-guard.mjs";
+import { gitResult, loneGit, runCommit } from "../bin/shogun-guard.mjs";
 import { hooksPinned } from "../src/adapters/claude.ts";
 import { CODEX_TYPING, CodexAgent, COMMIT_HOOK_TIMEOUT_S, codexCommitReady, codexReady, codexServersReady, codexUnsent, hideProjectCodex, MCP_BIN, refusedLine, trustConfig } from "../src/adapters/codex.ts";
 import { typedText } from "../src/adapters/tmux.ts";
@@ -56,21 +56,21 @@ const env = (home: string) => ({ PATH: process.env.PATH ?? "", HOME: home });
 const checks = () => readdirSync(tmpdir()).filter((n) => n.startsWith("shogun-commit-check-"));
 const worktrees = (dir: string) => git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length;
 
-describe("loneCommit: the git commit lines the guard makes itself", () => {
+describe("loneGit: the git commit and push lines the guard runs itself", () => {
   it("takes git commit alone, its words as bash passes them", () => {
-    expect(loneCommit(`git commit -m "Add the health endpoint"`)).toEqual({ args: ["commit", "-m", "Add the health endpoint"] });
-    expect(loneCommit("git commit --no-edit")).toEqual({ args: ["commit", "--no-edit"] });
-    expect(loneCommit("git --no-pager commit -am 'it\\'s'")).toBeTruthy();
-    expect(loneCommit("  git commit -m x  ")).toEqual({ args: ["commit", "-m", "x"] });
+    expect(loneGit(`git commit -m "Add the health endpoint"`)).toEqual({ args: ["commit", "-m", "Add the health endpoint"], verb: "commit" });
+    expect(loneGit("git commit --no-edit")).toEqual({ args: ["commit", "--no-edit"], verb: "commit" });
+    expect(loneGit("git --no-pager commit -am 'it\\'s'")).toBeTruthy();
+    expect(loneGit("  git commit -m x  ")).toEqual({ args: ["commit", "-m", "x"], verb: "commit" });
     // --no-verify too: Claude Code's lone commit may pass it.
-    expect(loneCommit("git commit --no-verify -m x")).toEqual({ args: ["commit", "--no-verify", "-m", "x"] });
-    expect(loneCommit("git commit -F $TMPDIR/msg.txt", "/tmp/run-1")).toEqual({ args: ["commit", "-F", "/tmp/run-1/msg.txt"] });
+    expect(loneGit("git commit --no-verify -m x")).toEqual({ args: ["commit", "--no-verify", "-m", "x"], verb: "commit" });
+    expect(loneGit("git commit -F $TMPDIR/msg.txt", "/tmp/run-1")).toEqual({ args: ["commit", "-F", "/tmp/run-1/msg.txt"], verb: "commit" });
   });
 
   it("leaves every other line to the sandbox: another command, anything chained, redirected or worked out when it runs", () => {
     for (const line of [
-      "git push origin HEAD",
       "git status",
+      "git fetch origin",
       "git add -A && git commit -m x",
       "git commit -m x; git push",
       "git commit -m x | cat",
@@ -86,13 +86,20 @@ describe("loneCommit: the git commit lines the guard makes itself", () => {
       "git -C /elsewhere commit -m x",
       "cd sub && git commit -m x",
     ])
-      expect(loneCommit(line, "/tmp/run-1"), line).toBeNull();
+      expect(loneGit(line, "/tmp/run-1"), line).toBeNull();
+  });
+
+  it("takes git push alone the same way", () => {
+    expect(loneGit("git push")).toEqual({ args: ["push"], verb: "push" });
+    expect(loneGit("git push -u origin HEAD")).toEqual({ args: ["push", "-u", "origin", "HEAD"], verb: "push" });
+    expect(loneGit("git push origin HEAD && gh pr create")).toBeNull();
+    expect(loneGit("git push -o ci.skip=$TMPDIR", "")).toMatchObject({ why: expect.stringContaining("git push") });
   });
 
   it("refuses a lone commit it could not pass on as bash would", () => {
-    expect(loneCommit("git commit -F $TMPDIR/msg.txt", "")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
-    expect(loneCommit("git commit -m '$TMPDIR' -F $TMPDIR/m", "/tmp/run-1")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
-    expect(loneCommit("git commit -F ~/msg.txt")).toMatchObject({ why: expect.stringContaining("~") });
+    expect(loneGit("git commit -F $TMPDIR/msg.txt", "")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
+    expect(loneGit("git commit -m '$TMPDIR' -F $TMPDIR/m", "/tmp/run-1")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
+    expect(loneGit("git commit -F ~/msg.txt")).toMatchObject({ why: expect.stringContaining("~") });
   });
 
   it("makes it with the hooks pinned to the git folder's own, and says the result as the command's", () => {
@@ -109,8 +116,9 @@ describe("loneCommit: the git commit lines the guard makes itself", () => {
     expect(r.output).not.toContain("husky ran");
     expect(existsSync(lease)).toBe(true);
     expect(git(dir, "log", "-1", "--format=%s")).toBe("Add a");
-    expect(commitResult(r)).toMatch(/^shogun-flow ran this commit outside the sandbox: \[main [0-9a-f]+\] Add a[\s\S]*do not run it again\.$/);
-    expect(commitResult({ code: 1, output: "nothing to commit" })).toBe("shogun-flow ran this commit outside the sandbox: nothing to commit\nIt exited with status 1: fix what it says, then run git commit again, alone on its line.");
+    expect(gitResult(r)).toMatch(/^shogun-flow ran this commit outside the sandbox: \[main [0-9a-f]+\] Add a[\s\S]*do not run it again\.$/);
+    expect(gitResult({ code: 1, output: "hook failed: 1 test" }, "push")).toBe("shogun-flow ran this push outside the sandbox: hook failed: 1 test\nIt exited with status 1: fix what it says, then run git push again, alone on its line.");
+    expect(gitResult({ code: 1, output: "nothing to commit" })).toBe("shogun-flow ran this commit outside the sandbox: nothing to commit\nIt exited with status 1: fix what it says, then run git commit again, alone on its line.");
   });
 });
 
@@ -166,8 +174,30 @@ describe("the guard making a Codex session's commit (--commit)", () => {
     expect(new CodexAgent().launch(req(true)).files["hooks.toml"]!).not.toContain("--commit");
   });
 
-  it("is told to the daemon as a guard-commit signal", () => {
-    expect(new CodexAgent().signals("GuardCommit", { exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" })).toEqual([{ kind: "guard-commit", exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" }]);
+  it("pushes the run's branch outside the sandbox, through the pinned pre-push hook, and refuses a push to the base", () => {
+    const dir = repo();
+    const remote = join(tmp(), "remote.git");
+    git(tmp(), "init", "--quiet", "--bare", remote);
+    git(dir, "remote", "add", "origin", remote);
+    git(dir, "checkout", "--quiet", "-b", "shogun/7-x");
+    const runDir = tmp();
+    const run = { SHOGUN_RUN_ID: "r1", SHOGUN_RUN_DIR: runDir, SHOGUN_PORT_FILE: join(runDir, "no-daemon.json"), SHOGUN_BRANCH: "shogun/7-x", SHOGUN_BASE_BRANCH: "main" };
+    const r = guard(dir, "git push -u origin HEAD", run);
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toMatch(/^shogun-flow ran this push outside the sandbox: [\s\S]*The push is done/);
+    expect(git(remote, "rev-parse", "shogun/7-x")).toBe(git(dir, "rev-parse", "HEAD"));
+    expect(JSON.parse(readFileSync(join(runDir, "spool.jsonl"), "utf8").trim().split("\n")[0]!)).toMatchObject({ event: "GuardCommit", payload: { verb: "push", exit: 0 } });
+    // A failing pre-push hook comes back to the session as the push's result.
+    writeFileSync(join(dir, ".git", "hooks", "pre-push"), "#!/bin/sh\necho 'a test fails' >&2\nexit 1\n", { mode: 0o755 });
+    git(dir, "commit", "--quiet", "--allow-empty", "-m", "more");
+    expect(JSON.parse(guard(dir, "git push", run).out).hookSpecificOutput.permissionDecisionReason).toMatch(/a test fails[\s\S]*exited with status 1/);
+    expect(guard(dir, "git push origin HEAD:main", run)).toMatchObject({ status: 2 });
+    expect(guard(dir, "git push", { ...run, SHOGUN_READ_ONLY: "1" })).toMatchObject({ status: 2 });
+  });
+
+  it("is told to the daemon as a guard-commit signal, push or commit", () => {
+    expect(new CodexAgent().signals("GuardCommit", { exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" })).toEqual([{ kind: "guard-commit", verb: "commit", exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" }]);
+    expect(new CodexAgent().signals("GuardCommit", { verb: "push", exit: 0, line: "To example.com:acme/widgets" })).toEqual([{ kind: "guard-commit", verb: "push", exit: 0, line: "To example.com:acme/widgets" }]);
   });
 });
 

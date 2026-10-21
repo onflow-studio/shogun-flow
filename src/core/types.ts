@@ -203,7 +203,7 @@ export type AgentSignal =
   | { kind: "output"; text: string; toolUseId: string | null }
   | { kind: "permission"; message: string }
   /** A git commit the guard made outside the sandbox for the session (a Codex session's lone `git commit`): its exit status and its first line. */
-  | { kind: "guard-commit"; exit: number; line: string }
+  | { kind: "guard-commit"; verb: "commit" | "push"; exit: number; line: string }
   | { kind: "progress"; stage: string }
   | { kind: "pr"; number: number }
   | { kind: "turn-end"; message: string }

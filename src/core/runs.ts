@@ -1202,8 +1202,8 @@ export class RunManager {
         break;
 
       case "guard-commit":
-        // The guard made the session's git commit outside the sandbox: said with its exit status and git's first line.
-        this.event(run, "guard", "guard.commit", `git commit outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
+        // The guard ran the session's git commit or push outside the sandbox: said with its exit status and git's first line.
+        this.event(run, "guard", s.verb === "push" ? "guard.push" : "guard.commit", `git ${s.verb} outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
         break;
 
       case "permission": {
@@ -1364,12 +1364,21 @@ export class RunManager {
   }
 
   /** The builder says its pull request is ready: the code host's view of the checks decides. */
-  /** The open pull request on the run's own branch: the one the run knows, or the one the code host finds on its branch; null without one. */
+  /**
+   * The open pull request on the run's own branch: the one the run knows, or the one the code host finds on its branch; null without one,
+   * and null while the run's checkout holds a commit the pull request does not (one it could not push): what is open is not its work.
+   */
   private async ownPr(run: Run): Promise<number | null> {
     const known = run.pr ?? (await this.d.codeHost.prForBranch(run.branch).catch(() => null));
     if (known == null) return null;
     const pr = await this.d.codeHost.pr(known).catch(() => null);
-    return pr && pr.state === "open" && pr.branch === run.branch && pr.mergeable !== false ? pr.number : null;
+    if (!(pr && pr.state === "open" && pr.branch === run.branch && pr.mergeable !== false)) return null;
+    const local = await this.d.workspace.head(run.workdir).catch(() => null);
+    if (local && pr.head && local !== pr.head) {
+      this.event(run, "shogun", "blocked.unpushed", `pull request #${pr.number} is at ${pr.head.slice(0, 9)} but the run's checkout is at ${local.slice(0, 9)}: what it did is not pushed, so the pull request is not read as its push`);
+      return null;
+    }
+    return pr.number;
   }
 
   /**

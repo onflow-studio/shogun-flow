@@ -4247,6 +4247,21 @@ describe("a red base branch", () => {
     expect(fixers()).toHaveLength(1);
   });
 
+  it("opens the blocked card when the builder's checkout holds a commit its open pull request does not: what is open is not its work", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    workspace.at = "9e8d7c6";
+    try {
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: I could not push the commit" });
+      expect(db.getRun(run.id)).toMatchObject({ status: "idle" });
+      expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["blocked"]);
+      expect(types(run.id)).not.toContain("blocked.pr");
+      expect(db.runEvents(run.id).find((e) => e.type === "blocked.unpushed")!.summary).toBe("pull request #41 is at 1f3a9c0 but the run's checkout is at 9e8d7c6: what it did is not pushed, so the pull request is not read as its push");
+    } finally {
+      workspace.at = "1f3a9c0";
+    }
+  });
+
   it("reads again, on the first pass after a start, a blocked card an older build left on a builder whose pull request is open", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     // The card as an older build opened it: the builder blocked, its pull request known on the run.
@@ -4728,6 +4743,8 @@ describe("a mixed pool: agent auto", () => {
       expect(db.getRun(run.id)).toMatchObject({ agent: "codex" });
       await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", exit: 0, line: "[shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
       expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ actor: "guard", summary: "git commit outside the sandbox, exit 0: [shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
+      await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", verb: "push", exit: 1, line: "error: failed to push some refs" });
+      expect(db.runEvents(run.id).find((e) => e.type === "guard.push")).toMatchObject({ actor: "guard", summary: "git push outside the sandbox, exit 1: error: failed to push some refs" });
     } finally {
       vi.useRealTimers();
     }
