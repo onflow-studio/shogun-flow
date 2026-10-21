@@ -2349,6 +2349,29 @@ describe("the merge line", () => {
     expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 6c7d8e9"]);
   });
 
+  it("merges an update read again by two after-build roles: the earlier round's second reader is not in the new round", async () => {
+    extraRoles.push(parseRole("security-reviewer.md", "---\nname: security-reviewer\non: after-build\n---\nRead #{{pr}}", "built-in"));
+    tracker.behindBase.add(41);
+    tracker.touches = ["src/health.ts"];
+    await reading();
+    // The reader that started first decides (it ends last) and carries the reread; the other started after it.
+    const [early, late] = db.liveRuns().filter((r) => r.pr === 41).sort((x, y) => x.started_at - y.started_at || x.id.localeCompare(y.id));
+    db.updateRun(late!.id, { started_at: early!.started_at + 1 });
+    await say(late!, "REVIEW OK");
+    await say(early!, "REVIEW OK");
+    workspace.at = "5a6b7c8";
+    await runs.monitor();
+    expect(summary(early!.id, "merge.reread")).toMatch(/it is read again$/);
+    const readers = db.liveRuns().filter((r) => r.pr === 41);
+    expect(readers.map((r) => [r.role, r.head]).sort()).toEqual([["reviewer", "5a6b7c8"], ["security-reviewer", "5a6b7c8"]]);
+    tracker.heads.set(41, "5a6b7c8");
+    tracker.behindBase.delete(41);
+    await say(readers.find((r) => r.role === "security-reviewer")!, "REVIEW OK");
+    await say(readers.find((r) => r.role === "reviewer")!, "REVIEW OK");
+    expect(types(readers.find((r) => r.role === "reviewer")!.id)).not.toContain("merge.held");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 5a6b7c8"]);
+  });
+
   it("gives a reviewed pull request that conflicts to a ci-fixer at once, then a reviewer, then merges it", async () => {
     tracker.mergeable = false;
     // A ci-fixer ran on it today already, and every place is taken: neither holds a conflict back.
