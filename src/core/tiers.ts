@@ -151,6 +151,15 @@ export function bedrockModel(model: string): string {
   return model;
 }
 
+/**
+ * The model a Claude session on a Bedrock account launches with, the one its readiness check invokes too:
+ * the role's own, else the tier table's Bedrock id, else `agent.model` when Claude is the project's agent
+ * (`base`: that model, or null), else the tier's default inference profile; aliases mapped by `bedrockModel`.
+ */
+export function bedrockLaunchModel(o: { role?: string | null; table?: TierTable | null; tier?: Tier | null; base?: string | null }): string {
+  return bedrockModel(o.role ?? tierLaunch(o.table, "claude", o.tier, true)?.model ?? o.base ?? DEFAULT_TIERS[o.tier ?? "medium"].claude.bedrockModel);
+}
+
 /** The burn guess of a tier: what the account scorer expects one run of it to spend per hour, as a share of the five-hour window. */
 export function burnOf(table: TierTable | null | undefined, tier: Tier | null | undefined): number {
   return (table ?? DEFAULT_TIERS)[tier ?? "medium"].burn;

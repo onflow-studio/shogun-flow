@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup, phoneConfig } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
-import { printChecks, repoRoot, runChecks } from "./checks.ts";
+import { printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles, triggerText } from "./core/roles.ts";
@@ -24,7 +24,7 @@ import { TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
 import { bedrockReady } from "./core/bedrock-ready.ts";
-import { DEFAULT_TIERS } from "./core/tiers.ts";
+import { bedrockLaunchModel } from "./core/tiers.ts";
 import { bedrockSpend } from "./core/bedrock.ts";
 import { permissionsPrompt } from "./trust.ts";
 
@@ -256,15 +256,14 @@ export async function main(args: string[]): Promise<void> {
 
   if (command === "doctor") {
     const kinds = await agentKinds(process.cwd());
-    const checks = await runChecks(process.cwd(), kinds, (await configOf(process.cwd()))?.config);
+    const config = (await configOf(process.cwd()))?.config;
     const machineAccounts = loadHome().accounts;
-    if (machineAccounts.some((a) => a.provider === "bedrock") && !machineAccounts.some((a) => a.agent === "claude" && a.provider !== "bedrock")) {
-      const login = checks.find((check) => check.name === "claude login");
-      if (login) Object.assign(login, { ok: true, detail: "Bedrock profile checked below", fix: undefined });
-    }
+    const checks = withBedrockNote(await runChecks(process.cwd(), kinds, config), machineAccounts);
+    // The model a builder's session at the medium tier launches with, as the run manager picks it.
+    const model = bedrockLaunchModel({ table: config?.tiers, tier: "medium", base: config && ["claude", "auto"].includes(config.agent.kind) ? config.agent.model : null });
     for (const account of machineAccounts) {
       if (account.provider !== "bedrock" || !account.aws) continue;
-      const reason = await bedrockReady(account.aws, DEFAULT_TIERS.medium.claude.bedrockModel);
+      const reason = await bedrockReady(account.aws, model);
       checks.push({ name: `bedrock ${account.name}`, ok: reason == null, detail: reason ?? `${account.aws.profile} in ${account.aws.region}: profile and model answer` });
     }
     const repo = await repoRoot(process.cwd());

@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { platformCheck, protectionCheck, runChecks, signingCheck } from "../src/checks.ts";
+import { platformCheck, protectionCheck, runChecks, signingCheck, withBedrockNote } from "../src/checks.ts";
 
 describe("platform", () => {
   it("passes on macOS and Linux", () => {
@@ -88,5 +88,15 @@ describe("commit signing", () => {
   it("says nothing when commits are not signed", async () => {
     expect(await signingCheck("/repo", fake({}))).toBeNull();
     expect(await signingCheck("/repo", fake({ "commit.gpgsign": "false" }))).toBeNull();
+  });
+});
+
+describe("a Bedrock account", () => {
+  it("never turns a failing Claude login into a passing one", () => {
+    const login = { name: "claude login", ok: false, detail: "not logged in", fix: "run claude" };
+    const bedrock = [{ provider: "bedrock" }];
+    expect(withBedrockNote([login], bedrock)).toEqual([{ ...login, detail: "not logged in; runs use Bedrock while it has credit" }]);
+    expect(withBedrockNote([{ ...login, ok: true, detail: "logged in" }], bedrock)[0]).toMatchObject({ ok: true, detail: "logged in" });
+    expect(withBedrockNote([login], [{}])).toEqual([login]);
   });
 });

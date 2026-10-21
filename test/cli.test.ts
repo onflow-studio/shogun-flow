@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn() }));
+vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn(), withBedrockNote: (checks: unknown) => checks }));
 
 import { printChecks, repoRoot, runChecks } from "../src/checks.ts";
 import { Db } from "../src/core/db.ts";

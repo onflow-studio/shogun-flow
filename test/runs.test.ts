@@ -1177,6 +1177,43 @@ describe("a pool of accounts", () => {
     }
   });
 
+  it("keeps choosing Bedrock after a run on a model the price table does not know: charged at the highest rate", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.accounts = () => [access, ...accounts()];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      runs = new RunManager(deps);
+      const first = await runs.start(ISSUE, "dispatcher");
+      db.recordUsage(first.id, { source: "transcript", model: "anthropic.claude-future-9", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+      const second = await runs.start(OTHER, "dispatcher");
+      expect(second.account).toBe("credits");
+      expect(db.runEvents(second.id).find((e) => e.type === "run.start")?.summary).toContain("$85.00 left (some at the highest rate)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks Bedrock with the model the launch uses, not another agent's agent.model", async () => {
+    try {
+      const claude = new ClaudeAgent();
+      const ready = vi.spyOn(claude, "ready").mockResolvedValue(null);
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
+      deps.agent = new CodexAgent();
+      deps.agents = { claude };
+      deps.accounts = () => [access];
+      deps.settings = () => ({ permissions: "auto", model: "gpt-5.3-codex", off: off(), merge, lanes });
+      deps.roles = () => [parseRole("builder.md", "---\nname: builder\nagent: claude\n---\nWork on #{{number}}: {{title}}", "built-in")];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(run.account).toBe("credits");
+      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      expect(ready).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ name: "credits" }), expect.objectContaining({ model }));
+      expect(launchScript(run.id)).toContain(`--model '${model}'`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
     try {
       db.setSetting("account:main:usage", JSON.stringify({ used: 0.6, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));

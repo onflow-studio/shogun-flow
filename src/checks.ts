@@ -169,6 +169,16 @@ export async function protectionCheck(slug: string, base: string, run: Run = exe
   return { name, ok: true, warn: true, detail: `${base} isn't protected${why}: an agent that got past the guard could push to it`, fix: `on ${base}, ${missing.join(" and ")}: https://github.com/${slug}/settings/branches` };
 }
 
+/**
+ * The checks with a Bedrock account on the machine: the owner's own Claude login keeps its result, since
+ * triage, the chats, the sandbox probe and every run once the credit is spent still use it; a failing one
+ * only says that runs go on Bedrock while it has credit.
+ */
+export function withBedrockNote(checks: Check[], accounts: { provider?: string }[]): Check[] {
+  if (!accounts.some((a) => a.provider === "bedrock")) return checks;
+  return checks.map((c) => (c.name === "claude login" && !c.ok ? { ...c, detail: `${c.detail}; runs use Bedrock while it has credit` } : c));
+}
+
 export function printChecks(checks: Check[]): void {
   for (const c of checks) {
     console.log(`  ${c.warn ? "warn" : c.ok ? "ok  " : "fail"}  ${c.name.padEnd(18)} ${c.detail}`);

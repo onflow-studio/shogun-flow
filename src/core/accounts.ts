@@ -322,10 +322,12 @@ export function scoreAccount(account: Account, state: AccountState, now: number,
     const unused = Math.max(0, left - days * daily);
     const live = Math.max(0, state.live);
     const weight = account.weight && account.weight > 0 ? account.weight : 1;
-    const verdict: Verdict = state.unknownSpend || left <= 0 || days <= 0 ? "full" : live >= weight * balance.busyAt ? "busy" : unused > 0 ? "spend" : "ok";
+    const verdict: Verdict = left <= 0 || days <= 0 ? "full" : live >= weight * balance.busyAt ? "busy" : unused > 0 ? "spend" : "ok";
     const date = new Date(expiry).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-    const reason = state.unknownSpend ? "an unpriced model was used; check its Bedrock cost" : `credit expires ${date} · $${left.toFixed(2)} left${daily > 0 ? ` · $${daily.toFixed(2)}/day` : ""}${unused > 0 ? ` · ~$${unused.toFixed(0)} unused at this pace` : ""}`;
-    return { name: account.name, agent: account.agent, verdict, score: -left, live, used5: null, projected5: 0, used7: null, pace7: null, burn: 0, observed: daily > 0, resetsAt: null, reason };
+    // A model the price table does not know was charged at the highest rate: the credit left is a floor, never a reason to stop.
+    const reason = `credit expires ${date} · $${left.toFixed(2)} left${state.unknownSpend ? " (some at the highest rate)" : ""}${daily > 0 ? ` · $${daily.toFixed(2)}/day` : ""}${unused > 0 ? ` · ~$${unused.toFixed(0)} unused at this pace` : ""}`;
+    // Prepaid credit ranks before every subscription while it lasts (their scores are never below 0).
+    return { name: account.name, agent: account.agent, verdict, score: Math.round(-left * 10) / 10, live, used5: null, projected5: 0, used7: null, pace7: null, burn: 0, observed: daily > 0, resetsAt: null, reason };
   }
   const { usage } = state;
   const live = Math.max(0, state.live);

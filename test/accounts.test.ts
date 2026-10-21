@@ -197,10 +197,25 @@ describe("the pool of accounts", () => {
     const row = { model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, at: NOW - DAY };
     expect(bedrockCost(row)).toBeCloseTo(22.05);
     expect(bedrockSpend([row], NOW)).toMatchObject({ spent: 22.05, burnPerDay: 22.05, unknown: false });
-    expect(bedrockSpend([{ ...row, model: "unknown" }], NOW).unknown).toBe(true);
     expect(bedrockCost({ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(0);
     expect(bedrockSpend([{ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }], NOW)).toMatchObject({ spent: 0, unknown: false });
-    expect(bedrockCost({ ...row, model: null })).toBeNull();
+    // Haiku and the Opus aliases are priced; a model the table does not know, or none, at the highest rate.
+    const million = { ...row, output: 0, cacheRead: 0, cacheWrite: 0 };
+    expect(bedrockCost({ ...million, model: "global.anthropic.claude-haiku-4-5-20251001-v1:0" })).toBe(1);
+    expect(bedrockCost({ ...million, model: "opus" })).toBe(5);
+    expect(bedrockCost({ ...million, model: "anthropic.claude-opus-4-1-20250805-v1:0" })).toBe(15);
+    expect(bedrockCost({ ...million, model: "anthropic.claude-future-9" })).toBe(15);
+    expect(bedrockCost({ ...million, model: null })).toBe(15);
+    expect(bedrockSpend([{ ...million, model: "anthropic.claude-future-9" }], NOW)).toMatchObject({ spent: 15, unknown: true });
+  });
+
+  it("keeps a Bedrock account open after a model the price table does not know, its credit charged at the highest rate", () => {
+    const spend = bedrockSpend([{ model: "anthropic.claude-future-9", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, at: NOW - DAY }], NOW);
+    const s = scoreAccount(bedrock, { usage: NO_USAGE, live: 0, spent: spend.spent, burnPerDay: spend.burnPerDay, unknownSpend: spend.unknown }, NOW);
+    // At $15 a day it would spend out before the expiry: open, not full.
+    expect(s.verdict).toBe("ok");
+    expect(s.score).toBe(-85);
+    expect(s.reason).toContain("$85.00 left (some at the highest rate)");
   });
 
   it("reads only Claude Code's Bedrock throttle error near the end", () => {

@@ -25,7 +25,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, bedrockModel, DEFAULT_TIERS, tierLaunch, tierOf } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, tierLaunch, tierOf } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
@@ -535,7 +535,7 @@ export class RunManager {
     let warn: string | null = null;
     // A mixed pool landed on another agent than the base one: that agent must load its config in this checkout, else the base agent takes the run.
     if (pick.account && (pick.account.provider === "bedrock" || (kinds.length > 1 && pick.account.agent !== this.d.agent.kind))) {
-      const selected = pick.account.provider === "bedrock" ? bedrockModel(role.model ?? tierLaunch(this.d.settings().tiers, "claude", tier, true)?.model ?? this.d.settings().model ?? DEFAULT_TIERS[tier ?? "medium"].claude.bedrockModel) : undefined;
+      const selected = pick.account.provider === "bedrock" ? this.bedrockModelFor(role.model, tier) : undefined;
       const reason = await this.notReady(pick.account, workdir, selected);
       if (reason) {
         if (pick.account.provider === "bedrock") {
@@ -557,6 +557,12 @@ export class RunManager {
 
   private setUsage(name: string, usage: AccountUsage): void {
     this.d.db.setSetting(usageKey(name), JSON.stringify(usage));
+  }
+
+  /** The model a session on a Bedrock account launches with, and the one its readiness check invokes: `agent.model` counts only when Claude is the project's agent, as at launch. */
+  private bedrockModelFor(roleModel: string | null | undefined, tier: Tier | null): string {
+    const settings = this.d.settings();
+    return bedrockLaunchModel({ role: roleModel, table: settings.tiers, tier, base: this.agentOf("claude") === this.d.agent ? settings.model : null });
   }
 
   /** Bedrock throttling belongs to its account; subscription limits belong to the agent. */
@@ -971,7 +977,7 @@ export class RunManager {
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
     const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
     const configuredModel = role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null);
-    const launchModel = account?.provider === "bedrock" ? bedrockModel(configuredModel ?? DEFAULT_TIERS[run.tier ?? "medium"].claude.bedrockModel) : configuredModel;
+    const launchModel = account?.provider === "bedrock" ? this.bedrockModelFor(role?.model, run.tier ?? null) : configuredModel;
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -3740,6 +3746,17 @@ export class RunManager {
     return card;
   }
 
+  /**
+   * The account a triage session takes: a Bedrock account the pool picks for the role and that answers,
+   * so its credit reads cards too; anything else stays on the owner's own login, as triage always did.
+   */
+  private async triageAccount(agent: Agent, role: Role, workdir: string): Promise<Account | null> {
+    const pick = this.pickAccountFor(agent.kind, role, null);
+    const account = pick.account;
+    if (account?.provider !== "bedrock" || pick.taken) return null;
+    return (await this.notReady(account, workdir, this.bedrockModelFor(role.model, null))) ? null : account;
+  }
+
   /** The notifiers get an open card; a failed send is an event, never an error. */
   private notify(card: Card, run: Run): void {
     for (const n of this.d.notifiers) void n.cardOpened(card, run).catch((e) => this.event(run, n.kind, "notify.warn", `the ${card.kind} card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
@@ -3759,14 +3776,16 @@ export class RunManager {
     try {
       const settings = this.d.settings();
       const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role));
+      const agent = this.agentOf(role.agent ?? null);
+      const account = await this.triageAccount(agent, role, run.workdir);
       const session = (this.d.triageSession ?? triageSession)({
-        agent: this.agentOf(role.agent ?? null),
+        agent,
         run,
         role,
         prompt,
         permissions: settings.permissions,
-        model: role.model ?? settings.model,
-        env: this.d.env(run.id),
+        model: account ? this.bedrockModelFor(role.model, null) : (role.model ?? settings.model),
+        env: { ...this.d.env(run.id), ...accountEnv(account) },
         guardCommand: this.d.guardCommand,
         envFile: this.d.envFile?.() ?? null,
         closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
