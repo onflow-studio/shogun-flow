@@ -364,7 +364,7 @@ export class Db {
 
   /** Token readings for every run charged to one pool account, across projects. */
   bedrockTokens(account: string): BedrockTokens[] {
-    return (this.db.prepare(`SELECT u.model, u.input, u.output, u.cache_read AS cacheRead, u.cache_write AS cacheWrite, u.ts AS at
+    return (this.db.prepare(`SELECT COALESCE(u.model, r.model) AS model, u.input, u.output, u.cache_read AS cacheRead, u.cache_write AS cacheWrite, u.ts AS at
       FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE r.account = ?`).all(account) as unknown as BedrockTokens[]);
   }
 

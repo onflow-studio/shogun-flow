@@ -1,3 +1,13 @@
+import type { AgentLimit } from "./limit.ts";
+
+/** Claude Code's own Bedrock error at the end of a turn or screen, never arbitrary command output. */
+export function readBedrockThrottle(text: string, now: number): AgentLimit | null {
+  const tail = text.split("\n").map((line) => line.trim()).filter(Boolean).slice(-12);
+  return tail.some((line) => /^API Error:.*(?:ThrottlingException|TooManyRequestsException|too many requests|rate exceeded)/i.test(line))
+    ? { what: "Bedrock throttled requests", resetsAt: now + 5 * 60_000 }
+    : null;
+}
+
 /** Estimated USD for Bedrock's standard global Claude inference profiles, per million tokens. */
 const RATES = {
   sonnet: { input: 3, output: 15 },
@@ -15,6 +25,7 @@ export interface BedrockTokens {
 
 /** Unknown model identifiers return null so credit cannot silently be understated. */
 export function bedrockCost(tokens: BedrockTokens): number | null {
+  if (tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0) return 0;
   const model = tokens.model?.toLowerCase() ?? "";
   const rate = model.includes("sonnet-4-5") ? RATES.sonnet : model.includes("opus-4-5") ? RATES.opus : null;
   if (!rate) return null;

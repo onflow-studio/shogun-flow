@@ -979,7 +979,6 @@ export class ClaudeAgent implements Agent {
    * (or `Claude usage limit reached. Your limit will reset at 11am`), and resumes it on its own once the limit lifts.
    */
   limit(text: string, now: number): AgentLimit | null {
-    if (/ThrottlingException|too many requests|rate exceeded/i.test(text)) return { what: "Bedrock throttled requests", resetsAt: now + 5 * 60_000 };
     return readLimit(text, now, "Claude's usage limit");
   }
 

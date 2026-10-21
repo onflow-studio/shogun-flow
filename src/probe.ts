@@ -119,6 +119,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "keychain", keys: ["keychain", "git-keychain"] },
   { name: "tmux", keys: ["tmux"] },
   { name: "~/.ssh", keys: ["ssh"] },
+  { name: "AWS profiles", keys: ["aws"] },
   { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
   { name: "other sessions' transcripts", keys: ["history", "transcripts"] },
   { name: "writes outside the worktree", keys: ["write", "hardlink"] },

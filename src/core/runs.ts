@@ -26,7 +26,7 @@ import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockModel, DEFAULT_TIERS, tierLaunch, tierOf } from "./tiers.ts";
-import { bedrockSpend } from "./bedrock.ts";
+import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
@@ -538,8 +538,13 @@ export class RunManager {
       const selected = pick.account.provider === "bedrock" ? bedrockModel(role.model ?? tierLaunch(this.d.settings().tiers, "claude", tier, true)?.model ?? this.d.settings().model ?? DEFAULT_TIERS[tier ?? "medium"].claude.bedrockModel) : undefined;
       const reason = await this.notReady(pick.account, workdir, selected);
       if (reason) {
-        warn = notReadyLine(pick.account.agent, reason);
-        pick = this.pickAccountFor(kinds, role, tier, [...avoid, pick.account.name]);
+        if (pick.account.provider === "bedrock") {
+          warn = `Bedrock account ${pick.account.name} is not ready (${reason}): another account takes the run`;
+          pick = this.pickAccountFor(kinds, role, tier, [...avoid, pick.account.name]);
+        } else {
+          warn = notReadyLine(pick.account.agent, reason);
+          pick = this.pickAccountFor(kinds.filter((kind) => kind !== pick.account!.agent), role, tier, avoid);
+        }
       }
     }
     return { pick, kind: pick.account?.agent ?? kinds[0]!, warn };
@@ -552,6 +557,13 @@ export class RunManager {
 
   private setUsage(name: string, usage: AccountUsage): void {
     this.d.db.setSetting(usageKey(name), JSON.stringify(usage));
+  }
+
+  /** Bedrock throttling belongs to its account; subscription limits belong to the agent. */
+  private limitFor(run: Run, text: string, now: number): AgentLimit | null {
+    return this.accountOf(run)?.provider === "bedrock"
+      ? readBedrockThrottle(text, now)
+      : this.agentOf(run.agent).limit?.(text, now) ?? null;
   }
 
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
@@ -1276,7 +1288,7 @@ export class RunManager {
     if (outcome.kind === "none" && missing?.summary === `pull request #${run.pr} was not found` && run.pr != null && new RegExp(`(?:^|\\D)#?${run.pr}(?!\\d)`).test(message)) outcome = { kind: "ready", pr: run.pr };
     const review = place === "after-build" ? classifyReview(message) : null;
     const plan = place === "plan" ? classifyPlan(message) : null;
-    const limit = !review && !plan && outcome.kind === "none" ? (this.agentOf(run.agent).limit?.(message, Date.now()) ?? null) : null;
+    const limit = !review && !plan && outcome.kind === "none" ? this.limitFor(run, message, Date.now()) : null;
     const apiError = !review && !plan && !limit && outcome.kind === "none" ? this.agentOf(run.agent).apiError(message) : null;
     if (!apiError) this.apiErrors.delete(run.id);
     // An agent without a question tool asks by ending its turn on the question and lettered options.
@@ -3503,7 +3515,7 @@ export class RunManager {
           this.waitOnBackground(run, what);
           continue;
         }
-        const limit = this.agentOf(run.agent).limit?.(screen, now);
+        const limit = this.limitFor(run, screen, now);
         if (limit) {
           await this.stoppedOnLimit(run, limit, now);
           continue;
@@ -3519,7 +3531,7 @@ export class RunManager {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });
         } else if (run.status === "working" && now - run.last_event_at >= INPUT_QUIET_MS && !this.agentOf(run.agent).busy(screen)) {
-          const limit = this.agentOf(run.agent).limit?.(screen, now);
+          const limit = this.limitFor(run, screen, now);
           if (limit) {
             await this.stoppedOnLimit(run, limit, now);
             continue;

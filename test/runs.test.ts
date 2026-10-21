@@ -1000,6 +1000,17 @@ describe("a usage limit", () => {
   });
   const types = (id: string) => db.runEvents(id).map((e) => e.type);
 
+  it("does not stop a subscription run for a command's Too Many Requests output", async () => {
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "The test command printed 429 Too Many Requests. I will inspect it." });
+      expect(types(run.id)).not.toContain("limit.hit");
+      expect(db.getRun(run.id)?.stage ?? "").not.toContain("usage limit");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says so on the run, opens no card, pings nobody, and lifts when the agent resumes the session", async () => {
     try {
       const run = await runs.start(ISSUE, "dispatcher");
@@ -1149,6 +1160,21 @@ describe("a pool of accounts", () => {
     const second = await runs.start(OTHER, "dispatcher");
     expect(second.account).toBe("main");
     vi.useRealTimers();
+  });
+
+  it("keeps choosing Bedrock after a failed first turn recorded no tokens", async () => {
+    try {
+      const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 1, expires: "2030-12-31" } };
+      deps.accounts = () => [access, ...accounts()];
+      vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+      runs = new RunManager(deps);
+      const first = await runs.start(ISSUE, "dispatcher");
+      db.recordUsage(first.id, { source: "transcript", model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+      const second = await runs.start(OTHER, "dispatcher");
+      expect(second.account).toBe("credits");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
@@ -4756,6 +4782,21 @@ describe("a mixed pool: agent auto", () => {
       const third = await runs.start(ISSUE, "owner");
       expect(asked).toHaveLength(2);
       expect(db.getRun(third.id)).toMatchObject({ agent: "codex", account: "cx" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to Claude after a failed Codex readiness check even with another Codex account", async () => {
+    try {
+      ready = "commit signing needs a key";
+      deps.accounts = () => [...accounts(), { name: "cy", agent: "codex", home: "/home/sample/.shogun/accounts/cy" }];
+      runs = new RunManager(deps);
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "claude", account: "main" });
+      expect(asked).toHaveLength(1);
+      expect(db.runEvents(run.id).find((e) => e.type === "run.warn")?.summary).toContain("the run goes on claude instead");
     } finally {
       vi.useRealTimers();
     }

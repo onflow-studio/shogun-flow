@@ -49,7 +49,7 @@ import {
 } from "../src/core/accounts.ts";
 import { Db } from "../src/core/db.ts";
 import { balanceOf, HomeConfigSchema, loginFolders } from "../src/home.ts";
-import { bedrockCost, bedrockSpend } from "../src/core/bedrock.ts";
+import { bedrockCost, bedrockSpend, readBedrockThrottle } from "../src/core/bedrock.ts";
 
 const NOW = new Date(2026, 9, 10, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -198,6 +198,15 @@ describe("the pool of accounts", () => {
     expect(bedrockCost(row)).toBeCloseTo(22.05);
     expect(bedrockSpend([row], NOW)).toMatchObject({ spent: 22.05, burnPerDay: 22.05, unknown: false });
     expect(bedrockSpend([{ ...row, model: "unknown" }], NOW).unknown).toBe(true);
+    expect(bedrockCost({ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(0);
+    expect(bedrockSpend([{ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }], NOW)).toMatchObject({ spent: 0, unknown: false });
+    expect(bedrockCost({ ...row, model: null })).toBeNull();
+  });
+
+  it("reads only Claude Code's Bedrock throttle error near the end", () => {
+    expect(readBedrockThrottle("API Error: ThrottlingException: Rate exceeded", NOW)).toEqual({ what: "Bedrock throttled requests", resetsAt: NOW + 5 * 60_000 });
+    expect(readBedrockThrottle("test output: 429 Too Many Requests", NOW)).toBeNull();
+    expect(readBedrockThrottle(`API Error: ThrottlingException\n${"later output\n".repeat(12)}`, NOW)).toBeNull();
   });
 
   it("with three accounts at different usage and live runs, a new run takes the lowest score", () => {
