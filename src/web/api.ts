@@ -435,9 +435,11 @@ export function scoped(path: string, project = current): string {
   return `/api/p/${encodeURIComponent(project ?? "")}${path}`;
 }
 
-/** A page of the board: under `#/p/<project>` once there is more than one project; the Inbox is every project's, filtered to one. */
+/** A page of the board: under `#/p/<project>` once there is more than one project; Inbox, Next, Now and Done are every project's, filtered to one. */
 export function link(path: string, project = current): string {
-  if (path === "/inbox") return names.length > 1 && project ? `#/inbox?project=${project}` : "#/inbox";
+  // The four board-wide views have no project page of their own: one project's is the view filtered to it.
+  const board = /^\/(inbox|next|now|done)$/.exec(path);
+  if (board) return names.length > 1 && project ? `${path === "/now" ? "#/now" : `#${path}`}?project=${project}` : path === "/now" ? "#/" : `#${path}`;
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }
 

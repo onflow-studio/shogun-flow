@@ -1,7 +1,7 @@
 // The rail's project selector: one project's pages at a time, the others a pick away.
 
 import { teamName, teamsOf } from "../teams.ts";
-import type { View } from "./route.ts";
+import { boardHref, isBoardView, type View } from "./route.ts";
 
 /** Each project's short name: the repository without its owner, unless another project shares that name. */
 export function railNames(projects: string[]): Map<string, string> {
@@ -188,4 +188,66 @@ export function moveTeam(projects: string[], team: string, to: number, teamOf: (
     to,
   );
   return [...names.flatMap((n) => named.find((g) => g.name === n)!.projects), ...groups.filter((g) => g.name === null).flatMap((g) => g.projects)];
+}
+
+// ---- the navigation: places, then projects (the redesign's two columns) ----
+
+const FOLD_KEY = "shogun.nav.folded";
+
+/** Whether the places column is folded to its icons, kept in this browser. */
+export function readFolded(): boolean {
+  try {
+    return localStorage.getItem(FOLD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeFolded(folded: boolean): void {
+  try {
+    if (folded) localStorage.setItem(FOLD_KEY, "1");
+    else localStorage.removeItem(FOLD_KEY);
+  } catch {}
+}
+
+/** What the projects column knows of one project: open cards waiting for the owner, live runs. */
+export interface ProjectSignal {
+  project: string;
+  needs: number;
+  live: number;
+}
+
+/**
+ * The projects column's two groups, each in the owner's order: active (a card waits, agents work, or it is the one picked)
+ * and quiet (every other).
+ */
+export function splitProjects(projects: string[], signals: ProjectSignal[], picked: string | null): { active: string[]; quiet: string[] } {
+  const loud = (p: string) => {
+    const s = signals.find((x) => x.project === p);
+    return p === picked || (!!s && (s.needs > 0 || s.live > 0));
+  };
+  return { active: projects.filter(loud), quiet: projects.filter((p) => !loud(p)) };
+}
+
+/** The project's dot in the column: magenta while a card waits, cyan while agents work, none otherwise. */
+export function projectDot(signal: ProjectSignal | undefined): "needs" | "live" | null {
+  if (!signal) return null;
+  return signal.needs > 0 ? "needs" : signal.live > 0 ? "live" : null;
+}
+
+/**
+ * Where picking a project (or All projects, null) goes from the page open: a board-wide view stays and is filtered;
+ * a project's own page (Timeline, Team, Settings, …) stays in the new project (All projects goes to Now); the pages
+ * across projects (Status, Machine, Jarvis, the old Home, adding a repository) go to Now, filtered.
+ */
+export function pickTarget(project: string | null, view: View, id: string | null, started: boolean): string {
+  if (isBoardView(view)) return boardHref(view, project);
+  if (project && PROJECT_PAGES.includes(view)) return switchTarget(project, view, id, started);
+  if (project && (view === "setup" || view === "settings")) return switchTarget(project, view, id, started);
+  return boardHref("now", project);
+}
+
+/** Setup in the navigation: the picked project's Settings, or the Machine page for all projects. */
+export function setupHref(project: string | null): string {
+  return project ? `#/p/${project}/settings` : "#/machine";
 }

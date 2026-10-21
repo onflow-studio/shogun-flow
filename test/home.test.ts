@@ -417,7 +417,7 @@ describe("addresses that open no page of their own", () => {
       expect(parseRoute(`#/p/acme/widgets/${page}/abc123`)).toMatchObject({ project: "acme/widgets", view: "history", id: "abc123", moved: "#/p/acme/widgets/history/abc123" });
     }
     expect(parseRoute("#/p/acme/widgets/planning/not-queued")).toMatchObject({ view: "planning", id: "not-queued", moved: null });
-    expect(parseRoute("#/p/acme/widgets/done")).toMatchObject({ view: "done", id: null, moved: null });
+    expect(parseRoute("#/p/acme/widgets/done")).toMatchObject({ view: "done", id: null, moved: "#/done?project=acme/widgets", filter: "acme/widgets" });
   });
 
   it("lands an unknown settings tab on Tracker once: the address it goes to moves nowhere", () => {

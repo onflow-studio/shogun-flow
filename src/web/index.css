@@ -38,6 +38,8 @@
   --color-stage-reviewing: #8c9eff;
   --color-stage-ready: #ede95c;
   --color-stage-merged: #39ff9e;
+  /* The deep end of the light running round a live card: periwinkle into the dark. */
+  --color-light-deep: #3a3f9e;
 
   --font-ui: -apple-system, "SF Pro Text", Inter, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -108,12 +110,30 @@ kbd,
   background: var(--color-accent-dim);
 }
 
+/* Dark, thin scrollbars everywhere. */
+:root {
+  color-scheme: dark;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-raised) transparent;
+}
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  background: var(--color-raised);
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-top);
+  background-clip: padding-box;
 }
 
 @layer base {
@@ -1946,4 +1966,686 @@ main {
   height: 2px;
   background: var(--light-x);
   pointer-events: none;
+}
+
+/* ==== the redesign's shell (SPEC "Navigation"): two labelled columns under a 64px header row ==== */
+.shell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  height: 100%;
+}
+.shell-main {
+  min-width: 0;
+  overflow: auto;
+  position: relative;
+}
+.nav {
+  display: grid;
+  grid-template-columns: 220px 236px;
+  grid-template-rows: 64px minmax(0, 1fr);
+  background: var(--color-surface);
+  min-height: 0;
+  height: 100%;
+}
+.nav-brand,
+.nav-side-head {
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 17px;
+  font-weight: 600;
+}
+.nav-brand {
+  gap: 10px;
+  background: var(--color-bg);
+  border-right: 1px solid var(--color-border);
+}
+.nav-brand .mark {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 17px;
+  background: var(--light-x);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  cursor: default;
+}
+.nav-brand .fold {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: 16px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+.nav-brand .fold:hover {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.nav-places {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 18px 12px 14px;
+  background: var(--color-bg);
+  border-right: 1px solid var(--color-border);
+  min-height: 0;
+}
+.nav-places .spacer {
+  flex: 1;
+}
+.nav-label {
+  padding: 4px 10px 10px;
+}
+.nav-place {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  color: var(--color-text);
+  font-size: 15px;
+  text-decoration: none;
+}
+.nav-place svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: var(--color-muted);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nav-place:hover {
+  background: var(--color-surface);
+}
+.nav-place[aria-current="page"] {
+  background: var(--color-raised);
+  font-weight: 500;
+}
+.nav-place[aria-current="page"] svg {
+  stroke: var(--color-accent);
+}
+.nav-place .n {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.nav-place .n.signal {
+  color: var(--color-signal);
+}
+.nav-orb {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--color-accent) 60%, #fff), var(--color-accent) 35%, var(--color-info) 75%, var(--color-light-deep));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+.nav-place:hover .nav-orb {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--color-accent) 70%, transparent);
+}
+.nav-projects {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  overflow-y: auto;
+  min-width: 0;
+  min-height: 0;
+}
+.nav-group {
+  padding: 16px 10px 6px;
+}
+.nav-project {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--color-text);
+  font-size: 14px;
+  text-decoration: none;
+}
+.nav-project:hover {
+  background: var(--color-raised);
+}
+.nav-project[aria-current="true"] {
+  background: var(--color-raised);
+  font-weight: 500;
+}
+.nav-project .sq {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+.nav-project .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.nav-dot.needs {
+  background: var(--color-signal);
+  box-shadow: 0 0 8px var(--color-signal);
+}
+.nav-dot.live {
+  background: var(--color-accent);
+  box-shadow: 0 0 8px var(--color-accent);
+  animation: nav-pulse 2.4s ease-in-out infinite;
+}
+@keyframes nav-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+/* Folded: the places column keeps its icons (64px), the counts as small badges; `>_` unfolds it. */
+.nav[data-folded] {
+  grid-template-columns: 64px 236px;
+}
+.nav[data-folded] .nav-brand {
+  padding: 0;
+  justify-content: center;
+}
+.nav[data-folded] .nav-brand .mark {
+  cursor: pointer;
+}
+.nav[data-folded] .nav-brand .word,
+.nav[data-folded] .nav-brand .fold,
+.nav[data-folded] .nav-place .label {
+  display: none;
+}
+.nav[data-folded] .nav-label {
+  visibility: hidden;
+}
+.nav[data-folded] .nav-places {
+  padding-inline: 8px;
+}
+.nav[data-folded] .nav-place {
+  justify-content: center;
+  padding: 10px 0;
+  position: relative;
+}
+.nav[data-folded] .nav-place .n {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  margin: 0;
+  font-size: 10.5px;
+}
+
+/* The page header: 64px with a hairline under it, sticky at the top of the page's column. */
+.page-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 64px;
+  padding: 0 32px;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.page-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.page-header .search-box {
+  margin-left: 24px;
+}
+.page-header-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: var(--color-muted);
+  font-size: 13px;
+  flex: none;
+}
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 300px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 14px;
+  flex: none;
+}
+.search-box:focus-within {
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  color: var(--color-text);
+  font: inherit;
+}
+.search-box input::placeholder {
+  color: var(--color-muted);
+}
+.search-box input::-webkit-search-cancel-button {
+  display: none;
+}
+.search-box kbd {
+  font-size: 11px;
+  background: var(--color-raised);
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--color-muted);
+}
+/* A board view's body: the page's padding under the header. */
+.board-body {
+  padding: 24px 32px 96px;
+}
+.board-notice {
+  padding: 8px 32px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-warning);
+  font-size: 13px;
+}
+.shell-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  font-size: 13px;
+  text-transform: none;
+}
+.shell-toasts > * {
+  background: var(--color-top);
+  border-radius: 10px;
+  padding: 8px 14px;
+  box-shadow: 0 18px 48px -16px #000;
+  pointer-events: auto;
+}
+.shell-toasts:empty {
+  display: none;
+}
+
+/* The small caps label over a group: the only uppercase left. */
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+/* ==== issue cards (cards.tsx): the surface, radius 10, no border; space between them instead of hairlines ==== */
+.issue-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+  text-transform: none;
+  transition: background-color 150ms var(--ease-snap);
+}
+.issue-card[role="button"] {
+  cursor: pointer;
+}
+.issue-card[role="button"]:hover,
+.issue-card[aria-selected="true"] {
+  background: var(--color-raised);
+}
+.issue-card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+/* Needs the owner: a straight magenta left edge, square left corners. */
+.issue-card[data-needs] {
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  box-shadow: inset 2px 0 0 var(--color-signal);
+}
+/* An agent works on it: the light (cyan into periwinkle) running round its border; still under reduced motion. */
+.issue-card[data-live] {
+  border: 1.5px solid transparent;
+  padding: 10.5px 12.5px;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    conic-gradient(from var(--spin), var(--color-accent), var(--color-info), var(--color-light-deep) 40%, transparent 55%, transparent 80%, var(--color-accent)) border-box;
+  animation: issue-spin 3.2s linear infinite;
+}
+.issue-card[data-live][role="button"]:hover,
+.issue-card[data-live][aria-selected="true"] {
+  background:
+    linear-gradient(var(--color-raised), var(--color-raised)) padding-box,
+    conic-gradient(from var(--spin), var(--color-accent), var(--color-info), var(--color-light-deep) 40%, transparent 55%, transparent 80%, var(--color-accent)) border-box;
+}
+@keyframes issue-spin {
+  to {
+    --spin: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .issue-card[data-live],
+  .nav-dot.live {
+    animation: none;
+  }
+}
+.ic-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.ic-meta .issue-ref {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.ic-meta .right {
+  margin-left: auto;
+}
+.ic-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.issue-card[data-quiet] .ic-title {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.ic-sum {
+  font-size: 13px;
+  color: var(--color-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ic-state {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.ic-state[data-tone="needs"] {
+  color: var(--color-signal);
+  font-weight: 500;
+}
+.ic-state[data-tone="accent"] {
+  color: var(--color-accent);
+}
+.ic-state .ic {
+  font-size: 11px;
+  flex: none;
+}
+.project-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.project-tag .sq {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  flex: none;
+}
+.project-tag .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.role-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.role-chip .sq {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+.role-chip .role {
+  color: var(--color-text);
+  font-weight: 500;
+}
+.role-chip .doing {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==== the issue hover card (IssueHover.tsx) ==== */
+.issue-ref {
+  font-family: var(--font-mono);
+  text-transform: none;
+  cursor: default;
+  text-decoration: underline dotted color-mix(in srgb, var(--color-muted) 45%, transparent);
+  text-underline-offset: 3px;
+}
+.issue-ref code {
+  text-decoration: inherit;
+}
+.hover-card {
+  position: fixed;
+  z-index: 70;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  background: var(--color-top);
+  border-radius: 12px;
+  box-shadow:
+    0 18px 48px -16px #000,
+    0 0 0 1px color-mix(in srgb, #fff 4%, transparent);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--color-text);
+  animation: hc-in 120ms var(--ease-snap);
+}
+@keyframes hc-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.hc-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.hc-meta .mono {
+  font-size: 11.5px;
+}
+.hc-sq {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+}
+.hc-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.hc-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-muted);
+}
+.hc-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text);
+  font-weight: 500;
+}
+.hc-stage i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.hc-desc {
+  font-size: 13px;
+  color: var(--color-muted);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hover-card .hc-link {
+  font-size: 12.5px;
+  color: var(--color-muted);
+  text-decoration: none;
+  padding-top: 2px;
+}
+.hover-card .hc-link:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+/* Phone: the places become a bar across the top, the projects column hides. */
+@media (max-width: 760px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .nav,
+  .nav[data-folded] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    height: auto;
+  }
+  .nav-brand,
+  .nav-side-head,
+  .nav-projects,
+  .nav-label,
+  .nav-places .spacer {
+    display: none;
+  }
+  .nav-places {
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 6px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .nav-place,
+  .nav[data-folded] .nav-place {
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    padding: 6px 8px;
+    position: relative;
+  }
+  .nav[data-folded] .nav-place .label {
+    display: inline;
+  }
+  .nav-place .n {
+    position: absolute;
+    top: 0;
+    right: 2px;
+    margin: 0;
+    font-size: 10px;
+  }
+  .page-header {
+    padding: 0 16px;
+    height: 56px;
+  }
+  .page-header .search-box {
+    display: none;
+  }
+  .board-body {
+    padding: 20px 16px 96px;
+  }
+}
+
+/* The help's key, quiet at the foot of the projects column. */
+.nav-foot {
+  margin-top: auto;
+  padding: 12px 10px 0;
+}
+.shell-help {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.shell-help:hover {
+  color: var(--color-text);
+  background: var(--color-raised);
+}
+
+/* An old page (Timeline, Team, Settings, …) under the page header: it keeps the height it had, scrolling on its own. */
+.old-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.old-page-body {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.old-page > .page-header {
+  position: static;
+  flex: none;
+}
+
+/* Setup's corner in the page header: Settings, Team, Machine. */
+.setup-links {
+  display: flex;
+  gap: 14px;
+  font-size: 13px;
+}
+.setup-links a {
+  color: var(--color-muted);
+  text-decoration: none;
+}
+.setup-links a:hover,
+.setup-links a[aria-current="page"] {
+  color: var(--color-text);
 }

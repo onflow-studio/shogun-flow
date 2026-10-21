@@ -1,0 +1,204 @@
+// The redesign's shell (SPEC "Navigation"): two labelled columns on the left (the places, then the projects) under a
+// 64px header row that runs across the page, and the page header every view renders at the top of its own column.
+//
+// A view gets `BoardViewProps`: the project picked (null for all projects), the projects served, the data the board
+// already polls, the open item's id from the address, and the search box's query. It renders `<PageHeader>` itself,
+// passing `search` through, so the box follows the project filter and ⌘K focuses it.
+
+import type { ReactNode } from "react";
+import type { Overview, State } from "./api.ts";
+import { projectHue, shortProject } from "./cards.tsx";
+import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects } from "./rail.ts";
+import { boardHref, type BoardView, type View } from "./route.ts";
+
+/** The search box's state: the query typed, how to change it, and the project it searches (null for all). */
+export interface SearchProps {
+  query: string;
+  onQuery(query: string): void;
+  project: string | null;
+}
+
+/** What each of the four views (Now, Next, Inbox, Done) is given by the shell. */
+export interface BoardViewProps {
+  /** The project picked in the projects column; null for all projects. */
+  project: string | null;
+  /** Every project the daemon serves, in the owner's order. */
+  projects: string[];
+  /** The overview the board polls: every project's rows, live runs, open and snoozed cards; null until the first read. */
+  overview: Overview | null;
+  /** The state of the project picked (or, for all projects, of the last one read); null until the first read. */
+  state: State | null;
+  /** The id after the view in the address (`#/inbox/12`, `#/now/SKL-4`), for the item to open; null for none. */
+  id: string | null;
+  /** The page header's search box: pass it to `<PageHeader search>`; filter the view by `search.query`. */
+  search: SearchProps;
+  /** Moves each time the board's data is read again. */
+  tick: number;
+  /** A role's place in the project's roles, for its hue (`RoleChip index`). */
+  roleIndex(role: string): number;
+  /** Shows an error in the shell's toast. */
+  onError(message: string): void;
+}
+
+// ---- icons: line drawings on a 24 grid, stroked in the place's colour ----
+
+const PATHS: Record<BoardView | "setup", ReactNode> = {
+  inbox: (
+    <>
+      <path d="M3 13h5l1.5 2.5h5L16 13h5" />
+      <path d="M5 5h14l2 8v6H3v-6z" />
+    </>
+  ),
+  next: (
+    <>
+      <path d="M5 12h13" />
+      <path d="M13 6l6 6-6 6" />
+    </>
+  ),
+  now: (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  done: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  setup: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />
+    </>
+  ),
+};
+
+function PlaceIcon({ place }: { place: BoardView | "setup" }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      {PATHS[place]}
+    </svg>
+  );
+}
+
+const PLACES: Array<{ view: BoardView; label: string }> = [
+  { view: "inbox", label: "Inbox" },
+  { view: "next", label: "Next" },
+  { view: "now", label: "Now" },
+  { view: "done", label: "Done" },
+];
+
+/** The pages Setup stands for in the navigation: lit while one of them is open. */
+const SETUP_PAGES: View[] = ["settings", "team", "machine", "setup", "add", "status", "timeline", "planning", "development", "merge", "history", "activity", "overview"];
+
+/** Each project's open cards and live runs, from the overview. */
+export function projectSignals(overview: Overview | null): ProjectSignal[] {
+  if (!overview) return [];
+  return overview.projects.map((r) => ({ project: r.project, needs: overview.cards.filter((c) => c.project === r.project).length, live: overview.runs.filter((x) => x.project === r.project).length }));
+}
+
+export interface NavProps {
+  view: View;
+  id: string | null;
+  /** The project picked; null for all projects. */
+  project: string | null;
+  projects: string[];
+  overview: Overview | null;
+  folded: boolean;
+  onFold(folded: boolean): void;
+  /** At the projects column's foot: the help's key. */
+  foot?: ReactNode;
+}
+
+/** The two columns: the places (Inbox, Next, Now, Done; Jarvis and Setup at the foot) and the projects. */
+export function Nav({ view, id, project, projects, overview, folded, onFold, foot }: NavProps) {
+  const signals = projectSignals(overview);
+  const needs = overview?.cards.length ?? 0;
+  const live = overview?.runs.length ?? 0;
+  const { active, quiet } = splitProjects(projects, signals, project);
+  const started = (p: string) => overview?.projects.find((r) => r.project === p)?.started ?? true;
+  const row = (p: string | null) => {
+    const dot = p ? projectDot(signals.find((s) => s.project === p)) : null;
+    return (
+      <li key={p ?? "all"}>
+        <a href={pickTarget(p, view, id, p ? started(p) : true)} className="nav-project" data-project={p ?? ""} aria-current={p === project ? "true" : undefined} title={p ?? "every project"}>
+          {p && <span className="sq" aria-hidden="true" style={{ background: projectHue(p) }} />}
+          <span className="name">{p ? shortProject(p) : "All projects"}</span>
+          {dot && <span className={`nav-dot ${dot}`} role="img" aria-label={dot === "needs" ? "needs you" : "agents at work"} />}
+        </a>
+      </li>
+    );
+  };
+  return (
+    <nav className="nav normal-case" data-folded={folded || undefined} aria-label="menu">
+      <div className="nav-brand">
+        <button type="button" className="mark" onClick={() => folded && onFold(false)} aria-label={folded ? "show the menu's names" : "shogun-flow"} tabIndex={folded ? 0 : -1}>
+          &gt;_
+        </button>
+        <span className="word">shogun-flow</span>
+        <button type="button" className="fold" onClick={() => onFold(true)} aria-label="fold the menu to its icons" title="fold to icons">
+          «
+        </button>
+      </div>
+      <div className="nav-side-head">Projects</div>
+      <div className="nav-places">
+        <div className="section-label nav-label">Work</div>
+        {PLACES.map((p) => (
+          <a key={p.view} href={boardHref(p.view, project)} className="nav-place" aria-current={view === p.view ? "page" : undefined} title={p.label}>
+            <PlaceIcon place={p.view} />
+            <span className="label">{p.label}</span>
+            {p.view === "inbox" && needs > 0 && <span className="n signal" aria-label={`${needs} need you`}>{needs}</span>}
+            {p.view === "now" && live > 0 && <span className="n" aria-label={`${live} agents at work`}>{live}</span>}
+          </a>
+        ))}
+        <span className="spacer" />
+        <a href="#/jarvis" className="nav-place" aria-current={view === "jarvis" ? "page" : undefined} title="Talk to Jarvis">
+          <span className="nav-orb" aria-hidden="true" />
+          <span className="label">Jarvis</span>
+        </a>
+        <a href={setupHref(project)} className="nav-place" aria-current={SETUP_PAGES.includes(view) ? "page" : undefined} title={project ? `Setup: ${project}` : "Setup: the machine"}>
+          <PlaceIcon place="setup" />
+          <span className="label">Setup</span>
+        </a>
+      </div>
+      <div className="nav-projects">
+        <ul>{row(null)}</ul>
+        {active.length > 0 && (
+          <>
+            <div className="section-label nav-group">Active</div>
+            <ul>{active.map(row)}</ul>
+          </>
+        )}
+        {quiet.length > 0 && (
+          <>
+            <div className="section-label nav-group">Quiet</div>
+            <ul>{quiet.map(row)}</ul>
+          </>
+        )}
+        {foot && <div className="nav-foot">{foot}</div>}
+      </div>
+    </nav>
+  );
+}
+
+/** The search box's words: what it searches. */
+export function searchPlaceholder(project: string | null): string {
+  return project ? `Search ${shortProject(project)}` : "Search all projects";
+}
+
+/** The page header: the title at 20/600, the search box (when the page has one), and a slot at the right (the pulse). */
+export function PageHeader({ title, search, right }: { title: ReactNode; search?: SearchProps | null; right?: ReactNode }) {
+  return (
+    <header className="page-header normal-case">
+      <h1>{title}</h1>
+      {search && (
+        <label className="search-box">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="M20 20l-4-4" />
+          </svg>
+          <input type="search" data-board-search value={search.query} onChange={(e) => search.onQuery(e.target.value)} placeholder={searchPlaceholder(search.project)} aria-label={searchPlaceholder(search.project)} aria-keyshortcuts="Meta+K" />
+          <kbd aria-hidden="true">⌘K</kbd>
+        </label>
+      )}
+      {right && <div className="page-header-right">{right}</div>}
+    </header>
+  );
+}

@@ -79,22 +79,21 @@ export function goShortcuts(many: boolean): Shortcut[] {
   return [
     ...(many
       ? [
-          { keys: "g a", does: "overview" },
-          { keys: "g j", does: "pick a project: type to filter" },
+          { keys: "g a", does: "now, every project's" },
           { keys: "[ ]", does: "the previous and next project, on the same page" },
         ]
       : []),
-    { keys: "g h", does: "home" },
+    { keys: "g h", does: "now: the issues in motion" },
     { keys: "g k", does: "Jarvis, when it is on: talk about every project. space talks and ends, m mutes" },
     { keys: "g u", does: "status: every project's stages, what stopped, recent, next, the machine" },
     { keys: "g l", does: "timeline" },
-    { keys: "g w", does: "what's next: the product manager and its suggestions" },
+    { keys: "g w", does: "next: what is lined up, the backlog and the product manager" },
     { keys: "g i", does: "inbox: every project's" },
     { keys: "g p", does: "planning" },
     { keys: "g d", does: "development" },
     { keys: "g r", does: "development (runs)" },
     { keys: "g m", does: "merge" },
-    { keys: "g n", does: "done" },
+    { keys: "g n", does: "done: what got merged" },
     { keys: "g y", does: "history" },
     { keys: "g v", does: "activity" },
     { keys: "g t", does: "team" },

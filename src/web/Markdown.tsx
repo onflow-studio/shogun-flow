@@ -1,21 +1,30 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { IssueRef, refOfCode, withRefs } from "./IssueHover.tsx";
 import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
 
-function inlines(xs: Inline[]): ReactNode[] {
+/**
+ * The project the text is about, for its references: Linear keys are hoverable anywhere, `#123` and `PR #123` only
+ * where the project is known. Set while one message renders (rendering is synchronous), never across messages.
+ */
+let refProject: string | null = null;
+
+function inlines(xs: Inline[], refs = true): ReactNode[] {
   return xs.map((x, i) => {
     switch (x.t) {
       case "text":
-        return x.text;
-      case "code":
-        return <code key={i}>{x.text}</code>;
+        return refs ? <Fragment key={i}>{withRefs(x.text, refProject)}</Fragment> : x.text;
+      case "code": {
+        const ref = refs ? refOfCode(x.text, refProject) : null;
+        return ref ? <IssueRef key={i} project={ref.project} issue={ref.issue} pr={ref.pr} label={<code>{x.text}</code>} /> : <code key={i}>{x.text}</code>;
+      }
       case "strong":
-        return <strong key={i}>{inlines(x.children)}</strong>;
+        return <strong key={i}>{inlines(x.children, refs)}</strong>;
       case "em":
-        return <em key={i}>{inlines(x.children)}</em>;
+        return <em key={i}>{inlines(x.children, refs)}</em>;
       case "link":
         return (
           <a key={i} href={x.href} target="_blank" rel="noopener noreferrer">
-            {inlines(x.children)}
+            {inlines(x.children, false)}
           </a>
         );
     }
@@ -93,8 +102,18 @@ function block(b: Block, i: number): ReactNode {
   }
 }
 
-/** A message in markdown, rendered as React elements: no HTML from the text is ever parsed. */
-export const Markdown = memo(function Markdown({ text, className = "" }: { text: string; className?: string }) {
-  const blocks = useMemo(() => parseMarkdown(text).map(block), [text]);
+/**
+ * A message in markdown, rendered as React elements: no HTML from the text is ever parsed. Issue references in it are
+ * hoverable (`IssueHover.tsx`): Linear keys anywhere, `#123` and `PR #123` when `project` names the project it is about.
+ */
+export const Markdown = memo(function Markdown({ text, className = "", project = null }: { text: string; className?: string; project?: string | null }) {
+  const blocks = useMemo(() => {
+    refProject = project;
+    try {
+      return parseMarkdown(text).map(block);
+    } finally {
+      refProject = null;
+    }
+  }, [text, project]);
   return <div className={`md verbatim ${className}`}>{blocks}</div>;
 });

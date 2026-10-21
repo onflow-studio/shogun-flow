@@ -338,11 +338,15 @@ describe("the board's addresses", () => {
   });
 
   it("reads every page of the new menu, and nothing for an unknown one", () => {
-    for (const view of ["timeline", "planning", "development", "merge", "done", "history", "activity", "team", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null, unknown: null });
+    for (const view of ["timeline", "planning", "development", "merge", "history", "activity", "team", "settings"]) expect(parseRoute(`#/p/acme/widgets/${view}`)).toEqual({ project: "acme/widgets", view, id: null, moved: null, unknown: null });
     // A project has no inbox of its own: its old address is the main Inbox filtered to it.
     expect(parseRoute("#/p/acme/widgets/inbox")).toEqual({ project: null, view: "inbox", id: null, moved: "#/inbox?project=acme/widgets", unknown: null, filter: "acme/widgets" });
     expect(parseRoute("#/inbox?project=acme/widgets")).toEqual({ project: null, view: "inbox", id: null, moved: null, unknown: null, filter: "acme/widgets" });
     expect(parseRoute("#/inbox")).toEqual({ project: null, view: "inbox", id: null, moved: null, unknown: null });
+    // Next, Now and Done are every project's too: a project's old address is the view filtered to it.
+    expect(parseRoute("#/p/acme/widgets/done")).toEqual({ project: null, view: "done", id: null, moved: "#/done?project=acme/widgets", unknown: null, filter: "acme/widgets" });
+    expect(parseRoute("#/p/acme/widgets/next")).toEqual({ project: null, view: "next", id: null, moved: "#/next?project=acme/widgets", unknown: null, filter: "acme/widgets" });
+    expect(parseRoute("#/now?project=acme/widgets")).toEqual({ project: null, view: "now", id: null, moved: null, unknown: null, filter: "acme/widgets" });
     expect(parseRoute("#/history/r7")).toEqual({ project: null, view: "history", id: "r7", moved: null, unknown: null });
     expect(parseRoute("#/p/acme/widgets/history?role=ci-fixer")).toEqual({ project: "acme/widgets", view: "history", id: null, moved: null, unknown: null, role: "ci-fixer" });
     expect(parseRoute("#/team?role=builder")).not.toHaveProperty("role");
@@ -355,7 +359,7 @@ describe("the board's addresses", () => {
     expect(route).toEqual({ project: "acme/widgets", view: "timeline", id: null, moved: "#/p/acme/widgets/timeline", unknown: "nowhere" });
     expect(unknownNotice(route)).toBe("no page `nowhere`; here is the timeline");
     expect(unknownNotice(parseRoute("#/p/acme/widgets/timeline"))).toBeNull();
-    expect(unknownNotice(parseRoute("#/nowhere"))).toBe("no page `nowhere`; here is Home");
+    expect(unknownNotice(parseRoute("#/nowhere"))).toBe("no page `nowhere`; here is Now");
   });
 
   it("names a project the board does not serve, so no other project is shown in its place", () => {
