@@ -20,6 +20,6 @@ export default defineConfig({
   build: { outDir: "../../dist/web", emptyOutDir: true },
   server: {
     port: 5174,
-    proxy: { "/api": { target: "http://127.0.0.1:4700", configure: (proxy) => proxy.on("proxyReq", (req) => req.setHeader("x-shogun-token", daemonToken())) } },
+    proxy: { "^/api/": { target: "http://127.0.0.1:4700", configure: (proxy) => proxy.on("proxyReq", (req) => req.setHeader("x-shogun-token", daemonToken())) } },
   },
 });
