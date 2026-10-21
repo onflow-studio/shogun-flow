@@ -1201,13 +1201,13 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ issue: { id: issue.id, title: issue.title, url: issue.url }, written: !issueFlags(issue).includes("no-done-when") });
   });
 
-  /** Queues issues from the audit or the planning page: to build (the ready label, or Linear's ready state), to plan first, or off both queues. */
+  /** Queues issues from the audit, the planning page or Next: to build (the ready label, or Linear's ready state), to plan first, off both queues, on the next list (`next`), or dropped (`drop`: closed where the tracker closes, else won't do). */
   app.post("/api/p/:project/issues/mark", async (c) => {
     const p = served(c);
     const ids = z.array(z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123")).max(MARK_MAX, `at most ${MARK_MAX} issues at a time`);
-    const body = z.object({ ready: ids.optional(), plan: ids.optional(), off: ids.optional() }).parse(await c.req.json());
-    const lists = { ready: [...new Set(body.ready ?? [])], plan: [...new Set(body.plan ?? [])], off: [...new Set(body.off ?? [])] };
-    const all = [...lists.ready, ...lists.plan, ...lists.off];
+    const body = z.object({ ready: ids.optional(), plan: ids.optional(), off: ids.optional(), next: ids.optional(), drop: ids.optional() }).parse(await c.req.json());
+    const lists = { ready: [...new Set(body.ready ?? [])], plan: [...new Set(body.plan ?? [])], off: [...new Set(body.off ?? [])], next: [...new Set(body.next ?? [])], drop: [...new Set(body.drop ?? [])] };
+    const all = [...lists.ready, ...lists.plan, ...lists.off, ...lists.next, ...lists.drop];
     if (!all.length) throw new Error("choose the issues to queue");
     if (all.length > MARK_MAX) throw new Error(`at most ${MARK_MAX} issues at a time`);
     const twice = [...new Set(all.filter((id, i) => all.indexOf(id) !== i))];
@@ -1217,14 +1217,17 @@ export function makeApi(d: ApiDeps): Hono {
       ready: "The owner queued this issue to build from shogun-flow's board.",
       plan: "The owner queued this issue to plan from shogun-flow's board: a planner writes it up first.",
       off: "The owner took this issue off shogun-flow's queue from the board.",
+      next: "The owner lined this issue up next from shogun-flow's board.",
+      drop: "The owner dropped this issue from shogun-flow's board.",
     };
-    const done: Record<keyof typeof lists, string[]> = { ready: [], plan: [], off: [] };
+    const done: Record<keyof typeof lists, string[]> = { ready: [], plan: [], off: [], next: [], drop: [] };
     let failed: string | null = null;
-    for (const as of ["ready", "plan", "off"] as const) {
+    for (const as of ["ready", "plan", "off", "next", "drop"] as const) {
       for (const id of lists[as]) {
         if (failed) break;
         try {
-          await p.tracker.mark(id, as, NOTE[as]);
+          if (as === "drop") await (p.tracker.close ? p.tracker.close(id, NOTE.drop) : p.tracker.mark(id, "wont-do", NOTE.drop));
+          else await p.tracker.mark(id, as, NOTE[as]);
           done[as].push(id);
         } catch (e) {
           failed = `${issueRef(id)}: ${(e as Error).message}`;
@@ -1235,7 +1238,9 @@ export function makeApi(d: ApiDeps): Hono {
     const queued = [done.ready.length ? `${refs(done.ready)} to build` : "", done.plan.length ? `${refs(done.plan)} to plan` : ""].filter(Boolean).join("; ");
     if (queued) db.addEvent(p.project, null, "owner", "issues.mark", `queued ${queued}`);
     if (done.off.length) db.addEvent(p.project, null, "owner", "issues.unmark", `took ${refs(done.off)} off the queue`);
-    const what = [queued ? `queued ${queued}` : "", done.off.length ? `took ${refs(done.off)} off the queue` : ""].filter(Boolean).join("; ");
+    if (done.next.length) db.addEvent(p.project, null, "owner", "issues.mark", `lined up ${refs(done.next)} next`);
+    if (done.drop.length) db.addEvent(p.project, null, "owner", "issues.drop", `dropped ${refs(done.drop)}`);
+    const what = [queued ? `queued ${queued}` : "", done.off.length ? `took ${refs(done.off)} off the queue` : "", done.next.length ? `lined up ${refs(done.next)} next` : "", done.drop.length ? `dropped ${refs(done.drop)}` : ""].filter(Boolean).join("; ");
     if (what) void d.dispatch();
     d.changed();
     if (failed) return c.json({ error: what ? `${what}, then stopped: ${failed}` : failed }, 400);

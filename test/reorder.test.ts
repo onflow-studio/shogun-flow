@@ -204,12 +204,13 @@ describe("reordering on the board", () => {
   it("filters the open view by the project picked, keeps the view, and folds the places to icons", async () => {
     const { el, done } = await mount("#/now");
     const nav = () => el.querySelector("nav[aria-label=menu]")!;
-    expect(el.querySelector("[data-stub=now]")).not.toBeNull();
+    expect(el.querySelector(".page-header h1")!.textContent).toBe("Now");
     expect(nav().querySelector("a.nav-project[aria-current=true]")!.getAttribute("data-project")).toBe("");
     expect(nav().querySelector<HTMLAnchorElement>('a.nav-project[data-project="acme/widgets"]')!.getAttribute("href")).toBe("#/now?project=acme/widgets");
     location.hash = "#/done?project=acme/widgets";
     await settle();
-    expect(el.querySelector("[data-stub=done]")!.textContent).toContain("acme/widgets");
+    expect(el.querySelector(".page-header h1")!.textContent).toBe("Done");
+    expect(el.querySelector<HTMLInputElement>("[data-board-search]")!.placeholder).toBe("Search widgets");
     // The places keep the filter: Inbox opens widgets' inbox.
     expect(nav().querySelector<HTMLAnchorElement>('a.nav-place[title="Inbox"]')!.getAttribute("href")).toBe("#/inbox?project=acme/widgets");
     // ⌘K focuses the search box.

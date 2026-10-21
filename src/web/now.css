@@ -1,0 +1,399 @@
+/* Now (NowView.tsx) and the issue panel (IssuePanel.tsx). Tokens from index.css / DESIGN.md; the card itself is
+   `.issue-card` in index.css. */
+
+/* ---- the header's pulse: agents on it · need you · merged this week → ---- */
+.now-pulse {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: var(--color-muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.now-pulse b {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.now-pulse .needs,
+.now-pulse .needs b {
+  color: var(--color-signal);
+}
+.now-pulse a {
+  color: var(--color-muted);
+  text-decoration: none;
+}
+.now-pulse a:hover {
+  color: var(--color-text);
+}
+.now-pulse.in-body {
+  display: none;
+}
+
+.now-nothing {
+  margin: 0 0 20px;
+  color: var(--color-muted);
+  font-size: 14px;
+}
+
+/* ---- the board: five columns; an empty one a narrow strip ---- */
+.now-wrap {
+  container-type: inline-size;
+}
+.now-board {
+  display: grid;
+  grid-template-columns: var(--now-cols, repeat(5, minmax(0, 1fr)));
+  gap: 16px;
+  align-items: start;
+}
+/* Too narrow for five columns side by side: they scroll sideways at a readable width. */
+@container (max-width: 820px) {
+  .now-board {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 240px;
+    overflow-x: auto;
+    padding-bottom: 12px;
+  }
+  .now-col[data-empty] {
+    width: 110px;
+  }
+}
+.now-col {
+  min-width: 0;
+}
+.now-col-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 10px;
+  margin-bottom: 12px;
+  border-bottom: 2px solid var(--color-border);
+  white-space: nowrap;
+}
+.now-col-head .sq {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+.now-col-head .t {
+  font-weight: 600;
+  font-size: 14px;
+}
+.now-col-head .c {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.now-col-head .note {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.now-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.now-empty {
+  color: var(--color-dim);
+  font-size: 13px;
+  padding: 12px 2px;
+}
+.now-parent {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 2px 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.now-parent .ic {
+  color: var(--color-dim);
+  flex: none;
+}
+.now-parent .pt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.now-parent .pn {
+  margin-left: auto;
+  white-space: nowrap;
+  flex: none;
+}
+.now-fold {
+  align-self: flex-start;
+  color: var(--color-muted);
+  font-size: 13px;
+  padding: 8px 4px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.now-fold:hover {
+  color: var(--color-text);
+}
+
+/* ---- phone: the columns stack, the pulse moves under the header ---- */
+@media (max-width: 760px) {
+  .now-pulse.in-head {
+    display: none;
+  }
+  .now-pulse.in-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin-bottom: 20px;
+  }
+  .now-board {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-auto-flow: row;
+    gap: 28px;
+    overflow: visible;
+  }
+  .now-col[data-empty] {
+    width: auto;
+  }
+}
+
+/* ---- the issue panel: a 480px drawer from the right, full screen on a phone ---- */
+.ip-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgb(0 0 0 / 0.45);
+  animation: ip-fade 200ms var(--ease-snap);
+}
+.ip-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 51;
+  width: min(480px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-top);
+  color: var(--color-text);
+  box-shadow: -24px 0 48px -24px #000;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.4;
+  animation: ip-in 250ms var(--ease-snap);
+}
+@keyframes ip-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ip-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ip-scrim,
+  .ip-drawer {
+    animation: none;
+  }
+}
+.ip-close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--color-muted);
+  font-size: 18px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.ip-close:hover {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+.ip-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.ip-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 40px;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.ip-meta .issue-ref {
+  font-size: 12.5px;
+}
+.ip-head h2 {
+  margin: 8px 0 10px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.ip-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ip-label {
+  font-size: 12px;
+  color: var(--color-muted);
+  background: var(--color-raised);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.ip-quiet {
+  margin: 0;
+  color: var(--color-muted);
+}
+.ip-track {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.ip-track li {
+  font-size: 11px;
+  color: var(--color-dim);
+  padding-top: 8px;
+  border-top: 3px solid var(--color-border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ip-track li[data-at="done"] {
+  border-color: var(--color-muted);
+  color: var(--color-muted);
+}
+.ip-track li[data-at="now"] {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+  font-weight: 600;
+}
+.ip-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+}
+.ip-needs {
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  box-shadow: inset 2px 0 0 var(--color-signal);
+}
+.ip-q {
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ip-btn {
+  align-self: flex-start;
+  background: var(--color-accent);
+  color: #001018;
+  font-weight: 600;
+  font-size: 14px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  text-decoration: none;
+}
+.ip-btn:hover {
+  filter: brightness(1.1);
+}
+.ip-btn:focus-visible {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
+}
+.ip-agent {
+  cursor: default;
+}
+.ip-drawer h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.ip-earlier {
+  font-weight: 400;
+}
+.ip-what {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ip-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ip-steps li {
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 0;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.ip-steps li::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-dim);
+  transform: translateY(-1px);
+}
+.ip-steps li[data-latest] {
+  color: var(--color-text);
+}
+.ip-steps li[data-latest]::before {
+  background: var(--color-accent);
+  box-shadow: 0 0 8px var(--color-accent);
+}
+.ip-steps .t {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.ip-foot {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 28px;
+  background: var(--color-surface);
+  font-size: 13px;
+}
+.ip-foot a {
+  color: var(--color-muted);
+  text-decoration: none;
+}
+.ip-foot a:hover {
+  color: var(--color-text);
+}
+@media (max-width: 760px) {
+  .ip-body {
+    padding: 20px 16px 28px;
+  }
+  .ip-foot {
+    padding: 14px 16px;
+  }
+}
