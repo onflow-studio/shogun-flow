@@ -16,7 +16,7 @@ const ModelName = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/,
  * left out as a whole, runs start on `agent.model` as before and no effort is passed.
  */
 const TierRow = z.strictObject({
-  claude: z.strictObject({ model: ModelName.optional(), effort: z.enum(CLAUDE_EFFORTS).optional() }).optional(),
+  claude: z.strictObject({ model: ModelName.optional(), bedrockModel: ModelName.optional(), effort: z.enum(CLAUDE_EFFORTS).optional() }).optional(),
   codex: z.strictObject({ model: ModelName.optional(), effort: z.enum(CODEX_EFFORTS).optional() }).optional(),
   /** The share of an account's five-hour window one run of the tier spends per hour, as a percentage. */
   burn: z.number().min(0).max(100).optional(),

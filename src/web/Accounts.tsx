@@ -20,6 +20,7 @@ export const BAR_WARN = 85;
 /** Every verdict an account can carry, each a chip with its hue. */
 export const VERDICTS: Record<Verdict, string> = {
   ok: "var(--color-stage-merged)",
+  spend: "var(--color-stage-merged)",
   pacing: "var(--color-info)",
   full: "var(--color-warning)",
   busy: "var(--color-accent)",
@@ -39,6 +40,7 @@ export function resetsText(resetsAt: number | null, now: number): string | null 
  * windows were never read apart; or that nothing was heard yet. `short` is the rail's: the shares and the clock alone.
  */
 export function headroomText(a: Pick<AccountView, "headroom" | "exhausted" | "resetsAt" | "heardAt"> & Partial<Pick<AccountView, "fiveHour" | "sevenDay" | "has5h">>, now: number, short = false): { text: string; tone: "ok" | "warn" | "muted" } {
+  if ("provider" in a && a.provider === "bedrock") return { text: "creditLeft" in a ? `$${Number(a.creditLeft).toFixed(2)} credit left` : "credit unknown", tone: a.exhausted ? "warn" : "ok" };
   const clock = a.resetsAt != null ? (short ? (resetsText(a.resetsAt, now) ?? "").replace(/^resets /, "").replace(/ tomorrow$/, "") : resetsText(a.resetsAt, now)) : null;
   if (a.exhausted) return { text: short ? `out · ${clock ?? "?"}` : (clock ?? "at its limit"), tone: "warn" };
   if (a.heardAt == null) return { text: short ? "no reading" : "no reading yet", tone: "muted" };
@@ -100,15 +102,13 @@ function AccountLine({ a, now, right }: { a: AccountView; now: number; right?: R
             <Pill kind="weight" hue="var(--color-muted)">{row.weight}</Pill>
             {a.pinned && <Pill kind="pinned" hue="var(--color-accent)">pinned</Pill>}
           </span>
-          <span className="verbatim block truncate text-11 text-muted" data-dir>{a.configDir ?? a.home ?? "the owner's own login"}</span>
+          <span className="verbatim block truncate text-11 text-muted" data-dir>{a.provider === "bedrock" ? `${a.aws?.profile} · ${a.aws?.region}` : a.configDir ?? a.home ?? "the owner's own login"}</span>
         </span>
       </span>
-      <WindowBar which="5h" used={a.used5} out={a.exhausted} words={row.fiveHour} />
-      <WindowBar which="7d" used={a.used7} out={false} words={row.sevenDay} />
+      {a.provider === "bedrock" ? <span className="text-12 text-text">{row.fiveHour}</span> : <WindowBar which="5h" used={a.used5} out={a.exhausted} words={row.fiveHour} />}
+      {a.provider === "bedrock" ? <span className="text-12 text-muted">{row.sevenDay}</span> : <WindowBar which="7d" used={a.used7} out={false} words={row.sevenDay} />}
       <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-12 lg:col-span-3 lg:col-start-1">
-        <Explain kind="pace" className={a.pace7 != null && a.pace7 > 0 ? "text-warning" : "text-muted"} data-pace={a.pace7 == null ? "" : String(Math.round(a.pace7))}>
-          {row.pace}
-        </Explain>
+        {a.provider === "bedrock" ? <span className="text-muted">{row.pace}</span> : <Explain kind="pace" className={a.pace7 != null && a.pace7 > 0 ? "text-warning" : "text-muted"} data-pace={a.pace7 == null ? "" : String(Math.round(a.pace7))}>{row.pace}</Explain>}
         <span className="text-dim" aria-hidden="true">·</span>
         <Explain kind="live-runs" className={a.runs ? "text-accent" : "text-muted"} data-live={String(a.runs)} data-tiers={a.tiers?.join(",") ?? ""}>
           {row.live}
@@ -150,19 +150,30 @@ export function AccountsPanel({ accounts, accountsDir, folders = [], onChanged, 
   const [name, setName] = useState("");
   const [agent, setAgent] = useState<"claude" | "codex">("claude");
   const [dir, setDir] = useState("");
+  const [bedrock, setBedrock] = useState(false);
+  const [profile, setProfile] = useState("");
+  const [region, setRegion] = useState("");
+  const [credit, setCredit] = useState("");
+  const [expires, setExpires] = useState("");
   const [error, setError] = useState<{ field: string; text: string } | null>(null);
   const [login, setLogin] = useState<string | null>(null);
+  const [addedBedrock, setAddedBedrock] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const add = () => {
     setBusy(true);
     setError(null);
-    post<{ accounts: AccountView[]; login: string }>("/api/machine/accounts", { name: name.trim(), agent, ...(dir.trim() ? { dir: dir.trim() } : {}) })
+    post<{ accounts: AccountView[]; login: string }>("/api/machine/accounts", bedrock ? { name: name.trim(), agent: "claude", provider: "bedrock", aws: { profile: profile.trim(), region: region.trim() }, budget: { credit: Number(credit), expires } } : { name: name.trim(), agent, ...(dir.trim() ? { dir: dir.trim() } : {}) })
       .then((r) => {
         onChanged(r.accounts);
         setLogin(r.login);
+        setAddedBedrock(bedrock);
         setName("");
         setDir("");
+        setProfile("");
+        setRegion("");
+        setCredit("");
+        setExpires("");
       })
       .catch((e: Error) => {
         if (e instanceof ApiError && Object.keys(e.fields).length) {
@@ -222,19 +233,26 @@ export function AccountsPanel({ accounts, accountsDir, folders = [], onChanged, 
           <div className="py-3 text-13 text-muted">no account added: every agent runs on your own login. add a second one to keep working through a usage limit.</div>
         )}
       </div>
-      <Line label="add an account" hint={<>a name, the agent, and where its login lives: one of the folders found on this machine, one you type, or left empty for a folder of its own under <span className="verbatim">{accountsDir}</span>. only whether a login file is there is read</>} error={error?.text}>
+      <Line label="add an account" hint={bedrock ? "Claude uses the named AWS profile outside the session shell. Set the credit in USD and the last day it can be spent." : <>a name, the agent, and where its login lives: one of the folders found on this machine, one you type, or left empty for a folder of its own under <span className="verbatim">{accountsDir}</span>. only whether a login file is there is read</>} error={error?.text}>
         <div className="grid w-full gap-2">
           <div className="flex w-full flex-wrap items-center gap-2">
             <input className="field w-40" aria-label="account name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
-            <select className="field w-28" aria-label="agent" value={agent} onChange={(e) => setAgent(e.target.value as "claude" | "codex")}>
+            <select className="field w-28" aria-label="agent" value={agent} disabled={bedrock} onChange={(e) => setAgent(e.target.value as "claude" | "codex")}>
               <option value="claude">claude</option>
               <option value="codex">codex</option>
             </select>
-            <input className="field min-w-0 flex-1" aria-label="login folder" placeholder="folder (optional)" value={dir} onChange={(e) => setDir(e.target.value)} />
-            <Button variant="primary" disabled={busy || !name.trim()} onClick={add}>
+            {!bedrock && <input className="field min-w-0 flex-1" aria-label="login folder" placeholder="folder (optional)" value={dir} onChange={(e) => setDir(e.target.value)} />}
+            <Button variant="primary" disabled={busy || !name.trim() || (bedrock && (!profile.trim() || !region.trim() || !(Number(credit) > 0) || !expires))} onClick={add}>
               {busy ? "adding" : "add"}
             </Button>
           </div>
+          <label className="flex items-center gap-2 text-12 text-muted"><input type="checkbox" checked={bedrock} onChange={(e) => { setBedrock(e.target.checked); if (e.target.checked) setAgent("claude"); }} />Claude on Amazon Bedrock</label>
+          {bedrock && <div className="flex flex-wrap gap-2">
+            <input className="field" aria-label="AWS profile" placeholder="AWS profile" value={profile} onChange={(e) => setProfile(e.target.value)} />
+            <input className="field" aria-label="AWS region" placeholder="region, e.g. us-east-1" value={region} onChange={(e) => setRegion(e.target.value)} />
+            <input className="field" aria-label="credit in USD" type="number" min="0.01" step="0.01" placeholder="credit USD" value={credit} onChange={(e) => setCredit(e.target.value)} />
+            <input className="field" aria-label="credit expiry" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          </div>}
           {suggested.length > 0 && (
             <div className="grid gap-0.5" data-folders>
               <span className="text-11 text-muted">found on this machine:</span>
@@ -247,7 +265,7 @@ export function AccountsPanel({ accounts, accountsDir, folders = [], onChanged, 
       </Line>
       {login && (
         <div className="px-6 pb-4 text-12 text-muted max-md:px-4" data-login-hint>
-          added. log it in from a terminal, then runs can take it:
+          {addedBedrock ? "added. check access from a terminal before starting runs:" : "added. log it in from a terminal, then runs can take it:"}
           <pre className="verbatim mt-1 rounded-row bg-status px-3 py-2 text-12 text-text">{login}</pre>
         </div>
       )}

@@ -25,7 +25,8 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, tierLaunch, tierOf } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockModel, DEFAULT_TIERS, tierLaunch, tierOf } from "./tiers.ts";
+import { bedrockSpend } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
@@ -231,6 +232,7 @@ export function ownClaudeDir(dir: string, home = homedir()): boolean {
 function accountEnv(account: Account | null): Record<string, string> {
   if (!account) return {};
   const name = { SHOGUN_ACCOUNT: account.name };
+  if (account.provider === "bedrock" && account.aws) return { ...name, CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: account.aws.profile, AWS_REGION: account.aws.region };
   if (account.agent === "claude" && account.configDir && !ownClaudeDir(account.configDir)) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
   if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
   return name;
@@ -514,14 +516,15 @@ export class RunManager {
   private readiness = new Map<string, { at: number; reason: string | null }>();
 
   /** Why the account's agent cannot start in `workdir` (`Agent.ready`), asked once per `AGENT_READY_MS` per account; null when it can, or the agent has no check. */
-  private async notReady(account: Account, workdir: string): Promise<string | null> {
+  private async notReady(account: Account, workdir: string, model?: string): Promise<string | null> {
     const agent = this.agentOf(account.agent);
     if (!agent.ready) return null;
-    const kept = this.readiness.get(account.name);
+    const key = `${account.name}:${model ?? ""}`;
+    const kept = this.readiness.get(key);
     const now = Date.now();
     if (kept && now - kept.at < AGENT_READY_MS) return kept.reason;
-    const reason = await agent.ready(workdir, account, { mcpServers: this.d.settings().mcpServers }).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
-    this.readiness.set(account.name, { at: now, reason });
+    const reason = await agent.ready(workdir, account, { mcpServers: this.d.settings().mcpServers, model }).catch((e: Error) => `the check failed: ${e.message}`.slice(0, 200));
+    this.readiness.set(key, { at: now, reason });
     return reason;
   }
 
@@ -531,11 +534,12 @@ export class RunManager {
     let pick = this.pickAccountFor(kinds, role, tier, avoid);
     let warn: string | null = null;
     // A mixed pool landed on another agent than the base one: that agent must load its config in this checkout, else the base agent takes the run.
-    if (kinds.length > 1 && pick.account && pick.account.agent !== this.d.agent.kind) {
-      const reason = await this.notReady(pick.account, workdir);
+    if (pick.account && (pick.account.provider === "bedrock" || (kinds.length > 1 && pick.account.agent !== this.d.agent.kind))) {
+      const selected = pick.account.provider === "bedrock" ? bedrockModel(role.model ?? tierLaunch(this.d.settings().tiers, "claude", tier, true)?.model ?? this.d.settings().model ?? DEFAULT_TIERS[tier ?? "medium"].claude.bedrockModel) : undefined;
+      const reason = await this.notReady(pick.account, workdir, selected);
       if (reason) {
         warn = notReadyLine(pick.account.agent, reason);
-        pick = this.pickAccountFor(kinds.filter((k) => k !== pick.account!.agent), role, tier, avoid);
+        pick = this.pickAccountFor(kinds, role, tier, [...avoid, pick.account.name]);
       }
     }
     return { pick, kind: pick.account?.agent ?? kinds[0]!, warn };
@@ -552,7 +556,9 @@ export class RunManager {
 
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
   private accountState(name: string): AccountState {
-    return { usage: this.usageOf(name), live: this.d.db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(this.d.db.setting(samplesKey(name))) };
+    const account = this.d.accounts?.().find((a) => a.name === name);
+    const spend = account?.provider === "bedrock" ? bedrockSpend(this.d.db.bedrockTokens(name), Date.now()) : null;
+    return { usage: this.usageOf(name), live: this.d.db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(this.d.db.setting(samplesKey(name))), spent: spend?.spent, burnPerDay: spend?.burnPerDay, unknownSpend: spend?.unknown };
   }
 
   /**
@@ -593,6 +599,7 @@ export class RunManager {
    */
   windowsReported(run: Pick<Run, "account" | "agent">, report: UsageReport, account: string | null, now: number): boolean {
     if (!run.account || (account && account !== run.account)) return false;
+    if (this.accountOf(run)?.provider === "bedrock") return false;
     const before = this.usageOf(run.account);
     const after = usageReported(before, now, report, "statusline");
     this.setUsage(run.account, after);
@@ -950,7 +957,9 @@ export class RunManager {
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
-    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier);
+    const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
+    const configuredModel = role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null);
+    const launchModel = account?.provider === "bedrock" ? bedrockModel(configuredModel ?? DEFAULT_TIERS[run.tier ?? "medium"].claude.bedrockModel) : configuredModel;
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -959,7 +968,7 @@ export class RunManager {
       promptFile,
       permissions: settings.permissions,
       // The configured model is the configured agent's: another agent takes its own default.
-      model: role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null),
+      model: launchModel,
       effort: tiered?.effort ?? null,
       env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
@@ -1640,7 +1649,7 @@ export class RunManager {
     this.apiErrors.delete(run.id);
     if (!seen && !this.resuming.has(run.id)) {
       // The account is exhausted until its reset: no new run takes it, and the pick passes it over.
-      if (run.account) this.setUsage(run.account, usageHit(this.usageOf(run.account), now, limit.resetsAt));
+      if (run.account && this.accountOf(run)?.provider !== "bedrock") this.setUsage(run.account, usageHit(this.usageOf(run.account), now, limit.resetsAt));
       // A pool with headroom elsewhere, across the role's agents: the run moves instead of waiting, but never a third time within the hour.
       if (this.movesWithin(run, now) >= REHOME_MAX) await this.movedTooOften(run, limit, now);
       else if (await this.rehome(run, limit, now)) return;

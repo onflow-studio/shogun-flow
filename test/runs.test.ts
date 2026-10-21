@@ -1133,6 +1133,24 @@ describe("a pool of accounts", () => {
     vi.useRealTimers();
   });
 
+  it("starts Claude on Bedrock with its profile and model, then stops picking it when recorded tokens spend its credit", async () => {
+    const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 1, expires: "2030-12-31" } };
+    deps.accounts = () => [access, ...accounts()];
+    vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
+    runs = new RunManager(deps);
+    const first = await runs.start(ISSUE, "dispatcher");
+    expect(first.account).toBe("credits");
+    expect(launchScript(first.id)).toContain("CLAUDE_CODE_USE_BEDROCK='1'");
+    expect(launchScript(first.id)).toContain("AWS_PROFILE='sample'");
+    expect(launchScript(first.id)).toContain("AWS_REGION='us-east-1'");
+    expect(launchScript(first.id)).toContain("--model 'global.anthropic.claude-sonnet-4-5-20250929-v1:0'");
+    expect(db.runEvents(first.id).find((e) => e.type === "run.start")?.summary).toContain("spend: credit expires");
+    db.recordUsage(first.id, { source: "transcript", model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    const second = await runs.start(OTHER, "dispatcher");
+    expect(second.account).toBe("main");
+    vi.useRealTimers();
+  });
+
   it("projects the new run's own tier: a high run finds an account full where a medium one fits", async () => {
     try {
       db.setSetting("account:main:usage", JSON.stringify({ used: 0.6, resetsAt: NOON + 4 * 3_600_000, exhaustedAt: null, heardAt: NOON }));

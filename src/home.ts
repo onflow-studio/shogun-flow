@@ -53,12 +53,15 @@ export const HomeConfigSchema = z.object({
       z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "a name of letters, digits and dashes"),
         agent: z.enum(["claude", "codex"]),
+        provider: z.literal("bedrock").optional(),
+        aws: z.object({ profile: z.string().min(1), region: z.string().regex(/^[a-z]{2}-[a-z]+-\d$/) }).optional(),
+        budget: z.object({ credit: z.number().positive(), expires: z.iso.date() }).optional(),
         configDir: z.string().min(1).optional(),
         home: z.string().min(1).optional(),
         pinned: z.boolean().optional(),
         /** Scales how many live runs the account takes at once (`balance.busyAt` × weight); 1 unless said. */
         weight: z.number().min(0.5).max(10).optional(),
-      }),
+      }).refine((a) => a.provider !== "bedrock" || (a.agent === "claude" && !!a.aws && !!a.budget && !a.configDir && !a.home), { message: "Bedrock needs a Claude account, AWS profile, region, credit and expiry, without a login folder" }),
     )
     .default([])
     .refine((list) => new Set(list.map((a) => a.name)).size === list.length, { message: "two accounts share a name" }),

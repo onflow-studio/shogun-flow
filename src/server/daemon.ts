@@ -22,6 +22,7 @@ import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { type Account, type AccountState, accountsOf, accountViews, anyOpen, atCap, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
+import { bedrockSpend } from "../core/bedrock.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
@@ -176,7 +177,10 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
   const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
-  const accountState = (name: string): AccountState => ({ usage: readUsage(db.setting(usageKey(name))), live: db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(db.setting(samplesKey(name))) });
+  const accountState = (name: string): AccountState => {
+    const spend = home().accounts.find((a) => a.name === name)?.provider === "bedrock" ? bedrockSpend(db.bedrockTokens(name), Date.now()) : null;
+    return { usage: readUsage(db.setting(usageKey(name))), live: db.liveRuns().filter((r) => r.account === name).length, samples: readSamples(db.setting(samplesKey(name))), spent: spend?.spent, burnPerDay: spend?.burnPerDay, unknownSpend: spend?.unknown };
+  };
   /**
    * The usage limit a project's agent is stopped on, from every served project's runs: the limit is the
    * account's, so one project's sessions hitting it holds every project on that agent. With a pool of
@@ -635,7 +639,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       events: db.eventsBetween(names, since, now),
       cards: db.openCards().filter((c) => names.includes(c.project)),
       stalls,
-      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, undefined, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home())),
+      accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, undefined, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home()), (name) => bedrockSpend(db.bedrockTokens(name), now)),
       name: (project) => project.slice(project.indexOf("/") + 1),
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));

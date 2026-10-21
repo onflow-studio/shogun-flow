@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumber } from "../activity.ts";
 import { sampleMinute, type UsageSample } from "./accounts.ts";
+import type { BedrockTokens } from "./bedrock.ts";
 import { type Sample, thin } from "./metrics.ts";
 import { HELD, LIVE, MERGE_QUEUED, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
@@ -359,6 +360,12 @@ export class Db {
          WHERE id = ?`,
       )
       .run(runId);
+  }
+
+  /** Token readings for every run charged to one pool account, across projects. */
+  bedrockTokens(account: string): BedrockTokens[] {
+    return (this.db.prepare(`SELECT u.model, u.input, u.output, u.cache_read AS cacheRead, u.cache_write AS cacheWrite, u.ts AS at
+      FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE r.account = ?`).all(account) as unknown as BedrockTokens[]);
   }
 
   /** Tokens over the pull requests merged since `since`, counted over the same runs as their touches. */

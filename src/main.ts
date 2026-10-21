@@ -23,6 +23,9 @@ import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteL
 import { TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
+import { bedrockReady } from "./core/bedrock-ready.ts";
+import { DEFAULT_TIERS } from "./core/tiers.ts";
+import { bedrockSpend } from "./core/bedrock.ts";
 import { permissionsPrompt } from "./trust.ts";
 
 const HELP = `shogun-flow: command an army of coding agents from one inbox
@@ -254,6 +257,16 @@ export async function main(args: string[]): Promise<void> {
   if (command === "doctor") {
     const kinds = await agentKinds(process.cwd());
     const checks = await runChecks(process.cwd(), kinds, (await configOf(process.cwd()))?.config);
+    const machineAccounts = loadHome().accounts;
+    if (machineAccounts.some((a) => a.provider === "bedrock") && !machineAccounts.some((a) => a.agent === "claude" && a.provider !== "bedrock")) {
+      const login = checks.find((check) => check.name === "claude login");
+      if (login) Object.assign(login, { ok: true, detail: "Bedrock profile checked below", fix: undefined });
+    }
+    for (const account of machineAccounts) {
+      if (account.provider !== "bedrock" || !account.aws) continue;
+      const reason = await bedrockReady(account.aws, DEFAULT_TIERS.medium.claude.bedrockModel);
+      checks.push({ name: `bedrock ${account.name}`, ok: reason == null, detail: reason ?? `${account.aws.profile} in ${account.aws.region}: profile and model answer` });
+    }
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
@@ -400,6 +413,13 @@ export async function main(args: string[]): Promise<void> {
     const now = Date.now();
     // Without the daemon, the list from the file with nothing read: every window `no reading`, as the page would show it.
     let views: AccountView[] = accountViews(home.accounts, () => NO_USAGE, () => 0, now);
+    if (existsSync(homePaths().db)) {
+      try {
+        const db = new Db(homePaths().db);
+        try { views = accountViews(home.accounts, () => NO_USAGE, () => 0, now, undefined, undefined, undefined, (name) => bedrockSpend(db.bedrockTokens(name), now)); }
+        finally { db.close(); }
+      } catch { /* The live daemon may still answer below. */ }
+    }
     if (running?.token) {
       try {
         const r = await fetch(`http://127.0.0.1:${running.port}/api/accounts`, { headers: { [TOKEN_HEADER]: running.token } });

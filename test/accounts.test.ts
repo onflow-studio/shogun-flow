@@ -49,6 +49,7 @@ import {
 } from "../src/core/accounts.ts";
 import { Db } from "../src/core/db.ts";
 import { balanceOf, HomeConfigSchema, loginFolders } from "../src/home.ts";
+import { bedrockCost, bedrockSpend } from "../src/core/bedrock.ts";
 
 const NOW = new Date(2026, 9, 10, 12, 0).getTime();
 const HOUR = 3_600_000;
@@ -58,6 +59,7 @@ const pool: Account[] = [
   { name: "spare", agent: "claude", configDir: "/home/sample/.shogun/accounts/spare" },
   { name: "codex-one", agent: "codex", home: "/home/sample/.shogun/accounts/codex-one" },
 ];
+const bedrock: Account = { name: "credits", agent: "claude", provider: "bedrock", aws: { profile: "credits", region: "us-east-1" }, budget: { credit: 100, expires: "2026-12-31" } };
 const usageOf = (table: Record<string, Partial<AccountUsage>>) => (name: string): AccountUsage => ({ ...NO_USAGE, ...table[name] });
 /** A reading of both windows, as the status line gives it. */
 const read = (five: number, seven: number, resetsAt: number | null = null) => ({ fiveHour: { used: five, resetsAt }, sevenDay: { used: seven, resetsAt: null }, has5h: true });
@@ -170,6 +172,32 @@ describe("the pool of accounts", () => {
     expect(JSON.stringify(s)).not.toMatch(/token|secret|credential/i);
     expect(scoreAccount(pool[0]!, { usage: win(0.62, 4 * HOUR), live: 0 }, NOW, "xhigh").projected5).toBe(100);
     expect(scoreAccount(pool[0]!, { usage: win(0.62, 4 * HOUR), live: 0 }, NOW, "low", { ...BALANCE, horizonHours: 1 }).projected5).toBe(68);
+  });
+
+  it("spends expiring Bedrock credit before an open subscription, then stops at its budget", () => {
+    const state = (name: string): AccountState => name === "credits" ? { usage: NO_USAGE, live: 0, spent: 12, burnPerDay: 0.5 } : { usage: win(0.1, 4 * HOUR), live: 0 };
+    const picked = pickAccount([pool[0]!, bedrock], state, "claude", NOW);
+    expect(picked.account?.name).toBe("credits");
+    expect(picked.ranked[0]?.verdict).toBe("spend");
+    expect(pickLine(picked)).toContain("spend: credit expires");
+    expect(pickAccount([{ ...pool[0]!, pinned: true }, bedrock], state, "claude", NOW).account?.name).toBe("main");
+    expect(pickAccount([bedrock, pool[0]!], (n) => n === "credits" ? { ...state(n), spent: 100 } : state(n), "claude", NOW).account?.name).toBe("main");
+    const view = accountViews([bedrock], () => NO_USAGE, () => 0, NOW, undefined, undefined, undefined, () => ({ spent: 12, burnPerDay: 0.5, unknown: false }))[0]!;
+    expect(view.creditLeft).toBe(88);
+    expect(accountRow(view, NOW)).toMatchObject({ fiveHour: "$88.00 credit left", pace: expect.stringContaining("$0.50/day"), verdict: "spend" });
+  });
+
+  it("accepts a Bedrock profile and budget without a login folder", () => {
+    expect(HomeConfigSchema.parse({ accounts: [bedrock] }).accounts[0]).toMatchObject(bedrock);
+    expect(HomeConfigSchema.safeParse({ accounts: [{ ...bedrock, configDir: "/tmp/login" }] }).success).toBe(false);
+    expect(HomeConfigSchema.safeParse({ accounts: [{ ...bedrock, aws: undefined }] }).success).toBe(false);
+  });
+
+  it("prices recorded Bedrock tokens once, including cache reads and writes", () => {
+    const row = { model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, at: NOW - DAY };
+    expect(bedrockCost(row)).toBeCloseTo(22.05);
+    expect(bedrockSpend([row], NOW)).toMatchObject({ spent: 22.05, burnPerDay: 22.05, unknown: false });
+    expect(bedrockSpend([{ ...row, model: "unknown" }], NOW).unknown).toBe(true);
   });
 
   it("with three accounts at different usage and live runs, a new run takes the lowest score", () => {

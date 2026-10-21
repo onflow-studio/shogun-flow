@@ -14,7 +14,7 @@ export const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as co
 
 /** One tier's row of the table: the model and effort per agent, and the burn guess (the share of the five-hour window one run spends per hour). */
 export interface TierSpec {
-  claude: { model: string; effort: (typeof CLAUDE_EFFORTS)[number] };
+  claude: { model: string; bedrockModel: string; effort: (typeof CLAUDE_EFFORTS)[number] };
   codex: { model: string; effort: (typeof CODEX_EFFORTS)[number] };
   burn: number;
 }
@@ -23,10 +23,10 @@ export type TierTable = Record<Tier, TierSpec>;
 
 /** The table as it ships (`tiers` in `shogun.config.json` changes any field of it). */
 export const DEFAULT_TIERS: TierTable = {
-  low: { claude: { model: "sonnet", effort: "low" }, codex: { model: "gpt-5.1-codex-mini", effort: "low" }, burn: 6 },
-  medium: { claude: { model: "sonnet", effort: "medium" }, codex: { model: "gpt-5.1-codex-mini", effort: "medium" }, burn: 10 },
-  high: { claude: { model: "opus", effort: "high" }, codex: { model: "gpt-5.3-codex", effort: "high" }, burn: 18 },
-  xhigh: { claude: { model: "opus", effort: "xhigh" }, codex: { model: "gpt-5.3-codex", effort: "xhigh" }, burn: 25 },
+  low: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", effort: "low" }, codex: { model: "gpt-5.1-codex-mini", effort: "low" }, burn: 6 },
+  medium: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", effort: "medium" }, codex: { model: "gpt-5.1-codex-mini", effort: "medium" }, burn: 10 },
+  high: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-4-5-20251101-v1:0", effort: "high" }, codex: { model: "gpt-5.3-codex", effort: "high" }, burn: 18 },
+  xhigh: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-4-5-20251101-v1:0", effort: "xhigh" }, codex: { model: "gpt-5.3-codex", effort: "xhigh" }, burn: 25 },
 };
 
 /** Where a tier came from, for the run's event and the board. */
@@ -136,12 +136,19 @@ export function tierOf(i: TierInput): TierPick {
 }
 
 /** The model and effort a tier gives an agent, from the table; null without a table (`agent.model` applies as before). */
-export function tierLaunch(table: TierTable | null | undefined, agent: string, tier: Tier | null | undefined): { model: string; effort: string } | null {
+export function tierLaunch(table: TierTable | null | undefined, agent: string, tier: Tier | null | undefined, bedrock = false): { model: string; effort: string } | null {
   if (!table || !tier) return null;
   const spec = table[tier];
-  if (agent === "claude") return { ...spec.claude };
+  if (agent === "claude") return { model: bedrock ? spec.claude.bedrockModel : spec.claude.model, effort: spec.claude.effort };
   if (agent === "codex") return { ...spec.codex };
   return null;
+}
+
+/** Claude's common model aliases as Bedrock inference profiles. An explicit Bedrock ID passes through. */
+export function bedrockModel(model: string): string {
+  if (model === "opus" || model === "claude-opus-4-5") return DEFAULT_TIERS.high.claude.bedrockModel;
+  if (model === "sonnet" || model === "claude-sonnet-4-5") return DEFAULT_TIERS.medium.claude.bedrockModel;
+  return model;
 }
 
 /** The burn guess of a tier: what the account scorer expects one run of it to spend per hour, as a share of the five-hour window. */

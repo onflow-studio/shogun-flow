@@ -188,6 +188,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "pulse:setting-up": { means: "The project was added but not started yet.", next: `${YOURS}finish its setup.`, help: "several-repositories" },
 
   "verdict:ok": { means: "The account is open: a new run of its agent may take it, and the one with the lowest score does.", next: "Nothing to do.", help: "several-repositories" },
+  "verdict:spend": { means: "Bedrock credit would expire unused at its current pace, so new runs spend it first.", next: "Nothing to do.", help: "several-repositories" },
   "verdict:pacing": { means: "The account is spending its week faster than an even pace, so it is the last resort: a new run takes it only when no account is ok.", next: `${NOTHING}it is ok again once the week catches up, or at the weekly reset.`, help: "several-repositories" },
   "verdict:full": { means: "The account's five-hour window would be near its limit two hours into a new run, or its week is near the limit already, so no new run takes it.", next: `${NOTHING}runs on it go on; it opens again at its reset.`, help: "several-repositories" },
   "verdict:busy": { means: "The account has as many live runs as its weight allows, so no new run takes it until one ends.", next: `${YOURS}raise its weight to let it take more at once; nothing has stalled.`, help: "several-repositories" },
