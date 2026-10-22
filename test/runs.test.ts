@@ -2086,6 +2086,25 @@ describe("a planner", () => {
       await runs.acceptProposal(card!.id);
       expect(tracker.log).toEqual(["mark 8 plan"]);
       expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "accept" });
+      // The owner sees the outcome in the chat, the issue named (the chat renders the ref as a link).
+      expect(db.hrMessages("acme/widgets", 200, undefined, "pm").at(-1)).toMatchObject({ who: "change", text: "Accepted: queue #8 to plan." });
+    });
+
+    it("files a new-issue proposal and tells the owner in the chat, naming the issue it created", async () => {
+      tracker.create = async (title, body) => ({ id: "99", title, body, url: "https://github.com/acme/widgets/issues/99", labels: [] });
+      await runs.propose("PROPOSE file and build: Restart the station\nLet a station start over from the beginning.\nDone when: one click restarts it.\nEND PROPOSE", null);
+      const [card] = db.suggestionCards("acme/widgets");
+      await runs.acceptProposal(card!.id);
+      expect(tracker.log).toContain("mark 99 ready");
+      expect(db.events(100, "acme/widgets").some((e) => e.type === "issue.opened" && e.summary.includes("#99"))).toBe(true);
+      expect(db.hrMessages("acme/widgets", 200, undefined, "pm").at(-1)).toMatchObject({ who: "change", text: "Filed #99 and queued it to build." });
+    });
+
+    it("tells the owner in the chat when a proposal is rejected", async () => {
+      await runs.propose("PROPOSE build #8: small", null);
+      const [card] = db.suggestionCards("acme/widgets");
+      runs.rejectProposal(card!.id);
+      expect(db.hrMessages("acme/widgets", 200, undefined, "pm").at(-1)).toMatchObject({ who: "change", text: "Rejected: queue #8 to build." });
     });
   });
 

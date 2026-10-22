@@ -2372,6 +2372,9 @@ export class RunManager {
     this.d.db.closeCard(card.id, "answered", "accept");
     this.d.db.deleteSetting(this.proposalKey(card.id));
     this.d.db.addEvent(this.d.project, card.run_id, by, by === "owner" ? "proposal.accepted" : "proposal.auto", `${by === "owner" ? "the owner accepted" : "accepted after two hours"}: ${p.what}${filed ? `, filed as ${issueRef(filed)}${p.build ? " and queued to build" : ""}` : ""}`.slice(0, 300));
+    // A line in the chat so the owner sees the outcome, with the new issue's ref as a link (the chat renders refs); a filed issue names it, any other move says what it did.
+    const done = filed ? `Filed ${issueRef(filed)}${p.build ? " and queued it to build" : ""}.` : `Accepted: ${p.what}.`;
+    this.d.db.addHrMessage({ project: this.d.project, who: "change", text: done, chat: "pm" });
     this.d.changed();
   }
 
@@ -2383,6 +2386,7 @@ export class RunManager {
     this.d.db.closeCard(card.id, "dismissed", "reject");
     this.d.db.deleteSetting(this.proposalKey(card.id));
     this.d.db.addEvent(this.d.project, card.run_id, by, "proposal.rejected", `the owner rejected: ${p.what}`.slice(0, 300));
+    this.d.db.addHrMessage({ project: this.d.project, who: "change", text: `Rejected: ${p.what}.`, chat: "pm" });
     this.d.changed();
   }
 
