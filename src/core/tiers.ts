@@ -144,10 +144,14 @@ export function tierLaunch(table: TierTable | null | undefined, agent: string, t
   return null;
 }
 
-/** Claude's common model aliases as Bedrock inference profiles. An explicit Bedrock ID passes through. */
+/**
+ * Claude's model names as Bedrock inference profiles: an alias or any Anthropic API name (`claude-opus-5-5`, which
+ * Bedrock does not know) goes to the default Opus or Sonnet profile; an explicit Bedrock ID (with a dot) passes through.
+ */
 export function bedrockModel(model: string): string {
-  if (model === "opus" || model === "claude-opus-4-5") return DEFAULT_TIERS.high.claude.bedrockModel;
-  if (model === "sonnet" || model === "claude-sonnet-4-5") return DEFAULT_TIERS.medium.claude.bedrockModel;
+  if (model.includes(".")) return model;
+  if (model === "opus" || model.startsWith("claude-opus")) return DEFAULT_TIERS.high.claude.bedrockModel;
+  if (model === "sonnet" || model === "haiku" || model.startsWith("claude-sonnet") || model.startsWith("claude-haiku")) return DEFAULT_TIERS.medium.claude.bedrockModel;
   return model;
 }
 

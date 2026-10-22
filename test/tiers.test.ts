@@ -127,6 +127,9 @@ describe("the tier table in shogun.config.json", () => {
     expect(bedrockLaunchModel({ tier: "high" })).toBe(DEFAULT_TIERS.high.claude.bedrockModel);
     expect(bedrockLaunchModel({ tier: "medium", base: "opus" })).toBe(DEFAULT_TIERS.high.claude.bedrockModel);
     expect(bedrockLaunchModel({ role: "sonnet", tier: "high", base: "opus" })).toBe(sonnet);
+    // An Anthropic API name Bedrock does not know maps to its family's profile.
+    expect(bedrockLaunchModel({ tier: "medium", base: "claude-opus-5-5" })).toBe(DEFAULT_TIERS.high.claude.bedrockModel);
+    expect(bedrockLaunchModel({ role: "claude-sonnet-5-5", tier: "high" })).toBe(sonnet);
     const table = ConfigSchema.parse({ tiers: { medium: { claude: { bedrockModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" } } } }).tiers;
     expect(bedrockLaunchModel({ table, tier: "medium", base: "opus" })).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
   });
