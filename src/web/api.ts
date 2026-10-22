@@ -14,6 +14,7 @@ import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, Tok
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
 export type { HrView } from "../core/hr.ts";
+export type { PlanCard, PlanMove, PlanView } from "../plan.ts";
 export type { LinedUp, LinedUpIssue, NowItem, NowStage, Suggestion, WhatsNextView } from "../whatsnext.ts";
 export type { AccountSeries, Sample, Slice } from "../core/metrics.ts";
 import type { LoginFolder } from "../home.ts";
@@ -438,7 +439,7 @@ export function scoped(path: string, project = current): string {
 /** A page of the board: under `#/p/<project>` once there is more than one project; Inbox, Next, Now and Done are every project's, filtered to one. */
 export function link(path: string, project = current): string {
   // The four board-wide views have no project page of their own: one project's is the view filtered to it.
-  const board = /^\/(inbox|next|now|done)$/.exec(path);
+  const board = /^\/(inbox|plan|next|now|done)$/.exec(path);
   if (board) return names.length > 1 && project ? `${path === "/now" ? "#/now" : `#${path}`}?project=${project}` : path === "/now" ? "#/" : `#${path}`;
   return names.length > 1 && project ? `#/p/${project}${path}` : `#${path}`;
 }

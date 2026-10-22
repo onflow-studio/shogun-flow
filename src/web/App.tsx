@@ -16,6 +16,7 @@ import { Jarvis } from "./Jarvis.tsx";
 import { Machine } from "./Machine.tsx";
 import { NextView } from "./NextView.tsx";
 import { NowView } from "./NowView.tsx";
+import { PlanView } from "./PlanView.tsx";
 import { Overview, Status } from "./Overview.tsx";
 import { PageBoundary } from "./PageBoundary.tsx";
 import { Planning } from "./Planning.tsx";
@@ -51,6 +52,7 @@ function useRoute(): Route {
 /** `g` then a letter: the four views first, then the pages Setup reaches. */
 const KEYS: Array<{ key: string; view: View }> = [
   { key: "i", view: "inbox" },
+  { key: "c", view: "plan" },
   { key: "w", view: "next" },
   { key: "h", view: "now" },
   { key: "a", view: "now" },
@@ -323,6 +325,7 @@ export function App() {
               )}
               {view === "now" && <NowView {...props} />}
               {view === "inbox" && <InboxView {...props} />}
+              {view === "plan" && <PlanView {...props} />}
               {view === "next" && <NextView {...props} />}
               {view === "done" && <DoneView {...props} />}
             </div>
@@ -385,7 +388,7 @@ function NoProject({ project, projects, many }: { project: string; projects: str
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", next: "Next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", plan: "Plan", next: "Next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

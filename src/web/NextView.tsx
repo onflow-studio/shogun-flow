@@ -3,39 +3,20 @@
 // label). Each row's ⋮ moves it: build now, plan first, up next, park, drop. Data: each project's issues audit and
 // its parked issues, read again on the board's tick; the issues already in motion are Now's and left out.
 
-import { type CSSProperties, type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { get, type IssueAudit, type ParkView, type PipelineView, post, scoped } from "./api.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { IssueRef } from "./IssueHover.tsx";
-import { groupRows, type NextRow, nextLists, onNow, pmCounts, pmProject, projectLists, unusualFlags, waitWords } from "./next.ts";
-import { PmPanel } from "./PmPanel.tsx";
+import { groupRows, type NextRow, nextLists, unusualFlags, waitWords } from "./next.ts";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
-import { clampWidth } from "./panels.ts";
-import { PanelEdge, usePanelWidth } from "./ui.tsx";
 import "./next.css";
-
-/** The product manager panel's width: at least this, at most half the window (the bound follows the window), and this to begin with. */
-const PM_MIN = 320;
-const PM_DEFAULT = 400;
-/** Half the window, never below the default, so the max never crosses the min. */
-const pmMax = (winW: number) => Math.max(PM_DEFAULT, Math.floor(winW / 2));
 
 /** How many rows a project shows on a list with every project picked, before `N more`. */
 const PER_PROJECT = 5;
-/** Where the panel's hidden state is kept in this browser. */
-const PM_HIDDEN = "shogun.next.pm.hidden";
 
 type Move = "build" | "plan" | "next" | "off" | "drop";
 const MARK: Record<Move, string> = { build: "ready", plan: "plan", next: "next", off: "off", drop: "drop" };
-
-function readHidden(): boolean {
-  try {
-    return localStorage.getItem(PM_HIDDEN) === "1";
-  } catch {
-    return false;
-  }
-}
 
 /** One project's audit and parks, read on each tick; one read of each per tick. */
 function useNextData(projects: string[], tick: number) {
@@ -201,18 +182,7 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
   const { audits, parks, pipelines, failed, setAudit, setPark } = useNextData(shown, tick);
   const [menu, setMenu] = useState<string | null>(null);
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [hidden, setHidden] = useState(readHidden);
-  const [full, setFull] = useState(false);
   const [drag, setDrag] = useState<{ from: string; over: string | null } | null>(null);
-  const [pmPicked, setPmPicked] = useState<string | null>(null);
-
-  // Full screen is a phone's: back to a wide window, the panel goes back beside the lists.
-  useEffect(() => {
-    const narrow = window.matchMedia("(max-width: 1100px)");
-    const wide = () => !narrow.matches && setFull(false);
-    narrow.addEventListener("change", wide);
-    return () => narrow.removeEventListener("change", wide);
-  }, []);
 
   const lists = nextLists(shown, audits, parks, search.query, pipelines);
   // A row's place on its project's next list, kept while the search hides the rows above it.
@@ -220,29 +190,6 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
   for (const r of nextLists(shown, audits, parks, "", pipelines).upNext) ranks.set(keyOf(r), [...ranks.keys()].filter((k) => k.startsWith(`${r.project}|`)).length + 1);
   const all = !project;
   const loading = shown.some((p) => !audits[p] && !failed[p]);
-
-  // The product manager's project: the one picked, else the owner's choice in the panel, else the one with the most open issues.
-  const pm = project ?? (pmPicked && projects.includes(pmPicked) ? pmPicked : pmProject(null, projects, audits, parks));
-  const pmLists = pm && audits[pm] ? projectLists(pm, audits[pm]!, parks[pm], onNow(pipelines[pm])) : { upNext: [], backlog: [], waiting: [] };
-  const counts = pmCounts(pmLists);
-
-  // The product manager panel resizes from its left edge, kept per browser, bounded by half the window — which follows the window as it changes.
-  const [winW, setWinW] = useState(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
-  useEffect(() => {
-    const on = () => setWinW(window.innerWidth);
-    window.addEventListener("resize", on);
-    return () => window.removeEventListener("resize", on);
-  }, []);
-  const pmBounds = { min: PM_MIN, max: pmMax(winW) };
-  const pmWidth = usePanelWidth("pm-next", pmBounds);
-  const pmW = clampWidth(pmWidth.width ?? PM_DEFAULT, pmBounds);
-
-  const setHide = (h: boolean) => {
-    setHidden(h);
-    try {
-      localStorage.setItem(PM_HIDDEN, h ? "1" : "0");
-    } catch {}
-  };
 
   const work = (r: NextRow, job: () => Promise<void>) => {
     const k = keyOf(r);
@@ -317,62 +264,39 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
       : rows.map((r) => row(r, ranked ? ranks.get(keyOf(r)) : undefined, ranked));
 
   const errors = shown.filter((p) => failed[p]);
-  const pmButton = (
-    <button type="button" className="next-pm-open" onClick={() => (window.matchMedia("(max-width: 1100px)").matches ? setFull(true) : setHide(false))}>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
-      </svg>
-      Product manager
-    </button>
-  );
 
   return (
-    <div className="next-split" data-pm-hidden={hidden || undefined} style={{ "--pm-w": `${pmW}px` } as CSSProperties}>
-      <div className="next-main">
-        <PageHeader title="Next" search={search} right={<span className={hidden ? "" : "next-pm-phone"}>{pmButton}</span>} />
-        <div className="board-body">
-          <div className="next-lists">
-            {errors.map((p) => (
-              <p key={p} className="next-error" role="status">
-                Could not read {shortProject(p)}'s issues: {failed[p]}
-              </p>
-            ))}
-            <section aria-label="Up next">
-              <SectionHead title="Up next" count={lists.upNext.length} hint={lists.upNext.length > 1 && !search.query ? "pulled into Ready as places free up · drag to order" : "pulled into Ready as places free up"} />
-              {lists.upNext.length ? (
-                grouped(lists.upNext, true)
-              ) : (
-                <div className="next-empty">
-                  <b>Nothing lined up.</b> Agents take what is here, top first, whenever a place frees up. Use ⋮ on a backlog issue, or ask the product manager what should come next.
-                </div>
-              )}
-            </section>
-            <section aria-label="Backlog">
-              <SectionHead title="Backlog" count={lists.backlog.length} hint="open, nobody committed" />
-              {lists.backlog.length ? grouped(lists.backlog, false) : <div className="next-empty">{loading ? "Reading the issues…" : search.query ? "No backlog issue matches." : "No open issues."}</div>}
-            </section>
-            {lists.waiting.length > 0 && (
-              <section aria-label="Waiting">
-                <SectionHead title="Waiting" count={lists.waiting.length} hint="parked, or held by a label" />
-                {grouped(lists.waiting, false)}
-              </section>
+    <div className="next-main">
+      <PageHeader title="Next" search={search} />
+      <div className="board-body">
+        <div className="next-lists">
+          {errors.map((p) => (
+            <p key={p} className="next-error" role="status">
+              Could not read {shortProject(p)}'s issues: {failed[p]}
+            </p>
+          ))}
+          <section aria-label="Up next">
+            <SectionHead title="Up next" count={lists.upNext.length} hint={lists.upNext.length > 1 && !search.query ? "pulled into Ready as places free up · drag to order" : "pulled into Ready as places free up"} />
+            {lists.upNext.length ? (
+              grouped(lists.upNext, true)
+            ) : (
+              <div className="next-empty">
+                <b>Nothing lined up.</b> Agents take what is here, top first, whenever a place frees up. Use ⋮ on a backlog issue, or sort the intake backlog on Plan.
+              </div>
             )}
-          </div>
+          </section>
+          <section aria-label="Backlog">
+            <SectionHead title="Backlog" count={lists.backlog.length} hint="open, nobody committed" />
+            {lists.backlog.length ? grouped(lists.backlog, false) : <div className="next-empty">{loading ? "Reading the issues…" : search.query ? "No backlog issue matches." : "No open issues."}</div>}
+          </section>
+          {lists.waiting.length > 0 && (
+            <section aria-label="Waiting">
+              <SectionHead title="Waiting" count={lists.waiting.length} hint="parked, or held by a label" />
+              {grouped(lists.waiting, false)}
+            </section>
+          )}
         </div>
       </div>
-      {pm && (
-        <PmPanel
-          project={pm}
-          projects={all ? projects : null}
-          onProject={setPmPicked}
-          counts={counts}
-          tick={tick}
-          onError={onError}
-          full={full}
-          onHide={() => (full ? setFull(false) : setHide(true))}
-          edge={<PanelEdge side="left" label="resize the product manager" width={pmWidth.width} fallback={PM_DEFAULT} bounds={pmBounds} onWidth={pmWidth.set} onReset={pmWidth.reset} />}
-        />
-      )}
     </div>
   );
 }

@@ -149,4 +149,12 @@ describe("the navigation's two columns", () => {
     expect(parseRoute("#/?project=acme/widgets")).toMatchObject({ view: "now", filter: "acme/widgets" });
     expect(parseRoute("#/p/acme/widgets/now")).toMatchObject({ view: "now", moved: "#/now?project=acme/widgets", filter: "acme/widgets" });
   });
+
+  it("registers Plan as a board-wide view", () => {
+    expect(parseRoute("#/plan")).toMatchObject({ view: "plan" });
+    expect(boardHref("plan", null)).toBe("#/plan");
+    expect(boardHref("plan", "acme/widgets")).toBe("#/plan?project=acme/widgets");
+    // A project's own plan address is the board-wide view filtered to it.
+    expect(parseRoute("#/p/acme/widgets/plan")).toMatchObject({ view: "plan", moved: "#/plan?project=acme/widgets", filter: "acme/widgets" });
+  });
 });

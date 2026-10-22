@@ -1,0 +1,107 @@
+// @vitest-environment happy-dom
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { AuditIssue } from "../src/audit.ts";
+import type { HrView } from "../src/core/hr.ts";
+import type { IssueProposal, Move } from "../src/core/proposals.ts";
+import { type PlanCard, type PlanInput, planView } from "../src/plan.ts";
+import { CurrentCard, DecidedCard, Summary } from "../src/web/PlanView.tsx";
+
+const chat: HrView = { status: "none", messages: [], attach: null, quietSince: null };
+
+const issue = (id: string, over: Partial<AuditIssue> = {}): AuditIssue => ({ id, title: `Issue ${id}`, url: `https://example.com/acme/widgets/issues/${id}`, labels: [], state: "open", waits: null, flags: [], ...over });
+const proposal = (id: string, move: Move, why = "the product manager's reason"): IssueProposal => ({ kind: "issue", move, issue: id, rank: null, of: null, titles: [], why, what: `queue #${id}` });
+const prop = (card: number, id: string, move: Move, ts = 1000) => ({ card: { id: card, ts }, proposal: proposal(id, move) });
+
+const input = (over: Partial<PlanInput> = {}): PlanInput => ({ goal: "", role: { exists: true, on: true }, issues: [], bodies: new Map(), proposals: [], error: null, chat, ...over });
+
+describe("planView (pure)", () => {
+  it("keeps only the unqueued issues: not ready, plan, working, review, next or skipped", () => {
+    const issues: AuditIssue[] = [issue("1", { state: "open" }), issue("2", { state: "ready" }), issue("3", { state: "plan" }), issue("4", { state: "working" }), issue("5", { state: "next" }), issue("6", { state: "skipped" }), issue("7", { state: "open" })];
+    const v = planView(input({ issues }));
+    expect(v.cards.map((c) => c.id)).toEqual(["1", "7"]);
+    expect(v.waiting).toBe(2);
+  });
+
+  it("puts the issues the product manager weighed in on first, newest proposal first", () => {
+    const issues = [issue("1"), issue("2"), issue("3")];
+    // #3 has an older proposal, #2 a newer one; #1 none.
+    const proposals = [prop(10, "3", "build", 1000), prop(11, "2", "plan", 2000)];
+    const v = planView(input({ issues, proposals }));
+    expect(v.cards.map((c) => c.id)).toEqual(["2", "3", "1"]);
+    expect(v.cards[0]!.fromPm).toBe(true);
+    expect(v.cards[2]!.fromPm).toBe(false);
+  });
+
+  it("takes the recommendation and why from the product manager's proposal, with its card", () => {
+    const v = planView(input({ issues: [issue("1")], proposals: [prop(42, "1", "build", 1000)] }));
+    expect(v.cards[0]).toMatchObject({ rec: "build", why: "the product manager's reason", card: 42, fromPm: true });
+  });
+
+  it("maps later, won't-do and next to not yet", () => {
+    for (const move of ["later", "wont-do", "next"] as Move[]) {
+      const v = planView(input({ issues: [issue("1")], proposals: [prop(1, "1", move)] }));
+      expect(v.cards[0]!.rec).toBe("later");
+    }
+  });
+
+  it("falls back to a heuristic with no proposal: a plan for anything flagged, else build", () => {
+    const flagged = planView(input({ issues: [issue("1", { flags: ["large"] })] })).cards[0]!;
+    expect(flagged).toMatchObject({ rec: "plan", fromPm: false });
+    expect(flagged.why).toContain("larger than one pull request");
+    const clean = planView(input({ issues: [issue("2")] })).cards[0]!;
+    expect(clean).toMatchObject({ rec: "build", fromPm: false });
+  });
+
+  it("ignores moves that are not one of the three (duplicate, split, file) and uses the heuristic", () => {
+    const v = planView(input({ issues: [issue("1")], proposals: [prop(1, "1", "split")] }));
+    expect(v.cards[0]).toMatchObject({ rec: "build", fromPm: false });
+  });
+
+  it("carries the body excerpt and reports no cards when the tracker did not answer", () => {
+    const withBody = planView(input({ issues: [issue("1")], bodies: new Map([["1", "A clear description."]]) }));
+    expect(withBody.cards[0]!.body).toBe("A clear description.");
+    const unread = planView(input({ issues: null, error: "could not read the issues: boom" }));
+    expect(unread.cards).toEqual([]);
+    expect(unread.error).toContain("boom");
+  });
+});
+
+const card = (over: Partial<PlanCard> = {}): PlanCard => ({ id: "58", ref: "#58", title: "Flaky checkout test", url: "https://example.com/i/58", labels: ["bug"], flags: [], body: "The test is flaky.", rec: "build", why: "small and clear", card: null, fromPm: false, ...over });
+
+const dom = (markup: string) => new DOMParser().parseFromString(markup, "text/html");
+
+describe("the Plan cards (pure render)", () => {
+  it("shows the three buttons with the recommended one lit, and an overflow trigger", () => {
+    const doc = dom(renderToStaticMarkup(h(CurrentCard, { card: card({ rec: "build" }), last: false, busy: false, onDecide: () => {}, onOverflow: () => {} })));
+    expect(doc.querySelector("[data-plan-card='58']")).toBeTruthy();
+    const acts = [...doc.querySelectorAll(".plan-act")].map((b) => b.textContent);
+    expect(acts.some((t) => t?.includes("Plan first"))).toBe(true);
+    expect(acts.some((t) => t?.includes("Build now"))).toBe(true);
+    expect(acts.some((t) => t?.includes("Not yet"))).toBe(true);
+    const rec = doc.querySelector(".plan-act.rec");
+    expect(rec?.textContent).toContain("Build now");
+    expect(rec?.textContent).toContain("recommended");
+    expect(doc.querySelector(".plan-act.more")).toBeTruthy();
+  });
+
+  it("collapses a decided card to its verdict, with a Continue button while it is the gate", () => {
+    const gated = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "plan" }, last: false, gate: true, onContinue: () => {} })));
+    expect(gated.querySelector(".plan-card.done")).toBeTruthy();
+    expect(gated.querySelector(".into.plan")?.textContent).toBe("into planning");
+    expect(gated.querySelector(".plan-continue")?.textContent).toContain("Continue");
+    const last = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "build" }, last: true, gate: true, onContinue: () => {} })));
+    expect(last.querySelector(".plan-continue")?.textContent).toContain("See the summary");
+    const past = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "build" }, last: false, gate: false, onContinue: () => {} })));
+    expect(past.querySelector(".plan-continue")).toBeNull();
+  });
+
+  it("tallies the batch in the summary, leaving out the moves nobody used", () => {
+    const doc = dom(renderToStaticMarkup(h(Summary, { tally: { build: 3, plan: 1, later: 0 } })));
+    const rows = [...doc.querySelectorAll(".rows div")].map((d) => d.textContent);
+    expect(rows.some((t) => t?.includes("3") && t?.includes("building"))).toBe(true);
+    expect(rows.some((t) => t?.includes("plan first"))).toBe(true);
+    expect(rows.some((t) => t?.includes("set aside"))).toBe(false);
+  });
+});
