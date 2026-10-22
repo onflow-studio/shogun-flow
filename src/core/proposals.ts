@@ -66,6 +66,11 @@ const LINE = new RegExp(String.raw`^PROPOSE\s+(build|plan|next|later|wont-do|won
 /** `PROPOSE file: <title>` or `PROPOSE file and build: <title>`; the body follows on its own lines. */
 const FILE_LINE = /^PROPOSE\s+file(\s+and\s+build)?\s*:\s*(.*)$/i;
 const END_LINE = /^END\s+PROPOSE$/i;
+/** `BRIEFING: <text>` or a `BRIEFING` … `END BRIEFING` block: the product manager's strategic opener for the Plan view. */
+const BRIEFING_LINE = /^BRIEFING\s*:?\s*(.*)$/i;
+const BRIEFING_END = /^END\s+BRIEFING$/i;
+/** The briefing text kept, at most. */
+export const BRIEFING_MAX = 600;
 
 /** What a move is, in a few words. */
 export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of" | "titles" | "title" | "build">): string {
@@ -127,11 +132,19 @@ function firstLines(body: string): string {
  * The message's lines read in order: each `PROPOSE` line, and for `file` the body under it, which
  * runs to `END PROPOSE`, the next `PROPOSE` line, or the end of the message.
  */
-function walk(message: string, on: { proposal(p: IssueProposal): void; words?(line: string): void }): void {
+function walk(message: string, on: { proposal(p: IssueProposal): void; words?(line: string): void; briefing?(text: string): void }): void {
   const lines = message.split("\n");
   const starts = (line: string) => FILE_LINE.test(line.trim()) || LINE.test(line.trim());
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!.trim();
+    const brief = raw.match(BRIEFING_LINE);
+    if (brief) {
+      const body: string[] = brief[1]!.trim() ? [brief[1]!.trim()] : [];
+      while (i + 1 < lines.length && !BRIEFING_END.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!) && !BRIEFING_LINE.test(lines[i + 1]!.trim())) body.push(lines[++i]!);
+      if (i + 1 < lines.length && BRIEFING_END.test(lines[i + 1]!.trim())) i++;
+      on.briefing?.(body.join(" ").replace(/\s+/g, " ").trim());
+      continue;
+    }
     const file = raw.match(FILE_LINE);
     if (file) {
       const body: string[] = [];
@@ -180,7 +193,14 @@ export function parseProposals(message: string): IssueProposal[] {
   return [...out.values()];
 }
 
-/** A message with its `PROPOSE …` lines taken out (a new issue's body and its `END PROPOSE` with it): the chat shows the words, What's next the proposals. */
+/** The product manager's briefing in a message (`BRIEFING: …` or a `BRIEFING` block), the last one wins; null when it names none. */
+export function parseBriefing(message: string): string | null {
+  let out: string | null = null;
+  walk(message, { proposal() {}, briefing: (t) => (t ? (out = t.slice(0, BRIEFING_MAX)) : undefined) });
+  return out;
+}
+
+/** A message with its `PROPOSE …` lines and its briefing taken out (a new issue's body and its `END PROPOSE` with it): the chat shows the words, What's next the proposals. */
 export function withoutProposals(message: string): string {
   const kept: string[] = [];
   walk(message, { proposal() {}, words: (line) => kept.push(line) });

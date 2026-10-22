@@ -36,11 +36,34 @@ export interface PlanCard {
   fromPm: boolean;
 }
 
+/** The pipeline at a glance, for the intro's factual line under the product manager's briefing. */
+export interface PlanPipeline {
+  /** Being built now. */
+  building: number;
+  /** In review or waiting on checks. */
+  reviewing: number;
+  /** Reviewed, waiting to merge. */
+  ready: number;
+  /** Queued to build or to plan, not started yet. */
+  queued: number;
+}
+
+/** The product manager's cached strategic opener for the Plan view. */
+export interface PlanBriefing {
+  text: string;
+  /** When it was written, for how fresh it is. */
+  ts: number;
+}
+
 /** `GET /api/p/:project/plan`, as the board's `PlanData`. */
 export interface PlanView {
   goal: string;
   /** The product-manager role: whether the project has it, and whether it runs on its schedule. */
   role: { exists: boolean; on: boolean };
+  /** The product manager's briefing, when it has written one; null until it has. */
+  briefing: PlanBriefing | null;
+  /** The pipeline at a glance; null when the issues could not be read. */
+  pipeline: PlanPipeline | null;
   /** The unqueued issues to sort, the product manager's recommendations first. */
   cards: PlanCard[];
   /** How many are left to sort (`cards.length`). */
@@ -53,6 +76,10 @@ export interface PlanView {
 export interface PlanInput {
   goal: string;
   role: { exists: boolean; on: boolean };
+  /** The product manager's cached briefing, or null. */
+  briefing: PlanBriefing | null;
+  /** The pipeline counts, or null when unknown. */
+  pipeline: PlanPipeline | null;
   /** The audit's issues, or null when the tracker did not answer. */
   issues: AuditIssue[] | null;
   /** Each open issue's body, by id, for the card detail. */
@@ -93,8 +120,8 @@ function heuristic(flags: AuditIssue["flags"]): { rec: PlanMove; why: string } {
 }
 
 export function planView(input: PlanInput): PlanView {
-  const base = { goal: input.goal, role: input.role, chat: input.chat };
-  if (!input.issues) return { ...base, cards: [], waiting: 0, error: input.error };
+  const base = { goal: input.goal, role: input.role, briefing: input.briefing, pipeline: input.pipeline, chat: input.chat };
+  if (!input.issues) return { ...base, pipeline: null, cards: [], waiting: 0, error: input.error };
 
   // The product manager's recommendation on each issue: the newest proposal that maps to one of the three moves.
   const recs = new Map<string, { move: PlanMove; why: string; card: number; ts: number }>();

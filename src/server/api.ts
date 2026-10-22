@@ -1953,7 +1953,19 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- Plan: the owner sorts the intake backlog one issue at a time, the product manager advising ----
 
-  /** The intake backlog as the Plan view sorts it: the unqueued issues, their bodies, the product manager's recommendations and its chat. One read of the tracker. */
+  /** The product manager's cached briefing for the Plan view, or null. */
+  const briefingOf = (project: string): PlanInput["briefing"] => {
+    const raw = db.setting(`${project}:pm.briefing`);
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw) as { text?: unknown; ts?: unknown };
+      return typeof v.text === "string" && typeof v.ts === "number" ? { text: v.text, ts: v.ts } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** The intake backlog as the Plan view sorts it: the unqueued issues, their bodies, the product manager's recommendations, its briefing, the pipeline at a glance and its chat. One read of the tracker. */
   const planFor = async (p: Served): Promise<PlanInput> => {
     const empty = { status: "none" as const, messages: [], attach: null, quietSince: null };
     const chat = p.pm ? await p.pm.view() : empty;
@@ -1969,8 +1981,11 @@ export function makeApi(d: ApiDeps): Hono {
     } catch (e) {
       error = `could not read the issues: ${(e as Error).message}`;
     }
+    const whole = !error && typeof p.runs.mergeLineView === "function" ? pipelineOf(p, Date.now()) : null;
+    const at = (key: string) => whole?.view.stages.find((s) => s.key === key)?.count ?? 0;
+    const pipeline = whole ? { building: at("building"), reviewing: at("reviewing"), ready: at("ready"), queued: at("waiting") + at("planning") } : null;
     const proposals = typeof p.runs.proposals === "function" ? p.runs.proposals() : [];
-    return { goal: goalOf(p.project), role: pmRole(p), issues, bodies, proposals, error, chat };
+    return { goal: goalOf(p.project), role: pmRole(p), briefing: briefingOf(p.project), pipeline, issues, bodies, proposals, error, chat };
   };
   app.get("/api/p/:project/plan", async (c) => c.json(planView(await planFor(served(c)))));
 
