@@ -1123,7 +1123,7 @@ describe("a pool of accounts", () => {
     runs = new RunManager(deps);
     const run = await runs.start(ISSUE, "dispatcher");
     expect(db.getRun(run.id)!.account).toBe("own");
-    expect(launchScript(run.id)).not.toContain("CLAUDE_CONFIG_DIR");
+    expect(launchScript(run.id)).not.toContain("CLAUDE_CONFIG_DIR=");
     expect(launchScript(run.id)).toContain("SHOGUN_ACCOUNT='own'");
     expect(ownClaudeDir("~/.claude/", "/home/sample")).toBe(true);
     expect(ownClaudeDir("/home/sample/.claude-work", "/home/sample")).toBe(false);

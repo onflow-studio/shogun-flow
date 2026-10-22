@@ -482,6 +482,31 @@ export const WEB_TOOLS = ["WebFetch", "WebSearch"];
 export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"];
 
 /**
+ * Claude Code shows a blocking "Do you trust this folder?" dialog the first time an interactive
+ * session starts in a directory the active config dir has not recorded as trusted (its `.claude.json`:
+ * `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`), which parks an autonomous session before
+ * it ever reads its prompt. This line, run after the `cd` and before `exec claude`, marks the working
+ * directory trusted there first: idempotent (nothing is written once it already is), atomic (a temp
+ * file renamed into place), and a no-op on a parse failure, a missing file left alone, or no `node`,
+ * so the owner's own config is never clobbered. Only the interactive launch needs it; `-p` sessions
+ * (the probe, triage) never show the dialog.
+ */
+export const trustLine = (() => {
+  const js = [
+    'const fs=require("fs"),os=require("os");',
+    "const dir=process.argv[1];",
+    'const f=process.env.CLAUDE_CONFIG_DIR?process.env.CLAUDE_CONFIG_DIR+"/.claude.json":os.homedir()+"/.claude.json";',
+    'let o={};try{o=JSON.parse(fs.readFileSync(f,"utf8"))}catch(e){if(fs.existsSync(f))process.exit(0)}',
+    "const p=o.projects&&o.projects[dir];",
+    "if(o.hasCompletedOnboarding&&p&&p.hasTrustDialogAccepted)process.exit(0);",
+    "o.hasCompletedOnboarding=true;o.projects=o.projects||{};",
+    "o.projects[dir]=Object.assign({},o.projects[dir],{hasTrustDialogAccepted:true});",
+    'const t=f+".sf-"+process.pid;fs.writeFileSync(t,JSON.stringify(o),{mode:0o600});fs.renameSync(t,f);',
+  ].join("");
+  return `node -e ${shq(js)} "$PWD" 2>/dev/null || true`;
+})();
+
+/**
  * With no setting sources Claude Code loads no CLAUDE.md either, so the repository's own instructions
  * come another way: its `CLAUDE.md` and `.claude/CLAUDE.md`, as they are in the worktree when the
  * session starts, written to the run's folder and appended to the system prompt. A symbolic link is
@@ -789,6 +814,7 @@ export class ClaudeAgent implements Agent {
         .join(" ")}`,
       `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
+      trustLine,
       req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");

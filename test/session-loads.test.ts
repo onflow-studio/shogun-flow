@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, SESSION_NOTES, TMUX_MARKERS, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { readFileSync } from "node:fs";
+import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, SESSION_NOTES, TMUX_MARKERS, trustLine, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { CodexAgent, NOTES_FILE } from "../src/adapters/codex.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
@@ -236,4 +237,38 @@ describe("a reviewer session on a branch that carries Claude Code settings", () 
     expect(existsSync(ours)).toBe(true);
     expect(existsSync(theirs)).toBe(false);
   }, 90_000);
+});
+
+describe("the launch trusts its working directory so no session parks on Claude Code's trust dialog", () => {
+  // Run the launch script's trust line as the session would, against a temp config dir.
+  const seed = (cwd: string, cfg: string) => spawnSync("bash", ["-c", trustLine], { cwd, env: { ...process.env, PWD: cwd, CLAUDE_CONFIG_DIR: cfg }, timeout: 10_000 });
+  const trust = (cfg: string) => { const o = JSON.parse(readFileSync(join(cfg, ".claude.json"), "utf8")); return { onboarded: o.hasCompletedOnboarding, trusted: Object.values(o.projects ?? {}).some((p) => (p as { hasTrustDialogAccepted?: boolean }).hasTrustDialogAccepted), raw: o }; };
+
+  it("marks the directory trusted, creating the config when there is none", () => {
+    const cfg = tmp(), cwd = tmp();
+    expect(seed(cwd, cfg).status).toBe(0);
+    const t = trust(cfg);
+    expect(t.onboarded).toBe(true);
+    expect(t.trusted).toBe(true);
+    expect(t.raw.projects[realpathSync(cwd)].hasTrustDialogAccepted).toBe(true);
+  });
+
+  it("preserves the rest of the config and is idempotent", () => {
+    const cfg = tmp(), cwd = tmp();
+    writeFileSync(join(cfg, ".claude.json"), JSON.stringify({ userID: "keep-me", projects: { "/other": { hasTrustDialogAccepted: true, history: ["x"] } } }));
+    seed(cwd, cfg);
+    const after = seed(cwd, cfg); // second run changes nothing
+    expect(after.status).toBe(0);
+    const o = trust(cfg).raw;
+    expect(o.userID).toBe("keep-me");
+    expect(o.projects["/other"]).toEqual({ hasTrustDialogAccepted: true, history: ["x"] });
+    expect(o.projects[realpathSync(cwd)].hasTrustDialogAccepted).toBe(true);
+  });
+
+  it("never clobbers a config it cannot parse", () => {
+    const cfg = tmp(), cwd = tmp();
+    writeFileSync(join(cfg, ".claude.json"), "{ not json");
+    expect(seed(cwd, cfg).status).toBe(0);
+    expect(readFileSync(join(cfg, ".claude.json"), "utf8")).toBe("{ not json");
+  });
 });
