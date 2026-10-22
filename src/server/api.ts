@@ -12,6 +12,7 @@ import { z } from "zod";
 import { isKind, summaryOf } from "../activity.ts";
 import { AGENT_CHOICES, agentsInUse } from "../adapters/agents.ts";
 import { auditIssues, type AuditPull, type IssueAudit, issueFlags, newIssue } from "../audit.ts";
+import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
@@ -1948,6 +1949,47 @@ export function makeApi(d: ApiDeps): Hono {
     const p = served(c);
     await answerSuggestion(p, cardOf(p, c.req.param("id")), c.req.param("answer") === "accept");
     return c.json(await whatsNext(p));
+  });
+
+  // ---- Plan: the owner sorts the intake backlog one issue at a time, the product manager advising ----
+
+  /** The intake backlog as the Plan view sorts it: the unqueued issues, their bodies, the product manager's recommendations and its chat. One read of the tracker. */
+  const planFor = async (p: Served): Promise<PlanInput> => {
+    const empty = { status: "none" as const, messages: [], attach: null, quietSince: null };
+    const chat = p.pm ? await p.pm.view() : empty;
+    let issues: PlanInput["issues"] = null;
+    const bodies = new Map<string, string>();
+    let error: string | null = null;
+    try {
+      const t = p.config.tracker;
+      const [open, ready, next] = await Promise.all([p.tracker.open(), t.kind === "linear" && t.readyState ? p.tracker.ready() : Promise.resolve([]), p.tracker.next()]);
+      const live = db.liveRuns(p.project).map((r) => r.issue);
+      issues = auditIssues({ tracker: t, issues: open, live, ready: ready.map((i) => i.id), next: next.map((i) => i.id), canPlan: true, newIssue: newIssue(t, p.project) }).issues;
+      for (const i of open) bodies.set(i.id, i.body);
+    } catch (e) {
+      error = `could not read the issues: ${(e as Error).message}`;
+    }
+    const proposals = typeof p.runs.proposals === "function" ? p.runs.proposals() : [];
+    return { goal: goalOf(p.project), role: pmRole(p), issues, bodies, proposals, error, chat };
+  };
+  app.get("/api/p/:project/plan", async (c) => c.json(planView(await planFor(served(c)))));
+
+  /** The owner decides one unqueued issue: queue it to build (ready), to plan first, or set it aside (later). The move through the tracker, an `issues.mark` event, the next pass at once. */
+  const PLAN_NOTE: Record<"build" | "plan" | "later", string> = {
+    build: "The owner queued this issue to build from the Plan view.",
+    plan: "The owner queued this issue to plan from the Plan view: a planner writes it up first.",
+    later: "The owner set this issue aside from the Plan view.",
+  };
+  app.post("/api/p/:project/plan/decide", async (c) => {
+    const p = served(c);
+    const { issue, move } = z.object({ issue: z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123"), move: z.enum(["build", "plan", "later"]) }).parse(await c.req.json());
+    await p.tracker.mark(issue, move === "build" ? "ready" : move, PLAN_NOTE[move]);
+    auditCache.delete(p.project);
+    const said = move === "build" ? `queued ${issueRef(issue)} to build` : move === "plan" ? `queued ${issueRef(issue)} to plan` : `set ${issueRef(issue)} aside`;
+    db.addEvent(p.project, null, "owner", move === "later" ? "issues.unmark" : "issues.mark", said);
+    void d.dispatch();
+    d.changed();
+    return c.json(planView(await planFor(p)));
   });
 
   // ---- HR's proposals: what only the owner decides, applied from the inbox ----
