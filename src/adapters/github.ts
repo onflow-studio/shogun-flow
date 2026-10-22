@@ -308,13 +308,14 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles,commits"], this.repo);
     if (r.code !== 0) {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
       throw new Error(`gh pr view: ${r.stderr.trim().slice(0, 300)}`);
     }
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
     const files = (pr.files ?? []).map((f) => f.path);
+    const headDate = pr.commits?.findLast((commit) => commit.oid === pr.headRefOid)?.committedDate;
     return {
       number: pr.number,
       url: pr.url,
@@ -324,6 +325,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
       branch: pr.headRefName,
       head: pr.headRefOid,
+      headAt: headDate ? Date.parse(headDate) : null,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
       held: (pr.labels ?? []).some((l) => l.name === this.holdLabel()),
       // gh lists the first 100 files; a longer diff is not known whole.
@@ -392,13 +394,24 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return { number: made.number, url: made.url, branch: made.headRefName };
   }
 
-  /** Checks on any of the last ten pull requests, or else a workflow on the default branch that runs on pull requests. */
+  /** Checks on recent pull requests, a PR workflow, or required checks on the base branch. */
   async checksExpected(): Promise<boolean> {
     if (this.expected && Date.now() - this.expected.at < EXPECTED_MS) return this.expected.value;
     const recent = JSON.parse(await this.gh(["pr", "list", "--state", "all", "--limit", "10", "--json", "statusCheckRollup"])) as Array<{ statusCheckRollup: RollupItem[] | null }>;
-    const value = recent.some((p) => (p.statusCheckRollup ?? []).length > 0) || (await this.prWorkflows());
+    const value = recent.some((p) => (p.statusCheckRollup ?? []).length > 0) || (await this.prWorkflows()) || (await this.requiredChecks());
     this.expected = { at: Date.now(), value };
     return value;
+  }
+
+  private async requiredChecks(): Promise<boolean> {
+    const { baseBranch } = await this.repoInfo();
+    const r = await this.run(["api", `repos/{owner}/{repo}/branches/${encodeURIComponent(baseBranch)}/protection/required_status_checks`], this.repo);
+    if (r.code !== 0) {
+      if (/not found|404/i.test(r.stderr)) return false;
+      throw new Error(`gh api: ${r.stderr.trim().slice(0, 300)}`);
+    }
+    const required = JSON.parse(r.stdout) as { contexts?: string[]; checks?: unknown[] };
+    return !!required.contexts?.length || !!required.checks?.length;
   }
 
   private async prWorkflows(): Promise<boolean> {

@@ -205,9 +205,9 @@ function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFa
   const facts: ReactNode[] = [];
   const pr = merge?.item;
   if (pr) {
-    const checks = pr.checks ? CHECKS[pr.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
+    const checks = pr.noChecks ? { label: pr.noChecks, hue: "var(--color-warning)" } : pr.checks ? CHECKS[pr.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
     facts.push(
-      <Pill key="checks" hue={checks.hue} moving={checks.moving} kind={checksKind(pr.checks)}>
+      <Pill key="checks" hue={checks.hue} moving={"moving" in checks ? checks.moving : undefined} kind={checksKind(pr.checks)}>
         {checks.label}
       </Pill>,
     );

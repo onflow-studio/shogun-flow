@@ -116,6 +116,15 @@ describe("merge", () => {
     expect(row()).toContain("btn-flow");
     expect(row({ refused: "checks red", checks: "red" })).not.toContain("btn-flow");
   });
+
+  it("shows why no checks ran and keeps the owner's merge enabled", () => {
+    for (const noChecks of ["no checks in this repository", "no checks ran"]) {
+      const html = row({ checks: "none", noChecks });
+      expect(html).toContain(noChecks);
+      expect(html).toContain("btn-flow");
+      expect(html).not.toContain("cannot merge");
+    }
+  });
 });
 
 describe("done", () => {

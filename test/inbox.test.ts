@@ -141,6 +141,14 @@ describe("the open item", () => {
     expect(html).toContain("open pull request");
   });
 
+  it("shows an enabled merge and the reason when no checks ran", () => {
+    const item: MergeItem = { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "builder", pr: 218, prUrl: null, review: { verdict: "none", reason: null }, checks: "none", noChecks: "no checks in this repository", mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 1, at: NOW };
+    const html = detail(every[1]!, { method: "squash", holdLabel: "hold", item });
+    expect(html).toContain("no checks in this repository");
+    expect(html).toContain("btn-flow");
+    expect(html).not.toContain("cannot merge");
+  });
+
   it("calls a reviewed pull request updated to main reviewed, and a pending re-read one chip", () => {
     const item = { issue: "52", title: "Add a health endpoint", url: "", run: "r1", role: "reviewer", pr: 218, prUrl: null, checks: "green" as const, mergeable: true, held: false, reverts: null, auto: "", refused: null, doing: null, queued: false, files: 3, at: NOW };
     const facts = (review: MergeItem["review"]) => detail(every[1]!, { method: "squash", holdLabel: "hold", item: { ...item, review } });
