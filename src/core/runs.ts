@@ -356,9 +356,9 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
  * only red or missing checks and conflicts refuse it. One the code host cannot yet say merges
  * cleanly is tried: the code host refuses the merge if it does not.
  */
-export function mergeRefused(pr: PrState): string | null {
+export function mergeRefused(pr: PrState, noChecks: string | null = null): string | null {
   if (pr.state !== "open") return `it is ${pr.state}`;
-  if (pr.checks !== "green") return pr.checks === "none" ? "it has no checks" : `its checks are ${pr.checks}`;
+  if (pr.checks !== "green") return pr.checks === "none" ? (noChecks ? null : "it has no checks") : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;
 }
@@ -388,6 +388,8 @@ export interface MergeItem {
   reverts: number | null;
   /** What auto-merge does with it, in a line. */
   auto: string;
+  /** Why a pull request with no checks may be merged by the owner. */
+  noChecks?: string | null;
   /** Why the merge button cannot merge it; null when it can, at once or once it is up to date and green. */
   refused: string | null;
   /** What shogun-flow is doing with it meanwhile (`updating to main`, `conflict: the ci-fixer is at work`); null when nothing. */
@@ -2137,6 +2139,13 @@ export class RunManager {
     return this.d.codeHost.checksExpected().catch(() => true);
   }
 
+  /** A missing rollup is safe for the owner's click only when CI is absent or the head has waited long enough. */
+  private async ownerNoChecks(pr: PrState): Promise<string | null> {
+    if (pr.checks !== "none") return null;
+    if (!(await this.checksExpected())) return "no checks in this repository";
+    return pr.headAt != null && Number.isFinite(pr.headAt) && Date.now() - pr.headAt >= NO_CHECKS_MS ? "no checks ran" : null;
+  }
+
   /** How long a run in the merge line has waited for its checks to start, without a break. */
   private waitedForChecks(run: Run): number {
     const last = this.d.db.latestEvent(run.id, ["merge.wait"]);
@@ -2793,13 +2802,14 @@ export class RunManager {
         const review = { ...verdict, updated, changed };
         const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup()) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
-        const why = pr && mergeRefused(pr);
+        const noChecks = pr ? await this.ownerNoChecks(pr) : null;
+        const why = pr && mergeRefused(pr, noChecks);
         // What is not up to date or green yet is queued by the click, not refused.
         const refused = working.has(run.pr!) ? "a run is working on it" : !pr ? "the code host did not answer" : why === CONFLICTS || why === "its checks are pending" ? null : why;
         const isQueued = queued.has(run.pr!);
         // The review's chip says it is read again; the line does not say it twice.
         const now = review.reread && doing.get(run.pr!) === REREAD ? null : (doing.get(run.pr!) ?? null);
-        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, noChecks, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
       }),
     );
   }
@@ -2822,7 +2832,7 @@ export class RunManager {
     if (this.rereads().has(pr)) return this.queueForOwner(run, "it is read again first");
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     if (!state) throw new Error(`pull request #${pr} was not merged: the code host did not answer`);
-    const refused = mergeRefused(state);
+    const refused = mergeRefused(state, await this.ownerNoChecks(state));
     const pending = state.state === "open" && state.checks === "pending";
     const conflict = refused === CONFLICTS || (pending && state.mergeable === false);
     if (refused && !pending && !conflict) {
@@ -2982,7 +2992,9 @@ export class RunManager {
         await this.mend(run, state);
         continue;
       }
-      const refused = mergeRefused(state);
+      const noChecks = await this.ownerNoChecks(state);
+      if (state.checks === "none" && !noChecks) continue;
+      const refused = mergeRefused(state, noChecks);
       if (refused) {
         this.d.db.deleteSetting(key);
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${refused}`);

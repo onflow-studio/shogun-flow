@@ -49,6 +49,7 @@ const PR = {
   statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
   headRefName: "shogun/7-add-a-health-endpoint",
   headRefOid: "1f3a9c0",
+  commits: [{ oid: "1f3a9c0", committedDate: "2026-10-22T12:00:00Z" }],
   mergeable: "MERGEABLE",
   labels: [{ name: "enhancement" }],
   files: [{ path: "src/health.ts" }],
@@ -60,8 +61,8 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] });
-    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles"]]);
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, files: ["src/health.ts"] });
+    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles,commits"]]);
   });
 
   it("maps whether it merges cleanly, the hold label and its state", async () => {
@@ -190,10 +191,12 @@ describe("GitHub as the code host", () => {
   it("expects checks when recent pull requests had them, or a workflow runs on pull requests", async () => {
     const answer = (byArgs: (args: string[]) => string) => new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => ({ code: 0, stderr: "", stdout: byArgs(args) }));
     expect(await answer(() => JSON.stringify([{ statusCheckRollup: [] }, { statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }])).checksExpected()).toBe(true);
-    const workflows = (ci: string) => answer((args) => (args[0] === "pr" ? JSON.stringify([{ statusCheckRollup: [] }]) : args[1]!.endsWith("/workflows") ? JSON.stringify([".github/workflows/ci.yml"]) : ci));
+    const workflows = (ci: string) => answer((args) => (args[0] === "pr" ? JSON.stringify([{ statusCheckRollup: [] }]) : args[0] === "repo" ? JSON.stringify({ nameWithOwner: "acme/widgets", defaultBranchRef: { name: "main" } }) : args[1]!.endsWith("required_status_checks") ? JSON.stringify({ contexts: [], checks: [] }) : args[1]!.endsWith("/workflows") ? JSON.stringify([".github/workflows/ci.yml"]) : ci));
     expect(await workflows("on:\n  pull_request:\n    branches: [main]\n").checksExpected()).toBe(true);
     expect(await workflows("on:\n  push:\n    tags: ['v*']\n").checksExpected()).toBe(false);
-    const none = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (args[0] === "pr" ? { code: 0, stderr: "", stdout: "[]" } : { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }));
+    const required = answer((args) => args[0] === "pr" ? "[]" : args[0] === "repo" ? JSON.stringify({ nameWithOwner: "acme/widgets", defaultBranchRef: { name: "main" } }) : args[1]!.endsWith("/workflows") ? "[]" : JSON.stringify({ contexts: ["test"], checks: [] }));
+    expect(await required.checksExpected()).toBe(true);
+    const none = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (args[0] === "pr" ? { code: 0, stderr: "", stdout: "[]" } : args[0] === "repo" ? { code: 0, stderr: "", stdout: JSON.stringify({ nameWithOwner: "acme/widgets", defaultBranchRef: { name: "main" } }) } : { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }));
     expect(await none.checksExpected()).toBe(false);
   });
 

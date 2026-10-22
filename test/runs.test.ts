@@ -44,6 +44,7 @@ class FakeTracker implements Tracker, CodeHost {
   mergeable: boolean | null = true;
   held = false;
   head = "1f3a9c0";
+  headAt = Date.now();
   files: string[] | null = ["src/health.ts"];
   /** The files of one pull request, when they differ from `files`. */
   filesOf = new Map<number, string[]>();
@@ -76,7 +77,7 @@ class FakeTracker implements Tracker, CodeHost {
     if (this.silent) throw new Error("gh: connection refused");
     // 44 is the pull request a ci-fixer opens on a red base branch.
     return number === 41 || number === 42 || number === 43 || number === 44
-      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, mergeable: this.mergeable, held: this.held, files: this.filesOf.get(number) ?? this.files }
+      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, headAt: this.headAt, mergeable: this.mergeable, held: this.held, files: this.filesOf.get(number) ?? this.files }
       : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
@@ -3323,6 +3324,62 @@ describe("the owner's merge", () => {
     await handed();
     tracker.held = true;
     await runs.mergeByOwner(41);
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
+  it("merges without checks in a repository without CI and says why on the merge queue", async () => {
+    await handed();
+    tracker.checks = "none";
+    expect(await runs.mergeQueue()).toMatchObject([{ checks: "none", noChecks: "no checks in this repository", refused: null }]);
+    expect(await runs.mergeByOwner(41)).toBe("merged");
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
+  it("waits for CI to start on the current head, then lets the owner merge if no checks ran", async () => {
+    await handed();
+    tracker.checks = "none";
+    tracker.runsChecks = true;
+    tracker.headAt = Date.now();
+    expect(await runs.mergeQueue()).toMatchObject([{ refused: "it has no checks", noChecks: null }]);
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("it has no checks");
+    expect(merges()).toEqual([]);
+    vi.setSystemTime(tracker.headAt + NO_CHECKS_MS);
+    expect(await runs.mergeQueue()).toMatchObject([{ refused: null, noChecks: "no checks ran" }]);
+    expect(await runs.mergeByOwner(41)).toBe("merged");
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
+  it("does not merge red or pending checks even without CI", async () => {
+    await handed();
+    tracker.checks = "red";
+    await expect(runs.mergeByOwner(41)).rejects.toThrow("its checks are red");
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("finishes a queued owner merge when checks disappear in a repository without CI", async () => {
+    await handed();
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.checks = "none";
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
+  it("keeps a queued owner merge waiting through the CI grace period", async () => {
+    await handed();
+    tracker.runsChecks = true;
+    tracker.headAt = Date.now();
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.checks = "none";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(await runs.mergeQueue()).toMatchObject([{ queued: true, refused: "it has no checks" }]);
+    vi.setSystemTime(tracker.headAt + NO_CHECKS_MS);
+    await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
   });
 

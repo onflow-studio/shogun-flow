@@ -35,6 +35,8 @@ export interface PrState {
   branch: string;
   /** The commit at the tip of that branch. */
   head: string;
+  /** When the head commit was made; null when the code host cannot say. */
+  headAt?: number | null;
   /** Whether it merges into its base without conflicts; null while the code host does not know. */
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */

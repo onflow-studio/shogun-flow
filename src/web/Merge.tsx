@@ -41,7 +41,7 @@ export function overrides(item: Pick<MergeItem, "held" | "review" | "reverts">):
 export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, onError }: { item: MergeItem; method: string; holdLabel: string; now?: number; reviewerIndex: number; onMerged(): void; onError(e: string): void }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const checks: Tone = item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
+  const checks: Tone = item.noChecks ? { label: item.noChecks, hue: "var(--color-warning)" } : item.checks ? CHECKS[item.checks]! : { label: "checks unknown", hue: "var(--color-muted)" };
   const reviewed = item.review.verdict !== "none";
   const review = reviewLabel(item.review);
   const conflicts = item.mergeable === false ? { label: "conflicts", tone: "text-warning" } : item.mergeable ? { label: "no conflicts", tone: "text-accent" } : { label: "conflicts unknown", tone: "text-muted" };
