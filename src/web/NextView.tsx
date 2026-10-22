@@ -3,7 +3,7 @@
 // label). Each row's ⋮ moves it: build now, plan first, up next, park, drop. Data: each project's issues audit and
 // its parked issues, read again on the board's tick; the issues already in motion are Now's and left out.
 
-import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { get, type IssueAudit, type ParkView, type PipelineView, post, scoped } from "./api.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { IssueRef } from "./IssueHover.tsx";
@@ -11,7 +11,15 @@ import { groupRows, type NextRow, nextLists, onNow, pmCounts, pmProject, project
 import { PmPanel } from "./PmPanel.tsx";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
+import { clampWidth } from "./panels.ts";
+import { PanelEdge, usePanelWidth } from "./ui.tsx";
 import "./next.css";
+
+/** The product manager panel's width: at least this, at most half the window (the bound follows the window), and this to begin with. */
+const PM_MIN = 320;
+const PM_DEFAULT = 400;
+/** Half the window, never below the default, so the max never crosses the min. */
+const pmMax = (winW: number) => Math.max(PM_DEFAULT, Math.floor(winW / 2));
 
 /** How many rows a project shows on a list with every project picked, before `N more`. */
 const PER_PROJECT = 5;
@@ -218,6 +226,17 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
   const pmLists = pm && audits[pm] ? projectLists(pm, audits[pm]!, parks[pm], onNow(pipelines[pm])) : { upNext: [], backlog: [], waiting: [] };
   const counts = pmCounts(pmLists);
 
+  // The product manager panel resizes from its left edge, kept per browser, bounded by half the window — which follows the window as it changes.
+  const [winW, setWinW] = useState(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
+  useEffect(() => {
+    const on = () => setWinW(window.innerWidth);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  const pmBounds = { min: PM_MIN, max: pmMax(winW) };
+  const pmWidth = usePanelWidth("pm-next", pmBounds);
+  const pmW = clampWidth(pmWidth.width ?? PM_DEFAULT, pmBounds);
+
   const setHide = (h: boolean) => {
     setHidden(h);
     try {
@@ -308,7 +327,7 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
   );
 
   return (
-    <div className="next-split" data-pm-hidden={hidden || undefined}>
+    <div className="next-split" data-pm-hidden={hidden || undefined} style={{ "--pm-w": `${pmW}px` } as CSSProperties}>
       <div className="next-main">
         <PageHeader title="Next" search={search} right={<span className={hidden ? "" : "next-pm-phone"}>{pmButton}</span>} />
         <div className="board-body">
@@ -351,6 +370,7 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
           onError={onError}
           full={full}
           onHide={() => (full ? setFull(false) : setHide(true))}
+          edge={<PanelEdge side="left" label="resize the product manager" width={pmWidth.width} fallback={PM_DEFAULT} bounds={pmBounds} onWidth={pmWidth.set} onReset={pmWidth.reset} />}
         />
       )}
     </div>

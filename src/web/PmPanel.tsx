@@ -130,7 +130,7 @@ function SuggestionCard({ s, project, busy, onAnswer }: { s: Suggestion; project
         {splitArea(s.title).area && <span className="area">{splitArea(s.title).area}</span>}
         {splitArea(s.title).title}
       </div>
-      {s.why && <div className="why">{s.why}</div>}
+      {s.body ? <div className="full">{s.body}</div> : s.why && <div className="why">{s.why}</div>}
       {s.refused && <div className="refused">Cannot be filed as written: {s.refused}</div>}
       <div className="acts">
         <button type="button" className="accept" disabled={busy || Boolean(s.refused)} onClick={() => onAnswer(true)}>
@@ -157,9 +157,11 @@ export interface PmPanelProps {
   /** Full screen (a phone). */
   full: boolean;
   onHide(): void;
+  /** The drag handle on the panel's left edge, which resizes it (hidden under `lg`); none on a phone. */
+  edge?: ReactNode;
 }
 
-export function PmPanel({ project, projects, onProject, counts, tick, onError, full, onHide }: PmPanelProps) {
+export function PmPanel({ project, projects, onProject, counts, tick, onError, full, onHide, edge }: PmPanelProps) {
   const [chat, setChat] = useState<HrView | null>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [text, setText] = useState("");
@@ -271,6 +273,7 @@ export function PmPanel({ project, projects, onProject, counts, tick, onError, f
 
   return (
     <aside className="pm" data-full={full || undefined} aria-label="Product manager">
+      {!full && edge}
       <div className="pm-h">
         <span className="pm-ic" aria-hidden="true">
           <Icon d={I.spark} />

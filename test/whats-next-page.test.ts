@@ -38,7 +38,7 @@ describe("the What's next page", () => {
     const doc = render({
       ...empty,
       goal: "ship the checkout",
-      suggestions: [{ card: 7, issue: "12", title: "Fix the <checkout> total", url: "https://example.com/acme/widgets/issues/12", move: "build", line: "build it now", what: "queue #12 to build", why: "it blocks the goal", ts: Date.now() - 60_000, autoAt: null, refused: null }],
+      suggestions: [{ card: 7, issue: "12", title: "Fix the <checkout> total", url: "https://example.com/acme/widgets/issues/12", move: "build", line: "build it now", what: "queue #12 to build", why: "it blocks the goal", body: null, ts: Date.now() - 60_000, autoAt: null, refused: null }],
       linedUp: { build: [], plan: [], next: [lined("13", "Dark mode"), lined("14", "Export")] },
     });
     expect(titles(doc)).toEqual(["goal", "suggestions · 1", "now", "lined up"]);
@@ -53,7 +53,7 @@ describe("the What's next page", () => {
   });
 
   it("gives a proposed new issue a row with no ref, its title and first lines, and the reason when it cannot be filed as written", () => {
-    const base = { card: 8, issue: "", url: null, move: "file" as const, line: "file it and build it", what: "file and build a new issue: Export the cart", why: "The owner wants the cart in a spreadsheet.", ts: Date.now() - 60_000, autoAt: null };
+    const base = { card: 8, issue: "", url: null, move: "file" as const, line: "file it and build it", what: "file and build a new issue: Export the cart", why: "The owner wants the cart in a spreadsheet.", body: "The owner wants the cart in a spreadsheet.", ts: Date.now() - 60_000, autoAt: null };
     const doc = render({ ...empty, suggestions: [{ ...base, title: "Export the cart", refused: null }, { ...base, card: 9, title: "Too long", refused: "a title of at most 250 characters (this one has 300)" }] });
     const row = doc.querySelector('[data-suggestion="8"]')!;
     expect(row.textContent).toContain("new issue");

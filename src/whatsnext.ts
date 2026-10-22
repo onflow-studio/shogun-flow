@@ -33,6 +33,8 @@ export interface Suggestion {
   /** The move in words with the issue named: `queue #10 to build` (`moveWords`). */
   what: string;
   why: string;
+  /** For a new issue (`file`): the full body as the product manager wrote it, so the owner can read all of it and decide here; null for a move on an existing issue, where `why` is the whole rationale. */
+  body: string | null;
   ts: number;
   /** When it is accepted on its own (a move to next or later), or null: it waits for the click. */
   autoAt: number | null;
@@ -192,7 +194,7 @@ export function whatsNextView(input: WhatsNextInput): WhatsNextView {
     const issue = byId.get(p.issue);
     // A new issue has no issue yet: its title is the proposal's, its why the body's first lines.
     const title = p.move === "file" ? (p.title ?? "").trim() || "(no title)" : (issue?.title ?? titleOf(card, p.issue));
-    return { card: card.id, issue: p.issue, title, url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null, refused: fileRefusal(p) };
+    return { card: card.id, issue: p.issue, title, url: issue?.url ?? null, move: p.move, line: moveLine(p), what: p.what || moveWords(p), why: p.why, body: p.move === "file" ? (p.body?.trim() || null) : null, ts: card.ts, autoAt: HARMLESS.includes(p.move) ? card.ts + AUTO_ACCEPT_MS : null, refused: fileRefusal(p) };
   });
   // The pipeline's queued items, in the order the dispatcher would start them: what starts first, then what waits.
   const queued = new Map<string, { item: PipelineItem; order: number }>();

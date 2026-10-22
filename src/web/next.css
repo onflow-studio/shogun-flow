@@ -5,7 +5,7 @@
 }
 .next-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(0, 1fr) var(--pm-w, 400px);
   height: 100%;
   overflow: hidden;
 }
@@ -652,6 +652,16 @@
   font-size: 12.5px;
   color: var(--color-muted);
   line-height: 1.45;
+}
+/* A proposed new issue's full body, so the owner can read all of it and decide here: kept whole, its own line breaks, scrolling past a point rather than pushing the buttons off. */
+.pm-sugg .full {
+  font-size: 12.5px;
+  color: var(--color-muted);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
 }
 .pm-sugg .refused {
   font-size: 12px;
