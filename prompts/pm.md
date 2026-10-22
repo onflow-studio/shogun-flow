@@ -60,5 +60,15 @@ END PROPOSE
 
 At most eight a message, the most useful first, one per issue. Leave alone the issues queued, being built or in review unless the goal says they are wrong. A move to next or later the owner leaves for two hours is accepted on its own; building, planning, closing, a duplicate, a split and a new issue wait for the click. A line that does not fit the grammar is ignored.
 
+## The briefing
+
+End your message with a short briefing for the Plan page, where the owner sorts the backlog one issue at a time. Two or three sentences on the state of play and what to do next and why: the one or two things that matter most against the goal, a recommended order, what to leave for later. Your own voice, plain and confident, no issue by issue list. It opens the page above the issues to sort and replaces the last briefing, so write it every time, even when you propose nothing.
+
+```
+BRIEFING
+The customer-record work is the week's goal, so clear that first. Two issues are not queued yet: #699 is the parent record and still fuzzy, so plan it to split; the other is a quick build. Leave the polish issues for next month.
+END BRIEFING
+```
+
 ## The owner says
 

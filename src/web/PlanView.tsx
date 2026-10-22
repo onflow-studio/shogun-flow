@@ -10,7 +10,7 @@ import { shortProject } from "./cards.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
-import { Empty } from "./ui.tsx";
+import { Ago, Empty } from "./ui.tsx";
 
 /** The three decisions, as the buttons and verdicts read them. */
 const MOVES: Record<PlanMove, { label: string; verdict: string }> = {
@@ -138,6 +138,53 @@ export function CurrentCard({ card, last, busy, onDecide, onOverflow }: { card: 
   );
 }
 
+/** The pipeline at a glance as one line: the non-zero stages, then how many are left to sort. */
+function pipelineLine(p: PlanData["pipeline"], waiting: number): string {
+  const parts = p
+    ? [
+        [p.building, "building"],
+        [p.reviewing, "in review"],
+        [p.ready, "ready to merge"],
+        [p.queued, "queued"],
+      ].flatMap(([n, label]) => ((n as number) > 0 ? [`${n} ${label}`] : []))
+    : [];
+  if (waiting > 0) parts.push(`${waiting} to sort`);
+  return parts.length ? parts.join(" · ") : "the pipeline is clear";
+}
+
+/** The intro: the product manager's cached briefing (its strategy and why), with the pipeline at a glance beneath. */
+export function Intro({ briefing, pipeline, waiting }: { briefing: PlanData["briefing"]; pipeline: PlanData["pipeline"]; waiting: number }) {
+  return (
+    <div className="plan-turn">
+      <div className="plan-pm">
+        <span className="who mono">pm›</span>
+        <div className="body">
+          {briefing ? (
+            <p className="verbatim" data-briefing>
+              {briefing.text}
+            </p>
+          ) : (
+            <p data-briefing-none>
+              {waiting > 0
+                ? `${waiting} ${waiting === 1 ? "issue is" : "issues are"} not queued yet — let's sort them so the agents have something to pull. I'll go one at a time; change my call whenever I'm wrong.`
+                : "Nothing's waiting to be sorted. I'll pull a briefing together next time I run."}
+            </p>
+          )}
+          <p className="why" data-pipeline>
+            {pipelineLine(pipeline, waiting)}
+            {briefing ? (
+              <>
+                {" · "}
+                <Ago ts={briefing.ts} />
+              </>
+            ) : null}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** The product manager's chat turns in the thread: the owner's bubbles and the product manager's lines. */
 function ChatTurns({ messages, onAnswer }: { messages: HrMessage[]; onAnswer(message: number, option: number): void }) {
   return (
@@ -252,7 +299,8 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
   // — smooth and scrollIntoView scrolls proved unreliable inside the app's webview.
   useLayoutEffect(() => {
     const box = convo.current;
-    if (!box) return;
+    // The first card sits below the intro; only once cards have been decided does the next one pin to the top.
+    if (!box || decided.length === 0) return;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const turn = current.current;
@@ -260,7 +308,7 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
         box.scrollTop += turn.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
       }),
     );
-  }, [current0?.id, gate]);
+  }, [current0?.id, gate, decided.length]);
 
   const decide = (card: PlanCard, move: PlanMove) => {
     setBusy(true);
@@ -331,22 +379,11 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
               </p>
             ) : !data ? (
               <Empty title="loading" />
-            ) : total === 0 && chat.messages.length === 0 ? (
+            ) : total === 0 && chat.messages.length === 0 && !data.briefing ? (
               <Empty title="Nothing to sort" hint="Every open issue is queued or set aside. New ones show up here as they come in — or ask the product manager below." />
             ) : (
               <>
-                {total > 0 && (
-                  <div className="plan-turn">
-                    <div className="plan-pm">
-                      <span className="who mono">pm›</span>
-                      <div className="body">
-                        <p>
-                          {total} {total === 1 ? "issue is" : "issues are"} not queued yet — let's sort them so the agents have something to pull. I'll go one at a time; change my call whenever I'm wrong.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <Intro briefing={data.briefing} pipeline={data.pipeline} waiting={remaining.length} />
                 {decided.map((d, k) => (
                   <DecidedCard key={d.card.id} d={d} last={k === decided.length - 1 && remaining.length === 0} gate={gate === d.card.id} onContinue={() => setGate(null)} />
                 ))}

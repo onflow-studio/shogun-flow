@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, fileRefusal, moveLine, moveWords, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, BRIEFING_MAX, fileRefusal, moveLine, moveWords, parseBriefing, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -159,5 +159,24 @@ describe("the product manager's proposals", () => {
     expect(withRank(["20", "21"], "12", null)).toEqual(["20", "21", "12"]);
     expect(withRank(["20", "21"], "12", 9)).toEqual(["20", "21", "12"]);
     expect(withRank([], "12", 1)).toEqual(["12"]);
+  });
+
+  it("reads the briefing block, keeps the last, and strips it from the chat words", () => {
+    const message = ["Here is where things stand.", "", "PROPOSE build #12: it is ready", "", "BRIEFING", "Clear the merge line first, then sort the new intake.", "#699 is a parent, so plan it to split.", "END BRIEFING"].join("\n");
+    expect(parseBriefing(message)).toBe("Clear the merge line first, then sort the new intake. #699 is a parent, so plan it to split.");
+    // The proposal still parses, and the chat words keep neither the PROPOSE line nor the briefing.
+    expect(parseProposals(message)).toHaveLength(1);
+    const words = withoutProposals(message);
+    expect(words).toContain("Here is where things stand.");
+    expect(words).not.toContain("BRIEFING");
+    expect(words).not.toContain("merge line");
+    expect(words).not.toContain("PROPOSE");
+  });
+
+  it("reads an inline briefing and the last one wins", () => {
+    expect(parseBriefing("BRIEFING: focus on the redesign")).toBe("focus on the redesign");
+    expect(parseBriefing("BRIEFING: first\nBRIEFING: second")).toBe("second");
+    expect(parseBriefing("no briefing here")).toBeNull();
+    expect(parseBriefing(`BRIEFING: ${"x".repeat(BRIEFING_MAX + 50)}`)!.length).toBe(BRIEFING_MAX);
   });
 });

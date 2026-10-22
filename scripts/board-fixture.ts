@@ -128,6 +128,8 @@ export function fixtureApi(webDir?: string) {
   seed(db, PROJECTS[0]!, 5, 200, 3);
   // The product manager suggested two moves on widgets: chips on Planning, suggestions on What's next.
   db.setSetting(`${PROJECTS[0]}:goal`, "Ship the widget list redesign this month: ranking, filters and the export, nothing else.");
+  // The product manager's briefing, shown as the Plan page's opener.
+  db.setSetting(`${PROJECTS[0]}:pm.briefing`, JSON.stringify({ text: "The list redesign is the only thing that matters this week — the export and filters serve it, everything else can wait. Clear the two reviewed pull requests first, then sort the new intake: the paginate and cache issues are quick builds, but name the empty state needs a done-when, so plan it.", ts: Date.now() - 25 * MIN }));
   for (const [issue, move, rank, why] of [["99", "next", 1, "retrying a failed upload is the goal's first outcome"], ["100", "later", null, "explaining the filter serves next month's goal, not this one"]] as const) {
     const what = move === "next" ? `move #${issue} to next, at ${rank}` : `move #${issue} to later`;
     const card = db.openCard({ project: PROJECTS[0]!, run_id: null, issue, kind: "suggestion", question: `#${issue} Sample issue ${issue}\nThe product manager proposes to ${what}.`, detail: why, choices: [{ label: "accept", description: "make the move the product manager proposes" }, { label: "reject", description: "leave the issue as it is" }], recommended: 0, replace: false });

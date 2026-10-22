@@ -6,7 +6,7 @@ import type { AuditIssue } from "../src/audit.ts";
 import type { HrView } from "../src/core/hr.ts";
 import type { IssueProposal, Move } from "../src/core/proposals.ts";
 import { type PlanCard, type PlanInput, planView } from "../src/plan.ts";
-import { CurrentCard, DecidedCard, Summary } from "../src/web/PlanView.tsx";
+import { CurrentCard, DecidedCard, Intro, Summary } from "../src/web/PlanView.tsx";
 
 const chat: HrView = { status: "none", messages: [], attach: null, quietSince: null };
 
@@ -14,7 +14,7 @@ const issue = (id: string, over: Partial<AuditIssue> = {}): AuditIssue => ({ id,
 const proposal = (id: string, move: Move, why = "the product manager's reason"): IssueProposal => ({ kind: "issue", move, issue: id, rank: null, of: null, titles: [], why, what: `queue #${id}` });
 const prop = (card: number, id: string, move: Move, ts = 1000) => ({ card: { id: card, ts }, proposal: proposal(id, move) });
 
-const input = (over: Partial<PlanInput> = {}): PlanInput => ({ goal: "", role: { exists: true, on: true }, issues: [], bodies: new Map(), proposals: [], error: null, chat, ...over });
+const input = (over: Partial<PlanInput> = {}): PlanInput => ({ goal: "", role: { exists: true, on: true }, briefing: null, pipeline: null, issues: [], bodies: new Map(), proposals: [], error: null, chat, ...over });
 
 describe("planView (pure)", () => {
   it("keeps only the unqueued issues: not ready, plan, working, review, next or skipped", () => {
@@ -66,6 +66,18 @@ describe("planView (pure)", () => {
     expect(unread.cards).toEqual([]);
     expect(unread.error).toContain("boom");
   });
+
+  it("passes the briefing through, and drops the pipeline when the tracker did not answer", () => {
+    const brief = { text: "Clear the merge line first.", ts: 1000 };
+    const pipeline = { building: 2, reviewing: 1, ready: 0, queued: 3 };
+    const v = planView(input({ issues: [issue("1")], briefing: brief, pipeline }));
+    expect(v.briefing).toEqual(brief);
+    expect(v.pipeline).toEqual(pipeline);
+    // The briefing survives an unreadable tracker, but the pipeline does not.
+    const unread = planView(input({ issues: null, error: "boom", briefing: brief, pipeline }));
+    expect(unread.briefing).toEqual(brief);
+    expect(unread.pipeline).toBeNull();
+  });
 });
 
 const card = (over: Partial<PlanCard> = {}): PlanCard => ({ id: "58", ref: "#58", title: "Flaky checkout test", url: "https://example.com/i/58", labels: ["bug"], flags: [], body: "The test is flaky.", rec: "build", why: "small and clear", card: null, fromPm: false, ...over });
@@ -95,6 +107,22 @@ describe("the Plan cards (pure render)", () => {
     expect(last.querySelector(".plan-continue")?.textContent).toContain("See the summary");
     const past = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "build" }, last: false, gate: false, onContinue: () => {} })));
     expect(past.querySelector(".plan-continue")).toBeNull();
+  });
+
+  it("opens with the product manager's briefing and the pipeline at a glance", () => {
+    const doc = dom(renderToStaticMarkup(h(Intro, { briefing: { text: "Clear the merge line, then sort the rest.", ts: Date.now() }, pipeline: { building: 2, reviewing: 1, ready: 0, queued: 3 }, waiting: 4 })));
+    expect(doc.querySelector("[data-briefing]")?.textContent).toContain("Clear the merge line");
+    const line = doc.querySelector("[data-pipeline]")?.textContent ?? "";
+    expect(line).toContain("2 building");
+    expect(line).toContain("1 in review");
+    expect(line).not.toContain("ready to merge"); // zero stages are dropped
+    expect(line).toContain("4 to sort");
+  });
+
+  it("falls back to a plain opener when the product manager has written no briefing", () => {
+    const doc = dom(renderToStaticMarkup(h(Intro, { briefing: null, pipeline: { building: 0, reviewing: 0, ready: 0, queued: 0 }, waiting: 2 })));
+    expect(doc.querySelector("[data-briefing-none]")?.textContent).toContain("not queued yet");
+    expect(doc.querySelector("[data-briefing]")).toBeNull();
   });
 
   it("tallies the batch in the summary, leaving out the moves nobody used", () => {
