@@ -271,6 +271,8 @@ describe("an idle card's line", () => {
     expect(ownerAsk("Pushed the fix.\nRun `pnpm db:migrate` by hand, then tell me when it is done.")).toBe("Run `pnpm db:migrate` by hand, then tell me when it is done.");
     expect(ownerAsk("Should I drop the old column?")).toBe("Should I drop the old column?");
     expect(ownerAsk("You need to approve the schema change first.")).toBe("You need to approve the schema change first.");
+    expect(ownerAsk("Merge it once the checks are green.")).toBe("Merge it once the checks are green.");
+    expect(ownerAsk("Can you restart the staging worker?")).toBe("Can you restart the staging worker?");
   });
 
   it("keeps the generic line for statements that ask the owner nothing", () => {
@@ -283,6 +285,11 @@ describe("an idle card's line", () => {
       "⏺ I'll run the tests again now.",
       "I will run the build, then apply the patch.",
       "Waiting for the checks to finish.",
+      "Run 4812 failed on the lint step.",
+      "Deploy failed on staging because the token expired.",
+      "Merge conflicts are resolved in src/a.ts.",
+      "Restart loop fixed by the new backoff.",
+      "Allow list now includes example.com.",
     ]) {
       expect(ownerAsk(text), text).toBeNull();
       expect(idle("the agent stopped without saying it is done", text).needs, text).toBe(generic);

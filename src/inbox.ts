@@ -76,13 +76,13 @@ export function words(text: string, max = 80): string {
 }
 
 /**
- * A sentence in which an agent speaks to the owner: an imperative at its start, "please", "you need
- * to", "reply" as a verb, or a question about what to do. "Tried to run the migration" and "the API
- * reply" are statements, not asks.
+ * A sentence in which an agent speaks to the owner: an imperative at its start with what it acts on
+ * ("run `cmd`", "merge it"), "please", "you need to", "reply" as a verb, or a question about what to
+ * do. "Tried to run the migration", "the API reply" and "Run 4812 failed" are statements, not asks.
  */
 const ASKS_OWNER = new RegExp(
   [
-    String.raw`^(?:then |and |now |first )?(?:run|reply|answer|apply|approve|merge|deploy|restart|grant|allow)\b`,
+    String.raw`^(?:then |and |now |first )?(?:run|answer|apply|approve|merge|deploy|restart|grant|allow)\s+(?:\x60|(?:the|this|that|these|those|it|them|a|an|my|your|both|each|every)\b)`,
     String.raw`\b(?:please|could you|can you|would you|your call|waiting (?:on|for) you)\b`,
     String.raw`\b(?:you (?:need|must|have|should|will need|'ll need) to|(?:need|want|ask) you to)\b`,
     String.raw`\b(?:let me know|tell me (?:when|if|whether|how|what|which|where|why|once|and))\b`,
