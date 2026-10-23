@@ -75,6 +75,23 @@ export function words(text: string, max = 80): string {
   return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
 }
 
+/** A sentence in which an agent asks the owner to do or decide something. */
+const ASKS_OWNER = /\b(please|could you|can you|would you|you (?:need|must|have|should|can|will need|'ll need) to|let me know|tell me|your call|waiting (?:on|for) you|run (?:this|the|it|`))|\breply\b/i;
+
+/**
+ * The first sentence of an agent's text that asks the owner to run or decide something, cut to a
+ * line; null when it asks nothing. An idle card is not rewritten by triage, so its line is read here.
+ */
+export function ownerAsk(...texts: Array<string | null | undefined>): string | null {
+  for (const text of texts) {
+    for (const part of (text ?? "").split(/\n+|(?<=[.!?])\s+/)) {
+      const sentence = part.replace(/^[\s>*#-]+/, "").trim();
+      if (sentence.length > 12 && ASKS_OWNER.test(sentence)) return words(sentence, 160);
+    }
+  }
+  return null;
+}
+
 /** What the hand-over said about the pull request: the part after "is ready, ". */
 function handOver(question: string): string {
   return question.match(/ is ready, (.+)$/s)?.[1] ?? question;
@@ -151,8 +168,12 @@ function writtenItem(card: InboxCard): InboxItem {
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };
     case "screen":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the prompt on the ${role}'s screen${live ? "; its run is paused" : ""}.`, paused: live, screen: true, dismiss: "dismiss: nothing to answer", takesText: true };
-    case "idle":
-      return { ...base, group: "waiting", what: words(first), needs: `The ${role} stopped and waits for you: reply to set it going again.`, paused: live, screen: true, dismiss: "dismiss: let it be", takesText: true };
+    case "idle": {
+      // What the agent asked of the owner, when it did, in place of the generic line.
+      const ask = ownerAsk(card.detail, written);
+      const needs = ask ? `The ${role} stopped and asks you: ${ask}${/[.!?]$/.test(ask) ? "" : "."} Then reply to set it going again.` : `The ${role} stopped and waits for you: reply to set it going again.`;
+      return { ...base, group: "waiting", what: words(first), needs, paused: live, screen: true, dismiss: "dismiss: let it be", takesText: true };
+    }
     case "permission": {
       const what = first.replace(/^allow:\s*/, "");
       const where = workdirName(run);

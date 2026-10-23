@@ -240,3 +240,16 @@ describe("a stuck issue's card, on no run", () => {
     expect(html).not.toContain("open run");
   });
 });
+
+describe("an idle card's line", () => {
+  const idle = (question: string, detail: string | null, role = "ci-fixer") => inboxItem(card("idle", question, { detail, run: run({ role, status: "idle" }) }));
+
+  it("names what the agent asks the owner to run, not only that it waits", () => {
+    const item = idle("the migration cannot run from my sandbox", "The fix is pushed.\nPlease run the migration in docs/DEPLOY.md by hand, then reply; the checks should turn green.");
+    expect(item.needs).toBe("The ci-fixer stopped and asks you: Please run the migration in docs/DEPLOY.md by hand, then reply; the checks should turn green. Then reply to set it going again.");
+  });
+
+  it("keeps the generic line when the agent asks nothing", () => {
+    expect(idle("the agent stopped without saying it is done", "Checked the logs.").needs).toBe("The ci-fixer stopped and waits for you: reply to set it going again.");
+  });
+});
