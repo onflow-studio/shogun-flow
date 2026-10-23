@@ -5,10 +5,12 @@ import { join, relative } from "node:path";
 import { submoduleConfigRefusal } from "../../bin/shogun-guard.mjs";
 import type { Workspace } from "../core/types.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
-import { checkedOut, configuredUrls, declaredAt, firstError, submoduleUrl, withoutHooks } from "./submodules.ts";
+import { checkedOut, configuredUrls, declaredAt, firstError, NO_REPLACE, submoduleUrl, withoutHooks } from "./submodules.ts";
 
 /** git, set safe for a worktree a session could change (`GIT_SAFE`): the daemon runs it outside any sandbox. */
 const git = (args: string[], cwd: string, timeoutMs?: number) => exec("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd, timeoutMs);
+/** `git` with replace refs off (`NO_REPLACE`): what keeps a worktree for its submodules, read as it is. */
+const unreplaced = (args: string[], cwd: string) => git([...Object.entries(NO_REPLACE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd);
 
 export class WorktreeWorkspace implements Workspace {
   readonly kind = "worktree";
@@ -181,7 +183,7 @@ export class WorktreeWorkspace implements Workspace {
  * Why a checkout's submodules keep it, or null: a git config the guard refuses there
  * (`submoduleConfigRefusal`, read before any git runs in one), uncommitted changes, commits on no
  * remote, or a gitlink moved in the worktree, which `GIT_SAFE`'s `diff.ignoreSubmodules` hides from
- * a plain status.
+ * a plain status; with replace refs off, so none makes a session's own commits read as pushed.
  */
 async function keptFor(dir: string, subs: ReturnType<typeof checkedOut>): Promise<string | null> {
   if (!subs.length) return null;
@@ -191,13 +193,13 @@ async function keptFor(dir: string, subs: ReturnType<typeof checkedOut>): Promis
   }
   for (const sub of subs) {
     const rel = relative(dir, sub.path);
-    const status = await git(["status", "--porcelain"], sub.path);
+    const status = await unreplaced(["status", "--porcelain"], sub.path);
     if (status.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(status.stderr)}`;
     if (status.stdout.trim()) return `uncommitted changes in the submodule ${rel}`;
-    const ahead = await git(["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"], sub.path);
+    const ahead = await unreplaced(["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"], sub.path);
     if (ahead.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(ahead.stderr)}`;
     if (Number(ahead.stdout.trim()) > 0) return `commits on no remote in the submodule ${rel}`;
   }
-  const moved = (await git(["status", "--porcelain", "--ignore-submodules=dirty"], dir)).stdout.trim();
+  const moved = (await unreplaced(["status", "--porcelain", "--ignore-submodules=dirty"], dir)).stdout.trim();
   return moved ? "a submodule is at another commit than the worktree records" : null;
 }

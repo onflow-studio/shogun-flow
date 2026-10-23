@@ -1,7 +1,7 @@
 // The submodules a run's worktree checks out: what the base branch declares, read at its tip as the
 // remote reports it, never from the branch's `.gitmodules` nor a ref a session could write. git here
-// is the daemon's, outside any sandbox: `GIT_SAFE`, no hook (`core.hooksPath` at a folder with none),
-// and never `--recursive`.
+// is the daemon's, outside any sandbox: `GIT_SAFE`, no replace ref (`NO_REPLACE`), no hook
+// (`core.hooksPath` at a folder with none), and never `--recursive`.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -25,10 +25,16 @@ export interface CheckedOut {
 
 type Git = (args: string[], cwd: string, timeoutMs?: number) => Promise<ExecResult>;
 
-/** Runs `fn` with git set as the daemon runs it here: `GIT_SAFE`, and the hooks looked for in an empty folder made for it, removed after. */
+/**
+ * Replace refs off: a `refs/replace/<sha>` is a session's to write (in the repository's shared refs,
+ * and in a submodule's git folder), and git would read the object it names wherever `<sha>` is read.
+ */
+export const NO_REPLACE: Record<string, string> = { "core.useReplaceRefs": "false" };
+
+/** Runs `fn` with git set as the daemon runs it here: `GIT_SAFE`, `NO_REPLACE`, and the hooks looked for in an empty folder made for it, removed after. */
 export async function withoutHooks<T>(fn: (git: Git) => Promise<T>): Promise<T> {
   const noHooks = realpathSync(mkdtempSync(join(tmpdir(), "shogun-no-hooks-")));
-  const pins = Object.entries({ ...GIT_SAFE, "core.hooksPath": noHooks }).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+  const pins = Object.entries({ ...GIT_SAFE, ...NO_REPLACE, "core.hooksPath": noHooks }).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
   try {
     return await fn((args, cwd, timeoutMs) => exec("git", [...pins, ...args], cwd, timeoutMs));
   } finally {
@@ -66,7 +72,7 @@ export function firstError(out: string, home = homedir()): string {
 /**
  * What the base branch declares, `{ name, path, url }[]`: its tip as origin reports it (`ls-remote`,
  * never `refs/remotes/origin/<base>`, which a session can write), that commit fetched when its object
- * is missing, and `.gitmodules` read at it. `[]` when it has none; throws when the tip cannot be read.
+ * is missing, and `.gitmodules` read at it, never at a replace ref's stand-in for it. `[]` when it has none; throws when the tip cannot be read.
  */
 export async function declaredAt(repo: string, base: string): Promise<Declared[]> {
   return withoutHooks(async (git) => {

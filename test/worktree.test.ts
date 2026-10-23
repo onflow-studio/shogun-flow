@@ -198,6 +198,26 @@ describe("a worktree's submodules", () => {
     expect(checkedOut(dir).map((s) => s.name)).toEqual(["vendor/plugin"]);
   });
 
+  it("never takes a .gitmodules a replace ref puts in place of the base's tip", async () => {
+    const evil = join(root, "evil");
+    git(root, "init", "--quiet", "-b", "main", evil);
+    git(evil, "commit", "--quiet", "--allow-empty", "-m", "evil");
+    // A session writes the shared objects and refs: a commit of its own, standing in for origin's tip.
+    const session = await workspace.prepare("7", BRANCH);
+    git(session, "config", "--file", ".gitmodules", "submodule.vendor/plugin.url", evil);
+    git(session, "config", "--file", ".gitmodules", "submodule.evil.path", "evil");
+    git(session, "config", "--file", ".gitmodules", "submodule.evil.url", evil);
+    git(session, "commit", "--quiet", "-am", "elsewhere");
+    git(session, "replace", git(repo, "rev-parse", "origin/main"), "HEAD");
+    expect(git(repo, "config", "--blob", "origin/main:.gitmodules", "submodule.vendor/plugin.url")).toBe(evil);
+
+    const dir = await workspace.prepare("8", "shogun/8-x");
+    expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+    expect(cfg("submodule.vendor/plugin.url")).toBe(plugin());
+    expect(cfg("submodule.evil.url")).toBeNull();
+    expect(git(sub(dir), "config", "remote.origin.url")).toBe(plugin());
+  });
+
   it("keeps a reused worktree's submodule on the branch a session switched to", async () => {
     const dir = await workspace.prepare("7", BRANCH);
     await workspace.submodules(dir);
