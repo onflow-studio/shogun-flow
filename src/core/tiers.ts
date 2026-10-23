@@ -148,6 +148,20 @@ export function tierLaunch(table: TierTable | null | undefined, agent: string, t
   return null;
 }
 
+/** Claude always gets a model, even without a tier table or project model. */
+export function claudeLaunchModel(o: { role?: string | null; table?: TierTable | null; tier?: Tier | null; base?: string | null }): string {
+  return o.role ?? tierLaunch(o.table, "claude", o.tier)?.model ?? o.base ?? DEFAULT_TIERS.medium.claude.model;
+}
+
+/** Aliases name a family; explicit model IDs may gain a date. Bedrock profiles include a region prefix. */
+export function claudeModelMatches(launched: string, reported: string): boolean {
+  const model = launched.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
+  const actual = reported.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
+  if (["sonnet", "opus", "haiku"].includes(model)) return actual.startsWith(`claude-${model}-`);
+  if (model === "opusplan") return actual.startsWith("claude-opus-") || actual.startsWith("claude-sonnet-");
+  return actual === model || (model.startsWith("claude-") && !/-\d{8}$/.test(model) && actual.startsWith(`${model}-`) && /^\d{8}$/.test(actual.slice(model.length + 1)));
+}
+
 /**
  * Claude's model names as Bedrock inference profiles: an alias or any Anthropic API name (`claude-opus-5-5`, which
  * Bedrock does not know) goes to the default Opus or Sonnet profile; an explicit Bedrock ID (with a dot) passes through.

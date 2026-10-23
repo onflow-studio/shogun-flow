@@ -308,6 +308,59 @@ describe("GET /api/p/:project/pipeline", () => {
   });
 });
 
+describe("GET /api/p/:project/issues/:issue/card", () => {
+  it("sends the description whole as markdown next to the short summary, cut only past 64 KB", async () => {
+    const config = ConfigSchema.parse({});
+    const store = secretStore({}, mkdtempSync(join(tmpdir(), "shogun-card-")));
+    const long = `## What\n\n${"A sentence of the description, with `code` and a [link](https://example.com/a). ".repeat(40)}\n\n## Done when\n\n- it works`;
+    const huge = `${"x".repeat(70 * 1024)}`;
+    const bodies: Record<string, string> = { "40": long, "41": huge };
+    const project: Served = {
+      project: "acme/widgets",
+      repo: "/tmp/acme-widgets",
+      baseBranch: "main",
+      config,
+      tracker: { issue: async (id: string) => (bodies[id] === undefined ? null : { ...issue(id), title: `Issue ${id}`, body: bodies[id] }) } as unknown as Tracker,
+      codeHost: {} as CodeHost,
+      runs: { mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
+      roles: () => [],
+      rolesDir: "",
+      phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch),
+      plan: null,
+    };
+    const app = makeApi({
+      token: "test-token",
+      db: new Db(":memory:"),
+      sessions: {} as Sessions,
+      projects: () => [project],
+      problems: () => [],
+      mode: () => "live",
+      setMode: () => {},
+      machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
+      maxAgents: () => 3,
+      home: () => ({ maxAgents: 3, port: 4700, projects: [], hues: {}, teams: {}, accounts: [], remote: { on: false, hosts: [], header: "x-forwarded-user", allow: [] }, digest: { on: false, at: "08:30, 18:30" }, jarvis: { on: false }, phone: { on: true, server: "https://ntfy.sh" } }),
+      saveHome: () => {},
+      reserve: async () => {},
+      secrets: store,
+      dispatch: async () => {},
+      reload: async () => {},
+      changed: () => {},
+      listeners: new Set(),
+    });
+    const card = async (id: string) => {
+      const res = await app.request(`/api/p/${encodeURIComponent("acme/widgets")}/issues/${id}/card`, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { summary: string; body: string };
+    };
+    const whole = await card("40");
+    expect(whole.body).toBe(long);
+    expect(whole.body).toContain("[link](https://example.com/a)");
+    expect(whole.summary.length).toBeLessThanOrEqual(360);
+    expect(whole.body.length).toBeGreaterThan(1000);
+    expect((await card("41")).body).toHaveLength(64 * 1024);
+  });
+});
+
 describe("Development and History", () => {
   const ended = (issueId: string, over: Partial<Run>) => ({ ...run(issueId, { ended_at: NOW, ...over }), touches: 0 });
 

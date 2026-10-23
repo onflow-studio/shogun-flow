@@ -7,7 +7,7 @@ import type { Config } from "./config.ts";
 import { envFileView, loginWarning } from "./envfile.ts";
 import { agentKinds } from "./core/auto.ts";
 import { placeOf, type Role } from "./core/roles.ts";
-import { namedModels, unknownModels } from "./core/tiers.ts";
+import { claudeLaunchModel, namedModels, TIERS, unknownModels } from "./core/tiers.ts";
 import type { Agent } from "./core/types.ts";
 import { secretStore, type Secrets } from "./secrets.ts";
 
@@ -128,23 +128,27 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
 }
 
 /**
- * Whether the models the tier table and the roles name for an agent are ones it offers: a warning
- * naming each one it does not, since a run on it starts on the agent's default instead. Null when
- * nothing is named for the agent or it cannot say what it offers.
+ * Whether the models the tier table and roles name for an agent are ones it offers: warn about
+ * unknown names, which fall back to Claude's built-in medium model or Codex's default. Claude
+ * always shows its resolved tiers and fallback; Codex returns null when no model is named.
  */
 export function modelsCheck(agent: Agent, config: Config, roles: Role[], kinds: string[], offered: (agent: Agent) => string[] | null): Check | null {
   const roleModels = roles.map((r) => ({ name: r.name, model: r.model, kinds: agentKinds(r.agent ?? config.agent.kind, placeOf(r), AGENT_KINDS) }));
   const named = namedModels(config.tiers, roleModels, kinds).filter((n) => n.agent === agent.kind);
   const list = named.length ? offered(agent) : null;
-  if (!list) return null;
   const name = `${agent.bin} models`;
+  const base = config.agent.kind === "claude" || config.agent.kind === "auto" ? config.agent.model : null;
+  const resolved = agent.kind === "claude"
+    ? `${TIERS.map((tier) => `${tier}: ${claudeLaunchModel({ table: config.tiers, tier, base })}`).join(", ")}; fallback: ${claudeLaunchModel({ base })}`
+    : null;
+  if (!list) return resolved ? { name, ok: true, detail: resolved } : null;
   const unknown = unknownModels(named, () => list);
   const models = [...new Set(named.map((n) => n.model))];
-  if (!unknown.length) return { name, ok: true, detail: `${models.join(", ")} offered` };
+  if (!unknown.length) return { name, ok: true, detail: resolved ? `${resolved}; ${models.join(", ")} offered` : `${models.join(", ")} offered` };
   const where = new Map<string, string[]>();
   for (const n of unknown) where.set(n.model, [...(where.get(n.model) ?? []), n.where]);
   const detail = [...where].map(([model, at]) => `${model} (${at.join(", ")})`).join("; ");
-  return { name, ok: true, warn: true, detail: `${agent.bin} does not offer ${detail}: runs on it start on ${agent.bin}'s default model instead`, fix: `name a model ${agent.bin} offers (${list.slice(0, 6).join(", ")}${list.length > 6 ? ", …" : ""}), or leave it out for ${agent.bin}'s default` };
+  return { name, ok: true, warn: true, detail: `${resolved ? `${resolved}; ` : ""}${agent.bin} does not offer ${detail}: runs on it start on ${agent.kind === "claude" ? claudeLaunchModel({}) : `${agent.bin}'s default model`} instead`, fix: `name a model ${agent.bin} offers (${list.slice(0, 6).join(", ")}${list.length > 6 ? ", …" : ""}), or leave it out to use ${agent.kind === "claude" ? `the default (${claudeLaunchModel({})})` : `${agent.bin}'s default`}` };
 }
 
 /**

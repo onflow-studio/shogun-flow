@@ -886,6 +886,12 @@ describe("the run's tier", () => {
   const tiers = ConfigSchema.parse({ tiers: {} }).tiers;
   const startEvent = (id: string) => db.runEvents(id).find((e) => e.type === "run.start")!.summary;
 
+  it("launches Claude with the medium model when no model is configured", async () => {
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge });
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(launchScript(run.id)).toContain("--model 'sonnet'");
+  });
+
   it("picks the model and effort from the table: the plan's Effort line, else medium; a tier label wins over both", async () => {
     deps.settings = () => ({ permissions: "auto", model: "opus", off: off(), merge, tiers });
     const low = await runs.start({ ...ISSUE, body: "## Plan\n\nEffort: low\n" }, "dispatcher");
@@ -3342,6 +3348,21 @@ describe("tokens", () => {
 
   it("are summed from the transcript, each message once with its last usage", () => {
     expect(transcriptUsage(SAMPLE)).toEqual({ source: SAMPLE, model: "claude-sample-2", input: 15, output: 100, cacheRead: 2000, cacheWrite: 2300 });
+  });
+
+  it("accepts the launched alias when the transcript reports a model in its family", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const file = transcript(readFileSync(SAMPLE, "utf8").replaceAll("claude-sample-2", "claude-sonnet-5-5-20261001"));
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.warn")).toEqual([]);
+  });
+
+  it("warns once when the transcript reports a different model family", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const file = transcript(readFileSync(SAMPLE, "utf8").replaceAll("claude-sample-2", "claude-opus-5-5-20261001"));
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.warn").map((e) => e.summary)).toEqual(["requested model sonnet, transcript reports claude-opus-5-5-20261001"]);
   });
 
   it("are not counted twice when the transcript is read again", async () => {

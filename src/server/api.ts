@@ -761,7 +761,11 @@ export function makeApi(d: ApiDeps): Hono {
     const projects = d.projects().map((p) => ({ project: p.project, linearTeam: p.config.tracker.kind === "linear" ? p.config.tracker.team : undefined }));
     return c.json({ mentions: mentionsIn(text, projects) });
   });
-  /** One issue as a floating card shows it: the tracker's issue, its description made plain and cut, and its timeline line when it moves. */
+  /**
+   * One issue as a floating card shows it: the tracker's issue, its description made plain and cut (`summary`, the hover
+   * card's three lines) and whole as markdown (`body`, for the Inbox and Now's issue panel, cut only past `BODY_MAX`),
+   * and its timeline line when it moves.
+   */
   app.get("/api/p/:project/issues/:issue/card", async (c) => {
     const p = served(c);
     const id = c.req.param("issue");
@@ -777,6 +781,7 @@ export function makeApi(d: ApiDeps): Hono {
       state: issue ? (issue.closed ? "closed" : (issue.state ?? "open")) : null,
       labels: issue?.labels ?? [],
       summary: issue ? plainText(issue.body, 360) : "",
+      body: issue ? issue.body.trim().slice(0, ISSUE_BODY_MAX) : "",
       line: item ? { line: item.line, now: item.now, stage: item.stage, pr: item.pr, page: item.page } : null,
     });
   });
@@ -2294,6 +2299,8 @@ const MERGE_TTL_MS = 20_000;
 const MARK_MAX = 50;
 /** GitHub's issues are numbers, Linear's are keys (`ENG-123`). */
 const ISSUE_ID = /^[\w-]{1,64}$/;
+/** An issue's description is sent whole up to here (the card endpoint's `body`): well above any real issue. */
+export const ISSUE_BODY_MAX = 64 * 1024;
 
 /** What the guard answers a request that is not the board's own. */
 const NOT_ALLOWED = "not allowed: the board's API answers the board only";

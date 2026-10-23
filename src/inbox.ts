@@ -75,6 +75,43 @@ export function words(text: string, max = 80): string {
   return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
 }
 
+/**
+ * A sentence in which an agent speaks to the owner: an imperative at its start with what it acts on
+ * ("run `cmd`", "merge it"), "please", "you need to", "reply" as a verb, or a question about what to
+ * do. "Tried to run the migration", "the API reply" and "Run 4812 failed" are statements, not asks.
+ */
+const ASKS_OWNER = new RegExp(
+  [
+    String.raw`^(?:then |and |now |first )?(?:run|answer|apply|approve|merge|deploy|restart|grant|allow)\s+(?:\x60|(?:the|this|that|these|those|it|them|a|an|my|your|both|each|every)\b)`,
+    String.raw`\b(?:please|could you|can you|would you|your call|waiting (?:on|for) you)\b`,
+    String.raw`\b(?:you (?:need|must|have|should|will need|'ll need) to|(?:need|want|ask) you to)\b`,
+    String.raw`\b(?:let me know|tell me (?:when|if|whether|how|what|which|where|why|once|and))\b`,
+    String.raw`(?:^|[,;]\s*|\b(?:then|and|just|to)\s+)reply\b`,
+    String.raw`^(?:should|shall) i\b.*\?$`,
+    String.raw`^(?:do you want|would you like|want me to|which)\b.*\?$`,
+  ].join("|"),
+  "i",
+);
+
+/** A line the owner wrote: an input line behind a prompt mark, or the note broadcast to every agent. */
+const OWNERS_WORDS = /^\s*[>›❯]|NOTE FROM THE OWNER/i;
+
+/**
+ * The first sentence of an agent's text that asks the owner to run or decide something, cut to a
+ * line; null when it asks nothing. An idle card is not rewritten by triage, so its line is read here.
+ */
+export function ownerAsk(...texts: Array<string | null | undefined>): string | null {
+  for (const text of texts) {
+    // A screen capture holds the owner's own words: input lines (`> …`) and the note sent to every agent.
+    const theirs = (text ?? "").split("\n").filter((line) => !OWNERS_WORDS.test(line)).join("\n");
+    for (const part of theirs.split(/\n+|(?<=[.!?])\s+/)) {
+      const sentence = part.replace(/^[^\p{L}\p{N}`]+/u, "").trim();
+      if (sentence.length > 12 && ASKS_OWNER.test(sentence)) return words(sentence, 160);
+    }
+  }
+  return null;
+}
+
 /** What the hand-over said about the pull request: the part after "is ready, ". */
 function handOver(question: string): string {
   return question.match(/ is ready, (.+)$/s)?.[1] ?? question;
@@ -101,9 +138,11 @@ function messageOf(card: InboxCard): string | null {
   const text = card.detail?.trim();
   if (!text) return null;
   const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck") ? text.split("\n").slice(1).join("\n").trim() : text;
-  // A report kept only its tail once; the run still has the whole of it.
-  const whole = card.kind === "report" ? card.run?.last_message?.trim() : null;
-  if (whole && rest && whole.length > rest.length && whole.endsWith(rest)) return whole;
+  // A card keeps only the tail of the agent's message (`messageTail`, 1500 characters); the run still has the whole of it.
+  // A screen or a command is no message of the agent's: those cards keep their own text.
+  const whole = card.kind === "permission" || card.kind === "screen" ? null : card.run?.last_message?.trim();
+  const tail = rest.replace(/^…\s*/, "");
+  if (whole && tail && whole.length > tail.length && whole.endsWith(tail)) return whole;
   return rest || null;
 }
 
@@ -151,8 +190,12 @@ function writtenItem(card: InboxCard): InboxItem {
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };
     case "screen":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the prompt on the ${role}'s screen${live ? "; its run is paused" : ""}.`, paused: live, screen: true, dismiss: "dismiss: nothing to answer", takesText: true };
-    case "idle":
-      return { ...base, group: "waiting", what: words(first), needs: `The ${role} stopped and waits for you: reply to set it going again.`, paused: live, screen: true, dismiss: "dismiss: let it be", takesText: true };
+    case "idle": {
+      // What the agent asked of the owner, when it did, in place of the generic line.
+      const ask = ownerAsk(card.detail, written);
+      const needs = ask ? `The ${role} stopped and asks you: ${ask}${/[.!?]$/.test(ask) ? "" : "."} Then reply to set it going again.` : `The ${role} stopped and waits for you: reply to set it going again.`;
+      return { ...base, group: "waiting", what: words(first), needs, paused: live, screen: true, dismiss: "dismiss: let it be", takesText: true };
+    }
     case "permission": {
       const what = first.replace(/^allow:\s*/, "");
       const where = workdirName(run);
