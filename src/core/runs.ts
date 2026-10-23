@@ -187,6 +187,8 @@ const WORK_QUIET_MS = 90_000;
 /** A working session this quiet that is not busy on its screen waits for input nobody gives it. */
 const INPUT_QUIET_MS = 180_000;
 const WAITING_FOR_INPUT = "the session is waiting for input";
+/** A permission card opened this close to an ask card is the same dialog: answering the ask closes it too. */
+const ASK_PERMISSION_MS = 10_000;
 /** A run waiting on its own background work (a shell, a monitor, a subagent) gets a card only after this long. */
 const BACKGROUND_CEILING_MS = 2 * 3_600_000;
 /** How many delivered signal ids are remembered, so one read again from the spool is not applied twice. */
@@ -1259,7 +1261,8 @@ export class RunManager {
         break;
 
       case "permission": {
-        if (db.openCards(run.id).some((c) => c.kind === "ask" || c.kind === "permission")) break;
+        // The question the agent asked, pending while triage reads it, is the dialog this permission signal is about.
+        if (db.openCards(run.id, undefined, true).some((c) => c.kind === "ask" || c.kind === "permission")) break;
         const screen = await this.d.sessions.capture(run.session, 40);
         if (trustPrompt(screen)) return this.safetyStop(run, screen);
         this.setStatus(run, "waiting");
@@ -1324,7 +1327,7 @@ export class RunManager {
     if (!apiError) this.apiErrors.delete(run.id);
     // An agent without a question tool asks by ending its turn on the question and lettered options.
     const asks = !review && !plan && !limit && !apiError && outcome.kind === "none" && this.agentOf(run.agent).asksInText ? textQuestion(message) : null;
-    this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : `BLOCKED: ${outcome.reason}`);
+    this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : outcome.kind === "done" ? `DONE: ${outcome.note}` : `BLOCKED: ${outcome.reason}`);
     // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
     const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
     if (review) {
@@ -1341,6 +1344,8 @@ export class RunManager {
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
+    } else if (outcome.kind === "done" && place === "build" && !this.onProject(run)) {
+      await this.finishNoPr(run, outcome.note, message);
     } else if (limit) {
       await this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
@@ -2512,6 +2517,15 @@ export class RunManager {
     this.cleanup(run);
   }
 
+  /** A builder whose issue asked for no change to the code ended on `DONE: <sentence>`: the issue is released with it, the owner reads its last message. */
+  private async finishNoPr(run: Run, note: string, message: string): Promise<void> {
+    this.setStatus(run, "done", { outcome: "no-pr" });
+    this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+    await this.track(run, this.d.tracker.release(run.issue, note), `released ${issueRef(run.issue)}: done without a pull request`, "release failed");
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: done without a pull request, ${note}`, { detail: messageTail(message) });
+    this.cleanup(run);
+  }
+
   private async fail(run: Run, reason: string, detail?: string): Promise<void> {
     this.setStatus(run, "failed", { outcome: reason.slice(0, 200) });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission", "stuck"], "dismissed", "the run failed");
@@ -2677,6 +2691,9 @@ export class RunManager {
     const close = () => {
       this.d.db.closeCard(card.id, "answered", label);
       this.event(run, by, "answer", `${card.kind}: ${label}`.slice(0, 300));
+      if (card.kind === "ask") {
+        for (const c of this.d.db.openCards(run.id, undefined, true).filter((c) => c.kind === "permission" && Math.abs(c.ts - card.ts) <= ASK_PERMISSION_MS)) this.d.db.closeCard(c.id, "dismissed", "the question it came with was answered");
+      }
       // The owner's answer to a question triage asked: against a confirmed rule, it counts towards withdrawing it.
       if (by === "owner" && card.triage === "question") this.learn.answered(card, label);
       this.d.changed();
@@ -3392,15 +3409,16 @@ export class RunManager {
    * Cards whose issue moved on without them, closed so the inbox, the phone and the counts agree: a plan
    * card once its issue is queued, being built, has a pull request or is closed; a blocked or failed card
    * once its pull request merged or closed (the run is over with it); any card once its issue is closed,
-   * confirmed by the tracker (a live run held on it is stopped: nothing is wanted on a closed issue). The
-   * tracker not answering holds nothing.
+   * confirmed by the tracker (a live run held on it is stopped: nothing is wanted on a closed issue). A live
+   * run with no pull request on an issue the tracker closed is stopped too, card or not; one with a pull
+   * request ends with it. The tracker not answering holds nothing.
    */
   private async closeMovedOn(): Promise<void> {
     this.closeSettledReports();
     const cards = this.d.db.openCards(undefined, this.d.project);
-    if (!cards.length) return;
-    await this.closeBaseGreen(cards);
-    const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
+    if (cards.length) await this.closeBaseGreen(cards);
+    const working = this.d.db.liveRuns(this.d.project).filter((r) => !this.onProject(r) && r.pr == null);
+    if (!cards.length && !working.length) return;
     let open: Set<string> | null = null;
     let ready: Set<string> | null = null;
     try {
@@ -3409,12 +3427,13 @@ export class RunManager {
     } catch {
       // Unknown: nothing moved on.
     }
+    const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
     for (const card of cards) {
       const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
       if (!run || this.onProject(run) || this.d.db.getCard(card.id)?.status !== "open") continue;
       if (open && !open.has(run.issue) && (await this.d.tracker.issue(run.issue).catch(() => null))?.closed) {
         this.closeMoved(run, card, `${issueRef(run.issue)} is closed`);
-        if (LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) await this.stop(run.id, "shogun");
+        await this.stopOnClosed(run);
         continue;
       }
       if (card.kind === "plan") {
@@ -3426,6 +3445,17 @@ export class RunManager {
         if (pr && pr.state !== "open") await this.settled(run, card, pr);
       }
     }
+    for (const run of working) {
+      if (!open || open.has(run.issue) || !LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) continue;
+      if ((await this.d.tracker.issue(run.issue).catch(() => null))?.closed) await this.stopOnClosed(run);
+    }
+  }
+
+  /** A live run on an issue the tracker closed is stopped, said why: nothing is wanted on a closed issue. */
+  private async stopOnClosed(run: Run): Promise<void> {
+    if (!LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) return;
+    this.event(run, "tracker", "issue.closed", `${issueRef(run.issue)} is closed in the tracker: the run stops`);
+    await this.stop(run.id, "shogun");
   }
 
   /** The pull request of a run held on a blocked or failed card merged or closed without it: the card closes, and the run is over. */
