@@ -4068,12 +4068,12 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toEqual([]);
   });
 
-  it("is merged once green though an idle ci-fixer that already ended ready on it waits on the owner", async () => {
-    const reviewer = await kept();
+  it("is read by a reviewer, then merged once green, though an idle ci-fixer that already ended ready on it waits on the owner", async () => {
+    await kept();
     tracker.mergeable = false;
     await runs.monitor();
     const fixer = db.liveRuns()[0]!;
-    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41, branch: reviewer.branch });
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
     expect(await runs.mergeByOwner(41)).toBe("queued");
     // The ci-fixer resolves it and ends ready while the checks run; then the session idles on the owner's reply.
     tracker.mergeable = true;
@@ -4086,8 +4086,18 @@ describe("a pull request waiting for the owner", () => {
     expect(merges()).toEqual([]);
     tracker.checks = "green";
     await runs.monitor();
+    // The conflict resolution is read before anything merges: the fixer's hand-over is finished, and the merge waits for the reviewer.
+    expect(merges()).toEqual([]);
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "review" });
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(db.runEvents(fixer.id).findLast((e) => e.type === "review.start")!.summary).toContain(`run ${again.id}`);
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
-    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
+    expect(db.runEvents(again.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
   });
 
   it("keeps waiting for a ci-fixer that has not ended ready on it", async () => {

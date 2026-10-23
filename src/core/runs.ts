@@ -3096,7 +3096,7 @@ export class RunManager {
     return "merged";
   }
 
-  /** An idle run whose last outcome handed this pull request back holds no queued merge. */
+  /** An idle run whose last outcome handed this pull request back holds no queued merge; its hand-over is finished, not skipped (`ownerUpdatesPass`). */
   private handedBack(run: Run, pr: number): boolean {
     if (run.status !== "idle") return false;
     const last = this.d.db.runEventsOf(run.id, ["turn.end"], 1000).find((e) => /^(?:READY PR \d+|BLOCKED:|DONE:)/.test(e.summary));
@@ -3207,7 +3207,16 @@ export class RunManager {
         continue;
       }
       const run = group.at(-1)!;
-      const working = this.d.db.liveRuns(this.d.project).filter((r) => r.pr === pr);
+      const onPr = () => this.d.db.liveRuns(this.d.project).filter((r) => r.pr === pr);
+      let working = onPr();
+      // A fixer that ended ready and idles on the owner finishes its hand-over once the pull request is green: the readers read what it pushed before the merge.
+      if (working.some((r) => this.handedBack(r, pr))) {
+        const now = await this.d.codeHost.pr(pr).catch(() => null);
+        if (now?.state === "open" && now.mergeable !== false && (now.checks === "green" || now.checks === "none")) {
+          for (const r of working) if (this.handedBack(r, pr)) await this.verify(r, pr);
+          working = onPr();
+        }
+      }
       if (working.some((r) => !this.waitsOn(r))) {
         this.d.db.deleteSetting(key);
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: a ${working.find((r) => !this.waitsOn(r))!.role} took it up while it waited`);
