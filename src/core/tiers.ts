@@ -12,10 +12,14 @@ export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
 /** The effort levels Codex takes (`model_reasoning_effort`). */
 export const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 
-/** One tier's row of the table: the model and effort per agent, and the burn guess (the share of the five-hour window one run spends per hour). */
+/**
+ * One tier's row of the table: the model and effort per agent, and the burn guess (the share of the
+ * five-hour window one run spends per hour). Codex's model is null unless the table names one: Codex
+ * then starts on its own default, since the names an account offers change under any fixed one.
+ */
 export interface TierSpec {
   claude: { model: string; bedrockModel: string; effort: (typeof CLAUDE_EFFORTS)[number] };
-  codex: { model: string; effort: (typeof CODEX_EFFORTS)[number] };
+  codex: { model: string | null; effort: (typeof CODEX_EFFORTS)[number] };
   burn: number;
 }
 
@@ -23,10 +27,10 @@ export type TierTable = Record<Tier, TierSpec>;
 
 /** The table as it ships (`tiers` in `shogun.config.json` changes any field of it). */
 export const DEFAULT_TIERS: TierTable = {
-  low: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "low" }, codex: { model: "gpt-5.1-codex-mini", effort: "low" }, burn: 6 },
-  medium: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "medium" }, codex: { model: "gpt-5.1-codex-mini", effort: "medium" }, burn: 10 },
-  high: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "high" }, codex: { model: "gpt-5.3-codex", effort: "high" }, burn: 18 },
-  xhigh: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "xhigh" }, codex: { model: "gpt-5.3-codex", effort: "xhigh" }, burn: 25 },
+  low: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "low" }, codex: { model: null, effort: "low" }, burn: 6 },
+  medium: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "medium" }, codex: { model: null, effort: "medium" }, burn: 10 },
+  high: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "high" }, codex: { model: null, effort: "high" }, burn: 18 },
+  xhigh: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "xhigh" }, codex: { model: null, effort: "xhigh" }, burn: 25 },
 };
 
 /** Where a tier came from, for the run's event and the board. */
@@ -135,8 +139,8 @@ export function tierOf(i: TierInput): TierPick {
   return { tier, source, floored, steppedFrom: from, why };
 }
 
-/** The model and effort a tier gives an agent, from the table; null without a table (`agent.model` applies as before). */
-export function tierLaunch(table: TierTable | null | undefined, agent: string, tier: Tier | null | undefined, bedrock = false): { model: string; effort: string } | null {
+/** The model and effort a tier gives an agent, from the table (a null model: the agent's own default); null without a table (`agent.model` applies as before). */
+export function tierLaunch(table: TierTable | null | undefined, agent: string, tier: Tier | null | undefined, bedrock = false): { model: string | null; effort: string } | null {
   if (!table || !tier) return null;
   const spec = table[tier];
   if (agent === "claude") return { model: bedrock ? spec.claude.bedrockModel : spec.claude.model, effort: spec.claude.effort };
@@ -172,4 +176,41 @@ export function burnOf(table: TierTable | null | undefined, tier: Tier | null | 
 /** The tier in a few words for a line or a chip: `tier high`. */
 export function tierText(tier: Tier | null | undefined): string {
   return tier ? `tier ${tier}` : "";
+}
+
+/** A model the setup names for an agent, and where: `tiers.high.codex.model`, `role reviewer`. */
+export interface NamedModel {
+  agent: string;
+  model: string;
+  where: string;
+}
+
+/**
+ * The models the setup names, for the agents in use (`kinds`): the tier table's, and each role's
+ * `model:` for every agent a run of it may take (the role's `kinds`, from `agentKinds`).
+ */
+export function namedModels(table: TierTable | null | undefined, roles: Array<{ name: string; model: string | null; kinds: string[] }>, kinds: string[]): NamedModel[] {
+  const named: NamedModel[] = [];
+  for (const t of table ? TIERS : []) {
+    if (kinds.includes("claude")) named.push({ agent: "claude", model: table![t].claude.model, where: `tiers.${t}.claude.model` });
+    const codex = table![t].codex.model;
+    if (codex && kinds.includes("codex")) named.push({ agent: "codex", model: codex, where: `tiers.${t}.codex.model` });
+  }
+  for (const r of roles) for (const agent of r.model ? r.kinds.filter((k) => kinds.includes(k)) : []) named.push({ agent, model: r.model!, where: `role ${r.name}` });
+  return named;
+}
+
+/** Whether an agent offers a model: always when it cannot say which it offers (`offered` null). */
+export function offersModel(offered: readonly string[] | null | undefined, model: string): boolean {
+  return !offered || offered.includes(model);
+}
+
+/** The named models their agent does not offer (`offered`: what an agent offers, null when it cannot say). */
+export function unknownModels(named: NamedModel[], offered: (agent: string) => readonly string[] | null): NamedModel[] {
+  return named.filter((n) => !offersModel(offered(n.agent), n.model));
+}
+
+/** The `run.warn` line when a session's model is not one its agent offers: it starts on the agent's default instead. */
+export function unknownModelLine(agent: string, model: string): string {
+  return `${agent} does not offer the model ${model}: the session starts on ${agent}'s default model instead`;
 }

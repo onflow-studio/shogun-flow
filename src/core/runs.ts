@@ -25,7 +25,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, tierLaunch, tierOf } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
@@ -988,7 +988,12 @@ export class RunManager {
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
     const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
     const configuredModel = role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null);
-    const launchModel = account?.provider === "bedrock" ? this.bedrockModelFor(role?.model, run.tier ?? null) : configuredModel;
+    let launchModel = account?.provider === "bedrock" ? this.bedrockModelFor(role?.model, run.tier ?? null) : configuredModel;
+    // A model the agent does not offer would fail the session: it starts on the agent's own default instead.
+    if (launchModel && account?.provider !== "bedrock" && !offersModel(agent.models?.(account ?? null), launchModel)) {
+      this.event(run, "shogun", "run.warn", unknownModelLine(agent.kind, launchModel));
+      launchModel = null;
+    }
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),

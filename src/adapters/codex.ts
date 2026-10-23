@@ -210,6 +210,44 @@ export function codexRateLimits(home: string | undefined, o: { bin?: string; env
   });
 }
 
+/** The file in Codex's home where it keeps the models the account was last offered. */
+export const MODELS_CACHE = "models_cache.json";
+
+/**
+ * The models a Codex models cache lists (`models[].slug`), hidden ones among them: a session may
+ * still name one. Null when the text is not such a cache, or lists none: nothing can be said then.
+ */
+export function cachedModels(text: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const models = (parsed as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return null;
+  const names = models.flatMap((m: unknown) => {
+    if (typeof m === "string") return [m];
+    const o = (m ?? {}) as Record<string, unknown>;
+    const name = o.slug ?? o.id ?? o.model;
+    return typeof name === "string" && name ? [name] : [];
+  });
+  return names.length ? [...new Set(names)] : null;
+}
+
+/**
+ * The models Codex offers on an account, from the cache it keeps in its home (`CODEX_HOME`, the
+ * account's folder; else the environment's, else `~/.codex`): null when there is none to read.
+ */
+export function codexModels(home: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] | null {
+  const dir = home || env.CODEX_HOME || join(homedir(), ".codex");
+  try {
+    return cachedModels(readFileSync(join(dir, MODELS_CACHE), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** How long `codex mcp list --json` gets to answer before Codex is taken to be not ready there. */
 export const READY_TIMEOUT_MS = 15_000;
 
@@ -446,6 +484,9 @@ export function rolloutUsage(path: unknown): SessionUsage | null {
 export const NOTES_FILE = "notes.md";
 
 export class CodexAgent implements Agent {
+  /** `home`: the Codex home read for the owner's own login in place of `CODEX_HOME` or `~/.codex` (tests). */
+  constructor(private readonly o: { home?: string } = {}) {}
+
   readonly kind = "codex";
   readonly bin = "codex";
   readonly setup = { install: "install the Codex CLI: npm install -g @openai/codex (macOS: brew install codex)", status: ["login", "status"], login: "run: codex login" };
@@ -590,6 +631,11 @@ export class CodexAgent implements Agent {
   /** Codex says a usage limit in its own words (`You've hit your usage limit`); best effort, the same lines as Claude Code's. */
   limit(text: string, now: number): AgentLimit | null {
     return readLimit(text, now, "Codex's usage limit");
+  }
+
+  /** The models Codex offers on the account, from its models cache (`codexModels`); null when it has none. `home` stands in for the owner's own (tests). */
+  models(account: { home?: string } | null): string[] | null {
+    return codexModels(account?.home || this.o.home);
   }
 
   /** The account's windows from `codex app-server` with its `CODEX_HOME`, without a session. */

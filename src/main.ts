@@ -10,7 +10,7 @@ import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
 import { printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
 import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
 import { Db } from "./core/db.ts";
-import { loadRoles, triggerText } from "./core/roles.ts";
+import { loadRoles, type Role, triggerText } from "./core/roles.ts";
 import { addExample, listExamples } from "./examples.ts";
 import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
 import { BUILT_IN_ROLES, EXAMPLE_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
@@ -98,10 +98,16 @@ async function agentKinds(cwd: string): Promise<string[]> {
   return found ? agentsInUse(found.config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles)) : ["claude"];
 }
 
+/** The repository's roles, for the checks of the models they name; none while its config does not read. */
+async function rolesAt(cwd: string): Promise<Role[]> {
+  const found = await configOf(cwd);
+  return found ? loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles) : [];
+}
+
 /** Runs the checks and stops when one fails; returns the repository's root. */
 async function check(cwd: string): Promise<string> {
   console.log("\nchecking what shogun-flow needs\n");
-  const checks = await runChecks(cwd, await agentKinds(cwd), (await configOf(cwd))?.config);
+  const checks = await runChecks(cwd, await agentKinds(cwd), (await configOf(cwd))?.config, undefined, undefined, undefined, { roles: await rolesAt(cwd) });
   printChecks(checks);
   const failed = checks.filter((c) => !c.ok);
   if (failed.length) throw new Error(`${failed.length} ${failed.length === 1 ? "thing is" : "things are"} missing. fix ${failed.length === 1 ? "it" : "them"} and run shogun-flow again.`);
@@ -258,7 +264,7 @@ export async function main(args: string[]): Promise<void> {
     const kinds = await agentKinds(process.cwd());
     const config = (await configOf(process.cwd()))?.config;
     const machineAccounts = loadHome().accounts;
-    const checks = withBedrockNote(await runChecks(process.cwd(), kinds, config), machineAccounts);
+    const checks = withBedrockNote(await runChecks(process.cwd(), kinds, config, undefined, undefined, undefined, { roles: await rolesAt(process.cwd()) }), machineAccounts);
     // The model a builder's session at the medium tier launches with, as the run manager picks it.
     const model = bedrockLaunchModel({ table: config?.tiers, tier: "medium", base: config && ["claude", "auto"].includes(config.agent.kind) ? config.agent.model : null });
     for (const account of machineAccounts) {

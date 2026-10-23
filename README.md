@@ -385,12 +385,14 @@ An issue's tier, `low`, `medium`, `high` or `xhigh`, says how hard it is, and wi
 
 The table lives in `shogun.config.json` under `tiers`. Without it (`null`, the default), every run starts on `agent.model` and no effort is passed, as before; with it, a field left out keeps its default, so `"tiers": {}` turns the defaults on and `"tiers": { "high": { "claude": { "effort": "max" } } }` changes one thing. Per tier: the Claude Code model and `--effort` (`low`, `medium`, `high`, `xhigh`, `max`), the Codex model and `model_reasoning_effort` (`minimal`, `low`, `medium`, `high`, `xhigh`), and `burn`, the share of an account's five-hour window one run of the tier is expected to spend per hour. A role's own `model:` still wins over the table's. A model name that is not one word is refused at load with its key named. The built-in roles pin some of it: the reviewer and the security reviewer run on `opus` and the UX reviewer on `sonnet`, whatever the issue's tier (the effort still follows it); the planner runs on tier `high`, the flaky-test hunter on `medium`, the gardener and the dependency updater on `low`.
 
+Codex names no model by default: the names an account offers change, so a run starts on Codex's own default unless the table names one. A model in the table or on a role that the agent does not offer (Codex's: the models cache in its home, `models_cache.json`) is a warning on the setup page and in `doctor`, and a run on it starts on the agent's default with a `run.warn` instead of failing.
+
 | Tier | Claude Code | Codex | burn |
 | --- | --- | --- | --- |
-| `low` | sonnet, effort low | gpt-5.1-codex-mini, low | 6 |
-| `medium` | sonnet, medium | gpt-5.1-codex-mini, medium | 10 |
-| `high` | opus, high | gpt-5.3-codex, high | 18 |
-| `xhigh` | opus, xhigh | gpt-5.3-codex, xhigh | 25 |
+| `low` | sonnet, effort low | its default, low | 6 |
+| `medium` | sonnet, medium | its default, medium | 10 |
+| `high` | opus, high | its default, high | 18 |
+| `xhigh` | opus, xhigh | its default, xhigh | 25 |
 
 ### A note to every agent
 
