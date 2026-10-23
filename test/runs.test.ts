@@ -4103,6 +4103,42 @@ describe("a pull request waiting for the owner", () => {
     expect(merges()).toEqual([]);
   });
 
+  it("keeps waiting while a ci-fixer is held on a permission mid-turn after ending ready", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for your reply." });
+    await runs.onHook(fixer.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "npm test" } });
+    sessions.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+    await runs.onHook(fixer.id, "Notification", { message: "Claude needs your permission to use Bash" });
+    expect(db.getRun(fixer.id)!.status).toBe("waiting");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("keeps waiting when a ci-fixer ends blocked after an earlier ready outcome", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "BLOCKED: I need the owner to decide which fix to keep" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer.id }]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
   it("is updated when its base moves, and keeps its review when the update touches none of its files", async () => {
     const reviewer = await kept();
     tracker.behindBase.add(41);

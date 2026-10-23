@@ -3096,10 +3096,11 @@ export class RunManager {
     return "merged";
   }
 
-  /** A live run that ended `READY PR n` on this pull request and is now only waiting on the owner (a card, an idle session): the pull request is already back, so it holds no merge. */
+  /** An idle run whose last outcome handed this pull request back holds no queued merge. */
   private handedBack(run: Run, pr: number): boolean {
-    if (run.status !== "idle" && run.status !== "waiting") return false;
-    return this.d.db.runEvents(run.id).some((e) => e.type === "turn.end" && e.summary === `READY PR ${pr}`);
+    if (run.status !== "idle") return false;
+    const last = this.d.db.runEventsOf(run.id, ["turn.end"], 1000).find((e) => /^(?:READY PR \d+|BLOCKED:|DONE:)/.test(e.summary));
+    return last?.summary === `READY PR ${pr}`;
   }
 
   /** A run the owner's merge waits for rather than refuses: a ci-fixer, or a role reading the pull request. */
@@ -3213,7 +3214,6 @@ export class RunManager {
         this.d.changed();
         continue;
       }
-      // A run that already handed the pull request back and only waits on the owner does not hold the merge.
       if (working.some((r) => !this.handedBack(r, pr)) || this.rereads().has(pr)) continue;
       // A merge queued while a re-read was still at work goes in only if that re-read passed it; otherwise the card is the owner's question again.
       // One queued after the verdict was in goes in once green, as the owner's click does.
