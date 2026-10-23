@@ -81,7 +81,8 @@ export function workRef(text: string): WorkRef | null {
 }
 
 const OPENS = "(?:waits? (?:for|on)|waiting (?:for|on)|after|until|blocked (?:by|on)|needs|depends on)";
-const REF = "(?:(?:pr|pull request)\\s*#?\\d+|(?:issue\\s+)?#\\d+|\\d+|[a-z][a-z0-9]*-\\d+)";
+/** `#41`, `issue #41`, `PR 41`, `pull request #41` or a key, never a bare number: `blocked by 403` is a status code. */
+const REF = "(?:(?:pr|pull request)\\s*#?\\d+|(?:issue\\s+)?#\\d+|[a-z][a-z0-9]*-\\d+)";
 const LANDS = "(?:\\s+(?:merges|is merged|to merge|to be merged|merged|lands|to land|has landed|closes|is closed|to close))?(?:\\s+first)?";
 const WAIT_LINE = new RegExp(`^${OPENS}\\s+(${REF})${LANDS}`, "i");
 /** What may come between the wait and its explanation. */

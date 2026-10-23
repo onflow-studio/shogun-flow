@@ -100,6 +100,8 @@ describe("the project's own work, named", () => {
       "waits for PR #41: #41 is its issue",
       "waits for #41: please confirm the schema",
       "waits for #41: should I carry it in instead",
+      "blocked by 403: the API refuses the token",
+      "needs 2: the second key is missing",
     ]) expect(waitOf(no)).toBeNull();
   });
 });
