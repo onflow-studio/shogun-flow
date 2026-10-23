@@ -1,7 +1,7 @@
 // A project's settings by voice: read as this machine has them, and a short list of harmless ones
 // changed through Settings' own endpoint (`POST /api/p/:project/config`, one key a patch). What only
 // the owner decides (`OWNERS_SETTINGS`), what serves the project again, and the labels stay on the board.
-import type { Config } from "../config.ts";
+import { deploySource, type Config } from "../config.ts";
 import { OWNERS_SETTINGS } from "../core/hr.ts";
 import type { EnvFileView } from "../envfile.ts";
 import type { Uncommitted } from "../uncommitted.ts";
@@ -74,6 +74,7 @@ export const CHANGEABLE: Record<string, Changeable> = {
   "tracker.comment": { words: "comments on the issues", parse: bool, say: sayOn },
   "notify.ntfy.enabled": { words: "the phone for this project's cards", parse: bool, say: sayOn },
   "codeHost.deployWorkflow": { words: "the deploy workflow followed", parse: name(/^[\w .()/-]+$/, "a workflow's file or name"), say: (v) => (v == null ? "none" : String(v)) },
+  "codeHost.deployStatus": { words: "the deploy status followed", parse: name(/^[\w .:()/-]+$/, "a commit status's context"), say: (v) => (v == null ? "none" : String(v)) },
   "agent.model": { words: "the agent's model", parse: name(/^[\w.:[\]-]+$/, "a model's name"), say: (v) => (v == null ? "the agent's default" : String(v)) },
 };
 
@@ -115,6 +116,12 @@ type Topic = (typeof TOPICS)[number];
 
 const list = (xs: string[], none = "none") => (xs.length ? xs.join(", ") : none);
 
+/** Which deploys the project follows, whichever source: the workflow or the commit status. */
+function deployWords(cfg: Config): string {
+  const source = deploySource(cfg);
+  return source ? `; deploys followed through ${source.kind === "workflow" ? "the workflow" : "the commit status"} ${source.name}` : "";
+}
+
 function topicWords(topic: Topic, c: ConfigAnswer, s: StateAnswer | null): string {
   const cfg = c.config;
   switch (topic) {
@@ -128,7 +135,7 @@ function topicWords(topic: Topic, c: ConfigAnswer, s: StateAnswer | null): strin
     case "roles":
       return `Roles: reviewer ${sayOn(cfg.roles.review)}, ci-fixer ${sayOn(cfg.roles.ciFixer)}, planner ${sayOn(cfg.roles.plan)}; turned off: ${list(cfg.roles.off)}; turned on: ${list(cfg.roles.on)}.`;
     case "dispatch":
-      return `Dispatch: ${s ? `${s.started ? (s.mode === "live" ? "live" : "a dry run") : "not started, on its setup page"}; ` : ""}${cfg.dispatch.maxAgents} agents at once in this project (the machine's cap is ${c.home.maxAgents}); looks every ${cfg.dispatch.intervalSec} seconds; the pull ${s ? `${s.settings.pull ? "on" : "off"}, keeping ${s.settings.pullTarget} queued` : `keeps ${cfg.dispatch.pull ?? "twice the cap"} queued`}; run folders kept ${cfg.dispatch.keepRunsDays} days${cfg.dispatch.lanes.length ? `; lanes: ${cfg.dispatch.lanes.map((l) => l.name).join(", ")}` : ""}${cfg.codeHost.deployWorkflow ? `; deploys followed through ${cfg.codeHost.deployWorkflow}` : ""}.`;
+      return `Dispatch: ${s ? `${s.started ? (s.mode === "live" ? "live" : "a dry run") : "not started, on its setup page"}; ` : ""}${cfg.dispatch.maxAgents} agents at once in this project (the machine's cap is ${c.home.maxAgents}); looks every ${cfg.dispatch.intervalSec} seconds; the pull ${s ? `${s.settings.pull ? "on" : "off"}, keeping ${s.settings.pullTarget} queued` : `keeps ${cfg.dispatch.pull ?? "twice the cap"} queued`}; run folders kept ${cfg.dispatch.keepRunsDays} days${cfg.dispatch.lanes.length ? `; lanes: ${cfg.dispatch.lanes.map((l) => l.name).join(", ")}` : ""}${deployWords(cfg)}.`;
     case "labels": {
       const t = cfg.tracker;
       return `Labels: ready ${t.readyLabel}, plan ${t.planLabel}, working ${t.workingLabel}, review ${t.reviewLabel}, hold ${t.holdLabel}, waiting ${t.waitingLabel}, next ${t.nextLabel}, later ${t.laterLabel}, won't do ${t.wontDoLabel}; skip labels: ${list(t.skipLabels)}.`;
