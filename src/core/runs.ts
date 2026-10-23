@@ -3082,6 +3082,15 @@ export class RunManager {
         continue;
       }
       if (working.length || this.rereads().has(pr)) continue;
+      // A merge queued behind a re-read goes in only if that re-read passed it; otherwise the card is the owner's question again.
+      const { after } = this.roundOf(pr);
+      const read = after && this.rereadAfter(after) ? this.verdict(pr) : null;
+      if (read && read.verdict !== "ok") {
+        this.d.db.deleteSetting(key);
+        this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: the re-review ${read.verdict === "changes" ? `asks for changes: ${read.reason ?? "no reason given"}` : "did not pass it"}`);
+        this.d.changed();
+        continue;
+      }
       const state = await this.d.codeHost.pr(pr).catch(() => null);
       if (!state) continue;
       // Merged or closed elsewhere: its follow records it and closes its card; the key goes once it is no longer handed over.

@@ -3441,6 +3441,27 @@ describe("the owner's answer to a report card", () => {
       expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 1f3a9c0"]);
     });
 
+    it("does not merge after a re-review that asks for changes, and brings the card back", async () => {
+      // One round of changes went back to a builder already, so this re-review's changes start no builder.
+      await reviewed("REVIEW CHANGES: make it assert");
+      await says(db.liveRuns()[0]!.id, "READY PR 41");
+      await says(db.liveRuns()[0]!.id, "Still nothing asserted.\n\nREVIEW CHANGES: assert the body");
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      tracker.checks = "pending";
+      await runs.answer(card.id, { text: "Re-review the PR and merge it once it is green." });
+      const [reader] = db.liveRuns();
+      await says(reader!.id, "REVIEW CHANGES: it deletes the table");
+      expect(db.liveRuns()).toEqual([]);
+      tracker.checks = "green";
+      await runs.monitor();
+      expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+      const failed = db.prRuns("acme/widgets", 41).flatMap((r) => events(r.id, "merge.failed"));
+      expect(failed).toEqual(["pull request #41 was not merged: the re-review asks for changes: it deletes the table"]);
+      // The queued merge is dropped: the owner's question is back in the inbox.
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", snoozed_until: null });
+      expect(db.openCards().some((c) => c.id === card.id)).toBe(true);
+    });
+
     it("keeps the card and starts nothing when the checks are red and the words ask a re-review and a merge", async () => {
       const { card } = await reviewed();
       tracker.checks = "red";
