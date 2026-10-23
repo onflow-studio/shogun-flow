@@ -365,7 +365,7 @@ export class LinearTracker implements Tracker {
 
   async issue(id: string): Promise<Issue | null> {
     const found = await this.find(id);
-    return found ? toIssue(found) : null;
+    return found ? { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state) } : {}) } : null;
   }
 
   /**

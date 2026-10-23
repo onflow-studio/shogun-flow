@@ -2,18 +2,24 @@
 // screen is read only for what an agent cannot report itself (a dialog it is held on).
 import type { AskQuestion, Choice, Run } from "./types.ts";
 
-export type Outcome = { kind: "ready"; pr: number } | { kind: "blocked"; reason: string } | { kind: "none" };
+export type Outcome = { kind: "ready"; pr: number } | { kind: "blocked"; reason: string } | { kind: "done"; note: string } | { kind: "none" };
 
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue. */
 export const SCHEDULED = "schedule-";
 
-/** A builder ends on `READY PR <n>` or `BLOCKED: <reason>`; the last one in the message wins. */
+/**
+ * A builder ends on `READY PR <n>`, `BLOCKED: <reason>`, or `DONE: <sentence>` when its issue asked for no
+ * change to the code (a spike, an investigation); the last one in the message wins.
+ */
 export function classifyMessage(text: string): Outcome {
   const ready = [...text.matchAll(/^\W*READY PR\s*#?(\d+)/gm)].at(-1);
   const blocked = [...text.matchAll(/^\W*BLOCKED:\s*(.+)$/gm)].at(-1);
-  if (blocked && (!ready || blocked.index > ready.index)) return { kind: "blocked", reason: blocked[1]!.trim() };
-  if (ready) return { kind: "ready", pr: Number(ready[1]) };
-  return { kind: "none" };
+  const done = [...text.matchAll(/^\W*DONE:\s*(.+)$/gm)].at(-1);
+  const last = Math.max(ready?.index ?? -1, blocked?.index ?? -1, done?.index ?? -1);
+  if (last < 0) return { kind: "none" };
+  if (blocked?.index === last) return { kind: "blocked", reason: blocked[1]!.trim() };
+  if (done?.index === last) return { kind: "done", note: done[1]!.replace(/[\s*_`]+$/, "") };
+  return { kind: "ready", pr: Number(ready![1]) };
 }
 
 export type Review = { kind: "ok" } | { kind: "changes"; reason: string };
