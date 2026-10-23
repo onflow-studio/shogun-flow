@@ -294,8 +294,8 @@ describe("the machine's probe", () => {
     // The failure hook, when Claude Code runs it: the call's result from the transcript, by its id; the hook's own words while the transcript lags.
     const agent = new ClaudeAgent();
     const failed = { tool_name: "Bash", tool_use_id: "toolu_01", tool_input: { command: "grep nothing /dev/null" }, error: "Exit code 1", transcript_path: transcript };
-    expect(agent.signals("PostToolUseFailure", failed)).toEqual([{ kind: "output", text: `${output}Exit code 1`, toolUseId: "toolu_01" }]);
-    expect(agent.signals("PostToolUseFailure", { ...failed, transcript_path: join(dir, "not-yet.jsonl") })).toEqual([{ kind: "output", text: "Exit code 1", toolUseId: "toolu_01" }]);
+    expect(agent.signals("PostToolUseFailure", failed)).toEqual([{ kind: "output", text: `${output}Exit code 1`, toolUseId: "toolu_01", command: "grep nothing /dev/null", errors: "" }]);
+    expect(agent.signals("PostToolUseFailure", { ...failed, transcript_path: join(dir, "not-yet.jsonl") })).toEqual([{ kind: "output", text: "Exit code 1", toolUseId: "toolu_01", command: "grep nothing /dev/null", errors: "" }]);
     expect(agent.signals("PostToolUseFailure", { ...failed, tool_name: "Read" })).toEqual([]);
     const again = new SandboxProbe(new Db(":memory:"), { version: () => "2.1.0 (Claude Code)", probeBin: fake });
     const runDir2 = tmp();
@@ -344,11 +344,11 @@ describe("the machine's probe", () => {
   it("reads a Bash call's output from the hook as Claude Code hands it, and nothing else", () => {
     const agent = new ClaudeAgent();
     const signals = agent.signals("PostToolUse", { tool_name: "Bash", tool_use_id: "toolu_01", tool_input: { command: "ls" }, tool_response: { stdout: "a\nb\n", stderr: "", interrupted: false } });
-    expect(signals).toEqual([{ kind: "output", text: "a\nb\n", toolUseId: "toolu_01" }]);
+    expect(signals).toEqual([{ kind: "output", text: "a\nb\n", toolUseId: "toolu_01", command: "ls", errors: "" }]);
     expect(ClaudeAgent.responseText("plain")).toBe("plain");
     expect(ClaudeAgent.responseText({ content: [{ type: "text", text: "x" }, { type: "text", text: "y" }] })).toBe("x\ny");
     expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create" }, tool_response: { stdout: "https://github.com/acme/widgets/pull/12\n" } })).toEqual([
-      { kind: "output", text: "https://github.com/acme/widgets/pull/12\n", toolUseId: null },
+      { kind: "output", text: "https://github.com/acme/widgets/pull/12\n", toolUseId: null, command: "gh pr create", errors: "" },
       { kind: "pr", number: 12 },
     ]);
   });

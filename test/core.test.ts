@@ -1207,8 +1207,8 @@ describe("the Codex agent", () => {
     expect(agent.signals("UserPromptSubmit", { prompt: "go on" })).toEqual([{ kind: "prompt", text: "go on" }]);
     expect(agent.signals("PreToolUse", { tool_name: "Bash", tool_input: { command: ["bash", "-lc", "pnpm   test"] } })).toEqual([{ kind: "tool", summary: "Bash: bash -lc pnpm test" }]);
     expect(agent.signals("PermissionRequest", { tool_name: "Bash", tool_input: { command: "git push -u origin HEAD", description: "push" } })).toEqual([{ kind: "permission", message: "Bash: git push -u origin HEAD" }]);
-    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: "https://github.com/acme/widgets/pull/12\n" })).toEqual([{ kind: "pr", number: 12 }]);
-    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "" })).toEqual([]);
+    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create --fill" }, tool_response: "https://github.com/acme/widgets/pull/12\n" })).toEqual([{ kind: "output", text: "https://github.com/acme/widgets/pull/12\n", toolUseId: null, command: "gh pr create --fill", errors: "" }, { kind: "pr", number: 12 }]);
+    expect(agent.signals("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "" })).toEqual([{ kind: "output", text: "", toolUseId: null, command: "ls", errors: "" }]);
     expect(agent.signals("Stop", { last_assistant_message: "READY PR 12" })).toEqual([{ kind: "turn-end", message: "READY PR 12" }]);
     expect(agent.signals("SessionEnd", { reason: "other" })).toEqual([{ kind: "ended", reason: "other" }]);
     expect(agent.signals("PreCompact", {})).toEqual([]);

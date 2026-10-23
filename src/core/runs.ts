@@ -18,6 +18,7 @@ import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
+import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -974,7 +975,7 @@ export class RunManager {
   }
 
   /** Writes what the agent needs into the run's directory; returns the script that starts its session. */
-  private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
+  private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null; note?: string }): string {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
     const readOnly = this.readOnly(run.role);
@@ -1054,24 +1055,24 @@ export class RunManager {
     return readFileSync(existsSync(own) ? own : join(runDir, "prompt.txt"), "utf8");
   }
 
-  /** The run's session died: a new one takes over in the same workspace, on the same branch, with the prompt of the agent it runs as. */
-  private async resume(run: Run, why: string): Promise<void> {
+  /** Start the session again in the same workspace and on the same branch, with the prompt of the agent it runs as. */
+  private async resume(run: Run, why: string, o: { note?: string; counts?: boolean } = {}): Promise<void> {
     const runDir = join(this.d.dataDir, "runs", run.id);
-    const n = run.resumes + 1;
+    const n = run.resumes + (o.counts === false ? 0 : 1);
     const now = Date.now();
     const lost = run.session_id !== null && run.resumed_at !== null && now - run.resumed_at < RESUME_LOST_MS;
     const sessionId = lost ? null : run.session_id;
     const how = sessionId ? `conversation ${sessionId}` : lost ? `fresh start, conversation ${run.session_id} did not resume` : "fresh start, no conversation to resume";
     this.resuming.add(run.id);
     this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
-    this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
+    this.event(run, "shogun", "run.resume", `${why}${o.counts === false ? "" : ` · resume ${n} of ${MAX_RESUMES}`} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
     for (const m of [this.lastTool, this.idleSince, this.background, this.limited]) m.delete(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
-      writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n`);
-      const script = this.launchScript(run, promptFile, { sessionId });
+      writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n${o.note ? `\n${o.note}\n` : ""}`);
+      const script = this.launchScript(run, promptFile, { sessionId, note: o.note });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
       await this.d.sessions.start(run.session, run.workdir, script);
@@ -1249,8 +1250,9 @@ export class RunManager {
         break;
 
       case "output":
-        // The sandbox probe's result, when this is the command it ran in front of; nothing else is read from it.
+        // Read the sandbox probe's result and any network host the command was refused.
         this.d.probeOutput?.(run.id, s.text, s.toolUseId);
+        this.noteRefused(run, s);
         break;
 
       case "guard-commit":
@@ -1297,6 +1299,35 @@ export class RunManager {
     }
   }
 
+  private noteRefused(run: Run, s: Extract<AgentSignal, { kind: "output" }>): void {
+    const known = new Set(this.d.db.runEventsOf(run.id, ["net.refused"], 1000).map((e) => /^the sandbox refused ([^:]+):/.exec(e.summary)?.[1]));
+    for (const host of refusedHosts(s.command ?? "", `${s.text}\n${s.errors ?? ""}`)) {
+      if (allowedBy(host, this.d.settings().hosts ?? []) || known.has(host)) continue;
+      this.event(run, "sandbox", "net.refused", `the sandbox refused ${host}: not on the project's hosts`);
+      known.add(host);
+    }
+  }
+
+  refusedOn(run: Run): string[] {
+    const found: string[] = [];
+    for (const event of this.d.db.runEventsOf(run.id, ["net.refused"], 1000)) {
+      const host = /^the sandbox refused ([^:]+):/.exec(event.summary)?.[1];
+      if (host && !found.includes(host) && !allowedBy(host, this.d.settings().hosts ?? [])) found.push(host);
+      if (found.length === 2) break;
+    }
+    return found;
+  }
+
+  async allowHost(cardId: number, host: string, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run || !this.d.db.runEventsOf(run.id, ["net.refused"], 1000).some((e) => e.summary.startsWith(`the sandbox refused ${host}:`))) return;
+    this.d.db.closeCard(card.id, "answered", allowLabel(host));
+    this.event(run, by, "host.allowed", `allowed ${host} for ${run.project}: sessions reach it from now on`);
+    this.d.changed();
+    if (LIVE.includes(run.status)) await this.resume(run, `the owner allowed ${host}`, { note: allowedNote(host), counts: false });
+  }
+
   /** The agent asks the owner: an ask card, its choices when it is one question that takes one answer. */
   private async asked(run: Run, questions: AskQuestion[]): Promise<void> {
     const q = questions.length === 1 && !questions[0]!.multiSelect ? questions[0]! : null;
@@ -1305,7 +1336,7 @@ export class RunManager {
     this.setStatus(run, "waiting");
     await this.openCard(run, "ask", question, {
       detail: q ? null : questions.map((x) => `${x.question}\n${x.options.map((o) => `  - ${o.label}`).join("\n")}`).join("\n\n"),
-      choices: q?.options ?? [],
+      choices: [...(q?.options ?? []), ...this.refusedOn(run).map((host) => ({ label: allowLabel(host) }))],
       recommended: recommended >= 0 ? recommended : null,
     });
   }
@@ -1340,7 +1371,8 @@ export class RunManager {
       await this.verify(run, pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
+      const refused = this.refusedOn(run);
+      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message), ...(refused.length ? { choices: [...refused.map((host) => ({ label: allowLabel(host) })), { label: ANOTHER_SOURCE }, { label: "stop the run" }] } : {}) });
     } else if (limit) {
       await this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
@@ -2672,6 +2704,8 @@ export class RunManager {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    const allowedHost = hostOfChoice(label);
+    if (allowedHost && this.refusedOn(run).includes(allowedHost)) return;
     // Choices triage put on a card the agent gave none are the owner's words: the one chosen is typed to the session.
     if (a.option !== undefined && card.before && !card.before.choices.length && card.choices.length) a = { text: label };
     const close = () => {
@@ -2693,6 +2727,15 @@ export class RunManager {
       return;
     }
     if (!LIVE.includes(run.status)) return close();
+    if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && this.refusedOn(run).length) {
+      close();
+      await this.d.sessions.sendText(run.session, anotherSourceText(this.refusedOn(run)[0]!), this.agentOf(run.agent).typing);
+      return this.setStatus(run, "working");
+    }
+    if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && this.refusedOn(run).length) {
+      close();
+      return this.stop(run.id, by);
+    }
     // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run; its pull request waits for the fix.
     const first = fixFirst(label);
     if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
@@ -3829,9 +3872,11 @@ export class RunManager {
     const { db } = this.d;
     const timeoutMs = this.d.triageTimeoutMs ?? TRIAGE_TIMEOUT_MS;
     let result: TriageSessionResult;
+    const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
+    const named = card.choices.map((choice) => hostOfChoice(choice.label)).filter((host): host is string => !!host && namesHost(`${issue?.title ?? run.title}\n${issue?.body ?? ""}`, host));
     try {
       const settings = this.d.settings();
-      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role));
+      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role, issue));
       const agent = this.agentOf(role.agent ?? null);
       const account = await this.triageAccount(agent, role, run.workdir);
       const session = (this.d.triageSession ?? triageSession)({
@@ -3858,7 +3903,7 @@ export class RunManager {
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
     const parsed = "text" in result ? parseVerdict(result.text) : null;
     const verdict = parsed ? fitted(parsed, card) : null;
-    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live) ?? this.learn.refusal(verdict, card.kind));
+    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
     if (refused !== null || !verdict) {
       const opened = db.triageCard(card.id, { triage: "failed" });
       this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
@@ -3887,10 +3932,9 @@ export class RunManager {
   }
 
   /** What the role on cards is told: the issue's placeholders as any role's, and the card's own (`ON_A_CARD`). */
-  private async triageVars(card: Card, run: Run, role: Role): Promise<Record<PlaceholderName, string | number>> {
+  private async triageVars(card: Card, run: Run, role: Role, issue: Issue | null): Promise<Record<PlaceholderName, string | number>> {
     const { db, project } = this.d;
     const fresh = db.getRun(run.id) ?? run;
-    const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
     const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     return {
       ask: this.agentOf(role.agent ?? null).ask,

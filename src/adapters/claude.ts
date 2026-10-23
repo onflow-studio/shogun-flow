@@ -8,6 +8,8 @@ import { readEnvFile } from "../../bin/shogun-env.mjs";
 import { readStatusLine } from "../core/accounts.ts";
 import { bedrockReady } from "../core/bedrock-ready.ts";
 import { DEFAULT_TIERS } from "../core/tiers.ts";
+import { fetchHosts, LOOPBACK } from "../core/hosts.ts";
+export { LOOPBACK } from "../core/hosts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -357,7 +359,6 @@ export const HOSTS = [
 export const KEYCHAINS = ["~/Library/Keychains/**"];
 
 /** This machine, refused to a sandboxed shell whatever `agent.hosts` says: the daemon listens there. */
-export const LOOPBACK = ["localhost", "*.localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
 
 /** The package managers' caches, which a build writes outside the worktree. */
 export const CACHES = ["~/.npm", "~/.cache", "~/Library/Caches", "~/Library/pnpm", "~/.local/share/pnpm", "~/.pnpm-store", "~/.yarn", "~/.bun/install/cache", "~/.cargo/registry", "~/.cargo/git", "~/go/pkg/mod", "~/.gradle", "~/.m2"];
@@ -815,7 +816,7 @@ export class ClaudeAgent implements Agent {
       `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
       ...workdirLines(req.workdir),
       trustLine,
-      req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
+      req.resume?.sessionId ? `exec claude ${flags.join(" ")} --resume ${shq(req.resume.sessionId)} ${shq(req.resume.note ?? RESUMED)}` : `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})"`,
       "",
     ].join("\n");
     return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(req.mcpServers), [INSTRUCTIONS_FILE]: instructions }, script };
@@ -918,7 +919,11 @@ export class ClaudeAgent implements Agent {
         }
         if (p.tool_name === "Bash") {
           // What the command printed, as the hook carries it outside the sandbox: the sandbox probe's result travels in it.
-          const output: AgentSignal = { kind: "output", text: ClaudeAgent.responseText(p.tool_response), toolUseId: typeof p.tool_use_id === "string" ? p.tool_use_id : null };
+          const command = String(input.command ?? "");
+          const toolUseId = typeof p.tool_use_id === "string" ? p.tool_use_id : null;
+          let text = ClaudeAgent.responseText(p.tool_response);
+          if (fetchHosts(command).length && !text.includes("<sandbox_violations>") && toolUseId) text += `\n${transcriptToolResult(p.transcript_path, toolUseId) ?? ""}`;
+          const output: AgentSignal = { kind: "output", text, toolUseId, command, errors: String((p.tool_response as { stderr?: unknown } | null)?.stderr ?? p.stderr ?? "") };
           const pr = /gh pr (create|view)|git push/.test(String(input.command ?? "")) ? findPr(JSON.stringify(p.tool_response ?? "")) : null;
           return pr ? [output, { kind: "pr", number: pr }] : [output];
         }
@@ -930,7 +935,7 @@ export class ClaudeAgent implements Agent {
         if (p.tool_name !== "Bash") return [];
         const toolUseId = typeof p.tool_use_id === "string" ? p.tool_use_id : null;
         const text = (toolUseId && transcriptToolResult(p.transcript_path, toolUseId)) || ClaudeAgent.responseText(p.error ?? p.tool_response ?? "");
-        return [{ kind: "output", text, toolUseId }];
+        return [{ kind: "output", text, toolUseId, command: String(input.command ?? ""), errors: String((p.tool_response as { stderr?: unknown } | null)?.stderr ?? p.stderr ?? "") }];
       }
       case "Notification":
         return /permission/i.test(String(p.message ?? "")) ? [{ kind: "permission", message: String(p.message) }] : [];

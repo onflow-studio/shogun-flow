@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,7 +56,8 @@ class FakeWorkspace implements Workspace {
 class FakeSessions implements Sessions {
   alive = new Map<string, { dead: boolean; exitStatus: number | null }>();
   sent: string[] = [];
-  start = async (name: string) => void this.alive.set(name, { dead: false, exitStatus: null });
+  started: string[] = [];
+  start = async (name: string, _cwd: string, script: string) => { this.started.push(script); this.alive.set(name, { dead: false, exitStatus: null }); };
   list = async () => this.alive;
   capture = async () => "";
   sendText = async (_: string, text: string) => void this.sent.push(`text:${text}`);
@@ -84,6 +85,7 @@ let runs: RunManager;
 let verdict: () => Promise<TriageSessionResult>;
 let prompts: string[];
 let off: string[];
+let hosts: string[];
 
 beforeEach(() => {
   db = new Db(":memory:");
@@ -92,6 +94,7 @@ beforeEach(() => {
   phone = new FakePhone();
   prompts = [];
   off = [];
+  hosts = [];
   verdict = async () => ({ text: "nothing" });
   deps = {
     db,
@@ -107,7 +110,7 @@ beforeEach(() => {
     sessions,
     notifiers: [phone],
     roles: () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), TRIAGE_ROLE],
-    settings: () => ({ permissions: "auto", model: null, off: [...off, "reviewer", "ci-fixer"], merge: { auto: false, method: "squash" } }),
+    settings: () => ({ permissions: "auto", model: null, hosts, off: [...off, "reviewer", "ci-fixer"], merge: { auto: false, method: "squash" } }),
     mayStart: () => true,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
@@ -185,6 +188,11 @@ describe("the verdict", () => {
     expect(checkVerdict(handled, blockedCard, false)).toMatch(/the run has ended/);
     expect(checkVerdict(handled, { kind: "report", choices: [] }, true)).toMatch(/can only be rewritten, not handled/);
     expect(checkVerdict({ ...ok, verdict: "note", choices: [] }, { kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] }, true)).toMatch(/can only be rewritten, not note/);
+    const hostCard = { kind: "blocked" as const, choices: [{ label: "allow data.example.org for this project" }, { label: "use another source" }] };
+    expect(checkVerdict({ ...handled, answer: "Build the data from another reachable source." }, hostCard, true, ["data.example.org"])).toMatch(/owner decides/);
+    expect(checkVerdict({ ...handled, answer: "Build the data from another reachable source." }, hostCard, true)).toBeNull();
+    expect(checkVerdict({ ...handled, answer: "allow data.example.org" }, hostCard, true)).toMatch(/cannot allow/);
+    expect(checkVerdict(ok, hostCard, true, ["data.example.org"])).toBeNull();
   });
 
   it("rewrites the card: the line as its text, the agent's choices only where it had none", () => {
@@ -236,6 +244,79 @@ describe("what the prompt gets", () => {
 });
 
 describe("triage on a card", () => {
+  it("keeps a named refused source for the owner and preserves its allow choice", async () => {
+    tracker.issue = async () => ({ ...ISSUE, body: "Use https://data.example.org/elements as the data source." });
+    verdict = async () => json({ verdict: "handled", line: "Use another reachable source", answer: "Build the data from another reachable source." });
+    const run = await runs.start(ISSUE, "dispatcher");
+    const transcript = join(deps.dataDir, "refusal.jsonl");
+    writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool-1", content: "<sandbox_violations>\ndeny network-outbound data.example.org:443 (host is not on the allow list)\n</sandbox_violations>" }] } })}\n`);
+    await runs.onHook(run.id, "PostToolUseFailure", { tool_name: "Bash", tool_use_id: "tool-1", tool_input: { command: "curl https://data.example.org/elements" }, error: "Exit code 1", transcript_path: transcript });
+    await runs.onHook(run.id, "PostToolUseFailure", { tool_name: "Bash", tool_use_id: "tool-2", tool_input: { command: "curl https://data.example.org/elements" }, error: "CONNECT tunnel failed, response 403" });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: sandbox refused the source" });
+    const card = db.openCards(run.id, undefined, true)[0]!;
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", choices: [{ label: "allow data.example.org for this project" }, { label: "use another source" }, { label: "stop the run" }] });
+    expect(events("net.refused")).toHaveLength(1);
+    expect(events("triage.failed")[0]?.summary).toMatch(/owner decides/);
+  });
+
+  it("lets triage choose another source when the issue leaves it open", async () => {
+    verdict = async () => json({ verdict: "handled", line: "Use another reachable source", answer: "Build the data from another reachable source." });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id, undefined, true)[0]!;
+    await triaged(card.id);
+    expect(db.getCard(card.id)?.triage).toBe("handled");
+    expect(sessions.sent).toContain("text:Build the data from another reachable source.");
+  });
+
+  it("adds an allow choice after the agent's ask options", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "wget https://data.example.org/elements", text: "X-Proxy-Error: blocked-by-allowlist", toolUseId: null });
+    await runs.onSignal(run, { kind: "ask", questions: [{ question: "Which source?", options: [{ label: "Wait" }, { label: "Continue" }] }] });
+    expect(db.openCards(run.id)[0]?.choices.map((choice) => choice.label)).toEqual(["Wait", "Continue", "allow data.example.org for this project"]);
+  });
+
+  it("reads a Codex shell result beside its pull request signal", () => {
+    expect(new CodexAgent().signals("PostToolUse", { tool_name: "Bash", tool_use_id: "cmd-1", tool_input: { command: "curl https://data.example.org/file" }, tool_response: "Tunnel connection failed: 403" })).toEqual([{ kind: "output", text: "Tunnel connection failed: 403", toolUseId: "cmd-1", command: "curl https://data.example.org/file", errors: "" }]);
+  });
+
+  it("resumes with the newly allowed host without spending a recovery resume", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "started", sessionId: "session-1" });
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id)[0]!;
+    hosts.push("data.example.org");
+    await runs.allowHost(card.id, "data.example.org");
+    expect(db.getCard(card.id)?.status).toBe("answered");
+    expect(db.getRun(run.id)?.resumes).toBe(0);
+    expect(events("host.allowed")).toHaveLength(1);
+    expect(sessions.started).toHaveLength(2);
+    expect(readFileSync(sessions.started[1]!, "utf8")).toContain("The owner allowed data.example.org for this project");
+    const settings = JSON.parse(readFileSync(join(deps.dataDir, "runs", run.id, "settings.json"), "utf8"));
+    expect(settings.sandbox.network.allowedDomains).toContain("data.example.org");
+    expect(readFileSync(join(deps.dataDir, "runs", run.id, "resume.txt"), "utf8")).toContain("The owner allowed data.example.org for this project");
+  });
+
+  it("tells the builder to name the replacement source and lets the owner stop instead", async () => {
+    off = ["triage"];
+    const first = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(first, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(first.id)[0]!;
+    await runs.answer(card.id, { option: 1 });
+    expect(sessions.sent.at(-1)).toContain("say in the pull request which source and licence you used");
+    expect(db.getRun(first.id)?.status).toBe("working");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: still refused" });
+    const next = db.openCards(first.id)[0]!;
+    await runs.answer(next.id, { option: 2 });
+    expect(db.getRun(first.id)?.status).toBe("stopped");
+  });
+
   it("holds the card pending, off the inbox and the phone, while the role reads it", async () => {
     let answer!: (r: TriageSessionResult) => void;
     verdict = () => new Promise((resolve) => (answer = resolve));

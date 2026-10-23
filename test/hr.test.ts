@@ -11,7 +11,7 @@ import { Db } from "../src/core/db.ts";
 import { checkRole, HR_IDLE_END_MS, HrChat, lineDiff, settingPatch, type HrView } from "../src/core/hr.ts";
 import { loadRoles, parseRole, rolesAt } from "../src/core/roles.ts";
 import type { RunManager } from "../src/core/runs.ts";
-import type { CodeHost, Sessions, Tracker } from "../src/core/types.ts";
+import type { CodeHost, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { homePaths, loadHome, saveHome } from "../src/home.ts";
 import { BUILT_IN_ROLES, HR_PROMPT, repoPaths } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
@@ -450,6 +450,24 @@ describe("the HR chat", () => {
 it("shows the lines that differ between two files", () => {
   expect(lineDiff("a\nb\nc\n", "a\nB\nc\n")).toBe("@@ line 2\n- b\n+ B");
   expect(lineDiff("same", "same")).toBe("(no change)");
+});
+
+it("allows a refused host through the card answer and writes project settings", async () => {
+  const { db, post, p, project, repo } = setup();
+  const run: Run = { id: "refused-run", project: P, issue: "7", title: "Source", url: "https://example.org/7", role: "builder", role_version: "1", agent: "claude", status: "waiting", stage: null, pr: null, branch: "source", workdir: repo, session: "sf-refused", session_id: null, resumes: 0, resumed_at: null, last_message: null, outcome: null, started_at: 1, ended_at: null, last_event_at: 1, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, model: null, account: null };
+  db.insertRun(run);
+  const card = db.openCard({ project: P, run_id: run.id, kind: "blocked", question: "source refused", choices: [{ label: "allow data.example.org for this project" }, { label: "allow localhost" }], replace: false });
+  let allowed = "";
+  project.runs = { refusedOn: () => ["data.example.org"], allowHost: async (_id: number, host: string) => { allowed = host; db.closeCard(card.id, "answered", `allow ${host} for this project`); db.addEvent(P, run.id, "owner", "host.allowed", `allowed ${host} for ${P}: sessions reach it from now on`); } } as unknown as RunManager;
+  expect((await post(`${p}/cards/${card.id}/answer`, { text: "allow 127.0.0.1" })).status).toBe(400);
+  expect((await post(`${p}/cards/${card.id}/answer`, { text: "allow localhost" })).status).toBe(400);
+  expect((await post(`${p}/cards/${card.id}/answer`, { option: 1 })).status).toBe(400);
+  expect(project.config.agent.hosts).toEqual([]);
+  expect((await post(`${p}/cards/${card.id}/answer`, { option: 0 })).status).toBe(200);
+  expect(allowed).toBe("data.example.org");
+  expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")).agent.hosts).toEqual(["data.example.org"]);
+  expect(db.events(10, P).map((e) => e.type)).toEqual(expect.arrayContaining(["settings", "host.allowed"]));
+  expect(db.getCard(card.id)?.status).toBe("answered");
 });
 
 it("parses the built-in roles' file of the same kind HR writes", () => {
