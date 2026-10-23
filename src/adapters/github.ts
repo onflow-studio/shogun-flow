@@ -2,6 +2,7 @@
 // shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+import { commentsText } from "./comments.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
 export interface GithubLabels {
@@ -199,6 +200,27 @@ export class GithubTracker extends Gh implements Tracker {
     if (!/^\d+$/.test(id)) return null;
     const r = await this.run(["issue", "view", id, "--json", ISSUE_FIELDS], this.repo);
     return r.code === 0 ? toIssue(JSON.parse(r.stdout) as GhIssue) : null;
+  }
+
+  /** The issue's comments for `shogun-issue view`, as `commentsText` cuts them. */
+  async comments(issue: string): Promise<string> {
+    if (!/^\d+$/.test(issue)) throw new Error(`there is no issue ${issue} on GitHub: an issue is a number`);
+    const { comments } = JSON.parse(await this.gh(["issue", "view", issue, "--json", "comments"])) as { comments: Array<{ author: { login: string } | null; body: string; createdAt: string }> | null };
+    return commentsText((comments ?? []).map((c) => ({ author: c.author?.login ?? null, createdAt: c.createdAt, body: c.body })));
+  }
+
+  /** A comment on any issue of the repository, posted whatever `tracker.comment` says: a run asked for it. */
+  async comment(issue: string, body: string): Promise<void> {
+    if (!/^\d+$/.test(issue)) throw new Error(`there is no issue ${issue} on GitHub: an issue is a number`);
+    await this.gh(["issue", "comment", issue, "--body", body]);
+  }
+
+  /** Issues in any state that GitHub's search matches the words to (titles and bodies), newest first. */
+  async search(words: string, limit: number): Promise<Issue[]> {
+    const out = await this.gh(["issue", "list", "--search", words, "--state", "all", "--limit", String(limit), "--json", "number,title,state,closedAt,labels,url,body"]);
+    return (JSON.parse(out) as Array<GhIssue & { closedAt: string | null }>)
+      .map((i) => ({ ...toIssue(i), closedAt: i.state !== "OPEN" && i.closedAt ? Date.parse(i.closedAt) : null }))
+      .sort((a, b) => Number(b.id) - Number(a.id));
   }
 
   /** `comment`: the note goes on the issue even when comments are off. */

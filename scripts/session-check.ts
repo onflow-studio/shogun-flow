@@ -26,7 +26,8 @@ import { loadRoles } from "../src/core/roles.ts";
 import { SECRET_FILE } from "../src/core/rundir.ts";
 import { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, repoPaths, STATUS_BIN } from "../src/paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, ISSUE_BIN, repoPaths, STATUS_BIN } from "../src/paths.ts";
+import { SECRET_NAMES } from "../src/secretfiles.ts";
 import { guardLabels } from "../src/server/daemon.ts";
 import { runSecret } from "../src/token.ts";
 import { sessionProblems } from "./session-expect.ts";
@@ -115,6 +116,7 @@ const node = shq(process.execPath);
 const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
 const guardCommand = `${node} ${shq(GUARD_BIN)}`;
 const statusCommand = `${node} ${shq(STATUS_BIN)}`;
+const issueCommand = `${node} ${shq(ISSUE_BIN)} --names ${shq(JSON.stringify(SECRET_NAMES))}`;
 const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: join(home, "port.json"), SHOGUN_BASE_BRANCH: "main", SHOGUN_PROJECT: PROJECT, SHOGUN_LABELS: guardLabels(config.tracker) });
 const db = new Db(join(home, "shogun.db"));
 const runs = new RunManager({
@@ -134,6 +136,8 @@ const runs = new RunManager({
   mayStart: () => true,
   hookCommand,
   guardCommand,
+  issueCommand,
+  issueLabels: () => config.tracker,
   statusCommand,
   env,
   hookSecret: (id) => runSecret(token, id),
@@ -150,14 +154,14 @@ console.log(`worktree ${run.workdir}`);
 console.log(`run folder ${runDir}`);
 if (started.length !== 1 || started[0]!.cwd !== run.workdir) fail("the session was not started once, in the worktree");
 if (claims.length !== 1 || !claims[0]!.startsWith(`claim ${ISSUE.id}: `)) fail("the run did not claim the issue once");
-for (const f of ["launch.sh", "settings.json", "mcp.json", "instructions.md", "prompt.txt", SECRET_FILE]) if (!existsSync(join(runDir, f))) fail(`the run folder has no ${f}`);
+for (const f of ["launch.sh", "settings.json", "mcp.json", "instructions.md", "prompt.txt", SECRET_FILE, "bin/shogun-issue"]) if (!existsSync(join(runDir, f))) fail(`the run folder has no ${f}`);
 if (started[0]!.script !== join(runDir, "launch.sh")) fail(`the session starts ${started[0]!.script}, not the run's launch.sh`);
 
 step("check launch.sh and settings.json against test/session-loads.test.ts");
 const script = readFileSync(join(runDir, "launch.sh"), "utf8");
 const settings = readFileSync(join(runDir, "settings.json"), "utf8");
 const secret = readFileSync(join(runDir, SECRET_FILE), "utf8").trim();
-const problems = sessionProblems({ script, settings, runDir, workdir: run.workdir, readOnly: false, instructions: true, closedDirs, secret, hook: "shogun-hook.mjs", status: "shogun-status.mjs" });
+const problems = sessionProblems({ script, settings, runDir, workdir: run.workdir, readOnly: false, instructions: true, closedDirs, secret, hook: "shogun-hook.mjs", status: "shogun-status.mjs", issues: true });
 const prompt = readFileSync(join(runDir, "prompt.txt"), "utf8");
 if (!prompt.includes(`#${ISSUE.id}`) || !prompt.includes(ISSUE.title) || !prompt.includes(run.branch)) problems.push("prompt.txt does not name the issue and the branch");
 if (!readFileSync(join(runDir, "instructions.md"), "utf8").includes("# CLAUDE.md\n\nReply OK.")) problems.push("instructions.md does not carry the repository's CLAUDE.md");

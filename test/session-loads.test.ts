@@ -167,6 +167,18 @@ describe("the expectations scripts/session-check.ts asks of a real run's files",
     }
   });
 
+  it("hold for a run with shogun-issue, which runs outside the sandbox from the run's own bin folder, and for one without", () => {
+    const dir = tmp();
+    const env = { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json", SHOGUN_ISSUES: "1", PATH: "/tmp/r1/bin:/usr/bin:/bin" };
+    const launch = new ClaudeAgent().launch(req({ workdir: dir, env }));
+    const files = { script: launch.script, settings: launch.files["settings.json"]!, runDir: "/tmp/r1", workdir: dir, readOnly: false, instructions: false };
+    expect(sessionProblems({ ...files, issues: true })).toEqual([]);
+    // Without it in the run, a settings.json that runs it outside is something else outside the sandbox.
+    expect(sessionProblems(files)).toEqual([expect.stringMatching(/^settings.json runs something else outside the sandbox than gh \*/)]);
+    const none = new ClaudeAgent().launch(req({ workdir: dir, env: { SHOGUN_PORT_FILE: "/home/sam/.shogun/port.json" } }));
+    expect(sessionProblems({ ...files, script: none.script, settings: none.files["settings.json"]!, issues: true })).toEqual([expect.stringMatching(/runs something else outside the sandbox/), "launch.sh does not put the run's own bin folder, where shogun-issue is, first on PATH"]);
+  });
+
   it("put the status line, which reports the account's windows after each turn, in settings.json when the daemon gives one", () => {
     const launch = new ClaudeAgent().launch(req({ statusCommand: "node /x/bin/shogun-status.mjs" }));
     expect(JSON.parse(launch.files["settings.json"]!).statusLine).toEqual({ type: "command", command: "node /x/bin/shogun-status.mjs", padding: 0 });

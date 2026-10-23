@@ -90,12 +90,13 @@ export function issueFlags(issue: Issue): AuditIssue["flags"] {
 const has = (issue: Issue, label: string) => issue.labels.some((l) => l.toLowerCase() === label.toLowerCase());
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function auditIssues(input: AuditInput): IssueAudit {
+/** Where an issue stands for shogun-flow: a skip label first, then a run, the review, ready, plan and the next list. */
+export function auditState(input: Pick<AuditInput, "tracker" | "live" | "ready" | "next">): (i: Issue) => AuditIssue["state"] {
   const t = input.tracker;
   const live = new Set(input.live);
   const ready = new Set(input.ready ?? []);
   const next = new Set(input.next ?? []);
-  const state = (i: Issue): AuditIssue["state"] => {
+  return (i) => {
     if (skipLabel(i, t.skipLabels)) return "skipped";
     if (live.has(i.id) || has(i, t.workingLabel)) return "working";
     if (has(i, t.reviewLabel)) return "review";
@@ -104,6 +105,11 @@ export function auditIssues(input: AuditInput): IssueAudit {
     if (next.has(i.id) || (t.nextLabel && has(i, t.nextLabel))) return "next";
     return "open";
   };
+}
+
+export function auditIssues(input: AuditInput): IssueAudit {
+  const t = input.tracker;
+  const state = auditState(input);
   const issues: AuditIssue[] = input.issues.map((i) => ({ id: i.id, title: i.title, url: i.url, labels: i.labels, state: state(i), waits: waitsFor(i), flags: issueFlags(i) }));
 
   const findings: AuditFinding[] = [];
