@@ -23,7 +23,7 @@ const SECTIONS = {
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "roles.on", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
-  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "workspace.baseBranch"],
+  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel", "tracker.nextLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
@@ -36,7 +36,7 @@ export type Tab = (typeof TABS)[number];
 /** The built-in roles keep the switch they had in `shogun.config.json`; a role off by default is turned on by name in `roles.on`, every other role off by name in `roles.off`. */
 const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
-const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull"]);
+const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds"]);
 /** Linear's states when they are not named. */
 const STATE_DEFAULTS: Record<string, string> = { "tracker.workingState": "In Progress", "tracker.reviewState": "In Review" };
 
@@ -1066,6 +1066,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>
         <Text path="dispatch.intervalSec" value={d("dispatch.intervalSec")} error={errors["dispatch.intervalSec"]} onChange={set} label="looks every" hint="seconds between looks for ready issues, 15 to 600" def={defaults.dispatch.intervalSec} />
+        <Text path="review.rounds" value={d("review.rounds")} error={errors["review.rounds"]} onChange={set} label="review rounds" hint="times a review requesting changes goes back to a builder, 0 to 10; after that it goes to you" def={defaults.review.rounds} />
         <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint={saved.workspace.baseBranch ? "where runs start from and pull requests go, the repository's default branch when empty. it must exist here or on origin" : "where runs start from and pull requests go. it must exist here or on origin"} def={saved.workspace.baseBranch ? undefined : state.baseBranch} defOf="the repository's" />
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
