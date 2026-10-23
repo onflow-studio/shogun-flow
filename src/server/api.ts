@@ -459,6 +459,9 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox(), snoozed: snoozed() }));
 
+  /** The open cards Home's sentence and a project's pulse count: every one but the owner's own tasks, which no agent waits on and which never make a project stalled or quiet. */
+  const needsOf = (project: string) => db.openCards(undefined, project).filter((card) => card.kind !== "task").length;
+
   /** The Activity page: `?kind=` one kind, `?q=` a search, `?before=` an event id to read on from. */
   const activity = (c: Context, projects: Served[]) => {
     const kind = c.req.query("kind");
@@ -482,7 +485,7 @@ export function makeApi(d: ApiDeps): Hono {
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homes.get(p.project)!)]));
     const pulses: PulseInput[] = projects.map((p) => {
       const home = homes.get(p.project)!;
-      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
+      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: needsOf(p.project), stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
     });
     // `live` counts every run on the machine, served or not, as the cap does; the tokens add up the rows.
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -533,7 +536,7 @@ export function makeApi(d: ApiDeps): Hono {
     const team = teamsOf();
     const pulses: PulseInput[] = projects.map((p) => {
       const home = homeOf(p, now);
-      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: db.openCards(undefined, p.project).length, stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
+      return { project: p.project, started: isStarted(db, p.project), mode: d.mode(p.project), needs: needsOf(p.project), stopped: home.stopped, stages: home.stages, next: home.next, live: db.liveRuns(p.project), lastActivity: db.lastActivity(p.project) };
     });
     const digest = latestDigest(projects.map((p) => p.project));
     const sentence = homeSentence(pulses, now);
@@ -1090,6 +1093,8 @@ export function makeApi(d: ApiDeps): Hono {
     await p.runs.answer(card.id, body);
     // A stuck issue's answer changes the plan: the next pass is now, not in a minute.
     if (card.kind === "stuck") void d.dispatch();
+    // A task done or sent back changes the open issues: Next and Planning read them again.
+    if (card.kind === "task") auditCache.delete(p.project);
     return c.json({ ok: true });
   });
 

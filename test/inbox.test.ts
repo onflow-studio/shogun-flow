@@ -8,6 +8,7 @@ import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, ownerAsk, words } from "../src/inbox.ts";
 import { messageTail } from "../src/core/outcome.ts";
 import { SECOND_CHANGES } from "../src/trust.ts";
+import { taskChoices, taskText } from "../src/core/tasks.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 import { parseRoute } from "../src/web/route.ts";
 
@@ -219,6 +220,31 @@ describe("the empty inbox", () => {
     const overview = { pipeline: { recent } } as unknown as Parameters<typeof lastMerged>[0];
     expect(lastMerged(overview, null, null)?.issue).toBe("2");
     expect(lastMerged(overview, "acme/widgets", null)?.issue).toBe("1");
+  });
+});
+
+describe("the owner's own task, on no run", () => {
+  const issue = { id: "120", title: "Rotate the staging keys", body: "Goal. New keys in staging.\n\nDone when. The deploy passes.", url: "https://example.com/acme/widgets/issues/120", labels: ["human task"] };
+  const task = () => card("task", taskText(issue).question, { run_id: null, run: null, issue: "120", detail: taskText(issue).detail, choices: taskChoices(issue, { complete: true, unlabel: true }) });
+
+  it("is the owner's to do, titled by the issue, with its description as the message and nothing to dismiss or type", () => {
+    expect(inboxItem(task())).toMatchObject({
+      verb: "DO",
+      group: "tasks",
+      title: "Rotate the staging keys",
+      issue: { id: "120", url: "https://example.com/acme/widgets/issues/120" },
+      what: "your own task",
+      needs: "This one is yours: do it, then press Done. Not mine sends it back to the backlog.",
+      message: "Goal. New keys in staging.\n\nDone when. The deploy passes.",
+      dismiss: null,
+      paused: false,
+      takesText: false,
+    });
+    expect(inboxItem(card("task", taskText({ ...issue, body: "" }).question, { run_id: null, run: null, issue: "120", detail: taskText({ ...issue, body: "" }).detail })).message).toBeNull();
+  });
+
+  it("comes last, after what blocks an agent", () => {
+    expect(inboxView([task(), ...every]).map((g) => g.group).at(-1)).toBe("tasks");
   });
 });
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, setupHref, splitProjects } from "../src/web/rail.ts";
 import { boardHref, parseRoute } from "../src/web/route.ts";
+import type { Overview } from "../src/web/api.ts";
+import { projectSignals } from "../src/web/Shell.tsx";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -139,6 +141,16 @@ describe("the navigation's two columns", () => {
     expect(projectDot(signals[0])).toBe("needs");
     expect(projectDot(signals[1])).toBe("live");
     expect(projectDot(signals[2])).toBeNull();
+  });
+
+  it("leaves the owner's own tasks out of a project's signal: a task alone never makes its dot ask for the owner", () => {
+    const overview = { projects: [{ project: "acme/widgets" }, { project: "acme/tools" }], cards: [{ project: "acme/widgets", kind: "task" }, { project: "acme/tools", kind: "task" }, { project: "acme/tools", kind: "ask" }], runs: [{ project: "acme/widgets" }] } as unknown as Overview;
+    const signals = projectSignals(overview);
+    expect(signals).toEqual([
+      { project: "acme/widgets", needs: 0, live: 1 },
+      { project: "acme/tools", needs: 1, live: 0 },
+    ]);
+    expect(projectDot(signals[0])).toBe("live");
   });
 
   it("writes a board view's address with its filter", () => {

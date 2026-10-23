@@ -2,10 +2,10 @@
 // asks, the agent's own text, the search, the issue's description in sections and the ages the list says.
 
 import { issueRef } from "../core/outcome.ts";
+import { isHumanTask } from "../core/tasks.ts";
 import type { InboxItem, Verb } from "../inbox.ts";
 
-/** The label a task for a person carries: such an issue is the owner's, never an agent's. */
-export const HUMAN_TASK = "human task";
+export { HUMAN_TASK, isHumanTask } from "../core/tasks.ts";
 
 /** Each verb as the list's small caps label says it. */
 export const KIND_LABELS: Record<Verb, string> = {
@@ -16,12 +16,8 @@ export const KIND_LABELS: Record<Verb, string> = {
   RETRY: "Retry",
   UNBLOCK: "Unblock",
   APPLY: "Proposal",
+  DO: "Your task",
 };
-
-/** Whether an issue's labels make it the owner's own task. */
-export function isHumanTask(labels: readonly string[] | null | undefined): boolean {
-  return !!labels?.some((l) => l.trim().toLowerCase() === HUMAN_TASK);
-}
 
 /** The item's kind in words: `Your task` for the owner's own, else its verb's label. */
 export function kindLabel(verb: Verb, labels?: readonly string[] | null): string {

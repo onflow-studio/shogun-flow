@@ -313,6 +313,20 @@ describe("GitHub Issues as the tracker", () => {
     ]);
   });
 
+  it("closes the owner's task as completed with the note, and takes one label off, commenting only when told to", async () => {
+    const calls: string[][] = [];
+    const t = (comments: boolean) => new GithubTracker("/tmp/widgets", () => LABELS, () => comments, async (args) => (calls.push(args), { code: 0, stdout: "", stderr: "" }));
+    await t(false).complete("12", "done from the inbox");
+    await t(false).unlabel("12", "Human Task", "not mine");
+    await t(true).unlabel("13", "human task", "not mine either");
+    expect(calls).toEqual([
+      ["issue", "close", "12", "--reason", "completed", "--comment", "done from the inbox"],
+      ["issue", "edit", "12", "--remove-label", "Human Task"],
+      ["issue", "edit", "13", "--remove-label", "human task"],
+      ["issue", "comment", "13", "--body", "not mine either"],
+    ]);
+  });
+
   it("files a new issue with no label, and reads its number off the address gh prints", async () => {
     const { t, calls } = tracker({ stdout: "https://github.com/acme/widgets/issues/12\n" });
     expect(await t.create("Pause the exam timer when the tab is hidden", "Done when: it pauses.")).toEqual({ id: "12", title: "Pause the exam timer when the tab is hidden", body: "Done when: it pauses.", url: "https://github.com/acme/widgets/issues/12", labels: [] });

@@ -52,6 +52,10 @@ describe("the digest", () => {
     expect(digestView({ ...base(), accounts: [{ name: "main", agent: "claude", headroom: 1, exhausted: false, resetsAt: null }] })).toBeNull();
     expect(digestView({ ...base(), stalls: [{ project: "acme/widgets", reason: "nothing has moved for 45 min" }] })!.lines.map((l) => l.text)).toEqual(["Shipped: nothing", "Stuck: widgets, nothing has moved for 45 min"]);
     expect(digestView({ ...base(), cards: [card(3, "acme/widgets", "Keep the old name?")] })!.lines.map((l) => l.text)).toEqual(["Shipped: nothing", "1 decision waiting on you", "widgets: Keep the old name?"]);
+    // The owner's own task is no decision and never goes to the phone: alone it makes no digest, beside one no line.
+    const task = { id: 4, project: "acme/widgets", kind: "task" as const, question: "#120 Rotate the keys\nis yours", ts: now - H };
+    expect(digestView({ ...base(), cards: [task] })).toBeNull();
+    expect(digestView({ ...base(), cards: [card(3, "acme/widgets", "Keep the old name?"), task] })!.lines.map((l) => l.text)).toEqual(["Shipped: nothing", "1 decision waiting on you", "widgets: Keep the old name?"]);
     expect(digestView({ ...base(), events: [ev("acme/widgets", "deploy.failed", "deploy 9 failed carrying #41: https://example.com/run/9")] })!.lines.map((l) => l.text)).toEqual(["1 deploy failed: see Done"]);
   });
 
