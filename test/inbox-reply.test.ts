@@ -16,7 +16,7 @@ it("sends an inbox reply on Enter and leaves Shift+Enter for a new line", async 
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  await act(async () => root.render(h(ItemDetail, { item: inboxItem(card), merge: undefined, roleIndex: () => 0, onBack: () => {}, onError: () => {}, mergeArmed: false, setMergeArmed: () => {} })));
+  await act(async () => root.render(h(ItemDetail, { item: inboxItem(card), merge: undefined, roleIndex: () => 0, onBack: () => {}, onError: () => {}, mergeArmed: false, setMergeArmed: () => {}, choiceArmed: null, setChoiceArmed: () => {} })));
   const field = el.querySelector("textarea")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Use 8081");

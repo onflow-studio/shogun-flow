@@ -189,7 +189,7 @@ function writtenItem(card: InboxCard): InboxItem {
           : /^reviewed, nothing must change$/.test(said)
             ? "Merge it. The reviewer passed it and auto-merge is off."
             : `Merge it, or leave it: ${words(said, 120)}.`;
-      return { ...base, group: "merge", what, needs, hold, dismiss: "dismiss: handled elsewhere" };
+      return { ...base, group: "merge", what, needs, hold, dismiss: "dismiss: handled elsewhere", takesText: true };
     }
   }
 }
