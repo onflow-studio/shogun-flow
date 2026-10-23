@@ -75,8 +75,23 @@ export function words(text: string, max = 80): string {
   return `${(end > max / 2 ? cut.slice(0, end) : line.slice(0, max)).replace(/[\s,;:.]+$/, "")}…`;
 }
 
-/** A sentence in which an agent asks the owner to do or decide something. */
-const ASKS_OWNER = /\b(please|could you|can you|would you|you (?:need|must|have|should|can|will need|'ll need) to|let me know|tell me|your call|waiting (?:on|for) you|run (?:this|the|it|`))|\breply\b/i;
+/**
+ * A sentence in which an agent speaks to the owner: an imperative at its start, "please", "you need
+ * to", "reply" as a verb, or a question about what to do. "Tried to run the migration" and "the API
+ * reply" are statements, not asks.
+ */
+const ASKS_OWNER = new RegExp(
+  [
+    String.raw`^(?:then |and |now |first )?(?:run|reply|answer|apply|approve|merge|deploy|restart|grant|allow)\b`,
+    String.raw`\b(?:please|could you|can you|would you|your call|waiting (?:on|for) you)\b`,
+    String.raw`\b(?:you (?:need|must|have|should|will need|'ll need) to|(?:need|want|ask) you to)\b`,
+    String.raw`\b(?:let me know|tell me (?:when|if|whether|how|what|which|where|why|once|and))\b`,
+    String.raw`(?:^|[,;]\s*|\b(?:then|and|just|to)\s+)reply\b`,
+    String.raw`^(?:should|shall) i\b.*\?$`,
+    String.raw`^(?:do you want|would you like|want me to|which)\b.*\?$`,
+  ].join("|"),
+  "i",
+);
 
 /**
  * The first sentence of an agent's text that asks the owner to run or decide something, cut to a
@@ -85,7 +100,7 @@ const ASKS_OWNER = /\b(please|could you|can you|would you|you (?:need|must|have|
 export function ownerAsk(...texts: Array<string | null | undefined>): string | null {
   for (const text of texts) {
     for (const part of (text ?? "").split(/\n+|(?<=[.!?])\s+/)) {
-      const sentence = part.replace(/^[\s>*#-]+/, "").trim();
+      const sentence = part.replace(/^[^\p{L}\p{N}`]+/u, "").trim();
       if (sentence.length > 12 && ASKS_OWNER.test(sentence)) return words(sentence, 160);
     }
   }

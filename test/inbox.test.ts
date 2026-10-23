@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import type { MergeItem } from "../src/web/api.ts";
-import { holdOf, inboxItem, inboxView, words } from "../src/inbox.ts";
+import { holdOf, inboxItem, inboxView, ownerAsk, words } from "../src/inbox.ts";
 import { SECOND_CHANGES } from "../src/trust.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 import { parseRoute } from "../src/web/route.ts";
@@ -245,11 +247,40 @@ describe("an idle card's line", () => {
   const idle = (question: string, detail: string | null, role = "ci-fixer") => inboxItem(card("idle", question, { detail, run: run({ role, status: "idle" }) }));
 
   it("names what the agent asks the owner to run, not only that it waits", () => {
-    const item = idle("the migration cannot run from my sandbox", "The fix is pushed.\nPlease run the migration in docs/DEPLOY.md by hand, then reply; the checks should turn green.");
-    expect(item.needs).toBe("The ci-fixer stopped and asks you: Please run the migration in docs/DEPLOY.md by hand, then reply; the checks should turn green. Then reply to set it going again.");
+    const item = idle("the migration cannot run from my sandbox", "The fix is pushed.\nPlease run the migration in docs/DEPLOY.md by hand; the checks should turn green.");
+    expect(item.needs).toBe("The ci-fixer stopped and asks you: Please run the migration in docs/DEPLOY.md by hand; the checks should turn green. Then reply to set it going again.");
   });
 
-  it("keeps the generic line when the agent asks nothing", () => {
-    expect(idle("the agent stopped without saying it is done", "Checked the logs.").needs).toBe("The ci-fixer stopped and waits for you: reply to set it going again.");
+  it("names an imperative or a question to the owner", () => {
+    expect(ownerAsk("Pushed the fix.\nRun `pnpm db:migrate` by hand, then tell me when it is done.")).toBe("Run `pnpm db:migrate` by hand, then tell me when it is done.");
+    expect(ownerAsk("Should I drop the old column?")).toBe("Should I drop the old column?");
+    expect(ownerAsk("You need to approve the schema change first.")).toBe("You need to approve the schema change first.");
+  });
+
+  it("keeps the generic line for statements that ask the owner nothing", () => {
+    const generic = "The ci-fixer stopped and waits for you: reply to set it going again.";
+    for (const text of [
+      "Checked the logs.",
+      "Tried to run the migration but the sandbox refused it.",
+      "I couldn't parse the API reply from the registry.",
+      "The logs tell me nothing about the failure.",
+      "⏺ I'll run the tests again now.",
+      "I will run the build, then apply the patch.",
+      "Waiting for the checks to finish.",
+    ]) {
+      expect(ownerAsk(text), text).toBeNull();
+      expect(idle("the agent stopped without saying it is done", text).needs, text).toBe(generic);
+    }
+  });
+
+  it("reads past a screen marker to the ask", () => {
+    expect(ownerAsk("⏺ Please run the migration by hand.")).toBe("Please run the migration by hand.");
+  });
+
+  it("keeps the ask in the built-in triage prompt, after the example it follows", () => {
+    const prompt = readFileSync(join(import.meta.dirname, "..", "roles", "triage.md"), "utf8");
+    const rule = prompt.indexOf("When the agent's text asks the owner to run something by hand");
+    expect(rule).toBeGreaterThan(prompt.indexOf("weekly-review endpoint is built"));
+    expect(prompt.slice(rule, rule + 400)).toContain("names that ask");
   });
 });
