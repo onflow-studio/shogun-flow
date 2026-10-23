@@ -89,7 +89,7 @@ export interface Served {
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
   /** The chat with HR on the Team page. */
   hr?: HrChat;
-  /** The chat with the product manager on What's next. */
+  /** The chat with the product manager on the Plan page. */
   pm?: PmChat;
 }
 
@@ -1885,7 +1885,7 @@ export function makeApi(d: ApiDeps): Hono {
     const feed = db.runFeed(p.project, Date.now() - 86_400_000, FEED_TYPES, FEED_PER_RUN).map((r) => ({ ...r, events: r.events.map((e) => ({ ...e, summary: summaryOf({ ...e, role: null }, p.repo, home) })) }));
     return c.json({ ...team, feed: feedView(feed) });
   });
-  // ---- the chats: HR's on the Team page (`/hr`), the product manager's on What's next (`/pm`) ----
+  // ---- the chats: HR's on the Team page (`/hr`), the product manager's on the Plan page (`/pm`) ----
 
   const hrOf = (p: Served) => {
     if (!p.hr) throw new NotFound("no HR in this project");
@@ -1920,7 +1920,7 @@ export function makeApi(d: ApiDeps): Hono {
     });
   }
 
-  // ---- What's next: the goal, the product manager's suggestions, what is lined up, its chat ----
+  // ---- What's next: the goal, the product manager's suggestions, what is lined up ----
 
   /** The product-manager role: whether the project has one, and whether it runs. */
   const pmRole = (p: Served) => {

@@ -9,7 +9,7 @@ import { secretStore } from "../src/secrets.ts";
 import { makeApi } from "../src/server/api.ts";
 import { describe, expect, it } from "vitest";
 import type { AuditIssue, IssueAudit, ParkView, PipelineView } from "../src/web/api.ts";
-import { groupRows, matches, nextLists, onNow, pmCounts, pmOpening, pmProject, projectLists, unusualFlags, waitWords } from "../src/web/next.ts";
+import { groupRows, matches, nextLists, onNow, projectLists, unusualFlags, waitWords } from "../src/web/next.ts";
 
 const issue = (id: string, state: AuditIssue["state"], over: Partial<AuditIssue> = {}): AuditIssue => ({ id, title: `Sample issue ${id}`, url: `https://github.com/acme/widgets/issues/${id}`, labels: [], state, waits: null, flags: [], ...over });
 const audit = (issues: AuditIssue[], over: Partial<IssueAudit> = {}): IssueAudit => ({ counts: { open: issues.length, ready: 0, plan: 0, working: 0, review: 0, skipped: 0, waiting: 0 }, findings: [], issues, skipLabels: ["blocked"], canPlan: true, newIssue: { url: "", where: "github" }, ...over });
@@ -80,24 +80,7 @@ describe("Next's lists", () => {
   });
 });
 
-describe("the product manager's opening", () => {
-  it("counts the open issues nobody queued, the vague and the big ones", () => {
-    const l = projectLists("acme/widgets", audit([issue("1", "open", { flags: ["no-done-when"] }), issue("2", "next", { flags: ["no-done-when", "large"] }), issue("3", "ready", { flags: ["large"] })]));
-    expect(pmCounts(l)).toEqual({ open: 2, lined: 1, vague: 2, large: 1 });
-  });
-
-  it("talks about the project picked, else the one with the most open issues", () => {
-    const audits = { "acme/widgets": audit([issue("1", "open")]), "acme/gadgets": audit([issue("1", "open"), issue("2", "open")]) };
-    expect(pmProject("acme/tools", ["acme/widgets", "acme/gadgets"], audits)).toBe("acme/tools");
-    expect(pmProject(null, ["acme/widgets", "acme/gadgets"], audits)).toBe("acme/gadgets");
-    expect(pmProject(null, ["acme/widgets"], {})).toBe("acme/widgets");
-  });
-
-  it("says the count and whether anything is lined up", () => {
-    expect(pmOpening(18, 0, "widgets")).toEqual({ count: "18 open issues", rest: " in widgets and nothing lined up. I only suggest: nothing changes until you accept." });
-    expect(pmOpening(1, 2, "widgets").count).toBe("1 open issue");
-  });
-
+describe("the park field", () => {
   it("makes the park field's words a wait", () => {
     expect(waitWords("3 days")).toBe("wait 3 days");
     expect(waitWords(" wait for pkg@1.2.3 ")).toBe("wait for pkg@1.2.3");

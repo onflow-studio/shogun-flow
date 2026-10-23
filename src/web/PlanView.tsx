@@ -1,17 +1,20 @@
-// Plan: the owner sorts the intake backlog one issue at a time, the product manager advising. A calm
-// thread — a greeting, then one unqueued issue in focus with its detail and three buttons (plan / build
-// now / not yet), the recommended one lit. Deciding collapses the card to a verdict and a Continue
-// button; Continue reveals the next. Split and file-a-related-issue open the product manager's chat, the
-// composer at the foot of the thread. Next no longer carries this; it is the Plan view's now.
+// Plan: the product manager's page, one thread in two modes. Talk (the default): its briefing, the goal it
+// suggests and the pipeline line, then the chat, newest at the bottom, with the composer at the foot and
+// "Sort the backlog (N)" under the intro. Triage, a session kept in the address (`mode=triage`): one
+// unqueued issue in focus at a time with three buttons (plan / build now / not yet), the recommended one
+// lit; deciding collapses the card to a verdict and a Continue button. In a session the composer asks about
+// the issue in focus, and the product manager's answer shows under its card. Ending the session, or the
+// summary at the end of the backlog, goes back to Talk with the tally.
 import "./plan.css";
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { aboutPrefix, type PlanMode, planModeOf, threadAbout, withPlanMode } from "../plan.ts";
 import { get, type HrMessage, type HrView, type PlanCard, type PlanMove, type PlanView as PlanData, post, scoped } from "./api.ts";
 import { shortProject } from "./cards.tsx";
 import { GoalSuggestion } from "./Goal.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
-import { Ago, Empty } from "./ui.tsx";
+import { Ago, Empty, typing } from "./ui.tsx";
 
 /** The three decisions, as the buttons and verdicts read them. */
 const MOVES: Record<PlanMove, { label: string; verdict: string }> = {
@@ -30,10 +33,29 @@ const FLAG: Record<PlanCard["flags"][number], { label: string; cls: string }> = 
   parent: { label: "has sub-issues", cls: "vague" },
 };
 
+type Tally = Record<PlanMove, number>;
+const NO_TALLY: Tally = { plan: 0, build: 0, later: 0 };
+
 /** One decided issue, kept client-side so its collapsed row and verdict stay in the thread after it leaves the backlog. */
 interface Decided {
   card: PlanCard;
   move: PlanMove;
+}
+
+/** The mode in the address, followed as it changes; setting it writes the address, so a reload keeps the session. */
+function useMode(): [PlanMode, (mode: PlanMode) => void] {
+  const [mode, setMode] = useState<PlanMode>(() => planModeOf(location.hash));
+  useEffect(() => {
+    const on = () => setMode(planModeOf(location.hash));
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const set = (next: PlanMode) => {
+    setMode(next);
+    const to = withPlanMode(location.hash, next);
+    if (to !== location.hash) location.hash = to;
+  };
+  return [mode, set];
 }
 
 /** The issue's detail: the body, its labels, and a link to the tracker. Shown in the side pane on desktop, inline on a phone. */
@@ -82,7 +104,7 @@ export function DecidedCard({ d, last, gate, onContinue }: { d: Decided; last: b
 export function CurrentCard({ card, last, busy, onDecide, onOverflow }: { card: PlanCard; last: boolean; busy: boolean; onDecide(move: PlanMove): void; onOverflow(kind: "split" | "file"): void }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="plan-turn" data-current>
+    <>
       <div className="plan-pm">
         <span className="who mono">pm›</span>
         <div className="body">
@@ -92,7 +114,7 @@ export function CurrentCard({ card, last, busy, onDecide, onOverflow }: { card: 
           <p className="why">{card.why}</p>
         </div>
       </div>
-      <div className="plan-card" data-plan-card={card.id}>
+      <div className="plan-card" data-plan-card={card.id} data-last={last || undefined}>
         <div className="plan-card-head">
           <span className="plan-card-ref mono">{card.ref}</span>
           <span className="plan-ttl verbatim">{card.title}</span>
@@ -135,7 +157,7 @@ export function CurrentCard({ card, last, busy, onDecide, onOverflow }: { card: 
           </div>
         )}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -190,27 +212,62 @@ export function Intro({ project, briefing, goalSuggestion, pipeline, waiting, on
   );
 }
 
-/** The product manager's chat turns in the thread: the owner's bubbles and the product manager's lines. */
-function ChatTurns({ messages, onAnswer }: { messages: HrMessage[]; onAnswer(message: number, option: number): void }) {
+/** Talk's one action under the intro: start a session on the issues nobody queued, or say none wait. */
+export function SortAction({ waiting, onStart }: { waiting: number; onStart(): void }) {
+  return (
+    <div className="plan-turn">
+      <div className="plan-sort" data-sort>
+        {waiting > 0 ? (
+          <>
+            <button type="button" className="plan-sort-go" onClick={onStart} aria-keyshortcuts="t">
+              Sort the backlog ({waiting})
+            </button>
+            <span className="hint">
+              {waiting === 1 ? "one issue is" : `${waiting} issues are`} not queued yet · one at a time · <kbd className="mono">t</kbd>
+            </span>
+          </>
+        ) : (
+          <span className="hint" data-sort-none>
+            Nothing's waiting to be sorted: every open issue is queued or set aside.
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The owner's words: a message sent about an issue in a session shows its ref, not the prefix the product manager reads. */
+function OwnerWords({ text }: { text: string }) {
+  const about = /^About (\S+) \[.*?\]: ([\s\S]*)$/.exec(text);
+  if (!about) return <>{text}</>;
+  return (
+    <>
+      <span className="plan-you-ref mono">{about[1]}</span> {about[2]}
+    </>
+  );
+}
+
+/** The product manager's chat turns in the thread: the owner's bubbles and the product manager's lines. `strip` takes a prefix off the owner's words. */
+function ChatTurns({ messages, strip, onAnswer }: { messages: HrMessage[]; strip?: string; onAnswer(message: number, option: number): void }) {
   return (
     <>
       {messages.map((m) =>
         m.who === "owner" ? (
-          <div key={m.id} className="plan-turn">
+          <div key={m.id} className="plan-turn" data-chat-line="owner">
             <div className="plan-you">
-              <div className="bubble verbatim">{m.text}</div>
+              <div className="bubble verbatim">{strip && m.text.startsWith(strip) ? m.text.slice(strip.length) : <OwnerWords text={m.text} />}</div>
             </div>
           </div>
         ) : (
-          <div key={m.id} className="plan-turn">
+          <div key={m.id} className="plan-turn" data-chat-line={m.who}>
             <div className="plan-pm">
-              <span className="who mono">pm›</span>
-              <div className="body">
+              <span className="who mono">{m.who === "change" ? "✓" : "pm›"}</span>
+              <div className={`body${m.who === "change" || m.who === "note" ? " quiet" : ""}`}>
                 <Markdown text={m.text} />
                 {m.status === "open" && m.choices.length > 0 && (
-                  <div className="plan-acts">
+                  <div className="plan-acts plan-choices">
                     {m.choices.map((c, k) => (
-                      <button key={c.label} type="button" className="plan-act" onClick={() => onAnswer(m.id, k)}>
+                      <button key={c.label} type="button" className="plan-act" title={c.description} onClick={() => onAnswer(m.id, k)}>
                         {c.label}
                       </button>
                     ))}
@@ -225,28 +282,52 @@ function ChatTurns({ messages, onAnswer }: { messages: HrMessage[]; onAnswer(mes
   );
 }
 
-/** The batch tallied once the backlog is clear. */
-export function Summary({ tally }: { tally: Record<PlanMove, number> }) {
+/** While the product manager's session works: a quiet line in its voice. */
+function Thinking() {
+  return (
+    <div className="plan-turn" data-thinking>
+      <div className="plan-pm">
+        <span className="who mono">pm›</span>
+        <span className="body plan-thinking" role="status">
+          thinking…
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The session tallied: at the end of the backlog, with the way back to Talk; or in Talk, the session just ended. */
+export function Summary({ tally, ended = false, onBack }: { tally: Tally; ended?: boolean; onBack?(): void }) {
   const rows: Array<[PlanMove, string]> = [
     ["build", "into building now"],
     ["plan", "to plan first"],
     ["later", "set aside for now"],
   ];
+  const any = tally.build + tally.plan + tally.later > 0;
   return (
     <div className="plan-turn">
-      <div className="plan-summary">
-        <h2>That is the backlog</h2>
-        <div className="rows">
-          {rows.map(([m, label]) =>
-            tally[m] ? (
-              <div key={m}>
-                <span className={`n ${m}`}>{tally[m]}</span>
-                <span>{label}</span>
-              </div>
-            ) : null,
-          )}
-        </div>
-        <div className="tail">I'll keep the queue moving, and let you know when a new batch piles up.</div>
+      <div className="plan-summary" data-summary={ended ? "ended" : "end"}>
+        <h2>{ended ? "Session ended" : "That is the backlog"}</h2>
+        {any ? (
+          <div className="rows">
+            {rows.map(([m, label]) =>
+              tally[m] ? (
+                <div key={m}>
+                  <span className={`n ${m}`}>{tally[m]}</span>
+                  <span>{label}</span>
+                </div>
+              ) : null,
+            )}
+          </div>
+        ) : (
+          <div className="tail">Nothing was decided this time.</div>
+        )}
+        {!ended && <div className="tail">I'll keep the queue moving, and let you know when a new batch piles up.</div>}
+        {onBack && (
+          <button type="button" className="plan-continue plan-back" onClick={onBack}>
+            Back to talk <span className="mono">→</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -256,12 +337,16 @@ const EMPTY_CHAT: HrView = { status: "none", messages: [], attach: null, quietSi
 
 export function PlanView({ project, projects, search, tick, onError }: BoardViewProps) {
   const proj = project ?? projects[0] ?? null;
+  const [mode, setMode] = useMode();
+  const triage = mode === "triage";
   const [data, setData] = useState<PlanData | null>(null);
   const [chat, setChat] = useState<HrView>(EMPTY_CHAT);
   const [failed, setFailed] = useState<string | null>(null);
   const [decided, setDecided] = useState<Decided[]>([]);
   const [gate, setGate] = useState<string | null>(null);
+  const [ended, setEnded] = useState<Tally | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const convo = useRef<HTMLDivElement>(null);
@@ -271,6 +356,7 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
   useEffect(() => {
     setDecided([]);
     setGate(null);
+    setEnded(null);
   }, [proj]);
 
   usePoll(
@@ -291,22 +377,63 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
 
   const decidedIds = new Set(decided.map((d) => d.card.id));
   const remaining = (data?.cards ?? []).filter((c) => !decidedIds.has(c.id));
-  const current0 = gate ? null : (remaining[0] ?? null);
+  const current0 = triage && !gate ? (remaining[0] ?? null) : null;
   const lastOne = remaining.length <= 1;
-  const tally = decided.reduce((t, d) => ((t[d.move] += 1), t), { plan: 0, build: 0, later: 0 } as Record<PlanMove, number>);
+  const tally = decided.reduce((t, d) => ((t[d.move] += 1), t), { ...NO_TALLY });
   const total = decided.length + remaining.length;
-  const done = !!data && !current0 && !gate && remaining.length === 0;
+  const done = triage && !!data && !gate && remaining.length === 0;
+  const waiting = data && !data.error ? remaining.length : 0;
 
-  // Pin the card in focus to the top: resolved cards scroll up out of view, this one sits under the header.
-  // Give the focus turn a screen of runway (the scroll area's own height) so it can always reach the top, then
-  // set scrollTop directly — smooth and scrollIntoView scrolls proved unreliable inside the app's webview.
-  // The focus turn carries a screen of runway in CSS (`min-height`), so it can always scroll up under the
-  // header with the decided cards out of view. Two frames let that height settle, then set scrollTop directly
-  // — smooth and scrollIntoView scrolls proved unreliable inside the app's webview.
+  const start = () => {
+    setEnded(null);
+    setMode("triage");
+  };
+  const end = () => {
+    if (decided.length) setEnded(tally);
+    setDecided([]);
+    setGate(null);
+    setMode("talk");
+  };
+
+  // `t` starts a session from Talk, Esc ends one; never while typing, and `g t` stays the board's.
+  const keys = useRef({ triage, waiting, start, end });
+  keys.current = { triage, waiting, start, end };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e) || e.defaultPrevented) return;
+      const k = keys.current;
+      if (e.key === "t" && !k.triage && k.waiting > 0) {
+        e.preventDefault();
+        k.start();
+      } else if (e.key === "Escape" && k.triage) {
+        e.preventDefault();
+        k.end();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Talk keeps the newest line in view: the conversation's own scroll, to its foot.
+  const lines = chat.messages.length;
   useLayoutEffect(() => {
     const box = convo.current;
-    // The first card sits below the intro; only once cards have been decided does the next one pin to the top.
-    if (!box || decided.length === 0) return;
+    if (!box || triage) return;
+    box.scrollTop = box.scrollHeight;
+  }, [triage, lines, working, !!data]);
+
+  // In a session, pin the card in focus to the top once cards have been decided: the focus turn carries a
+  // screen of runway in CSS (`min-height`), so it can always scroll up under the header. Two frames let that
+  // height settle, then set scrollTop directly — smooth and scrollIntoView scrolls proved unreliable inside
+  // the app's webview.
+  useLayoutEffect(() => {
+    const box = convo.current;
+    if (!box || !triage) return;
+    // A session opens at its first card, never at the foot Talk left the conversation scrolled to.
+    if (decided.length === 0) {
+      box.scrollTop = 0;
+      return;
+    }
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const turn = current.current;
@@ -314,7 +441,7 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
         box.scrollTop += turn.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
       }),
     );
-  }, [current0?.id, gate, decided.length]);
+  }, [current0?.id, gate, decided.length, triage]);
 
   const decide = (card: PlanCard, move: PlanMove) => {
     setBusy(true);
@@ -335,8 +462,8 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
       .catch((e: Error) => onError(e.message));
   };
 
-  const overflow = (card: PlanCard, kind: "split" | "file") => {
-    const seed = kind === "split" ? `${card.ref} looks too big — how should it split into parts?` : `File a related issue to ${card.ref}: `;
+  const overflow = (kind: "split" | "file") => {
+    const seed = kind === "split" ? "This looks too big — how should it split into parts?" : "File a related issue: ";
     setDraft(seed);
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -344,15 +471,17 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
     });
   };
 
+  // In a session the words go out about the issue in focus, so the product manager answers about that issue.
+  const about = triage ? (current0 ?? null) : null;
   const send = () => {
-    const text = draft.trim();
-    if (!text || busy) return;
-    setBusy(true);
+    const words = draft.trim();
+    if (!words || sending) return;
+    setSending(true);
     setDraft("");
-    post<HrView>(scoped("/pm", proj ?? ""), { text })
+    post<HrView>(scoped("/pm", proj ?? ""), { text: about ? `${aboutPrefix(about)}${words}` : words })
       .then(setChat)
-      .catch((e: Error) => onError(e.message))
-      .finally(() => setBusy(false));
+      .catch((e: Error) => (setDraft(words), onError(e.message)))
+      .finally(() => setSending(false));
   };
 
   const answer = (message: number, option: number) => {
@@ -361,56 +490,85 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
       .catch((e: Error) => onError(e.message));
   };
 
+  // The lines about the issue in focus, under its card; the product manager working on the last of them.
+  const inline = current0 ? threadAbout(chat.messages, current0.ref) : [];
+  const asked = inline.length > 0 && chat.messages.at(-1)?.id === inline.at(-1)?.id;
+
+  const right =
+    data && !data.error ? (
+      triage ? (
+        <span className="plan-pile">
+          <b>{remaining.length}</b> <span className="words">{remaining.length === 1 ? "issue" : "issues"} to sort</span>
+          {total > 0 && (
+            <span className="plan-bar" aria-hidden="true">
+              <i style={{ width: `${total ? (decided.length / total) * 100 : 0}%` }} />
+            </span>
+          )}
+          <button type="button" className="plan-end" onClick={end} aria-keyshortcuts="Escape" data-end-session>
+            End session
+          </button>
+        </span>
+      ) : null
+    ) : null;
+
+  const placeholder = about ? `ask about ${about.ref}…` : "ask your product manager…";
+
   return (
-    <div className="plan-split">
+    <div className="plan-split" data-plan-mode={mode}>
       <div className="plan-main">
-        <PageHeader
-          title="Plan"
-          search={search}
-          right={
-            data && !data.error ? (
-              <span className="plan-pile">
-                <b>{remaining.length}</b> {remaining.length === 1 ? "issue" : "issues"} to sort
-                {total > 0 && (
-                  <span className="plan-bar" aria-hidden="true">
-                    <i style={{ width: `${total ? (decided.length / total) * 100 : 0}%` }} />
-                  </span>
-                )}
-              </span>
-            ) : null
-          }
-        />
+        <PageHeader title="Plan" search={search} right={right} />
         <div className="plan-convo" ref={convo}>
           <div className="plan-thread">
             {failed && !data ? (
               <p className="plan-error verbatim" role="status">
                 Could not read {proj ? shortProject(proj) : "the"} issues: {failed}
               </p>
-            ) : data?.error ? (
-              <p className="plan-error verbatim" role="status">
-                {data.error}
-              </p>
             ) : !data ? (
               <Empty title="loading" />
-            ) : total === 0 && chat.messages.length === 0 && !data.briefing && !data.goalSuggestion ? (
-              <Empty title="Nothing to sort" hint="Every open issue is queued or set aside. New ones show up here as they come in — or ask the product manager below." />
-            ) : (
+            ) : triage ? (
               <>
-                <Intro project={proj ?? ""} briefing={data.briefing} goalSuggestion={data.goalSuggestion} pipeline={data.pipeline} waiting={remaining.length} onGoal={reload} onError={onError} />
+                {data.error && (
+                  <p className="plan-error verbatim" role="status">
+                    {data.error}
+                  </p>
+                )}
                 {decided.map((d, k) => (
                   <DecidedCard key={d.card.id} d={d} last={k === decided.length - 1 && remaining.length === 0} gate={gate === d.card.id} onContinue={() => setGate(null)} />
                 ))}
                 {current0 && (
-                  <div ref={current}>
-                    <CurrentCard card={current0} last={lastOne} busy={busy} onDecide={(m) => decide(current0, m)} onOverflow={(kind) => overflow(current0, kind)} />
+                  <div ref={current} className="plan-turn" data-current>
+                    <CurrentCard card={current0} last={lastOne} busy={busy} onDecide={(m) => decide(current0, m)} onOverflow={overflow} />
+                    {inline.length > 0 && (
+                      <div className="plan-inline" data-inline={current0.ref}>
+                        <ChatTurns messages={inline} strip={aboutPrefix(current0)} onAnswer={answer} />
+                        {asked && working && <Thinking />}
+                      </div>
+                    )}
                   </div>
                 )}
-                {done && <Summary tally={tally} />}
+                {done && <Summary tally={tally} onBack={end} />}
+              </>
+            ) : (
+              <>
+                {data.error && (
+                  <p className="plan-error verbatim" role="status">
+                    {data.error}
+                  </p>
+                )}
+                <Intro project={proj ?? ""} briefing={data.briefing} goalSuggestion={data.goalSuggestion} pipeline={data.pipeline} waiting={waiting} onGoal={reload} onError={onError} />
+                {!data.error && <SortAction waiting={waiting} onStart={start} />}
+                {ended && <Summary tally={ended} ended />}
                 <ChatTurns messages={chat.messages} onAnswer={answer} />
+                {working && <Thinking />}
               </>
             )}
           </div>
           <div className="plan-composer">
+            {about && (
+              <div className="plan-about mono" data-about={about.ref}>
+                about {about.ref}
+              </div>
+            )}
             <div className="box">
               <input
                 ref={input}
@@ -422,10 +580,10 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
                     send();
                   }
                 }}
-                placeholder="say what you think…"
-                aria-label="say what you think"
+                placeholder={placeholder}
+                aria-label={about ? `ask your product manager about ${about.ref}` : "ask your product manager"}
               />
-              <button type="button" className="send mono" onClick={send} disabled={busy} aria-label="send">
+              <button type="button" className="send mono" onClick={send} disabled={sending || !draft.trim()} aria-label="send">
                 ↵
               </button>
             </div>

@@ -1,5 +1,5 @@
 // The chats with an agent on the board, one class for both: HR on the Team page and the product
-// manager on What's next. Each is a session of the project's agent on the repository that only
+// manager on the Plan page. Each is a session of the project's agent on the repository that only
 // reads (no tool that writes), started by the owner's first message, its lines kept in
 // `hr_messages` under its own name, its state in the setting `<project>:<chat>`.
 //
@@ -462,7 +462,7 @@ export class HrChat extends Chat {
   }
 }
 
-/** The product manager: the chat on What's next that reads the backlog with the owner and suggests moves. */
+/** The product manager: the chat on the Plan page that reads the backlog with the owner and suggests moves. */
 export class PmChat extends Chat {
   constructor(d: PmDeps) {
     super("pm", d);

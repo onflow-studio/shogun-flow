@@ -774,7 +774,7 @@ export class Db {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 
-  // ---- the chats: HR's on Team, the product manager's on What's next ----
+  // ---- the chats: HR's on Team, the product manager's on Plan ----
 
   addHrMessage(m: { project: string; who: HrMessage["who"]; text: string; choices?: Choice[]; status?: HrMessage["status"]; chat?: ChatKind }): HrMessage {
     const chat = m.chat ?? "hr";

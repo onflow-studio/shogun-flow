@@ -1,4 +1,5 @@
-// Next (SPEC "Next"): what's coming. Three lists beside the product manager, filtered to every project or one:
+// Next (SPEC "Next"): what's coming. Three lists, filtered to every project or one, and a link to the product
+// manager's conversation on Plan:
 // Up next (the ranked next list, numbered), Backlog (open issues nobody queued) and Waiting (parked, or held by a
 // label). Each row's ⋮ moves it: build now, plan first, up next, park, drop. Data: each project's issues audit and
 // its parked issues, read again on the board's tick; the issues already in motion are Now's and left out.
@@ -10,6 +11,7 @@ import { IssueRef } from "./IssueHover.tsx";
 import { groupRows, type NextRow, nextLists, unusualFlags, waitWords } from "./next.ts";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
+import { TalkOnPlan } from "./WhatsNext.tsx";
 import "./next.css";
 
 /** How many rows a project shows on a list with every project picked, before `N more`. */
@@ -267,7 +269,7 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
 
   return (
     <div className="next-main">
-      <PageHeader title="Next" search={search} />
+      <PageHeader title="Next" search={search} right={<TalkOnPlan project={project} />} />
       <div className="board-body">
         <div className="next-lists">
           {errors.map((p) => (

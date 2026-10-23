@@ -1,23 +1,29 @@
-// What's next: the owner talks to the project's product manager and sees what it suggests. Calm by
-// design, one idea per block: the goal, the suggestions to accept or reject, what is being worked on
-// now (one line per live run, its stage and how long), what is lined up after it (each with what it
-// waits for); the chat at the right (under the blocks on a narrow screen), resizable from its edge.
-import { type CSSProperties, useState } from "react";
+// What's next: what the project's product manager suggests, and where the work stands. Calm by design,
+// one idea per block: the goal, the suggestions to accept or reject, what is being worked on now (one
+// line per live run, its stage and how long), what is lined up after it (each with what it waits for).
+// The conversation with the product manager is on Plan; a link leads there.
+import { useState } from "react";
 import { get, issueRef, type LinedUp, type LinedUpIssue, link, type NowItem, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
-import { PmChat } from "./Chat.tsx";
 import { Explain } from "./Explain.tsx";
 import { GoalEditor } from "./Goal.tsx";
 import { RoleSwitch } from "./RoleSwitch.tsx";
 import { stageHue } from "./hues.ts";
 import { usePoll } from "./poll.ts";
-import { Ago, Button, Elapsed, Empty, PanelEdge, Section, usePanelWidth } from "./ui.tsx";
+import { boardHref } from "./route.ts";
+import { Ago, Button, Elapsed, Empty, Section } from "./ui.tsx";
 import { NEXT_FREE, type NowStage } from "../whatsnext.ts";
 
 /** A now row's hue: the pipeline stage's it is in. */
 const NOW_HUES: Record<NowStage, string> = { planning: stageHue("planning"), building: stageHue("building"), reviewing: stageHue("reviewing"), checks: stageHue("reviewing"), fixing: stageHue("reviewing"), line: stageHue("ready") };
 
-const CHAT_BOUNDS = { min: 320, max: 720 };
-const CHAT_DEFAULT = 400;
+/** Where the owner talks to the product manager: the Plan page, filtered to the project. */
+export function TalkOnPlan({ project, className = "" }: { project: string | null; className?: string }) {
+  return (
+    <a href={boardHref("plan", project)} className={`text-13 text-accent no-underline hover:underline ${className}`} data-talk-on-plan>
+      Talk to your product manager on Plan →
+    </a>
+  );
+}
 
 /** One suggestion: the issue's title, the move in plain words, why under it, and accept / reject. */
 function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; onAnswer(card: number, accept: boolean): void }) {
@@ -165,7 +171,7 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
           </ul>
         ) : (
           <div className="px-page py-3 text-13 text-muted" data-no-suggestions>
-            <p>no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.</p>
+            <p>no suggestions. ask the product manager on Plan, or it reads the backlog every 6 hours when it is on.</p>
             {!view.role.on &&
               (view.role.exists ? (
                 <div className="mt-2 flex flex-wrap items-center gap-3" data-pm-off>
@@ -201,7 +207,6 @@ export function WhatsNext({ project, tick, onError }: { project: string; tick: n
   const [view, setView] = useState<WhatsNextView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
-  const chat = usePanelWidth("pm", CHAT_BOUNDS);
 
   usePoll(
     project,
@@ -223,23 +228,17 @@ export function WhatsNext({ project, tick, onError }: { project: string; tick: n
   };
 
   return (
-    <div className="flex h-full min-h-0 max-lg:flex-col max-lg:overflow-auto">
-      <div className="min-w-0 flex-1 pt-2 lg:overflow-auto">
-        {view ? (
-          <WhatsNextBlocks project={project} view={view} busy={busy} onAnswer={answer} onError={onError} />
-        ) : failed ? (
-          <div className="verbatim px-page py-3 text-danger">could not read what's next: {failed}</div>
-        ) : (
-          <Empty title="loading" />
-        )}
+    <div className="h-full min-h-0 overflow-auto pt-2">
+      <div className="px-page pb-2">
+        <TalkOnPlan project={project} />
       </div>
-      <PmChat
-        project={project}
-        tick={tick}
-        className="lg:w-[var(--chat-w)] max-lg:min-h-[480px]"
-        style={{ "--chat-w": `${chat.width ?? CHAT_DEFAULT}px` } as CSSProperties}
-        edge={<PanelEdge side="left" label="resize the chat" width={chat.width} fallback={CHAT_DEFAULT} bounds={CHAT_BOUNDS} onWidth={chat.set} onReset={chat.reset} />}
-      />
+      {view ? (
+        <WhatsNextBlocks project={project} view={view} busy={busy} onAnswer={answer} onError={onError} />
+      ) : failed ? (
+        <div className="verbatim px-page py-3 text-danger">could not read what's next: {failed}</div>
+      ) : (
+        <Empty title="loading" />
+      )}
     </div>
   );
 }

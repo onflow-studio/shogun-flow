@@ -88,36 +88,6 @@ export function groupRows(rows: NextRow[], projects: string[], cap: number): Arr
     .filter((g) => g.total > 0);
 }
 
-/** What the product manager's opening counts: the open issues nobody queued (backlog and up next), the vague ones and the big ones among them. */
-export function pmCounts(lists: Pick<NextLists, "upNext" | "backlog">): { open: number; lined: number; vague: number; large: number } {
-  const open = [...lists.upNext, ...lists.backlog];
-  return {
-    open: open.length,
-    lined: lists.upNext.length,
-    vague: open.filter((r) => r.issue.flags.includes("no-done-when")).length,
-    large: open.filter((r) => r.issue.flags.includes("large")).length,
-  };
-}
-
-/** The project the product manager talks about: the one picked, else the one with the most open issues nobody queued (the first in the list on a tie). */
-export function pmProject(picked: string | null, projects: string[], audits: Record<string, IssueAudit | undefined>, parks: Record<string, ParkView[] | undefined> = {}): string | null {
-  if (picked) return picked;
-  let best: string | null = null;
-  let most = -1;
-  for (const p of projects) {
-    const audit = audits[p];
-    if (!audit) continue;
-    const n = pmCounts(projectLists(p, audit, parks[p])).open;
-    if (n > most) (best = p), (most = n);
-  }
-  return best ?? projects[0] ?? null;
-}
-
-/** The product manager's opening line: the open count (in bold on the page), then the project and whether anything is lined up. */
-export function pmOpening(open: number, lined: number, project: string): { count: string; rest: string } {
-  return { count: `${open} open ${open === 1 ? "issue" : "issues"}`, rest: ` in ${project} and ${lined ? `${lined} lined up` : "nothing lined up"}. I only suggest: nothing changes until you accept.` };
-}
-
 /** The park words typed in the row's field, made into what the park endpoint reads: `3 days` → `wait 3 days`. */
 export function waitWords(text: string): string {
   const t = text.trim();

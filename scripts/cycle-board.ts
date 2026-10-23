@@ -106,6 +106,9 @@ const ROUTES = [
   "#/inbox",
   "#/activity",
   "#/machine",
+  "#/next",
+  `#/plan?project=${PROJECTS[0]}`,
+  `#/plan?project=${PROJECTS[0]}&mode=triage`,
   ...PROJECTS.flatMap((p) => PAGES.map((v) => `#/p/${p}/${v}`)),
 ];
 
