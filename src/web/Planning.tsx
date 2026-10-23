@@ -127,7 +127,7 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
       </Section>
 
       {state.parks.length > 0 && (
-        <Section title={`parked · ${state.parks.length}`} right={<span className="text-11 text-muted max-md:hidden">waiting for something outside the repository; shogun-flow probes hourly and queues them again when it clears</span>}>
+        <Section title={`parked · ${state.parks.length}`} right={<span className="text-11 text-muted max-md:hidden">waiting for something outside the repository, or for other work here; shogun-flow probes it and queues them again when it clears</span>}>
           <ul>
             {state.parks.map((park) => (
               <li key={park.issue} className="flex min-h-9 items-center gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-1.5 last:border-b-0 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-2.5" data-park={park.issue}>

@@ -4,6 +4,7 @@
 import type { Config } from "./config.ts";
 import { waitsFor, waitNowKind, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
+import type { ParkView } from "./core/park.ts";
 import type { LineItem } from "./core/runs.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 import { ageText, coversAll } from "./windows.ts";
@@ -27,6 +28,8 @@ export interface PipelineItem {
   stuck?: string[];
   /** In the merge line: what it waits for there, in plain words (`next`, `waiting for checks`). It waits for no one but shogun-flow. */
   line?: string;
+  /** Parked by shogun-flow or triage on the project's own work (`held` says what): it starts again on its own once that lands. */
+  parked?: boolean;
   /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
   at: number | null;
 }
@@ -71,6 +74,8 @@ export interface PipelineInput {
   line?: LineItem[];
   /** When the project started (its first event or run): a week longer than its life is said as such. */
   since?: number | null;
+  /** The parked issues (`RunManager.parks`): those shogun-flow or triage parked wait where they would start. */
+  parks?: ParkView[];
   now: number;
 }
 
@@ -168,6 +173,13 @@ export function pipelineView(i: PipelineInput): PipelineView {
       const r = c.run!;
       planning.push({ issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, pr: null, held: "waits for you: build it?", at: c.ts });
     }
+  }
+
+  // Parked on the project's own work by shogun-flow or triage: it waits where it would start, saying what for.
+  const listed = new Set([...started, ...queued.map((q) => q.issue.id)]);
+  for (const p of (i.parks ?? []).filter((p) => p.auto && !listed.has(p.issue))) {
+    const item: PipelineItem = { issue: p.issue, title: p.title ?? issueRef(p.issue), url: p.url ?? "", run: null, role: null, pr: null, held: p.line, at: p.since, parked: true, ...(p.probe.kind === "work" ? { waitsOn: { ids: [p.probe.issue], sub: false } } : {}) };
+    (p.back === "plan" && planOn ? planning : waiting).push(item);
   }
 
   // A pull request with a live run on it (a ci-fixer on red checks) is still being worked on.

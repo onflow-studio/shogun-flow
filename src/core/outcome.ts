@@ -81,14 +81,19 @@ export function planDescription(text: string): string | null {
 export const ENDINGS = ["handed over", "merged", "review ok", "changes asked", "to ci-fixer", "blocked", "failed", "stopped", "lost"] as const;
 export type Ending = (typeof ENDINGS)[number];
 
+/** How the outcome of a run stopped because its issue was parked on other work begins: it waited, it did not fail. */
+export const PARKED = "parked: ";
+
 /**
  * An ended run's ending; null while it is live. Lost is a run whose session died under it; blocked, one
- * stopped while it was held on `BLOCKED:`; a role that only reported or planned hands its word over.
+ * stopped while it was held on `BLOCKED:` (but one stopped because its issue was parked on other work,
+ * which is stopped); a role that only reported or planned hands its word over.
  */
 export function endingOf(run: Pick<Run, "status" | "outcome" | "merged_at" | "last_message">): Ending | null {
   if (run.merged_at) return "merged";
   if (run.status === "failed") return /^the session (is gone|ended)/.test(run.outcome ?? "") ? "lost" : "failed";
   if (run.status === "stopped") {
+    if (run.outcome?.startsWith(PARKED)) return "stopped";
     const said = run.last_message ?? "";
     return classifyMessage(said).kind === "blocked" || classifyPlan(said)?.kind === "blocked" ? "blocked" : "stopped";
   }

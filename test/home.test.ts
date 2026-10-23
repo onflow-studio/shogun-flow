@@ -82,6 +82,32 @@ describe("a parked issue on home", () => {
     expect(v.held).toMatchObject([{ kind: "issue", issue: "590", reason: "waiting for https://x since Tuesday", quiet: true, page: "/planning", since: NOW - HOUR }]);
     expect(v.stopped).toEqual([]);
   });
+
+  it("is said once when shogun-flow parked it on other work: held, never stopped unless stuck, never an issue an idle place waits on", () => {
+    const parks = [
+      { issue: "590", probe: { kind: "work" as const, issue: "591" }, since: NOW - HOUR, line: "waiting for #591 since Tuesday", what: "#591", auto: true, title: "Weekly review" },
+      { issue: "592", probe: { kind: "work-pr" as const, pr: 42 }, since: NOW - HOUR, line: "waiting for pull request #42 since Tuesday", what: "pull request #42", auto: true, title: "Monthly review" },
+    ];
+    // #591 is on its way: the park is held and quiet, and the idle place has no issue that could start.
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("591"), reason: "the cap of 1 is reached" }] };
+    const idle = { free: 1, lastChange: NOW - 2 * HOUR };
+    const v = view({ plan, parks }, { parks, ...idle });
+    expect(v.held.map((x) => [x.issue, x.reason])).toEqual([
+      ["590", "waiting for #591 since Tuesday"],
+      ["592", "waiting for pull request #42 since Tuesday"],
+    ]);
+    expect(v.stopped.map((x) => [x.kind, x.issue])).toEqual([
+      ["issue", "591"],
+      ["place", null],
+    ]);
+    expect(v.stopped[1]!.reason).toBe("1 issue waits, but none of the waiting issues can start");
+    // A park alone is no issue an idle place waits on.
+    expect(view({ parks: [parks[1]!] }, { parks: [parks[1]!], ...idle }).stopped).toEqual([]);
+    // #591 on no stage: the park is stuck, listed once as stopped with its fix, and no longer as held.
+    const stuck = view({ parks: [parks[0]!] }, { parks: [parks[0]!] });
+    expect(stuck.held).toEqual([]);
+    expect(stuck.stopped).toMatchObject([{ kind: "issue", issue: "590", reason: "stuck: waits for #591, which isn't queued", fix: { ids: ["591"] } }]);
+  });
 });
 
 describe("home's headline", () => {
