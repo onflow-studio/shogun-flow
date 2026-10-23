@@ -407,12 +407,32 @@ export class LinearTracker implements Tracker {
     return toIssue(d.issueCreate.issue);
   }
 
-  /** Closed as a duplicate: the team's duplicate state, else its cancelled one; the note always goes as a comment. */
-  async close(issue: string, note: string): Promise<void> {
+  /**
+   * Closed with the note as a comment. With `of`, a duplicate of that issue: the duplicate relation
+   * first (Linear refuses the duplicate state without one, and moves the issue there itself once it
+   * exists), then the team's duplicate state unless Linear already moved it. Without `of`, the
+   * team's cancelled state.
+   */
+  async close(issue: string, note: string, of?: string): Promise<void> {
     const team = await this.team();
-    const state = team.states.nodes.find((s) => s.type === "duplicate") ?? team.states.nodes.find((s) => s.type === "canceled");
-    if (!state) throw new Error(`linear: the team ${team.key} has no duplicate or cancelled state to close an issue to`);
-    await this.update(issue, { state: state.name }, note, true);
+    const cancelled = team.states.nodes.find((s) => s.type === "canceled");
+    if (!of) {
+      if (!cancelled) throw new Error(`linear: the team ${team.key} has no cancelled state to close an issue to`);
+      await this.update(issue, { state: cancelled.name }, note, true);
+      return;
+    }
+    const dup = await this.find(issue);
+    if (!dup) throw new Error(`linear: ${issue} was not found in the team ${team.key}`);
+    const original = await this.find(of);
+    if (!original) throw new Error(`linear: ${of} was not found in the team ${team.key}`);
+    const d = await this.gql<{ issue: { relations: { nodes: Array<{ type: string; relatedIssue: { id: string } }> } } }>(`query Relations($id: String!) { issue(id: $id) { relations(first: 50) { nodes { type relatedIssue { id } } } } }`, { id: dup.id });
+    if (!d.issue.relations.nodes.some((r) => r.type === "duplicate" && r.relatedIssue.id === original.id)) {
+      await this.gql(`mutation Relate($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success } }`, { input: { issueId: dup.id, relatedIssueId: original.id, type: "duplicate" } });
+    }
+    const moved = (await this.find(issue))?.state?.type === "duplicate";
+    const state = moved ? undefined : (team.states.nodes.find((s) => s.type === "duplicate") ?? cancelled);
+    if (!moved && !state) throw new Error(`linear: the team ${team.key} has no duplicate or cancelled state to close an issue to`);
+    await this.update(issue, state ? { state: state.name } : {}, note, true);
   }
 
   async markReady(issue: string, note: string): Promise<void> {

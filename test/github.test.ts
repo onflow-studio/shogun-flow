@@ -295,7 +295,8 @@ describe("GitHub Issues as the tracker", () => {
     await t.mark("7", "off", "taken off");
     await t.mark("8", "later", "later");
     await t.mark("6", "wont-do", "won't do");
-    await t.close("5", "a duplicate of #4");
+    await t.close("5", "a duplicate of #4", "4");
+    await t.close("3", "the same crash", "2");
     expect(calls).toEqual([
       ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "later", "--remove-label", "wont-do"],
       ["issue", "comment", "9", "--body", "queued to build"],
@@ -308,6 +309,7 @@ describe("GitHub Issues as the tracker", () => {
       ["issue", "edit", "6", "--add-label", "wont-do", "--remove-label", "ready", "--remove-label", "plan", "--remove-label", "waiting", "--remove-label", "next", "--remove-label", "later"],
       ["issue", "comment", "6", "--body", "won't do"],
       ["issue", "close", "5", "--reason", "not planned", "--comment", "a duplicate of #4"],
+      ["issue", "close", "3", "--reason", "not planned", "--comment", "the same crash\n\nDuplicate of #2."],
     ]);
   });
 

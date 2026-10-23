@@ -2390,7 +2390,7 @@ export class RunManager {
     } else if (p.move === "later" || p.move === "wont-do") {
       await t.mark(p.issue, p.move, note);
     } else if (p.move === "duplicate") {
-      if (t.close) await t.close(p.issue, `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}.`);
+      if (t.close) await t.close(p.issue, `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}.`, p.of ?? undefined);
       else await t.mark(p.issue, "off", `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}: this tracker cannot close it from here.`);
     } else {
       await t.mark(p.issue, "off", `${note}\n\nPieces:\n${p.titles.map((x) => `- ${x}`).join("\n")}`);
