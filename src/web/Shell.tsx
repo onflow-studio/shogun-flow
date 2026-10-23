@@ -90,10 +90,10 @@ const PLACES: Array<{ view: BoardView; label: string }> = [
 /** The pages Setup stands for in the navigation: lit while one of them is open. */
 const SETUP_PAGES: View[] = ["settings", "team", "machine", "setup", "add", "status", "timeline", "planning", "development", "merge", "history", "activity", "overview"];
 
-/** Each project's open cards and live runs, from the overview. */
+/** Each project's open cards and live runs, from the overview. The owner's own tasks count in the inbox, never in the project's dot. */
 export function projectSignals(overview: Overview | null): ProjectSignal[] {
   if (!overview) return [];
-  return overview.projects.map((r) => ({ project: r.project, needs: overview.cards.filter((c) => c.project === r.project).length, live: overview.runs.filter((x) => x.project === r.project).length }));
+  return overview.projects.map((r) => ({ project: r.project, needs: overview.cards.filter((c) => c.project === r.project && c.kind !== "task").length, live: overview.runs.filter((x) => x.project === r.project).length }));
 }
 
 export interface NavProps {

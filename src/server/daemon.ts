@@ -320,6 +320,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         live: (): boolean => mode(project) === "live",
         // A role `when idle` runs only while the dispatcher's plan would start nothing.
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
+        // A project still on its setup page opens no task cards for the owner.
+        started: (): boolean => isStarted(db, project),
         attribution: async () => attributionOf(config.agent.attribution, await baseAttribution(repo, baseBranch)),
         hookCommand,
         guardCommand,

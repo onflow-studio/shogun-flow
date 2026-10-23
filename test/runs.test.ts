@@ -70,6 +70,9 @@ class FakeTracker implements Tracker, CodeHost {
   open = async () => [ISSUE, OTHER];
   mark = async (n: string, as: string) => void this.log.push(`mark ${n} ${as}`);
   close = async (n: string) => void this.log.push(`close ${n}`);
+  /** The owner's task done, or not theirs: a test may take either power away. */
+  complete?: (n: string, note: string) => Promise<void> = async (n) => void this.log.push(`complete ${n}`);
+  unlabel?: (n: string, label: string, note: string) => Promise<void> = async (n, label) => void this.log.push(`unlabel ${n} ${label}`);
   /** Files a new issue, when a test gives the tracker the power to: unset, it cannot. */
   create?: (title: string, body: string) => Promise<Issue>;
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
@@ -4108,6 +4111,107 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("is read by a reviewer, then merged once green, though an idle ci-fixer that already ended ready on it waits on the owner", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    // The ci-fixer resolves it and ends ready while the checks run; then the session idles on the owner's reply.
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Merged main, kept both.\n\nREADY PR 41" });
+    expect(db.getRun(fixer.id)!.status).toBe("checking");
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Nothing more to do on my side." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    // The conflict resolution is read before anything merges: the fixer's hand-over is finished, and the merge waits for the reviewer.
+    expect(merges()).toEqual([]);
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "review" });
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(db.runEvents(fixer.id).findLast((e) => e.type === "review.start")!.summary).toContain(`run ${again.id}`);
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.runEvents(again.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
+  });
+
+  it("keeps a queued merge while an idle ci-fixer that ended ready has red checks", async () => {
+    const reviewer = await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for the owner." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "merge.red")).toBe(false);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "card.back")).toBe(false);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", run_id: reviewer.id, snoozed_until: MERGE_QUEUED }]);
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+  });
+
+  it("keeps waiting for a ci-fixer that has not ended ready on it", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Which side should win in health.ts?" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("keeps waiting while a ci-fixer is held on a permission mid-turn after ending ready", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for your reply." });
+    await runs.onHook(fixer.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "npm test" } });
+    sessions.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+    await runs.onHook(fixer.id, "Notification", { message: "Claude needs your permission to use Bash" });
+    expect(db.getRun(fixer.id)!.status).toBe("waiting");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("keeps waiting when a ci-fixer ends blocked after an earlier ready outcome", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "BLOCKED: I need the owner to decide which fix to keep" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer.id }]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
   it("is updated when its base moves, and keeps its review when the update touches none of its files", async () => {
     const reviewer = await kept();
     tracker.behindBase.add(41);
@@ -5651,5 +5755,136 @@ describe("a mixed pool: agent auto", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the owner's own task", () => {
+  const TASK: Issue = { id: "9", title: "Rotate the staging keys", body: "Goal. New keys in staging.", url: "https://github.com/acme/widgets/issues/9", labels: ["Human Task", "area: infra"] };
+  const tasks = () => db.taskCards("acme/widgets");
+  const labels = () => db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => [e.type, e.summary]);
+  let told: number[];
+  beforeEach(() => {
+    tracker.open = async () => [ISSUE, OTHER, TASK];
+    tracker.issue = async (id: string) => [ISSUE, OTHER, TASK].find((i) => i.id === id) ?? null;
+    told = [];
+    deps.notifiers = [{ kind: "fake", cardOpened: async (card) => void told.push(card.id) }];
+  });
+
+  it("opens one card on the follow, the issue on its first line, its address and description in the detail, telling no notifier", async () => {
+    await runs.monitor();
+    const [card, ...more] = tasks();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ kind: "task", run_id: null, issue: "9", status: "open", question: "#9 Rotate the staging keys\nis yours: an issue labelled human task, which no agent takes.", detail: "https://github.com/acme/widgets/issues/9\n\nGoal. New keys in staging." });
+    expect(card!.choices).toEqual([
+      { label: "Done", description: "closes #9 as done in the tracker, with a comment", confirm: true },
+      { label: "Not mine", description: "takes the human task label off #9: back to the backlog" },
+    ]);
+    // An inbox card like any other, with no triage.
+    expect(db.openCards().map((c) => c.id)).toEqual([card!.id]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["task: #9 Rotate the staging keys"]);
+    await runs.monitor();
+    expect(tasks().map((c) => c.id)).toEqual([card!.id]);
+    expect(told).toEqual([]);
+  });
+
+  it("offers only what the tracker can do", async () => {
+    tracker.complete = undefined;
+    await runs.monitor();
+    expect(tasks()[0]!.choices.map((c) => c.label)).toEqual(["Not mine"]);
+  });
+
+  it("opens none for a project still on its setup page, nor while the tracker does not answer", async () => {
+    deps.started = () => false;
+    await runs.monitor();
+    expect(tasks()).toEqual([]);
+    deps.started = () => true;
+    tracker.open = async () => {
+      throw new Error("gh: connection refused");
+    };
+    await runs.monitor();
+    expect(tasks()).toEqual([]);
+    tracker.open = async () => [TASK];
+    await runs.monitor();
+    expect(tasks()).toHaveLength(1);
+  });
+
+  it("keeps a snoozed card snoozed, and writes an edited issue into the card in place", async () => {
+    await runs.monitor();
+    const [card] = tasks();
+    runs.snooze(card!.id);
+    await runs.monitor();
+    expect(tasks().map((c) => [c.id, c.snoozed_until != null])).toEqual([[card!.id, true]]);
+    expect(db.openCards()).toEqual([]);
+    tracker.open = async () => [ISSUE, OTHER, { ...TASK, title: "Rotate the staging and production keys", body: "Goal. New keys everywhere." }];
+    await runs.monitor();
+    expect(tasks()).toMatchObject([{ id: card!.id, question: "#9 Rotate the staging and production keys\nis yours: an issue labelled human task, which no agent takes.", detail: "https://github.com/acme/widgets/issues/9\n\nGoal. New keys everywhere." }]);
+  });
+
+  it("closes the card once the tracker says the issue is closed or lost the label, and keeps it while it cannot say", async () => {
+    await runs.monitor();
+    const [card] = tasks();
+    tracker.open = async () => [ISSUE, OTHER];
+    // The tracker cannot read it: kept.
+    tracker.issue = async () => null;
+    await runs.monitor();
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    // Past the open list's end, still open and labelled: kept.
+    tracker.issue = async (id: string) => (id === "9" ? TASK : null);
+    await runs.monitor();
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    tracker.issue = async (id: string) => (id === "9" ? { ...TASK, closed: true } : null);
+    await runs.monitor();
+    expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "the issue is closed" });
+    // Labelled and open again: a new card, which the label coming off closes.
+    tracker.open = async () => [TASK];
+    await runs.monitor();
+    const [again] = tasks();
+    expect(again!.id).not.toBe(card!.id);
+    const unlabelled = { ...TASK, labels: ["area: infra"], closed: false };
+    tracker.open = async () => [unlabelled];
+    tracker.issue = async (id: string) => (id === "9" ? unlabelled : null);
+    await runs.monitor();
+    expect(db.getCard(again!.id)).toMatchObject({ status: "dismissed", answer: "the human task label is off" });
+    expect(tasks()).toEqual([]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 10 }).events.filter((e) => e.type === "card.closed").map((e) => e.summary)).toEqual(["#9 is no longer your task: the human task label is off", "#9 is no longer your task: the issue is closed"]);
+  });
+
+  it("closes the issue as done from Done, with an event, and the card with it; words typed in do nothing", async () => {
+    await runs.monitor();
+    const [card] = tasks();
+    await runs.answer(card!.id, { text: "did it" });
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    let note = "";
+    tracker.complete = async (n: string, why: string) => void (tracker.log.push(`complete ${n}`), (note = why));
+    await runs.answer(card!.id, { option: 0 });
+    expect(tracker.log).toEqual(["complete 9"]);
+    expect(note).toBe("The owner did this task and marked it done from shogun-flow's inbox.");
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "Done" });
+    expect(labels()).toEqual([["issues.done", "#9 done: the owner's own task, closed in the tracker"]]);
+    expect(db.events(5, "acme/widgets").map((e) => [e.actor, e.type, e.summary])).toContainEqual(["owner", "answer", "task: Done"]);
+    expect(told).toEqual([]);
+  });
+
+  it("takes the label off from Not mine, in the issue's own spelling, back to the backlog", async () => {
+    await runs.monitor();
+    const [card] = tasks();
+    let note = "";
+    tracker.unlabel = async (n: string, label: string, why: string) => void (tracker.log.push(`unlabel ${n} ${label}`), (note = why));
+    await runs.answer(card!.id, { option: 1 });
+    expect(tracker.log).toEqual(["unlabel 9 Human Task"]);
+    expect(note).toBe("The owner took the human task label off from shogun-flow's inbox: the issue is back in the backlog.");
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "Not mine" });
+    expect(labels()).toEqual([["issues.unlabel", "took human task off #9: back to the backlog"]]);
+  });
+
+  it("keeps the card open when the tracker refuses", async () => {
+    await runs.monitor();
+    const [card] = tasks();
+    tracker.complete = async () => {
+      throw new Error("gh: HTTP 403: Resource not accessible by integration");
+    };
+    await expect(runs.answer(card!.id, { option: 0 })).rejects.toThrow("HTTP 403");
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    expect(labels()).toEqual([]);
   });
 });

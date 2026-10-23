@@ -138,6 +138,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "verb:APPLY": { means: "HR proposes a change to the team only you can make, or a rule triage learnt from three answers of yours.", next: `${YOURS}apply it or dismiss it; for a rule, make it one, not this one, or ask me each time.`, help: "roles" },
   "verb:MERGE": { means: "A pull request is handed over to you to merge.", next: `${YOURS}merge it, or reply to the reviewer.`, help: "merging-from-the-board" },
   "verb:RETRY": { means: "A run failed or was lost.", next: `${YOURS}retry it, or leave it.`, help: "the-board" },
+  "verb:DO": { means: "An open issue labelled human task: yours to do, never an agent's.", next: `${YOURS}do it, then Done closes it in the tracker; Not mine takes the label off, back to the backlog.`, help: "the-board" },
 
   "stage:waiting": { means: sentence(STAGE_MEANS.waiting), next: `${NOTHING}they start when a place is free and nothing blocks them.`, help: "what-it-does" },
   "stage:planning": { means: sentence(STAGE_MEANS.planning), next: "A plan that is ready waits for you in the inbox.", help: "what-it-does" },
