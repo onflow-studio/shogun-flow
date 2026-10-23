@@ -139,6 +139,8 @@ const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour:
 
 /** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
 export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
+/** An answer to a blocked card of an ended run that asks for nothing to be done: "stop the run", "leave it", "carry on" (hand the pull request over as it is). */
+const DECLINES = /^\s*(stop|leave|ignore|dismiss|skip|no\b|never ?mind|do nothing|carry on)/i;
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
 export const KEEP_EVENTS_DAYS = 180;
 /** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
@@ -1294,7 +1296,7 @@ export class RunManager {
 
       case "guard-commit":
         // The guard ran the session's git commit or push outside the sandbox: said with its exit status and git's first line.
-        this.event(run, "guard", s.verb === "push" ? "guard.push" : "guard.commit", `git ${s.verb} outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
+        this.event(run, "guard", s.verb === "push" ? "guard.push" : "guard.commit", `git ${s.verb}${s.dir ? ` in ${s.dir}` : ""} outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
         break;
 
       case "permission": {
@@ -2827,6 +2829,17 @@ export class RunManager {
     // An answer to a hand-over acts on its pull request; an empty one (dismiss) only closes the card.
     const asked = a.option !== undefined ? card.choices[a.option]?.label : a.text?.trim();
     if (card.kind === "report" && run.pr != null && asked) return this.answerReport(card, run, asked, a.option === undefined, by, close);
+    // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run (one that has ended is not stopped); its pull request waits for the fix.
+    const first = fixFirst(label);
+    if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
+      const live = LIVE.includes(run.status);
+      close();
+      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
+      this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; ${live ? "this run stops" : "this run has ended"}${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
+      return live ? this.stop(run.id, by) : undefined;
+    }
+    // A blocked card of a run that has ended (a reviewer's, a ci-fixer's) about its open pull request: "fix it in this PR" starts a builder on it.
+    if (card.kind === "blocked" && !LIVE.includes(run.status) && run.pr != null && asked && !DECLINES.test(asked)) return this.answerBroken(card, run, asked, a.option === undefined, by, close);
     if (!LIVE.includes(run.status)) return close();
     if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && cardHosts.length) {
       close();
@@ -2836,14 +2849,6 @@ export class RunManager {
     }
     if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && cardHosts.length) {
       close();
-      return this.stop(run.id, by);
-    }
-    // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run; its pull request waits for the fix.
-    const first = fixFirst(label);
-    if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
-      close();
-      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
-      this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; this run stops${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
       return this.stop(run.id, by);
     }
     // A blocked card's choices, its own or the board's two (`BLOCKED_CHOICES`) on a card the agent opened with none and triage did not rewrite.
@@ -2894,6 +2899,30 @@ export class RunManager {
     const issue = await this.d.tracker.issue(run.issue);
     if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
     await (place === "plan" ? this.plan(issue, "retry") : this.start(issue, "retry"));
+  }
+
+  /**
+   * The owner answered a blocked card about a pull request whose run has ended, asking for it to be
+   * fixed (a ci-fixer that already ran today is no reason to refuse: the owner asked). A builder
+   * starts on the pull request's branch, told what the card said; a pull request merged or closed
+   * meanwhile starts nothing, and a run already on it is a refusal that keeps the card.
+   */
+  private async answerBroken(card: Card, run: Run, asked: string, typed: boolean, by: string, close: (as: string) => void): Promise<void> {
+    const pr = run.pr!;
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    if (!state) throw new Error(`pull request #${pr} was not touched: the code host did not answer`);
+    if (state.state !== "open") {
+      this.event(run, by, "blocked.moot", `the answer to pull request #${pr}'s card was not acted on: it is ${state.state}`.slice(0, 300));
+      return close(`pull request #${pr} is ${state.state}`);
+    }
+    const busy = this.d.db.liveRuns(this.d.project).find((r) => r.pr === pr || r.issue === run.issue);
+    if (busy) throw new Error(`pull request #${pr} was not touched: a ${busy.role} run is working on it`);
+    const builderRole = this.roleAt("build");
+    if (!builderRole) throw new Error("no role builds: give one role on: build, or turn it on");
+    const note = `The owner read this card about pull request #${pr} and asked for it to be fixed here: ${card.question}${typed ? `\n\nThe owner answered: ${asked}` : ""}\n\nThe pull request is already open on this branch. Look at what is wrong with it (\`gh pr view ${pr} --comments\`, \`gh pr checks ${pr}\`), fix it, push, wait for the checks, then end with READY PR ${pr}.`;
+    const builder = await this.launch(await this.issueOf(run), builderRole.name, by, { branch: run.branch, pr, note });
+    this.event(run, by, "blocked.fix", `pull request #${pr} goes to a builder: ${firstLine(card.question)} · run ${builder.id}`.slice(0, 300));
+    close("sent to a builder");
   }
 
   /**

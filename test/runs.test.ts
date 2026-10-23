@@ -3165,6 +3165,76 @@ describe("a ci-fixer", () => {
     expect(db.touchStats(7).merged).toBe(1);
   });
 
+  it("starts a builder on the pull request when the owner answers the card of the ended ci-fixer with fix it in this PR", async () => {
+    const builder = await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    const card = db.openCards()[0]!;
+    expect(card).toMatchObject({ kind: "blocked", run_id: fixer!.id });
+    expect(db.liveRuns()).toEqual([]);
+
+    await runs.answer(card.id, { text: "fix it in this PR" });
+    const [fix] = db.liveRuns();
+    expect(fix).toMatchObject({ role: "builder", pr: 41, branch: builder.branch, issue: "7" });
+    expect(db.runEvents(fix!.id).map((e) => e.type)).toContain("run.start");
+    expect(prompt(fix!.id)).toContain("a ci-fixer already ran on it today");
+    expect(prompt(fix!.id)).toContain("fix it in this PR");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent to a builder" });
+    expect(db.runEvents(fixer!.id).filter((e) => e.type === "blocked.fix")).toHaveLength(1);
+  });
+
+  it("starts nothing when the owner answers that card with stop the run", async () => {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    const card = db.openCards()[0]!;
+    await runs.answer(card.id, { text: "stop the run" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "stop the run" });
+  });
+
+  async function endedFixerCard() {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    return { fixer: fixer!, card: db.openCards()[0]! };
+  }
+
+  it("starts nothing when the owner answers the card of the ended ci-fixer with carry on", async () => {
+    const { card } = await endedFixerCard();
+    await runs.answer(card.id, { text: "carry on" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "carry on" });
+  });
+
+  it("queues the issue the owner wants fixed first from the card of an ended run, and starts no builder", async () => {
+    const { fixer, card } = await endedFixerCard();
+    await runs.answer(card.id, { text: "fix #9 first" });
+    expect(tracker.log).toContain("markReady 9");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.runEvents(fixer.id).find((e) => e.type === "fix.first")!.summary).toBe("#9 is queued to build first; this run has ended, pull request #41 waits for it");
+    expect(db.runEvents(fixer.id).filter((e) => e.type === "blocked.fix")).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered" });
+  });
+
   it("queues the issue the owner wants fixed first and stops the run, whose pull request then waits", async () => {
     await ready();
     tracker.checks = "red";
@@ -5584,6 +5654,9 @@ describe("a mixed pool: agent auto", () => {
       expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ actor: "guard", summary: "git commit outside the sandbox, exit 0: [shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
       await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", verb: "push", exit: 1, line: "error: failed to push some refs" });
       expect(db.runEvents(run.id).find((e) => e.type === "guard.push")).toMatchObject({ actor: "guard", summary: "git push outside the sandbox, exit 1: error: failed to push some refs" });
+      // One made in a submodule of the worktree names it.
+      await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", exit: 0, line: "[detached HEAD 5d6e7f8] Fix the plugin", dir: "vendor/plugin" });
+      expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ summary: "git commit in vendor/plugin outside the sandbox, exit 0: [detached HEAD 5d6e7f8] Fix the plugin" });
     } finally {
       vi.useRealTimers();
     }
