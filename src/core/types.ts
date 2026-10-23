@@ -160,8 +160,12 @@ export interface CodeHost {
    * when it cannot be told; a code host without it runs no checks.
    */
   checksExpected?(): Promise<boolean>;
-  /** The base branch's checks at its head, with the names of the failing ones. A code host without it never finds the base red. */
-  baseChecks?(base: string): Promise<BaseChecks>;
+  /**
+   * The base branch's checks at its head, with the names of the failing ones. A code host without it never
+   * finds the base red. Checks that do not test the code are left out: the jobs of the deploy workflow
+   * (`deployWorkflow`, the deploy card's) and a job that failed in a setup step, before any test ran.
+   */
+  baseChecks?(base: string, deployWorkflow?: string | null): Promise<BaseChecks>;
   /** Runs the pull request's failing checks again at its head, for one whose base went green without moving. Throws with the reason when it cannot. */
   rerunChecks?(pr: number): Promise<void>;
   /** For a parked issue's probe: the state of an issue in any repository the login can read; null when it cannot be read. */
