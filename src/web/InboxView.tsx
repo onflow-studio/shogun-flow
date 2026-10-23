@@ -5,10 +5,11 @@
 // Its CSS is `inbox.css`.
 
 import "./inbox.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type InboxItem, inboxView } from "../inbox.ts";
 import { type BoardCard, issueRef, post, scoped } from "./api.ts";
+import { pressChoice } from "./arm.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { factKey, type MergeFact, useMergeFacts } from "./Inbox.tsx";
 import { agentText, askOf, inSections, isHumanTask, kindLabel, matches, shortAge, shownLabels, sourceName, writer } from "./inboxView.ts";
@@ -186,7 +187,7 @@ function AskText({ text, project }: { text: string; project: string }) {
 const KINDS_WITH_SCREEN = new Set(["permission", "screen", "idle"]);
 
 /** The open item: where it comes from, what it is for, the ask, its own choices, and what the agent wrote. */
-function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void }) {
+function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void }) {
   const { card } = item;
   const run = card.run;
   const project = card.project;
@@ -203,6 +204,12 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
   const doMerge = () => {
     setMergeArmed(false);
     if (run?.pr) act(post(scoped(`/merge/${run.pr}`, project)));
+  };
+  const press = (i: number) => {
+    const p = pressChoice(choiceArmed, card.choices, i);
+    setChoiceArmed(p.armed);
+    if (p.armed !== null) setMergeArmed(false);
+    if (p.act) answer({ option: i });
   };
 
   const labels = issue?.labels ?? [];
@@ -314,15 +321,35 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
                   </button>
                 </>
               ) : (
-                <button type="button" className="ix-b1" disabled={busy} onClick={() => setMergeArmed(true)} aria-keyshortcuts="m">
+                <button
+                  type="button"
+                  className="ix-b1"
+                  disabled={busy}
+                  onClick={() => {
+                    setChoiceArmed(null);
+                    setMergeArmed(true);
+                  }}
+                  aria-keyshortcuts="m"
+                >
                   {busy ? "Merging" : "Merge"}
                 </button>
               ))}
-            {choices.map(({ c, i }) => (
-              <button key={i} type="button" className={i === primary ? "ix-b1" : "ix-b2"} disabled={busy} onClick={() => answer({ option: i })} aria-keyshortcuts={LETTERS[i]} title={c.description}>
-                {c.label.replace(/\s*\(recommended\)\s*/i, "")}
-              </button>
-            ))}
+            {choices.map(({ c, i }) =>
+              choiceArmed === i ? (
+                <Fragment key={i}>
+                  <button type="button" className="ix-b1" disabled={busy} onClick={() => press(i)} aria-keyshortcuts={LETTERS[i]} title={c.description} data-armed>
+                    Yes, {c.label.replace(/\s*\(recommended\)\s*/i, "")}
+                  </button>
+                  <button type="button" className="ix-b2" onClick={() => setChoiceArmed(null)}>
+                    Not yet
+                  </button>
+                </Fragment>
+              ) : (
+                <button key={i} type="button" className={i === primary ? "ix-b1" : "ix-b2"} disabled={busy} onClick={() => press(i)} aria-keyshortcuts={LETTERS[i]} title={c.description}>
+                  {c.label.replace(/\s*\(recommended\)\s*/i, "")}
+                </button>
+              ),
+            )}
             {item.dismiss && (
               <button type="button" className="ix-b3" disabled={busy} onClick={dismiss} title={item.dismiss}>
                 Dismiss
@@ -412,9 +439,13 @@ export function InboxView({ project, projects, overview, state, id, search, tick
     } else setOpened(false);
   }, [id]);
   const [mergeArmed, setMergeArmed] = useState(false);
+  const [choiceArmed, setChoiceArmed] = useState<number | null>(null);
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
   const item = items[at];
-  useEffect(() => setMergeArmed(false), [item?.card.id]);
+  useEffect(() => {
+    setMergeArmed(false);
+    setChoiceArmed(null);
+  }, [item?.card.id]);
   const select = (i: number) => {
     const next = items[Math.max(0, Math.min(items.length - 1, i))];
     if (next) setSelectedId(next.card.id);
@@ -445,6 +476,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       } else if (e.key === "m" && item.verb === "MERGE") {
         const merge = mergeOf(item);
         if (!merge || merge.item.refused || merge.item.queued || !card.run?.pr) return;
+        setChoiceArmed(null);
         if (!mergeArmed) setMergeArmed(true);
         else {
           setMergeArmed(false);
@@ -453,7 +485,10 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       } else {
         const i = LETTERS.indexOf(e.key);
         if (i < 0 || i >= card.choices.length || card.choices[i]!.takesText) return;
-        post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
+        const p = pressChoice(choiceArmed, card.choices, i);
+        setChoiceArmed(p.armed);
+        if (p.armed !== null) setMergeArmed(false);
+        if (p.act) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
       }
       e.preventDefault();
     };
@@ -499,7 +534,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       </section>
       <section className="ix-detail" data-inbox-detail>
         {item ? (
-          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} />
+          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} />
         ) : (
           <p className="ix-empty ix-empty-detail">{empty}</p>
         )}

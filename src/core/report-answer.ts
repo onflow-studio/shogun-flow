@@ -3,11 +3,11 @@ import type { Choice } from "./types.ts";
 /** What the owner can ask of a pull request handed over in a report card. */
 export type ReportAction = "back" | "reread" | "merge";
 
-/** A report card's choices (on a hand-over with a pull request); the run manager acts on them through `parseReportAnswer`, so the labels are what it understands. */
+/** A report card's choices (on a hand-over with a pull request); the run manager acts on them through `parseReportAnswer`, so the labels are what it understands. Each starts a run or merges, so the inbox asks a second press before it acts (`confirm`). */
 export const REPORT_CHOICES: Choice[] = [
-  { label: "send it back to a builder", description: "A builder works on the pull request's branch again" },
-  { label: "read it again", description: "The after-build roles read the pull request as it is now" },
-  { label: "merge once green", description: "Merges once it is up to date and its checks pass" },
+  { label: "send it back to a builder", description: "A builder works on the pull request's branch again", confirm: true },
+  { label: "read it again", description: "The after-build roles read the pull request as it is now", confirm: true },
+  { label: "merge once green", description: "Merges once it is up to date and its checks pass", confirm: true },
 ];
 
 const BACK = /\bsend\s+(?:it|this|the\s+(?:pr|pull\s+request))\s+back\b|\bback\s+to\s+(?:a|the)\s+builder\b/i;
