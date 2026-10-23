@@ -148,7 +148,7 @@ export function modelsCheck(agent: Agent, config: Config, roles: Role[], kinds: 
   const where = new Map<string, string[]>();
   for (const n of unknown) where.set(n.model, [...(where.get(n.model) ?? []), n.where]);
   const detail = [...where].map(([model, at]) => `${model} (${at.join(", ")})`).join("; ");
-  return { name, ok: true, warn: true, detail: `${resolved ? `${resolved}; ` : ""}${agent.bin} does not offer ${detail}: runs on it start on ${agent.kind === "claude" ? claudeLaunchModel({}) : `${agent.bin}'s default model`} instead`, fix: `name a model ${agent.bin} offers (${list.slice(0, 6).join(", ")}${list.length > 6 ? ", …" : ""}), or leave it out for ${agent.kind === "claude" ? claudeLaunchModel({}) : `${agent.bin}'s default`}` };
+  return { name, ok: true, warn: true, detail: `${resolved ? `${resolved}; ` : ""}${agent.bin} does not offer ${detail}: runs on it start on ${agent.kind === "claude" ? claudeLaunchModel({}) : `${agent.bin}'s default model`} instead`, fix: `name a model ${agent.bin} offers (${list.slice(0, 6).join(", ")}${list.length > 6 ? ", …" : ""}), or leave it out to use ${agent.kind === "claude" ? `the default (${claudeLaunchModel({})})` : `${agent.bin}'s default`}` };
 }
 
 /**

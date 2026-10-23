@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { bedrockLaunchModel, burnOf, DEFAULT_TIERS, estimateTier, labelTier, namedModels, offersModel, planTier, stepUp, tierLaunch, tierOf, TIERS, unknownModels } from "../src/core/tiers.ts";
+import { bedrockLaunchModel, burnOf, claudeModelMatches, DEFAULT_TIERS, estimateTier, labelTier, namedModels, offersModel, planTier, stepUp, tierLaunch, tierOf, TIERS, unknownModels } from "../src/core/tiers.ts";
 import type { Issue } from "../src/core/types.ts";
 
 const LANES = [{ name: "db", paths: ["packages/db/migrations/*"] }];
 const issue = (over: Partial<Issue> = {}): Issue => ({ id: "7", title: "Add a health endpoint", body: "", url: "https://github.com/acme/widgets/issues/7", labels: ["ready"], ...over });
+
+describe("Claude's reported model", () => {
+  it("matches aliases by family and explicit IDs exactly, including Bedrock profiles", () => {
+    expect(claudeModelMatches("sonnet", "claude-sonnet-5-5-20261001")).toBe(true);
+    expect(claudeModelMatches("sonnet", "claude-opus-5-5-20261001")).toBe(false);
+    expect(claudeModelMatches("claude-sonnet-5-5-20261001", "claude-sonnet-5-5-20261001")).toBe(true);
+    expect(claudeModelMatches("claude-sonnet-5-5-20261001", "claude-sonnet-5-5-20261002")).toBe(false);
+    expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(true);
+    expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5-20261001")).toBe(true);
+    expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-opus-5-5")).toBe(false);
+  });
+});
 
 describe("an issue's tier", () => {
   it("comes from the plan's Effort line, whatever its case or markup, the last one winning", () => {

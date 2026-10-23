@@ -161,6 +161,7 @@ describe("the product manager's chat", () => {
     const dir = join(paths.data, "pm", pmId());
     const script = readFileSync(join(dir, "launch.sh"), "utf8");
     expect(script).toContain("SHOGUN_NO_COMMANDS='1'");
+    expect(script).toContain("--model 'sonnet'");
     expect(script).not.toContain("SHOGUN_HR");
     expect(script).toContain("--disallowedTools=");
     expect(existsSync(join(dir, "bin"))).toBe(false);

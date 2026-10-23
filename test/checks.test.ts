@@ -119,7 +119,7 @@ describe("the models the setup names", () => {
       ok: true,
       warn: true,
       detail: "codex does not offer gpt-5.1-codex-mini (tiers.low.codex.model); gpt-5.3-codex (role reviewer): runs on it start on codex's default model instead",
-      fix: "name a model codex offers (gpt-6-sol, gpt-6-sol-mini), or leave it out for codex's default",
+      fix: "name a model codex offers (gpt-6-sol, gpt-6-sol-mini), or leave it out to use codex's default",
     });
     // Claude cannot list its models, but the effective tier and fallback choices are still visible.
     expect(checks.find((c) => c.name === "claude models")?.detail).toBe("low: sonnet, medium: sonnet, high: opus, xhigh: opus; fallback: sonnet");

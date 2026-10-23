@@ -153,6 +153,15 @@ export function claudeLaunchModel(o: { role?: string | null; table?: TierTable |
   return o.role ?? tierLaunch(o.table, "claude", o.tier)?.model ?? o.base ?? DEFAULT_TIERS.medium.claude.model;
 }
 
+/** Aliases name a family; explicit model IDs name one model. Bedrock profiles include a region prefix. */
+export function claudeModelMatches(launched: string, reported: string): boolean {
+  const model = launched.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
+  const actual = reported.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
+  if (["sonnet", "opus", "haiku"].includes(model)) return actual.startsWith(`claude-${model}-`);
+  if (model !== launched) return actual === model || actual.startsWith(`${model}-20`);
+  return model === actual;
+}
+
 /**
  * Claude's model names as Bedrock inference profiles: an alias or any Anthropic API name (`claude-opus-5-5`, which
  * Bedrock does not know) goes to the default Opus or Sonnet profile; an explicit Bedrock ID (with a dot) passes through.

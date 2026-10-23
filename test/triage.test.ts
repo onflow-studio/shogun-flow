@@ -279,7 +279,7 @@ describe("triage on a card", () => {
   it("reads the card on the owner's own login when the Bedrock account does not answer", async () => {
     const o = await onBedrock("AWS profile sample does not resolve");
     expect(o.env).not.toHaveProperty("CLAUDE_CODE_USE_BEDROCK");
-    expect(o.model).toBeNull();
+    expect(o.model).toBe("sonnet");
   });
 
   it("question: the owner sees one plain line and the choices, the agent's note behind them, and the phone gets it", async () => {

@@ -25,7 +25,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
@@ -1130,7 +1130,7 @@ export class RunManager {
       if (agent.kind === "claude" && usage.model) {
         try {
           const launched = readFileSync(join(this.d.dataDir, "runs", runId, "launch-model"), "utf8").trim();
-          if (launched && usage.model !== launched && !this.d.db.runEvents(runId).some((e) => e.type === "run.warn" && e.summary === `requested model ${launched}, transcript reports ${usage.model}`)) {
+          if (launched && !claudeModelMatches(launched, usage.model) && !this.d.db.runEvents(runId).some((e) => e.type === "run.warn" && e.summary === `requested model ${launched}, transcript reports ${usage.model}`)) {
             this.event(started, "shogun", "run.warn", `requested model ${launched}, transcript reports ${usage.model}`);
           }
         } catch {
@@ -3948,7 +3948,9 @@ export class RunManager {
         role,
         prompt,
         permissions: settings.permissions,
-        model: account ? this.bedrockModelFor(role.model, null) : (role.model ?? settings.model),
+        model: agent.kind === "claude"
+          ? account ? this.bedrockModelFor(role.model, null) : claudeLaunchModel({ role: role.model, base: settings.model })
+          : role.model ?? settings.model,
         env: { ...this.d.env(run.id), ...accountEnv(account) },
         guardCommand: this.d.guardCommand,
         envFile: this.d.envFile?.() ?? null,

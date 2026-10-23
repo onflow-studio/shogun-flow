@@ -3347,12 +3347,19 @@ describe("tokens", () => {
     expect(transcriptUsage(SAMPLE)).toEqual({ source: SAMPLE, model: "claude-sample-2", input: 15, output: 100, cacheRead: 2000, cacheWrite: 2300 });
   });
 
-  it("warns once when the transcript reports a model different from the launch", async () => {
+  it("accepts the launched alias when the transcript reports a model in its family", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
-    const file = transcript();
+    const file = transcript(readFileSync(SAMPLE, "utf8").replaceAll("claude-sample-2", "claude-sonnet-5-5-20261001"));
+    await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.warn")).toEqual([]);
+  });
+
+  it("warns once when the transcript reports a different model family", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const file = transcript(readFileSync(SAMPLE, "utf8").replaceAll("claude-sample-2", "claude-opus-5-5-20261001"));
     await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
     await runs.onHook(run.id, "Stop", { hook_event_name: "Stop", transcript_path: file, last_assistant_message: "Working." });
-    expect(db.runEvents(run.id).filter((e) => e.type === "run.warn").map((e) => e.summary)).toEqual(["requested model sonnet, transcript reports claude-sample-2"]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "run.warn").map((e) => e.summary)).toEqual(["requested model sonnet, transcript reports claude-opus-5-5-20261001"]);
   });
 
   it("are not counted twice when the transcript is read again", async () => {
