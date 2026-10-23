@@ -176,11 +176,11 @@ export interface Workspace {
    * The run's checkout on its branch, made on first use and reused after. A read-only run gets a
    * checkout of its own, at the branch's pushed tip, apart from the one the branch is worked on in.
    */
-  prepare(issue: string, branch: string, readOnly?: boolean): Promise<string>;
+  prepare(issue: string, branch: string, readOnly?: boolean, runId?: string): Promise<string>;
   /** The commit a checkout is at; null when it cannot be told. */
   head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
-  release(issue: string, readOnly?: boolean): Promise<string>;
+  release(issue: string, readOnly?: boolean, runId?: string): Promise<string>;
   /** The checkouts under its root, whatever made them: for the sweep and the Machine page. */
   list?(): Promise<Array<{ name: string; dir: string }>>;
   /** Drops a checkout by its name, whatever it holds; the note says what happened. */

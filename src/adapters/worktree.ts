@@ -21,8 +21,8 @@ export class WorktreeWorkspace implements Workspace {
     return git(args, this.repo, timeoutMs);
   }
 
-  dirOf(issue: string, readOnly = false): string {
-    return join(this.root, `issue-${issue}${readOnly ? "-review" : ""}`);
+  dirOf(issue: string, readOnly = false, runId?: string): string {
+    return join(this.root, `issue-${issue}${readOnly ? `-review${runId ? `-${runId}` : ""}` : ""}`);
   }
 
   /**
@@ -30,14 +30,20 @@ export class WorktreeWorkspace implements Workspace {
    * read-only run gets a second worktree, detached at the branch's tip on origin: git allows a
    * branch in one worktree only, and nothing in this one is kept.
    */
-  async prepare(issue: string, branch: string, readOnly = false): Promise<string> {
-    const dir = this.dirOf(issue, readOnly);
+  async prepare(issue: string, branch: string, readOnly = false, runId?: string): Promise<string> {
+    const dir = this.dirOf(issue, readOnly, runId);
     if (!readOnly && existsSync(join(dir, ".git"))) return this.check(dir, branch);
     await this.git(["fetch", "--quiet", "origin"], 120_000);
     await this.git(["worktree", "prune"]);
     const has = async (ref: string) => (await this.git(["rev-parse", "--verify", "--quiet", ref])).code === 0;
     if (readOnly) {
-      if (existsSync(dir)) await this.git(["worktree", "remove", "--force", dir]);
+      if (existsSync(dir)) {
+        const removed = await this.git(["worktree", "remove", "--force", dir]);
+        if (removed.code !== 0) {
+          rmSync(dir, { recursive: true, force: true });
+          await this.git(["worktree", "prune"]);
+        }
+      }
       const r = await this.git(["worktree", "add", "--detach", dir, (await has(`refs/remotes/origin/${branch}`)) ? `origin/${branch}` : branch], 120_000);
       if (r.code !== 0) throw new Error(`git worktree add: ${r.stderr.trim().slice(0, 300)}`);
       return dir;
@@ -94,13 +100,16 @@ export class WorktreeWorkspace implements Workspace {
   }
 
   /** The note says where, relative to the repository, so no event holds a home path. */
-  async release(issue: string, readOnly = false): Promise<string> {
-    const dir = this.dirOf(issue, readOnly);
+  async release(issue: string, readOnly = false, runId?: string): Promise<string> {
+    const dir = this.dirOf(issue, readOnly, runId);
     if (!existsSync(dir)) return "no worktree";
     const at = relative(this.repo, dir) || ".";
     if (readOnly) {
       const r = await this.git(["worktree", "remove", "--force", dir]);
-      return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;
+      if (r.code === 0) return `removed ${at}`;
+      rmSync(dir, { recursive: true, force: true });
+      await this.git(["worktree", "prune"]);
+      return `removed ${at} (a folder, not a checkout the repository knew)`;
     }
     const dirty = (await git(["status", "--porcelain"], dir)).stdout.trim();
     if (dirty) return `kept ${at}: uncommitted changes`;
