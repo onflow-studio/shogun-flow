@@ -96,6 +96,8 @@ export const ConfigSchema = z.object({
        * guard, with whatever login the server holds. Credentials come from the environment file, never here.
        */
       mcpServers: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "a server's name: letters, digits, - and _"), McpServer).default({}),
+      /** What commits and pull request descriptions say about the agent (Claude Code's `attribution`; empty for none). Wins over the base branch's committed `.claude/settings.json`; unset, that file's keys apply. */
+      attribution: z.object({ commit: z.string().max(2000).optional(), pr: z.string().max(2000).optional() }).optional(),
     })
     .prefault({}),
   workspace: z

@@ -1,6 +1,7 @@
 // The interfaces the core works through. The core never names a tracker, a code host, an agent
 // or a vendor: everything that differs between setups sits behind one of these.
 import type { UsageReport } from "./accounts.ts";
+import type { Attribution } from "./attribution.ts";
 import type { AgentLimit } from "./limit.ts";
 
 export interface Issue {
@@ -276,6 +277,8 @@ export interface LaunchRequest {
    * server reaches it: not the owner's, the repository's or a plugin's.
    */
   mcpServers?: Record<string, McpServer>;
+  /** What commits and pull requests say about the agent (`src/core/attribution.ts`); left out, the agent's own default. */
+  attribution?: Attribution;
   /** Folders no tool of the session may read or change: every run's folder, the session's own among them. */
   closedDirs?: string[];
   /**

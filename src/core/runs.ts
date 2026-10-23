@@ -31,6 +31,7 @@ import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
+import type { Attribution } from "./attribution.ts";
 import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
@@ -67,6 +68,8 @@ export interface RunDeps {
   live?(): boolean;
   /** Whether nothing ready could start now (the dispatcher's plan starts nothing): a role `when idle` runs only then, and while no builder is at work. True without it. */
   idle?(): boolean;
+  /** The attribution commits and pull requests carry (`agent.attribution`, else the base branch's committed settings); none, and the agent's default applies. */
+  attribution?(): Promise<Attribution>;
   hookCommand(event: string): string;
   guardCommand: string;
   /** The agent's status line after each turn, which reports the account's windows (`bin/shogun-status.mjs`); none, and no window is measured from sessions. */
@@ -685,7 +688,7 @@ export class RunManager {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "rehome.txt");
       writePrivate(promptFile, `${this.rolePrompt(runDir, toKind).trimEnd()}\n\n${REHOMED}\n`);
-      const script = this.launchScript(run, promptFile, { sessionId: null });
+      const script = await this.launchScript(run, promptFile, { sessionId: null });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
       await this.d.sessions.start(run.session, run.workdir, script);
@@ -888,7 +891,7 @@ export class RunManager {
     try {
       // Never a session anywhere else: an agent started outside its worktree could reach the whole home directory.
       if (!existsSync(workdir)) throw new Error(WORKTREE_MISSING);
-      await this.d.sessions.start(run.session, workdir, this.launchScript(run, join(this.d.dataDir, "runs", id, "prompt.txt")));
+      await this.d.sessions.start(run.session, workdir, await this.launchScript(run, join(this.d.dataDir, "runs", id, "prompt.txt")));
     } catch (e) {
       this.launching.delete(id);
       const reason = `${NOT_STARTED}: ${(e as Error).message}`;
@@ -983,7 +986,7 @@ export class RunManager {
   }
 
   /** Writes what the agent needs into the run's directory; returns the script that starts its session. */
-  private launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): string {
+  private async launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): Promise<string> {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
     const readOnly = this.readOnly(run.role);
@@ -1003,6 +1006,7 @@ export class RunManager {
       this.event(run, "shogun", "run.warn", unknownModelLine(agent.kind, launchModel));
       launchModel = null;
     }
+    const attribution = await this.d.attribution?.().catch((): Attribution => ({}));
     const launch = agent.launch({
       runId: run.id,
       name: `${issueRef(run.issue)} ${run.title}`.slice(0, 60),
@@ -1026,6 +1030,7 @@ export class RunManager {
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
       ...(Object.keys(settings.mcpServers ?? {}).length ? { mcpServers: settings.mcpServers } : {}),
+      ...(attribution && Object.keys(attribution).length ? { attribution } : {}),
       ...(resume ? { resume } : {}),
     });
     return writeLaunch(runDir, launch, this.d.hookSecret?.(run.id));
@@ -1080,7 +1085,7 @@ export class RunManager {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
       writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n`);
-      const script = this.launchScript(run, promptFile, { sessionId });
+      const script = await this.launchScript(run, promptFile, { sessionId });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
       await this.d.sessions.start(run.session, run.workdir, script);
