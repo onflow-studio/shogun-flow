@@ -252,6 +252,52 @@ describe("a run", () => {
     expect(status(run.id)).toBe("working");
   });
 
+  it("opens nothing for a permission signal while the run's question is pending for triage, and answering it closes a stray permission card", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which path?", options: [{ label: "/health" }, { label: "/healthz" }] }] } });
+      const [ask] = db.openCards();
+      db.pendCard(ask!.id);
+      sessions.screen = "Which path?\n❯ 1. /health\n  2. /healthz\n";
+      await runs.onHook(run.id, "Notification", { message: "Claude needs your permission to use AskUserQuestion" });
+      expect(db.openCards(run.id, undefined, true).map((c) => c.kind)).toEqual(["ask"]);
+      db.triageCard(ask!.id, { triage: "failed" });
+      // A permission card left from before, opened with the question, goes with its answer; a later one is a dialog of its own.
+      const stray = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "permission", question: "allow: Claude needs your permission", replace: false });
+      vi.setSystemTime(Date.now() + 30_000);
+      const later = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "permission", question: "allow: Bash: npm test", replace: false });
+      await runs.answer(ask!.id, { option: 0 });
+      expect(db.getCard(stray.id)).toMatchObject({ status: "dismissed", answer: "the question it came with was answered" });
+      expect(db.getCard(later.id)!.status).toBe("open");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a builder done without a pull request: released with its sentence, its last message on a report card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    let note = "";
+    tracker.release = async (n: string, why?: string) => void (tracker.log.push(`release ${n}`), (note = why ?? ""));
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "The findings are posted on the issue.\n\nDONE: the spike found the cache is the slow part" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "no-pr", pr: null });
+    expect(tracker.log).toEqual(["claim 7", "release 7"]);
+    expect(note).toBe("the spike found the cache is the slow part");
+    const [card] = db.openCards();
+    expect(card).toMatchObject({ kind: "report", question: "#7 Add a health endpoint: done without a pull request, the spike found the cache is the slow part" });
+    expect(card!.detail).toContain("The findings are posted on the issue.");
+    expect(db.runEvents(run.id).find((e) => e.type === "turn.end")!.summary).toBe("DONE: the spike found the cache is the slow part");
+  });
+
+  it("reads a pull request found on the branch when a builder says DONE without naming it", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "DONE: fixed the review's points" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards().map((card) => card.question)).toEqual([expect.stringContaining("pull request #41 is ready")]);
+  });
+
   it("ends on a green pull request handed to the owner", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "Stop", { last_assistant_message: "Opened the pull request.\n\nREADY PR 41" });
@@ -1569,6 +1615,21 @@ describe("a card whose issue moved on", () => {
     expect(closed(third.id)).toMatchObject({ status: "dismissed", answer: "the issue is being built" });
   });
 
+  it("stops a live run with no card once the tracker reports its issue closed, saying why", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await says(run.id, "The spike is finished: there are no commits and no pull request.");
+    expect(status(run.id)).toBe("idle");
+    expect(db.openCards()).toEqual([]);
+    tracker.open = async () => [];
+    await runs.monitor();
+    expect(status(run.id)).toBe("idle");
+    tracker.issue = async () => ({ ...ISSUE, closed: true });
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "stopped by shogun" });
+    expect(db.runEvents(run.id).filter((e) => e.type === "issue.closed").map((e) => e.summary)).toEqual(["#7 is closed in the tracker: the run stops"]);
+    expect(tracker.log).toContain("release 7");
+  });
+
   it("closes any card once its issue is closed, confirmed by the tracker, and stops a run held on it", async () => {
     const { card } = await planCard();
     const run = await runs.start(ISSUE, "dispatcher");
@@ -1840,6 +1901,20 @@ describe("a review", () => {
     expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body; review rounds used up (1 of 1)");
     expect(card!.detail).toContain("The test is there but asserts nothing.");
     expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+  });
+
+  it("verifies a builder's existing pull request after DONE instead of releasing the issue", async () => {
+    const first = await built();
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41 });
+
+    await says(builder!.id, "DONE: fixed the review's points");
+
+    expect(db.getRun(builder!.id)).toMatchObject({ status: "done", outcome: "review", pr: 41 });
+    expect(db.liveRuns()).toMatchObject([{ role: "reviewer", pr: 41 }]);
+    expect(tracker.log).toEqual(["claim 7"]);
+    expect(db.openCards()).toEqual([]);
   });
 
   it("hands the first request for changes to the owner when review.rounds is 0", async () => {

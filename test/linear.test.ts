@@ -224,9 +224,15 @@ describe("the Linear tracker", () => {
 
   it("finds one issue of the team by its key, and nothing of another team's", async () => {
     const { t } = linear();
-    expect(await t.issue("WID-12")).toMatchObject({ id: "WID-12", body: "About add a version endpoint", labels: ["ready", "bug"] });
+    expect(await t.issue("WID-12")).toMatchObject({ id: "WID-12", body: "About add a version endpoint", labels: ["ready", "bug"], closed: false });
     expect(await t.issue("OPS-7")).toBeNull();
     expect(await t.issue("WID-99")).toBeNull();
+  });
+
+  it("says an issue in a done, cancelled or duplicate state is closed", async () => {
+    const { t, issues, issue } = linear();
+    issues.push(issue(8, "Shipped already", "Done", []), issue(11, "Dropped", "Canceled", []), issue(13, "Said twice", "Duplicate", []));
+    for (const id of ["WID-8", "WID-11", "WID-13"]) expect((await t.issue(id))?.closed).toBe(true);
   });
 
   it("files a new issue in the configured team, with no label", async () => {

@@ -129,5 +129,9 @@ export function outcomeWhy(run: Pick<Run, "status" | "outcome" | "merged_at" | "
     const p = classifyPlan(said);
     return p?.kind === "blocked" ? p.reason : "";
   }
+  if (run.outcome === "no-pr") {
+    const m = classifyMessage(run.last_message ?? "");
+    return m.kind === "done" ? m.note : "";
+  }
   return "";
 }
