@@ -254,7 +254,7 @@ export function makeApi(d: ApiDeps): Hono {
   const cachedChecks = (p: Served, fresh = false): Promise<Check[]> => {
     const hit = checksCache.get(p.project);
     if (!fresh && hit && Date.now() - hit.at < CHECKS_TTL_MS) return hit.checks;
-    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run);
+    const checks = runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run, { roles: p.roles() });
     checksCache.set(p.project, { at: Date.now(), checks });
     checks.catch(() => checksCache.delete(p.project));
     return checks;
@@ -2202,7 +2202,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/activity", (c) => c.json(activity(c, [served(c)])));
   app.get("/api/p/:project/checks", async (c) => {
     const p = served(c);
-    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run)), p.phone.check(), ...Object.values(probeOf(p))] });
+    return c.json({ checks: [...(await runChecks(p.repo, agentsInUse(p.config.agent.kind, p.roles()), p.config, d.secrets, process.platform, d.run, { roles: p.roles() })), p.phone.check(), ...Object.values(probeOf(p))] });
   });
 
   app.get("*", (c) => {

@@ -193,7 +193,8 @@ beforeEach(() => {
     codeHost: tracker,
     workspace,
     agent: new ClaudeAgent(),
-    agents: { codex: new CodexAgent() },
+    // A Codex home with no models cache: Codex cannot say what it offers, so no model is held back.
+    agents: { codex: new CodexAgent({ home: mkdtempSync(join(tmpdir(), "shogun-codex-")) }) },
     sessions,
     notifiers: [],
     roles: () => [
@@ -864,12 +865,31 @@ describe("the run's tier", () => {
     expect(launchScript(own.id)).toContain("--model 'haiku' --effort 'medium'");
   });
 
-  it("passes Codex its model and reasoning effort", async () => {
+  it("passes Codex its reasoning effort, and no model unless the table names one: Codex's own default", async () => {
     extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
     deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers });
     const run = await runs.start({ ...ISSUE, labels: ["ready", "size:L"] }, "dispatcher");
     expect(run.tier).toBe("high");
-    expect(launchScript(run.id)).toContain(`--model 'gpt-5.3-codex' -c 'model_reasoning_effort="high"'`);
+    expect(launchScript(run.id)).toContain(`-c 'model_reasoning_effort="high"'`);
+    expect(launchScript(run.id)).not.toContain("--model");
+  });
+
+  it("starts Codex on a model it offers, and on its own default with a run.warn for one it does not", async () => {
+    extraRoles = [parseRole("builder.md", "---\nname: builder\nagent: codex\n---\nWork on #{{number}}", "repository")];
+    const home = mkdtempSync(join(tmpdir(), "shogun-codex-"));
+    writeFileSync(join(home, "models_cache.json"), JSON.stringify({ fetched_at: "2026-10-20T08:00:00Z", models: [{ slug: "gpt-6-sol" }, { slug: "gpt-6-sol-mini" }] }));
+    deps.agents = { codex: new CodexAgent({ home }) };
+    const named = ConfigSchema.parse({ tiers: { high: { codex: { model: "gpt-6-sol" } }, medium: { codex: { model: "gpt-5.1-codex-mini" } } } }).tiers;
+    deps.settings = () => ({ permissions: "auto", model: null, off: off(), merge, tiers: named });
+    const warns = (id: string) => db.runEvents(id).filter((e) => e.type === "run.warn").map((e) => e.summary);
+    const offered = await runs.start({ ...ISSUE, labels: ["ready", "size:L"] }, "dispatcher");
+    expect(launchScript(offered.id)).toContain(`--model 'gpt-6-sol' -c 'model_reasoning_effort="high"'`);
+    expect(warns(offered.id)).toEqual([]);
+    const stale = await runs.start(OTHER, "dispatcher");
+    expect(stale.tier).toBe("medium");
+    expect(launchScript(stale.id)).toContain(`-c 'model_reasoning_effort="medium"'`);
+    expect(launchScript(stale.id)).not.toContain("--model");
+    expect(warns(stale.id)).toEqual([expect.stringContaining("codex does not offer the model gpt-5.1-codex-mini: the session starts on codex's default model instead")]);
   });
 
   it("goes one tier up when a builder that ended blocked is retried, with a run.tier event; xhigh stays", async () => {
