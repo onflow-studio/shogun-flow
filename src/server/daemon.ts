@@ -15,6 +15,8 @@ import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
+import { baseAttribution } from "../adapters/attribution.ts";
+import { attributionOf } from "../core/attribution.ts";
 import { LoopHealth } from "../core/loops.ts";
 import { SleepWatch } from "../core/clock.ts";
 import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
@@ -318,6 +320,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         live: (): boolean => mode(project) === "live",
         // A role `when idle` runs only while the dispatcher's plan would start nothing.
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
+        attribution: async () => attributionOf(config.agent.attribution, await baseAttribution(repo, baseBranch)),
         hookCommand,
         guardCommand,
         statusCommand,
