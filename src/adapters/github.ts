@@ -29,6 +29,7 @@ interface RollupItem {
 }
 
 const RED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+const DEPLOY_COMMIT_MARGIN_MS = 5 * 60_000;
 
 const isRed = (i: RollupItem) => RED.has(i.conclusion ?? "") || RED.has(i.state ?? "");
 
@@ -329,12 +330,12 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles,commits"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"], this.repo);
     if (r.code !== 0) {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
       throw new Error(`gh pr view: ${r.stderr.trim().slice(0, 300)}`);
     }
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
     const files = (pr.files ?? []).map((f) => f.path);
     const headDate = pr.commits?.findLast((commit) => commit.oid === pr.headRefOid)?.committedDate;
     return {
@@ -349,6 +350,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       headAt: headDate ? Date.parse(headDate) : null,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
       held: (pr.labels ?? []).some((l) => l.name === this.holdLabel()),
+      draft: pr.isDraft === true,
       // gh lists the first 100 files; a longer diff is not known whole.
       files: files.length >= pr.changedFiles ? files : null,
     };
@@ -356,6 +358,10 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
     await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
+  }
+
+  async readyForReview(pr: number): Promise<void> {
+    await this.gh(["pr", "ready", String(pr)]);
   }
 
   async updateBranch(pr: number, head: string): Promise<void> {
@@ -410,6 +416,18 @@ export class GithubCodeHost extends Gh implements CodeHost {
   async deploys(workflow: string, base: string, since: number): Promise<DeployRun[]> {
     const out = await this.gh(["run", "list", "--workflow", workflow, "--branch", base, "--limit", "30", "--json", "databaseId,name,status,conclusion,headSha,createdAt,startedAt,updatedAt,url"]);
     return parseDeploys(out).filter((r) => r.startedAt >= since);
+  }
+
+  /** The base branch's commits around `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
+  async deployStatuses(context: string, base: string, since: number): Promise<DeployRun[]> {
+    const commits = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "--jq", "[.[] | {sha, html_url}]"])) as Array<{ sha: string; html_url: string }>;
+    const runs: DeployRun[] = [];
+    for (const commit of commits) {
+      const statuses = await this.gh(["api", `repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "--jq", "[.[] | {id, state, context, target_url, created_at}]"]);
+      const run = parseStatusDeploys(commit, statuses, context);
+      if (run && run.startedAt >= since) runs.push(run);
+    }
+    return runs;
   }
 
   /** Starts a workflow run again, all of its jobs. */
@@ -482,6 +500,32 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const changed = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"])) as string[];
     return changed.filter((f) => own.has(f));
   }
+}
+
+/**
+ * A commit's statuses of one context as a deploy: the earliest status is when it started (and its id the
+ * deploy's, the same while it goes from pending to done), the latest says where it stands. Null when the
+ * commit carries no status of that context.
+ */
+export function parseStatusDeploys(commit: { sha: string; html_url: string }, statusesJson: string, context: string): DeployRun | null {
+  const rows = (JSON.parse(statusesJson || "[]") as Array<{ id: number; state: string; context: string; target_url?: string | null; created_at: string }>)
+    .filter((s) => s.context === context)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+  const first = rows[0];
+  const last = rows.at(-1);
+  if (!first || !last) return null;
+  const pending = last.state === "pending";
+  const conclusion: DeployRun["conclusion"] = pending ? null : last.state === "success" ? "success" : "failure";
+  return {
+    id: first.id,
+    name: context,
+    status: pending ? "in_progress" : "completed",
+    conclusion,
+    head: commit.sha,
+    startedAt: Date.parse(first.created_at),
+    finishedAt: pending ? null : Date.parse(last.created_at),
+    url: last.target_url || commit.html_url,
+  };
 }
 
 /** `gh run list --json …` as deploy runs: status and conclusion in lower case, the times as numbers; a row that is not a run is left out. */

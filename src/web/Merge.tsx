@@ -103,6 +103,7 @@ export function PrRow({ item, method, holdLabel, now, reviewerIndex, onMerged, o
         </Pill>
         <Explain kind={conflictsKind(item.mergeable)} className={conflicts.tone}>{conflicts.label}</Explain>
         {item.reverts && <Explain kind="revert" className="text-warning" data-revert={String(item.reverts)}>{`revert of #${item.reverts}`}</Explain>}
+        {item.draft && <Explain kind="draft" className="text-warning">draft</Explain>}
         {item.held && <Explain kind="hold-label" className="text-warning">{`label ${holdLabel}`}</Explain>}
         <span className="text-muted">{item.auto}</span>
       </div>

@@ -42,6 +42,8 @@ export interface PrState {
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */
   held: boolean;
+  /** Still a draft, which the code host will not merge; left out when the code host has no drafts. */
+  draft?: boolean;
   /** The paths its diff changes; null when the code host could not list them all. */
   files: string[] | null;
   /** The names of its checks that fail; left out when the code host does not name them. */
@@ -49,7 +51,7 @@ export interface PrState {
 }
 
 /** The base branch's checks at its head: what a red pull request is compared with. */
-/** One run of the deploy workflow on the base branch, as the code host lists it. */
+/** One deploy on the base branch, as the code host lists it: a run of the deploy workflow, or a commit's deploy status. */
 export interface DeployRun {
   id: number;
   name: string;
@@ -138,6 +140,8 @@ export interface CodeHost {
   pr(number: number): Promise<PrState | null>;
   /** Merges the pull request if `head` is still its head commit; throws with the reason when the code host refuses. */
   merge(pr: number, method: MergeMethod, head: string): Promise<void>;
+  /** Takes the pull request out of draft, which a merge needs; throws with the reason when the code host refuses. Left out, the code host has no drafts. */
+  readyForReview?(pr: number): Promise<void>;
   /**
    * Brings the base branch into the pull request's branch with a merge commit, if `head` is still
    * its head; never a rebase or a force-push. The code host may make the commit a moment later.
@@ -174,6 +178,8 @@ export interface CodeHost {
   prState?(repo: string, number: number): Promise<"open" | "closed" | "merged" | null>;
   /** The runs of the deploy workflow (its file name or name) on the base branch started since `since`, newest first. */
   deploys?(workflow: string, base: string, since: number): Promise<DeployRun[]>;
+  /** The base branch's commits since `since` that carry the commit status `context`, one deploy each (`codeHost.deployStatus`); newest first. */
+  deployStatuses?(context: string, base: string, since: number): Promise<DeployRun[]>;
   /** Starts a workflow run again (a failed deploy); throws with the reason when the code host refuses. */
   rerunWorkflow?(runId: number): Promise<void>;
 }
@@ -498,7 +504,7 @@ export interface Deploy {
 }
 
 export interface MergedPr extends Usage {
-  /** Its deploy, when the project follows deploys (`codeHost.deployWorkflow`); absent otherwise. */
+  /** Its deploy, when the project follows deploys (`codeHost.deployWorkflow` or `codeHost.deployStatus`); absent otherwise. */
   deploy?: Deploy;
   project: string;
   issue: string;

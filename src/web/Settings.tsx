@@ -23,7 +23,7 @@ const SECTIONS = {
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "roles.on", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
-  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch"],
+  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch", "codeHost.deployWorkflow", "codeHost.deployStatus"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel", "tracker.nextLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
@@ -1068,6 +1068,8 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="dispatch.intervalSec" value={d("dispatch.intervalSec")} error={errors["dispatch.intervalSec"]} onChange={set} label="looks every" hint="seconds between looks for ready issues, 15 to 600" def={defaults.dispatch.intervalSec} />
         <Text path="review.rounds" value={d("review.rounds")} error={errors["review.rounds"]} onChange={set} label="review rounds" hint="times a review requesting changes goes back to a builder, 0 to 10; after that it goes to you" def={defaults.review.rounds} />
         <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint={saved.workspace.baseBranch ? "where runs start from and pull requests go, the repository's default branch when empty. it must exist here or on origin" : "where runs start from and pull requests go. it must exist here or on origin"} def={saved.workspace.baseBranch ? undefined : state.baseBranch} defOf="the repository's" />
+        <Text path="codeHost.deployWorkflow" value={d("codeHost.deployWorkflow")} error={errors["codeHost.deployWorkflow"]} onChange={set} label="deploy workflow" hint="the workflow, by file name or name, whose runs on the base branch take a merge live; empty: deploys are not followed" />
+        <Text path="codeHost.deployStatus" value={d("codeHost.deployStatus")} error={errors["codeHost.deployStatus"]} onChange={set} label="deploy status" hint="the commit status on the base branch that says a deploy finished, for a deployer outside the workflows; set this or the workflow, not both" />
         <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
         <Text path="dispatch.keepRunsDays" value={d("dispatch.keepRunsDays")} error={errors["dispatch.keepRunsDays"]} onChange={set} label="keep run folders" hint="days a finished run's folder in .shogun/runs stays; its history stays on the board" def={defaults.dispatch.keepRunsDays} />

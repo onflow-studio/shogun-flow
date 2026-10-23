@@ -23,7 +23,7 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check, type Run } from "../checks.ts";
-import { ConfigSchema, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, deploySource, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -968,10 +968,10 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Where each merged pull request's deploy stands, by pull request, when the project follows deploys; undefined otherwise. */
-  const shippedOf = (p: Served) => (p.config.codeHost.deployWorkflow ? new Map(db.shipped(p.project).map((s) => [s.pr, { state: s.state, liveAt: s.live_at, url: s.deploy_url }])) : undefined);
+  const shippedOf = (p: Served) => (deploySource(p.config) ? new Map(db.shipped(p.project).map((s) => [s.pr, { state: s.state, liveAt: s.live_at, url: s.deploy_url }])) : undefined);
   /** The merged pull requests whose deploy failed, with the issue each came from, for Home's stopped items. */
   const deployFailedOf = (p: Served) => {
-    const failed = (p.config.codeHost.deployWorkflow ? db.shipped(p.project) : []).filter((s) => s.state === "failed");
+    const failed = (deploySource(p.config) ? db.shipped(p.project) : []).filter((s) => s.state === "failed");
     if (!failed.length) return undefined;
     const merged = db.mergedRuns(Date.now() - DEPLOY_WINDOW_MS, p.project);
     return failed.map((s) => {

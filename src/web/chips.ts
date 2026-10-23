@@ -34,6 +34,7 @@ export type ChipKind =
   | "conflicts:unknown"
   | "files"
   | "hold-label"
+  | "draft"
   | "held"
   | "doing"
   | "paused"
@@ -92,6 +93,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
 
   files: { means: "How many files the pull request changes, as the code host counts them.", next: "Nothing to do: a measure of how much there is to read.", help: "merging-from-the-board" },
   "hold-label": { means: "The pull request carries the hold label: auto-merge leaves it to you.", next: `${YOURS}merge it on Merge, or take the label off to let auto-merge take it.`, help: "merging-from-the-board" },
+  draft: { means: "The pull request is still a draft, which the code host will not merge.", next: `${NOTHING}shogun-flow marks it ready for review just before it merges it, and your merge button does too.`, help: "merging-from-the-board" },
   held: { means: "Auto-merge held this pull request back instead of merging it on its own, like one that changes the agents' own setup.", next: `${YOURS}read it, then merge it from here or on Merge.`, help: "merging-from-the-board" },
   doing: { means: "What shogun-flow is doing with the pull request right now, like bringing it up to date with its base.", next: `${NOTHING}it says when it is done.`, help: "merging-from-the-board" },
   paused: { means: "The run is paused on this card: its agent waits for your answer and does nothing meanwhile.", next: `${YOURS}answer it here; the run goes on at once.`, help: "the-board" },
