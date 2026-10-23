@@ -4068,6 +4068,41 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("is merged once green though an idle ci-fixer that already ended ready on it waits on the owner", async () => {
+    const reviewer = await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41, branch: reviewer.branch });
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    // The ci-fixer resolves it and ends ready while the checks run; then the session idles on the owner's reply.
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Merged main, kept both.\n\nREADY PR 41" });
+    expect(db.getRun(fixer.id)!.status).toBe("checking");
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Nothing more to do on my side." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.runEvents(reviewer.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
+  });
+
+  it("keeps waiting for a ci-fixer that has not ended ready on it", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Which side should win in health.ts?" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
   it("is updated when its base moves, and keeps its review when the update touches none of its files", async () => {
     const reviewer = await kept();
     tracker.behindBase.add(41);
