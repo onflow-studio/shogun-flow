@@ -853,7 +853,7 @@ export class RunManager {
         lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
         // A planner whose session cannot reach the tracker is handed the issue's comments.
         if (placeOf(role) === "plan" && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
-        workdir = await this.d.workspace.prepare(issue.id, branch, readOnly);
+        workdir = await this.d.workspace.prepare(issue.id, branch, readOnly, id);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
         // The agent and its account, once the checkout exists: an agent that cannot load its config there is passed over.
         picked = await this.pickFor(role, tier?.tier ?? null, workdir);
@@ -1030,13 +1030,18 @@ export class RunManager {
     const readOnly = this.readOnly(run.role);
     if (readOnly && existsSync(run.workdir)) return run;
     const gone = !existsSync(run.workdir);
-    const workdir = await this.withIssue(run.issue, () => this.d.workspace.prepare(run.issue, run.branch, readOnly)).catch((e: Error) => {
+    const workdir = await this.withIssue(run.issue, () => this.d.workspace.prepare(run.issue, run.branch, readOnly, this.reviewCheckout(run))).catch((e: Error) => {
       throw new Error(`${WORKTREE_MISSING}: ${e.message}`);
     });
     if (gone) this.event(run, "shogun", "run.worktree", `made the worktree again from ${run.branch}`);
     if (workdir === run.workdir) return run;
     this.d.db.updateRun(run.id, { workdir });
     return { ...run, workdir };
+  }
+
+  /** Older read-only runs used one checkout per issue; keep their saved path on resume and cleanup. */
+  private reviewCheckout(run: Run): string | undefined {
+    return run.workdir.endsWith(`/issue-${run.issue}-review`) ? undefined : run.id;
   }
 
   /**
@@ -2646,9 +2651,9 @@ export class RunManager {
     const readOnly = this.readOnly(run.role);
     // Under the issue's lock, so a run being started on the issue is either live already or starts after.
     const note = await this.withIssue(run.issue, async () =>
-      this.d.db.liveRuns(this.d.project).some((r) => r.workdir === run.workdir || (r.issue === run.issue && this.readOnly(r.role) === readOnly))
+      this.d.db.liveRuns(this.d.project).some((r) => r.workdir === run.workdir)
         ? "kept the worktree: a newer run on the issue works in it"
-        : await this.d.workspace.release(run.issue, readOnly).catch((e) => `kept: ${(e as Error).message}`),
+        : await this.d.workspace.release(run.issue, readOnly, readOnly ? this.reviewCheckout(run) : undefined).catch((e) => `kept: ${(e as Error).message}`),
     );
     this.event(run, "shogun", "cleanup", note);
   }

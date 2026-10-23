@@ -123,13 +123,13 @@ class FakeTracker implements Tracker, CodeHost {
 class FakeWorkspace implements Workspace {
   kind = "fake";
   log: string[] = [];
-  /** Where its checkouts are made: one folder per issue, and one more for a read-only run, as worktrees are. */
+  /** Where its checkouts are made: one folder per issue, and one per read-only run. */
   root = mkdtempSync(join(tmpdir(), "shogun-worktrees-"));
-  dirOf = (n: string, readOnly = false) => join(this.root, `issue-${n}${readOnly ? "-review" : ""}`);
-  prepare = async (n: string, branch: string, readOnly = false) => {
+  dirOf = (n: string, readOnly = false, runId?: string) => join(this.root, `issue-${n}${readOnly ? `-review${runId ? `-${runId}` : ""}` : ""}`);
+  prepare = async (n: string, branch: string, readOnly = false, runId?: string) => {
     if (readOnly) this.log.push(`prepare ${n} review ${branch}`);
-    mkdirSync(this.dirOf(n, readOnly), { recursive: true });
-    return this.dirOf(n, readOnly);
+    mkdirSync(this.dirOf(n, readOnly, runId), { recursive: true });
+    return this.dirOf(n, readOnly, runId);
   };
   /** The commit a checkout is at. */
   at: string | null = "1f3a9c0";
@@ -3790,7 +3790,10 @@ describe("roles on a trigger", () => {
     await built();
     const [security, reviewer] = db.liveRuns();
     expect(security).toMatchObject({ role: "security", pr: 41, branch: "shogun/7-add-a-health-endpoint", head: "1f3a9c0" });
-    expect(reviewer).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(reviewer).toMatchObject({ role: "reviewer", pr: 41, head: "1f3a9c0" });
+    expect(security!.workdir).not.toBe(reviewer!.workdir);
+    expect(existsSync(security!.workdir)).toBe(true);
+    expect(existsSync(reviewer!.workdir)).toBe(true);
     expect(launchScript(security!.id)).toContain("SHOGUN_READ_ONLY='1'");
     // One issue, one place: the roles reading its pull request take no new one.
     expect(new Set(db.liveRuns().map((r) => r.issue)).size).toBe(1);

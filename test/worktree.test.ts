@@ -41,6 +41,40 @@ describe("a worktree", () => {
     await expect(workspace.prepare("7", BRANCH)).rejects.toThrow(`is on elsewhere, not ${BRANCH}`);
   });
 
+  it("gives concurrent read-only runs separate checkouts of the same branch head", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    writeFileSync(join(builder, "health.ts"), "export const ok = true;\n");
+    git(builder, "add", "health.ts");
+    git(builder, "commit", "--quiet", "-m", "health");
+    const head = git(builder, "rev-parse", "HEAD");
+
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    const security = await workspace.prepare("7", BRANCH, true, "security-run");
+    expect(reviewer).not.toBe(security);
+    expect(git(reviewer, "rev-parse", "HEAD")).toBe(head);
+    expect(git(security, "rev-parse", "HEAD")).toBe(head);
+    expect(existsSync(join(reviewer, "health.ts"))).toBe(true);
+    expect(existsSync(join(security, "health.ts"))).toBe(true);
+
+    await workspace.release("7", true, "security-run");
+    expect(existsSync(reviewer)).toBe(true);
+    expect(existsSync(security)).toBe(false);
+  });
+
+  it("replaces a leftover review folder and removes one on release", async () => {
+    await workspace.prepare("7", BRANCH);
+    const dir = workspace.dirOf("7", true);
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "settings.json"), "{}");
+
+    expect(await workspace.prepare("7", BRANCH, true)).toBe(dir);
+    expect(existsSync(join(dir, ".git"))).toBe(true);
+    git(repo, "worktree", "remove", "--force", dir);
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    expect(await workspace.release("7", true)).toContain("removed");
+    expect(existsSync(dir)).toBe(false);
+  });
+
   it("runs no program a session's submodule-shaped folder names when the daemon checks it for changes", async () => {
     const dir = await workspace.prepare("7", BRANCH);
     // A git folder of the session's making, with a file system monitor, behind a gitlink in the worktree.
