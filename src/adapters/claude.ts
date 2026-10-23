@@ -776,6 +776,8 @@ export class ClaudeAgent implements Agent {
       permissions: { deny },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir, trackedSecrets(req.workdir)),
       // The status line after each turn: Claude Code pipes it the account's windows (`rate_limits`), which it reports to the daemon and prints.
+      // The repository's own settings load nothing, so its attribution is carried here.
+      ...req.attribution,
       ...(req.statusCommand ? { statusLine: { type: "command", command: req.statusCommand, padding: 0 } } : {}),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),

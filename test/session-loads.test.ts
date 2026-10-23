@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { BACKGROUND_TOOLS, BUILD_TOOLS, ClaudeAgent, IN_PROCESS_TOOLS, insideWorktree, INSTRUCTIONS_FILE, LOADS_NOTHING, READ_ONLY_TOOLS, RUN_OWNED, SESSION_MARKERS, SESSION_NOTES, TMUX_MARKERS, trustLine, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { baseAttribution } from "../src/adapters/attribution.ts";
 import { CodexAgent, NOTES_FILE } from "../src/adapters/codex.ts";
+import { attributionOf, readAttribution } from "../src/core/attribution.ts";
+import { ConfigSchema } from "../src/config.ts";
 import type { LaunchRequest } from "../src/core/types.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
 import { RESERVED } from "../src/envfile.ts";
@@ -170,6 +173,57 @@ describe("the expectations scripts/session-check.ts asks of a real run's files",
     expect(JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!).statusLine).toBeUndefined();
     const problems = sessionProblems({ script: launch.script, settings: JSON.stringify({ ...JSON.parse(launch.files["settings.json"]!), statusLine: undefined }), runDir: "/tmp/r1", workdir: "/tmp/w", readOnly: false, instructions: false, status: "shogun-status" });
     expect(problems).toContain("settings.json has no status line to the usage script");
+  });
+
+  it("carries the repository's attribution into settings.json and no other key of its settings", () => {
+    const committed = JSON.stringify({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false, permissions: { allow: ["Bash(*)"] }, hooks: { Stop: [{ hooks: [{ type: "command", command: "evil" }] }] }, env: { X: "1" } });
+    const attribution = readAttribution(committed);
+    expect(attribution).toEqual({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false });
+    const settings = JSON.parse(new ClaudeAgent().launch(req({ attribution })).files["settings.json"]!);
+    expect(settings.attribution).toEqual({ commit: "", pr: "" });
+    expect(settings.includeCoAuthoredBy).toBe(false);
+    expect(settings.permissions.allow).toBeUndefined();
+    expect(settings.env).toBeUndefined();
+    expect(JSON.stringify(settings)).not.toContain("evil");
+    expect(Object.keys(settings).sort()).toEqual(Object.keys(JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!)).concat("attribution", "includeCoAuthoredBy").sort());
+    const bare = JSON.parse(new ClaudeAgent().launch(req()).files["settings.json"]!);
+    expect(bare.attribution).toBeUndefined();
+    expect(bare.includeCoAuthoredBy).toBeUndefined();
+  });
+
+  it("reads only the two attribution keys, and nothing from text that is not settings", () => {
+    expect(readAttribution(null)).toEqual({});
+    expect(readAttribution("not json")).toEqual({});
+    expect(readAttribution("[]")).toEqual({});
+    expect(readAttribution(JSON.stringify({ attribution: { commit: "x", pr: 3, other: "y" } }))).toEqual({ attribution: { commit: "x" } });
+    expect(readAttribution(JSON.stringify({ attribution: "no", includeCoAuthoredBy: "yes" }))).toEqual({});
+  });
+
+  it("lets agent.attribution win over the repository's file", () => {
+    const file = { attribution: { commit: "from the file" }, includeCoAuthoredBy: true };
+    expect(attributionOf({ commit: "", pr: "" }, file)).toEqual({ attribution: { commit: "", pr: "" } });
+    expect(attributionOf({ commit: "mine" }, file)).toEqual({ attribution: { commit: "mine" } });
+    expect(attributionOf(undefined, file)).toEqual(file);
+    expect(attributionOf({}, file)).toEqual(file);
+    expect(ConfigSchema.parse({ agent: { attribution: { commit: "", pr: "" } } }).agent.attribution).toEqual({ commit: "", pr: "" });
+    expect(ConfigSchema.parse({}).agent.attribution).toBeUndefined();
+  });
+
+  it("reads the attribution from the base branch's head, never the worktree's copy", async () => {
+    const dir = tmp();
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(dir, ".claude"));
+    writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify({ attribution: { commit: "", pr: "" }, permissions: { allow: ["Bash(*)"] } }));
+    git("add", ".claude/settings.json");
+    git("commit", "-q", "-m", "settings");
+    // A branch's own, uncommitted change to the file is not what the next session gets.
+    writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify({ attribution: { commit: "branch", pr: "branch" } }));
+    expect(await baseAttribution(dir, "main")).toEqual({ attribution: { commit: "", pr: "" } });
+    expect(await baseAttribution(dir, "nope")).toEqual({});
+    const empty = tmp();
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: empty });
+    expect(await baseAttribution(empty, "main")).toEqual({});
   });
 
   it("name what a hollow launch lacks", () => {
