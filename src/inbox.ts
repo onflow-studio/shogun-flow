@@ -93,13 +93,18 @@ const ASKS_OWNER = new RegExp(
   "i",
 );
 
+/** A line the owner wrote: an input line behind a prompt mark, or the note broadcast to every agent. */
+const OWNERS_WORDS = /^\s*[>›❯]|NOTE FROM THE OWNER/i;
+
 /**
  * The first sentence of an agent's text that asks the owner to run or decide something, cut to a
  * line; null when it asks nothing. An idle card is not rewritten by triage, so its line is read here.
  */
 export function ownerAsk(...texts: Array<string | null | undefined>): string | null {
   for (const text of texts) {
-    for (const part of (text ?? "").split(/\n+|(?<=[.!?])\s+/)) {
+    // A screen capture holds the owner's own words: input lines (`> …`) and the note sent to every agent.
+    const theirs = (text ?? "").split("\n").filter((line) => !OWNERS_WORDS.test(line)).join("\n");
+    for (const part of theirs.split(/\n+|(?<=[.!?])\s+/)) {
       const sentence = part.replace(/^[^\p{L}\p{N}`]+/u, "").trim();
       if (sentence.length > 12 && ASKS_OWNER.test(sentence)) return words(sentence, 160);
     }

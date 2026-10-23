@@ -296,6 +296,15 @@ describe("an idle card's line", () => {
     }
   });
 
+  it("never takes the owner's own words on a screen capture as the agent's ask", () => {
+    const screen = "⏺ Pushed.\n\n> please run the tests again\n\n⏺ Done, tests are green.\n\n> \n? for shortcuts";
+    expect(ownerAsk(screen)).toBeNull();
+    expect(ownerAsk("NOTE FROM THE OWNER: please run the lint before you push")).toBeNull();
+    expect(ownerAsk("❯ please run the tests again", "› could you restart it")).toBeNull();
+    expect(idle("the session is waiting for input", screen).needs).toBe("The ci-fixer stopped and waits for you: reply to set it going again.");
+    expect(ownerAsk(`${screen}\n⏺ Please run the migration by hand.`)).toBe("Please run the migration by hand.");
+  });
+
   it("reads past a screen marker to the ask", () => {
     expect(ownerAsk("⏺ Please run the migration by hand.")).toBe("Please run the migration by hand.");
   });
