@@ -16,6 +16,7 @@ import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
+import { allowable, allowLabel, closedHost, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
@@ -1059,6 +1060,26 @@ export function makeApi(d: ApiDeps): Hono {
       if (proposalOf(card)?.kind === "triage-rule") p.runs.learn.choose(card, body.option ?? -1);
       else if (body.option === 0) await applyProposal(p, card);
       else declineProposal(p, card);
+      return c.json({ ok: true });
+    }
+    const label = body.option !== undefined ? card.choices[body.option]?.label : body.text;
+    const host = label ? hostOfChoice(label) : null;
+    const offersAllow = card.choices.some((choice) => {
+      const choiceHost = hostOfChoice(choice.label);
+      return choiceHost !== null && choice.label === allowLabel(choiceHost);
+    });
+    const offered = host !== null && card.choices.some((choice) => choice.label === allowLabel(host));
+    // Only an answer naming a host the card offers, or one this machine never opens, is a host allow: "Allow overwrite" or "allow it" is the agent's.
+    if (offersAllow && host && (offered || closedHost(host))) {
+      if (card.status !== "open") return c.json({ error: "this card is no longer open" }, 400);
+      if (!allowable(host)) return c.json({ error: "this machine stays closed to sessions" }, 400);
+      const run = card.run_id ? db.getRun(card.run_id) : null;
+      if (!run || !p.runs.wasRefused(run, host)) return c.json({ error: "this host was not refused on this run" }, 400);
+      if (!p.config.agent.hosts.some((item) => item.toLowerCase() === host)) {
+        const updated = await applyConfig(p, { agent: { hosts: [...p.config.agent.hosts, host] } }, "owner");
+        if (updated.status !== 200) return c.json(updated.body, updated.status);
+      }
+      await p.runs.allowHost(card.id, host);
       return c.json({ ok: true });
     }
     await p.runs.answer(card.id, body);

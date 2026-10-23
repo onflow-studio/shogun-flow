@@ -27,7 +27,7 @@ import { CODEX_BOUNDARY } from "../trust.ts";
 import { listedServers, mcpValue } from "../../bin/shogun-codex-mcp.mjs";
 import { runCommit } from "../../bin/shogun-guard.mjs";
 import { PKG_ROOT } from "../paths.ts";
-import { CACHES, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
+import { CACHES, ClaudeAgent, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -489,6 +489,7 @@ export class CodexAgent implements Agent {
 
   readonly kind = "codex";
   readonly bin = "codex";
+  readonly allowedHosts = HOSTS;
   readonly setup = { install: "install the Codex CLI: npm install -g @openai/codex (macOS: brew install codex)", status: ["login", "status"], login: "run: codex login" };
   readonly ask = "ask one question at a time by ending your turn with it: the question on a line of its own, then two or three short options, each on its own line lettered `A)`, `B)`, `C)`, your recommendation first and marked `(Recommended)`. Nothing after the options. shogun-flow turns it into a card in the owner's inbox and types the answer back to you.";
   readonly asksInText = true;
@@ -564,7 +565,7 @@ export class CodexAgent implements Agent {
       ...workdirLines(req.workdir),
       `mcp="$(${shq(process.execPath)} ${shq(MCP_BIN)} ${shq(`${req.runDir}/mcp.json`)} -- ${baseFlags(req.workdir).map(shq).join(" ")})"`,
       // The owner's notes come after the prompt, read at the exec like it, from the run's own file.
-      req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)}${notes ? `; printf '\\n\\n'; cat ${shq(`${req.runDir}/${NOTES_FILE}`)}` : ""})"`,
+      req.resume?.sessionId ? `exec codex resume ${flags.join(" ")} ${shq(req.resume.sessionId)} ${shq(req.resume.note ?? RESUMED)}` : `exec codex ${flags.join(" ")} "$(cat ${shq(req.promptFile)}${notes ? `; printf '\\n\\n'; cat ${shq(`${req.runDir}/${NOTES_FILE}`)}` : ""})"`,
       "",
     ].join("\n");
     return { files: { "hooks.toml": `${hooksConfig(hooks)}\n`, "permissions.toml": `${permissionsConfig(req, closed, gitDir, ownGitDir)}\n`, "mcp.json": `${JSON.stringify(req.mcpServers ?? {})}\n`, ...(notes ? { [NOTES_FILE]: `${notes}\n` } : {}) }, script };
@@ -583,11 +584,14 @@ export class CodexAgent implements Agent {
       case "GuardCommit":
         return [{ kind: "guard-commit", verb: p.verb === "push" ? "push" : "commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "" }];
       case "PostToolUse": {
-        if (p.tool_name === "Bash" && /gh pr (create|view)|git push/.test(commandOf(input))) {
+        if (p.tool_name !== "Bash") return [];
+        const command = commandOf(input);
+        const output: AgentSignal = { kind: "output", text: ClaudeAgent.responseText(p.tool_response), toolUseId: typeof p.tool_use_id === "string" ? p.tool_use_id : null, command, errors: String((p.tool_response as { stderr?: unknown } | null)?.stderr ?? p.stderr ?? "") };
+        if (/gh pr (create|view)|git push/.test(command)) {
           const pr = findPr(JSON.stringify(p.tool_response ?? ""));
-          return pr ? [{ kind: "pr", number: pr }] : [];
+          return pr ? [output, { kind: "pr", number: pr }] : [output];
         }
-        return [];
+        return [output];
       }
       case "PermissionRequest":
         return [{ kind: "permission", message: toolSummary(String(p.tool_name ?? "tool"), input) }];
