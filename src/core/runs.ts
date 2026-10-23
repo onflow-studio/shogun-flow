@@ -8,11 +8,13 @@ import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:f
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
+import { type AuditInput, auditState } from "../audit.ts";
+import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { type Parts, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
@@ -20,7 +22,7 @@ import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./a
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
@@ -30,7 +32,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
@@ -76,6 +78,10 @@ export interface RunDeps {
   attribution?(): Promise<Attribution>;
   hookCommand(event: string): string;
   guardCommand: string;
+  /** The shell command that runs `shogun-issue` (`bin/shogun-issue.mjs`), put on every run session's PATH (`launchScript`); none, and no session has it. */
+  issueCommand?: string;
+  /** The tracker's labels and Linear states that say where an issue stands for `issueList` (`auditState`), its skip labels among them; left out, none is skipped and every issue is not queued. */
+  issueLabels?(): IssueLabels;
   /** The agent's status line after each turn, which reports the account's windows (`bin/shogun-status.mjs`); none, and no window is measured from sessions. */
   statusCommand?: string;
   /** Told after each turn of a run: the daemon reads the account's windows from the agent's own CLI when it can (Codex). */
@@ -148,6 +154,30 @@ const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUC
 
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue (`src/core/outcome.ts`). */
 export { SCHEDULED };
+
+/** What `issueList` reads where an issue stands with: the tracker's labels, the skip labels, and Linear's ready and next states when they are states. */
+export type IssueLabels = AuditInput["tracker"] & { readyState?: string; nextState?: string };
+
+/** One issue as a run's `shogun-issue` reads it: the tracker's fields, its ref, and where it stands for shogun-flow in words (`STATE_WORDS`, or `closed`). */
+export interface IssueItem {
+  id: string;
+  ref: string;
+  title: string;
+  url: string;
+  labels: string[];
+  /** The tracker's state by name (Linear's); null where it has none. */
+  state: string | null;
+  closed: boolean;
+  closedAt: number | null;
+  stands: string;
+  body: string;
+}
+
+/** How many issues a run may file and comment on through `shogun-issue`, together: a runaway session does not flood the tracker. */
+export const ISSUE_WRITES_A_RUN = 10;
+/** How many issues a search answers with unless asked for fewer or more, and the most a list or a search answers with. */
+export const ISSUE_SEARCH_LIMIT = 20;
+export const ISSUE_LIST_MAX = 500;
 /** How many issues a role on the project may queue to plan a day through its report (`QUEUE TO PLAN: #12, #34`). */
 export const QUEUE_A_DAY = 2;
 
@@ -881,8 +911,8 @@ export class RunManager {
         tier = await this.tierFor(issue, role, after);
         // A builder in a serial lane is told what it merges after.
         lane = placeOf(role) === "build" && !after ? laneText(issue, this.lanes(), await this.laneHolds()) : "";
-        // A planner whose session cannot reach the tracker is handed the issue's comments.
-        if (placeOf(role) === "plan" && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
+        // A planner whose session cannot reach the tracker (the daemon writes its plan, `describe`) is handed the issue's comments.
+        if (placeOf(role) === "plan" && this.d.tracker.describe && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly, id);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
         // The agent and its account, once the checkout exists: an agent that cannot load its config there is passed over.
@@ -1003,6 +1033,19 @@ export class RunManager {
     return run;
   }
 
+  /**
+   * `shogun-issue` in the run's own `bin/`, a folder its session cannot write: a wrapper that runs
+   * `issueCommand`. What the session's environment gets: that folder first on PATH, and
+   * `SHOGUN_ISSUES` for the agent's sandbox and the guard. Nothing without `issueCommand`.
+   */
+  private issueBin(runDir: string): Record<string, string> {
+    if (!this.d.issueCommand) return {};
+    const bin = join(runDir, "bin");
+    makeRunDir(bin);
+    writePrivate(join(bin, "shogun-issue"), `#!/bin/sh\nexec ${this.d.issueCommand} "$@"\n`, 0o700);
+    return { SHOGUN_ISSUES: "1", PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+  }
+
   /** Writes what the agent needs into the run's directory; returns the script that starts its session. */
   private async launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null; note?: string }): Promise<string> {
     const runDir = join(this.d.dataDir, "runs", run.id);
@@ -1015,6 +1058,7 @@ export class RunManager {
     if (envFile?.logins?.length) this.d.db.addEvent(this.d.project, run.id, "shogun", "env.logins-dropped", `not passed to the session: ${envFile.logins.join(", ")}, a GitHub login inside the sandbox`);
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
+    const issues = this.issueBin(runDir);
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
     const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
     const baseModel = agent === this.d.agent ? settings.model : null;
@@ -1041,7 +1085,7 @@ export class RunManager {
       // Claude always gets an explicit model; Codex uses its own default when none is named.
       model: launchModel,
       effort: tiered?.effort ?? null,
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...issues, ...accountEnv(account) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
@@ -2509,22 +2553,104 @@ export class RunManager {
     return proposals;
   }
 
-  /** A new issue the owner accepted: filed through the tracker as `issues/new` does (an `issue.opened` event, the id noted as seen), then queued to build when the proposal said so. */
+  /** A new issue the owner accepted: filed as `fileIssue` files one, then queued to build when the proposal said so. */
   private async fileProposed(p: IssueProposal, by: string, runId: string | null, note: string): Promise<string> {
-    const refused = fileRefusal(p);
+    const issue = await this.fileIssue(p.title ?? "", p.body ?? "", by, runId);
+    if (p.build) {
+      await this.d.tracker.mark(issue.id, "ready", note);
+      this.d.db.addEvent(this.d.project, runId, by, "issues.mark", `queued ${issueRef(issue.id)} to build: the product manager's proposal`);
+    }
+    return issue.id;
+  }
+
+  /**
+   * Files a new issue through the tracker, on no queue and with no label, as `issues/new` does: within
+   * `fileRefusal`'s limits, the id noted as seen (so the audit writes no second `issue.opened`), and an
+   * `issue.opened` event by `by` on the run. `session`: the run's own session asked (`shogun-issue
+   * create`), which `ISSUE_WRITES_A_RUN` holds.
+   */
+  async fileIssue(title: string, body: string, by: string, runId: string | null, session = false): Promise<Issue> {
+    const refused = fileRefusal({ move: "file", title, body });
     if (refused) throw new Error(refused);
     const t = this.d.tracker;
     if (!t.create) throw new Error(`the ${t.kind} tracker cannot file an issue from here`);
-    const issue = await t.create(p.title ?? "", (p.body ?? "").trim());
+    if (session && runId) this.issueWritesLeft(runId, `file "${title.trim()}"`.slice(0, 120));
+    const issue = await t.create(title.trim(), body.trim());
     const key = `${this.d.project}:issues.seen`;
     const raw = this.d.db.setting(key);
     if (raw) this.d.db.setSetting(key, JSON.stringify([...(JSON.parse(raw) as string[]), issue.id].slice(-2000)));
     this.d.db.addEvent(this.d.project, runId, by, "issue.opened", `${issueRef(issue.id)} ${issue.title}`.slice(0, 300));
-    if (p.build) {
-      await t.mark(issue.id, "ready", note);
-      this.d.db.addEvent(this.d.project, runId, by, "issues.mark", `queued ${issueRef(issue.id)} to build: the product manager's proposal`);
+    this.d.changed();
+    return issue;
+  }
+
+  /** A run's comment on any issue of the project's tracker (`shogun-issue comment`): an `issue.comment` event names the issue, never the body. */
+  async commentIssue(issue: string, body: string, run: Run): Promise<void> {
+    const t = this.d.tracker;
+    if (!t.comment) throw new Error(`the ${t.kind} tracker cannot comment on an issue from here`);
+    const text = body.trim();
+    if (!text) throw new Error("the comment is empty");
+    if (text.length > BODY_MAX) throw new Error(`a comment of at most ${BODY_MAX} characters (this one has ${text.length})`);
+    this.issueWritesLeft(run.id, `comment on ${issueRef(issue)}`);
+    await t.comment(issue, text);
+    this.event(run, run.role, "issue.comment", `commented on ${issueRef(issue)}`);
+    this.d.changed();
+  }
+
+  /** Throws once the run filed and commented `ISSUE_WRITES_A_RUN` times, with an `issues.skipped` event saying what it asked. */
+  private issueWritesLeft(runId: string, asked: string): void {
+    const used = this.d.db.runEventsOf(runId, ["issue.opened", "issue.comment"], ISSUE_WRITES_A_RUN).length;
+    if (used < ISSUE_WRITES_A_RUN) return;
+    const run = this.d.db.getRun(runId);
+    this.d.db.addEvent(this.d.project, runId, "shogun", "issues.skipped", `${run?.role ?? "the run"} asked to ${asked}, but filed and commented ${ISSUE_WRITES_A_RUN} times already`);
+    throw new Error(`this run filed issues and commented ${ISSUE_WRITES_A_RUN} times already, the most one run may: say what is left in your report instead`);
+  }
+
+  /**
+   * The issues for a run's `shogun-issue list`: with `search`, the tracker's search (in any state,
+   * newest first); without, every open issue and the parked ones (`Tracker.parked`), but those a skip
+   * label holds, oldest first. Each says where it stands for shogun-flow.
+   */
+  async issueList(o: { search?: string; limit?: number } = {}): Promise<IssueItem[]> {
+    const t = this.d.tracker;
+    const search = o.search?.trim();
+    const limit = Math.min(Math.max(1, o.limit ?? (search ? ISSUE_SEARCH_LIMIT : ISSUE_LIST_MAX)), ISSUE_LIST_MAX);
+    if (search) {
+      if (!t.search) throw new Error(`the ${t.kind} tracker cannot search its issues from here: list them without --search`);
+      return this.issueItems((await t.search(search, limit)).slice(0, limit));
     }
-    return issue.id;
+    const [open, parked] = await Promise.all([t.open(), t.parked ? t.parked() : Promise.resolve([])]);
+    const byId = new Map([...open, ...parked].map((i) => [i.id, i]));
+    const skip = this.d.issueLabels?.().skipLabels ?? [];
+    const issues = [...byId.values()].filter((i) => !skipLabel(i, skip)).sort((a, b) => issueOrder(a.id, b.id));
+    return this.issueItems(issues.slice(0, limit));
+  }
+
+  /** One issue for a run's `shogun-issue view`, with its comments where the tracker reads them; null when there is no such issue. */
+  async issueView(id: string): Promise<{ issue: IssueItem; comments: string | null } | null> {
+    const issue = await this.d.tracker.issue(id);
+    if (!issue) return null;
+    const comments = this.d.tracker.comments ? await this.d.tracker.comments(id).catch((e: Error) => `(the comments could not be read: ${e.message})`) : null;
+    return { issue: this.issueItems([issue])[0]!, comments };
+  }
+
+  /** The issues as `shogun-issue` shows them: where each stands as the audit says it (Linear's ready and next states by name), `closed` for a closed one. */
+  private issueItems(issues: Issue[]): IssueItem[] {
+    const labels = this.d.issueLabels?.();
+    const inState = (name?: string) => (name ? issues.filter((i) => i.state?.toLowerCase() === name.toLowerCase()).map((i) => i.id) : []);
+    const state = labels ? auditState({ tracker: labels, live: this.d.db.liveRuns(this.d.project).map((r) => r.issue), ready: inState(labels.readyState), next: inState(labels.nextState) }) : () => "open" as const;
+    return issues.map((i) => ({
+      id: i.id,
+      ref: issueRef(i.id),
+      title: i.title,
+      url: i.url,
+      labels: i.labels,
+      state: i.state ?? null,
+      closed: i.closed === true,
+      closedAt: i.closed ? (i.closedAt ?? null) : null,
+      stands: i.closed ? "closed" : STATE_WORDS[state(i)],
+      body: i.body,
+    }));
   }
 
   /** The owner's (or, after the wait, shogun-flow's) accept: the move is written through the tracker, with an event. */

@@ -19,6 +19,8 @@ export interface Issue {
   state?: string;
   /** True when the issue is closed; left out when the tracker does not say. */
   closed?: boolean;
+  /** When it closed, in milliseconds; null while it is open, left out when the tracker does not say. */
+  closedAt?: number | null;
   /** The tracker's estimate in points (Linear's), read as a tier (`src/core/tiers.ts`); left out where the tracker has none, or none is set. */
   estimate?: number | null;
 }
@@ -119,8 +121,14 @@ export interface Tracker {
    * Left out, the planner writes the plan into the issue itself (GitHub, through `gh`).
    */
   describe?(issue: string, body: string): Promise<void>;
-  /** The issue's comments, oldest first, as plain text (author, date, body), cut to a few; for a planner that cannot read them itself. */
+  /** The issue's comments, oldest first, as plain text (author, date, body), cut to a few: for a planner that cannot read them itself, and a run's `shogun-issue view`. */
   comments?(issue: string): Promise<string>;
+  /** Comments on any issue of the project's tracker (a run's `shogun-issue comment`), always: whatever `tracker.comment` says. Left out, a run cannot comment through it. */
+  comment?(issue: string, body: string): Promise<void>;
+  /** Issues in any state whose title matches the words, newest first, at most `limit` (a run's `shogun-issue list --search`). Left out, a run cannot search. */
+  search?(words: string, limit: number): Promise<Issue[]>;
+  /** The issues in the parking states the config names (Linear's later, won't-do and waiting states), whatever type the tracker gives those states. Left out where a parked issue is open, and in `open()` already (GitHub). */
+  parked?(): Promise<Issue[]>;
   /**
    * The planner ended: `planned` on `PLAN READY`, `blocked` on `PLAN BLOCKED`. `ready` when the
    * issue was moved to the ready queue (nothing more to ask), `moved` when it moved elsewhere,

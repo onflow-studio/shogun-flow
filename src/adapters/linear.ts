@@ -7,6 +7,7 @@
 // writes the plan it gives back into the description. Pull requests stay with the code host.
 import type { Check } from "../checks.ts";
 import type { Issue, Tracker } from "../core/types.ts";
+import { commentsText } from "./comments.ts";
 
 export const LINEAR_API_KEY_ENV = "LINEAR_API_KEY";
 export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
@@ -311,23 +312,58 @@ export class LinearTracker implements Tracker {
     await this.gql(`mutation Describe($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id: found.id, input: { description: body } });
   }
 
-  /**
-   * The issue's comments for a planner, oldest first: the last `COMMENTS_MAX`, each with its author
-   * and day, cut to `COMMENTS_CHARS` from the oldest end; `(no comments)` without any.
-   */
+  /** The issue's comments for a planner and `shogun-issue view`, as `commentsText` cuts them. */
   async comments(issue: string): Promise<string> {
     const d = await this.gql<{ issue: { team?: { key: string }; comments: { nodes: Array<{ body: string; createdAt: string; user: { name: string } | null }> } } | null }>(
       `query Comments($id: String!) { issue(id: $id) { team { key } comments(first: 100) { nodes { body createdAt user { name } } } } }`,
       { id: issue },
     );
     if (!d.issue || d.issue.team?.key !== this.opts().team) throw new Error(`linear: ${issue} was not found in the team ${this.opts().team}`);
-    const all = [...d.issue.comments.nodes].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    const kept = all.slice(-COMMENTS_MAX).map((c) => `${c.user?.name ?? "someone"}, ${c.createdAt.slice(0, 10)}:\n${c.body.trim()}`);
-    while (kept.length > 1 && kept.join("\n\n").length > COMMENTS_CHARS) kept.shift();
-    if (!kept.length) return "(no comments)";
-    const left = all.length - kept.length;
-    const text = kept.join("\n\n");
-    return `${left ? `(${left} older comment${left === 1 ? "" : "s"} left out)\n\n` : ""}${text.length > COMMENTS_CHARS ? `${text.slice(0, COMMENTS_CHARS)}…` : text}`;
+    return commentsText(d.issue.comments.nodes.map((c) => ({ author: c.user?.name ?? null, createdAt: c.createdAt, body: c.body })));
+  }
+
+  /** A comment on any issue of the team, posted whatever `comments` says: a run asked for it. */
+  async comment(issue: string, body: string): Promise<void> {
+    const found = await this.find(issue);
+    if (!found) throw new Error(`linear: ${issue} was not found in the team ${this.opts().team}`);
+    await this.gql(`mutation Comment($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId: found.id, body } });
+  }
+
+  /**
+   * The team's issues in any state whose title holds every word (`containsIgnoreCase`, at most
+   * `SEARCH_WORDS` of them), the most recently updated first. Linear matches titles only: the roles
+   * search for titles they wrote themselves.
+   */
+  async search(words: string, limit: number): Promise<Issue[]> {
+    const terms = words.split(/\s+/).filter(Boolean).slice(0, SEARCH_WORDS);
+    if (!terms.length) throw new Error("linear: a search needs at least one word");
+    const filter = { team: { key: { eq: this.opts().team } }, and: terms.map((w) => ({ title: { containsIgnoreCase: w } })) };
+    const d = await this.gql<{ issues: { nodes: Array<LinearIssue & { state: { type: string; name: string }; completedAt: string | null; canceledAt: string | null }> } }>(
+      `query Search($filter: IssueFilter, $first: Int) { issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { ${ISSUE} state { type name } completedAt canceledAt } } }`,
+      { filter, first: limit },
+    );
+    return d.issues.nodes.map((i) => {
+      const closed = !isOpen(i.state);
+      const at = i.completedAt ?? i.canceledAt;
+      return { ...toIssue(i), state: i.state.name, closed, closedAt: closed && at ? Date.parse(at) : null };
+    });
+  }
+
+  /**
+   * The team's issues in the parking states the config names (later, won't do, waiting), whatever
+   * type Linear gives them, each named as the team spells it; none named, nothing is asked.
+   */
+  async parked(): Promise<Issue[]> {
+    const o = this.opts();
+    const wanted = [o.later, o.wontDo, o.waiting].flatMap((p) => (p && "state" in p ? [p.state.toLowerCase()] : []));
+    if (!wanted.length) return [];
+    const names = (await this.team()).states.nodes.filter((s) => wanted.includes(s.name.toLowerCase())).map((s) => s.name);
+    if (!names.length) return [];
+    const d = await this.gql<{ issues: { nodes: Array<LinearIssue & { state: { type: string; name: string } }> } }>(
+      `query Parked($filter: IssueFilter) { issues(filter: $filter, first: ${OPEN_PAGE}) { nodes { ${ISSUE} state { type name } } } }`,
+      { filter: { team: { key: { eq: o.team } }, state: { name: { in: names } } } },
+    );
+    return d.issues.nodes.sort((a, b) => a.number - b.number).map((i) => ({ ...toIssue(i), state: i.state.name }));
   }
 
   /**
@@ -365,7 +401,7 @@ export class LinearTracker implements Tracker {
 
   async issue(id: string): Promise<Issue | null> {
     const found = await this.find(id);
-    return found ? { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state) } : {}) } : null;
+    return found ? { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state), ...(found.state.name ? { state: found.state.name } : {}) } : {}) } : null;
   }
 
   /**
@@ -399,10 +435,16 @@ export class LinearTracker implements Tracker {
     await this.update(issue, { state: this.opts().states.working, remove: [...this.readyLabel(), ...(plan ? [plan] : [])] }, note);
   }
 
-  /** Filed in the configured team, in the state Linear gives a new issue there, with no label. */
+  /**
+   * Filed in the configured team on no queue: in the state an issue taken off the queue goes to
+   * (`offState`: the backlog, else a not started state, never the ready or the plan state), whatever
+   * state the team gives a new issue, which can be the ready state; with no label.
+   */
   async create(title: string, body: string): Promise<Issue> {
     const team = await this.team();
-    const d = await this.gql<{ issueCreate: { success: boolean; issue: LinearIssue | null } }>(`mutation Create($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { ${ISSUE} } } }`, { input: { teamId: team.id, title, description: body } });
+    const r = this.opts().ready;
+    const stateId = await this.stateId(await this.offState("state" in r ? r.state : ""));
+    const d = await this.gql<{ issueCreate: { success: boolean; issue: LinearIssue | null } }>(`mutation Create($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { ${ISSUE} } } }`, { input: { teamId: team.id, title, description: body, stateId } });
     if (!d.issueCreate.success || !d.issueCreate.issue) throw new Error(`linear: the team ${team.key} did not take the new issue`);
     return toIssue(d.issueCreate.issue);
   }
@@ -509,9 +551,8 @@ export class LinearTracker implements Tracker {
 /** 20 pages of 50: a backlog beyond 1000 open issues is audited in part. */
 const MAX_PAGES = 20;
 
-/** What a planner is given of an issue's comments: the last 20, at most 8000 characters. */
-const COMMENTS_MAX = 20;
-const COMMENTS_CHARS = 8000;
+/** The most words a search sends Linear, each one more filter on the title. */
+const SEARCH_WORDS = 6;
 
 const KEY_FIX = `create a personal API key in Linear (Settings, Security & access) and set it on the board's settings, or export it as ${LINEAR_API_KEY_ENV}`;
 
