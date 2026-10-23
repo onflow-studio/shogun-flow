@@ -128,9 +128,9 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
 }
 
 /**
- * Whether the models the tier table and the roles name for an agent are ones it offers: a warning
- * naming each one it does not, since a run on it starts on the agent's default instead. Null when
- * nothing is named for the agent or it cannot say what it offers.
+ * Whether the models the tier table and roles name for an agent are ones it offers: warn about
+ * unknown names, which fall back to Claude's built-in medium model or Codex's default. Claude
+ * always shows its resolved tiers and fallback; Codex returns null when no model is named.
  */
 export function modelsCheck(agent: Agent, config: Config, roles: Role[], kinds: string[], offered: (agent: Agent) => string[] | null): Check | null {
   const roleModels = roles.map((r) => ({ name: r.name, model: r.model, kinds: agentKinds(r.agent ?? config.agent.kind, placeOf(r), AGENT_KINDS) }));

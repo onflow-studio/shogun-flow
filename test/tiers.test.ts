@@ -13,9 +13,14 @@ describe("Claude's reported model", () => {
     expect(claudeModelMatches("sonnet", "claude-opus-5-5-20261001")).toBe(false);
     expect(claudeModelMatches("claude-sonnet-5-5-20261001", "claude-sonnet-5-5-20261001")).toBe(true);
     expect(claudeModelMatches("claude-sonnet-5-5-20261001", "claude-sonnet-5-5-20261002")).toBe(false);
+    expect(claudeModelMatches("claude-sonnet-4-5", "claude-sonnet-4-5-20250929")).toBe(true);
+    expect(claudeModelMatches("claude-sonnet-4-5", "claude-sonnet-4-5-20250929-extra")).toBe(false);
     expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5")).toBe(true);
     expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5-20261001")).toBe(true);
     expect(claudeModelMatches("global.anthropic.claude-sonnet-5-5", "claude-opus-5-5")).toBe(false);
+    expect(claudeModelMatches("opusplan", "claude-opus-5-5-20261001")).toBe(true);
+    expect(claudeModelMatches("opusplan", "claude-sonnet-5-5-20261001")).toBe(true);
+    expect(claudeModelMatches("opusplan", "claude-haiku-5-5-20261001")).toBe(false);
   });
 });
 

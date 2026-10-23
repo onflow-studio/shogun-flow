@@ -153,13 +153,13 @@ export function claudeLaunchModel(o: { role?: string | null; table?: TierTable |
   return o.role ?? tierLaunch(o.table, "claude", o.tier)?.model ?? o.base ?? DEFAULT_TIERS.medium.claude.model;
 }
 
-/** Aliases name a family; explicit model IDs name one model. Bedrock profiles include a region prefix. */
+/** Aliases name a family; explicit model IDs may gain a date. Bedrock profiles include a region prefix. */
 export function claudeModelMatches(launched: string, reported: string): boolean {
   const model = launched.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
   const actual = reported.replace(/^(?:global|us|eu|apac)\.anthropic\./, "");
   if (["sonnet", "opus", "haiku"].includes(model)) return actual.startsWith(`claude-${model}-`);
-  if (model !== launched) return actual === model || actual.startsWith(`${model}-20`);
-  return model === actual;
+  if (model === "opusplan") return actual.startsWith("claude-opus-") || actual.startsWith("claude-sonnet-");
+  return actual === model || (model.startsWith("claude-") && !/-\d{8}$/.test(model) && actual.startsWith(`${model}-`) && /^\d{8}$/.test(actual.slice(model.length + 1)));
 }
 
 /**

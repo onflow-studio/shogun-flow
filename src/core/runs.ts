@@ -1021,7 +1021,7 @@ export class RunManager {
       workdir: run.workdir,
       promptFile,
       permissions: settings.permissions,
-      // The configured model is the configured agent's: another agent takes its own default.
+      // Claude always gets an explicit model; Codex uses its own default when none is named.
       model: launchModel,
       effort: tiered?.effort ?? null,
       env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...accountEnv(account) },
