@@ -118,7 +118,7 @@ describe("Jarvis's settings tools", () => {
   });
 
   it("allows exactly its list, and makes nested patches", () => {
-    expect(Object.keys(CHANGEABLE).sort()).toEqual(["agent.model", "codeHost.deployWorkflow", "dispatch.intervalSec", "dispatch.keepRunsDays", "dispatch.maxAgents", "dispatch.pull", "notify.ntfy.enabled", "tracker.comment"]);
+    expect(Object.keys(CHANGEABLE).sort()).toEqual(["agent.model", "codeHost.deployStatus", "codeHost.deployWorkflow", "dispatch.intervalSec", "dispatch.keepRunsDays", "dispatch.maxAgents", "dispatch.pull", "notify.ntfy.enabled", "tracker.comment"]);
     expect(patchOf("notify.ntfy.enabled", true)).toEqual({ notify: { ntfy: { enabled: true } } });
   });
 });

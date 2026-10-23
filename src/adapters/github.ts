@@ -412,6 +412,18 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return parseDeploys(out).filter((r) => r.startedAt >= since);
   }
 
+  /** The base branch's commits since `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
+  async deployStatuses(context: string, base: string, since: number): Promise<DeployRun[]> {
+    const commits = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since).toISOString()}&per_page=30`, "--jq", "[.[] | {sha, html_url}]"])) as Array<{ sha: string; html_url: string }>;
+    const runs: DeployRun[] = [];
+    for (const commit of commits) {
+      const statuses = await this.gh(["api", `repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "--jq", "[.[] | {id, state, context, target_url, created_at}]"]);
+      const run = parseStatusDeploys(commit, statuses, context);
+      if (run && run.startedAt >= since) runs.push(run);
+    }
+    return runs;
+  }
+
   /** Starts a workflow run again, all of its jobs. */
   async rerunWorkflow(runId: number): Promise<void> {
     await this.gh(["run", "rerun", String(runId)]);
@@ -482,6 +494,32 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const changed = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"])) as string[];
     return changed.filter((f) => own.has(f));
   }
+}
+
+/**
+ * A commit's statuses of one context as a deploy: the earliest status is when it started (and its id the
+ * deploy's, the same while it goes from pending to done), the latest says where it stands. Null when the
+ * commit carries no status of that context.
+ */
+export function parseStatusDeploys(commit: { sha: string; html_url: string }, statusesJson: string, context: string): DeployRun | null {
+  const rows = (JSON.parse(statusesJson || "[]") as Array<{ id: number; state: string; context: string; target_url?: string | null; created_at: string }>)
+    .filter((s) => s.context === context)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+  const first = rows[0];
+  const last = rows.at(-1);
+  if (!first || !last) return null;
+  const pending = last.state === "pending";
+  const conclusion: DeployRun["conclusion"] = pending ? null : last.state === "success" ? "success" : "failure";
+  return {
+    id: first.id,
+    name: context,
+    status: pending ? "in_progress" : "completed",
+    conclusion,
+    head: commit.sha,
+    startedAt: Date.parse(first.created_at),
+    finishedAt: pending ? null : Date.parse(last.created_at),
+    url: last.target_url || commit.html_url,
+  };
 }
 
 /** `gh run list --json …` as deploy runs: status and conclusion in lower case, the times as numbers; a row that is not a run is left out. */

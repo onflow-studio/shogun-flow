@@ -111,8 +111,11 @@ export const ConfigSchema = z.object({
     .object({
       /** The deploy workflow (its file name, `deploy.yml`, or its name) whose runs on the base branch say when a merge went live; unset = deploys are not followed. */
       deployWorkflow: z.string().trim().min(1).max(200).nullable().default(null),
+      /** The commit status context (`deploy/production`) whose state on the base branch's commits says a deploy finished, for a deployer outside the repository's workflows; unset = deploys are not followed this way. Not with `deployWorkflow`. */
+      deployStatus: z.string().trim().min(1).max(200).nullable().default(null),
     })
-    .prefault({}),
+    .prefault({})
+    .refine((c) => !(c.deployWorkflow && c.deployStatus), { message: "name a deploy workflow or a deploy status, not both", path: ["deployStatus"] }),
   dispatch: z
     .object({
       maxAgents: z.number().int().min(1).max(20).default(3),
@@ -183,6 +186,13 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+
+/** How the project follows its deploys: a workflow's runs or a commit status on the base branch; null when it does not. */
+export function deploySource(config: Config): { kind: "workflow" | "status"; name: string } | null {
+  if (config.codeHost.deployWorkflow) return { kind: "workflow", name: config.codeHost.deployWorkflow };
+  if (config.codeHost.deployStatus) return { kind: "status", name: config.codeHost.deployStatus };
+  return null;
+}
 
 /** The switches the built-in roles had before every role could be turned off by name. */
 export const ROLE_SWITCHES = { reviewer: "review", planner: "plan", "ci-fixer": "ciFixer" } as const;
