@@ -117,7 +117,7 @@ describe("the inbox's items", () => {
 
 describe("the open item", () => {
   const detail = (c: ReturnType<typeof card>, merge?: Parameters<typeof ItemDetail>[0]["merge"]) =>
-    renderToStaticMarkup(h(ItemDetail, { item: inboxItem(c), merge, roleIndex: () => 0, onBack: noop, onError: noop, mergeArmed: false, setMergeArmed: noop }));
+    renderToStaticMarkup(h(ItemDetail, { item: inboxItem(c), merge, roleIndex: () => 0, onBack: noop, onError: noop, mergeArmed: false, setMergeArmed: noop, choiceArmed: null, setChoiceArmed: noop }));
 
   it("shows its own actions, primary first, and never a bare done", () => {
     for (const c of every) expect(detail(c)).not.toContain(`<span class="label">done</span>`);
@@ -233,7 +233,7 @@ describe("a stuck issue's card, on no run", () => {
   });
 
   it("renders without a run: the issue's link, the choices and what it waits for", () => {
-    const html = renderToStaticMarkup(h(ItemDetail, { item: inboxItem(stuck()), merge: undefined, roleIndex: () => 0, onBack: noop, onError: noop, mergeArmed: false, setMergeArmed: noop }));
+    const html = renderToStaticMarkup(h(ItemDetail, { item: inboxItem(stuck()), merge: undefined, roleIndex: () => 0, onBack: noop, onError: noop, mergeArmed: false, setMergeArmed: noop, choiceArmed: null, setChoiceArmed: noop }));
     expect(html).toContain('href="https://example.com/acme/widgets/issues/204"');
     expect(html).toContain("issue #204");
     for (const label of ["queue #331 too", "plan it first", "skip the wait", "what it waits for", "#331 Add the gadget"]) expect(html).toContain(label);
