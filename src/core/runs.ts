@@ -250,6 +250,12 @@ function accountEnv(account: Account | null): Record<string, string> {
   return name;
 }
 
+/** GitHub's issue view also returns pull requests; their address identifies the kind. */
+function pullRequestNumber(issue: Issue): number | null {
+  const match = /\/pull\/(\d+)(?:\/|[?#]|$)/.exec(issue.url);
+  return match ? Number(match[1]) : null;
+}
+
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
 
 /** Why a reviewed pull request is handed over or merged. */
@@ -4709,8 +4715,8 @@ export class RunManager {
   /**
    * The probe for the work a run says it waits for, when it is open work of this project: an issue
    * the tracker finds open, not the run's own and not merged by a run here (a number the tracker
-   * does not find may be a pull request); an open pull request that is not the run's own; the base
-   * branch while its checks are red. Null otherwise, and on any read that fails.
+   * returns as a pull request, or does not find, may be a pull request); an open pull request that
+   * is not the run's own; the base branch while its checks are red. Null on any read that fails.
    */
   async resolveWait(run: Run, ref: WorkRef): Promise<Probe | null> {
     const prWait = async (n: number): Promise<Probe | null> => {
@@ -4722,7 +4728,11 @@ export class RunManager {
       if (ref.kind === "pr") return await prWait(ref.pr);
       if (ref.id === run.issue || this.d.db.issueRuns(this.d.project, ref.id).some((r) => r.merged_at != null)) return null;
       const issue = await this.d.tracker.issue(ref.id);
-      if (issue) return issue.closed ? null : { kind: "work", issue: issue.id };
+      if (issue) {
+        const pr = pullRequestNumber(issue);
+        if (pr != null) return await prWait(pr);
+        return issue.closed ? null : { kind: "work", issue: issue.id };
+      }
       return /^\d+$/.test(ref.id) ? await prWait(Number(ref.id)) : null;
     } catch {
       return null;
@@ -4746,7 +4756,7 @@ export class RunManager {
       const key = `${project}:${BLOCKER}${id}`;
       if (onTheWay.has(id) || this.parkOf(id) || db.setting(key)) continue;
       const blocker = await tracker.issue(id).catch(() => null);
-      if (!blocker || blocker.closed) continue;
+      if (!blocker || blocker.closed || pullRequestNumber(blocker)) continue;
       const as = queueAs(blocker);
       db.setSetting(key, JSON.stringify({ for: issue, as }));
       if (!as) continue;
@@ -4775,7 +4785,14 @@ export class RunManager {
         // Merged by a run here is landed, with no call; else the tracker says whether it is closed.
         if (this.d.db.issueRuns(this.d.project, probe.issue).some((r) => r.merged_at != null)) return { work: "merged" };
         const issue = await this.d.tracker.issue(probe.issue);
-        if (issue) return { work: issue.closed ? "closed" : "open" };
+        if (issue) {
+          const number = pullRequestNumber(issue);
+          if (number != null) {
+            const pr = await this.d.codeHost.pr(number);
+            return pr ? { work: pr.state === "merged" ? "merged" : "open" } : {};
+          }
+          return { work: issue.closed ? "closed" : "open" };
+        }
         // A number the tracker does not find may be a pull request: the owner's `wait for #41` on one.
         const pr = /^\d+$/.test(probe.issue) ? await this.d.codeHost.pr(Number(probe.issue)) : null;
         return pr ? { work: pr.state === "merged" ? "merged" : "open" } : {};

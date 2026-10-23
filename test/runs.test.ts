@@ -5308,6 +5308,46 @@ describe("a builder that only waits for other work of the project", () => {
     expect(labels()[0]).toEqual(["shogun", "issues.unpark", "#7 queued to build again: pull request #42 landed"]);
   });
 
+  it("treats a bare number returned by the tracker as a pull request, without queueing or clearing it on close", async () => {
+    const issue = tracker.issue;
+    tracker.issue = async (id) => id === "42"
+      ? { ...OTHER, id, url: "https://github.com/acme/widgets/pull/42" }
+      : issue(id);
+    const run = await block("waits for #42: it adds the helper");
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for pull request #42" });
+    expect(runs.parks()).toMatchObject([{ probe: { kind: "work-pr", pr: 42 } }]);
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log).not.toContain("mark 42 ready");
+
+    tracker.state = "closed";
+    const now = Date.now();
+    await runs.probes(now);
+    expect(runs.parks()).toHaveLength(1);
+    tracker.mergedPrs.add(42);
+    await runs.probes(now + WORK_PROBE_MS);
+    expect(runs.parks()).toEqual([]);
+
+    // A previously stored work park must not label a PR or clear when it merely closes.
+    tracker.mergedPrs.delete(42);
+    await runs.park("7", { kind: "work", issue: "42" }, "shogun", Date.now(), { auto: true });
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log).not.toContain("mark 42 ready");
+    await runs.probes(Date.now());
+    expect(runs.parks()).toHaveLength(1);
+  });
+
+  it("opens the ordinary card when a bare number is the run's own pull request", async () => {
+    const issue = tracker.issue;
+    tracker.issue = async (id) => id === "41"
+      ? { ...ISSUE, id, url: "https://github.com/acme/widgets/pull/41" }
+      : issue(id);
+    const run = await block("waits for #41: it adds the helper");
+    expect(db.openCards(run.id).map((c) => [c.kind, c.question])).toEqual([["blocked", "waits for #41: it adds the helper"]]);
+    expect(types(run.id)).not.toContain("park.wait");
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log).not.toContain("mark 7 waiting");
+  });
+
   it("opens the ordinary blocked card when the line names a closed or unknown issue, its own issue or pull request, or two issues", async () => {
     tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "7" ? ISSUE : null);
     for (const reason of ["waits for #8: it adds the table", "waits for #99", "waits for #7 to merge first", "after PR #41 merges", "waits for #8 and #9"]) {
