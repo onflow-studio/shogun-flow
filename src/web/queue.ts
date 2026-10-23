@@ -3,7 +3,7 @@
 // the page follows at once; the pipeline adds why each one is held, and the planner's runs and plans.
 import type { IssueAudit } from "./api.ts";
 import { type Hold, holdOf, type PipelineView } from "../pipeline.ts";
-import type { DispatchPlan } from "../core/dispatcher.ts";
+import { type DispatchPlan, forAPlace, placeHeld, waitNowKind } from "../core/dispatcher.ts";
 import type { Issue } from "../core/types.ts";
 
 /** The latest dispatch plan, and the project's cap, for an issue the pipeline does not list yet. */
@@ -12,7 +12,6 @@ export interface PlanningPlan {
   cap: number;
 }
 
-const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
 const QUEUED = "queued: the next pass picks it up";
 /** The reasons of an issue that goes as soon as its turn comes. */
 const MOVING = ["next to start", "next to plan", QUEUED];
@@ -20,12 +19,12 @@ const MOVING = ["next to start", "next to plan", QUEUED];
 /** What the dispatcher says, or would say on its next pass, of a queued issue the pipeline does not list. */
 function dispatcherReason(id: string, waits: string | null, d: PlanningPlan | undefined): string {
   const plan = d?.plan;
-  const own = plan?.waiting.find((w) => w.issue.id === id && w.reason !== "already has a run");
+  const own = plan?.waiting.find((w) => w.issue.id === id && waitNowKind(w) !== "run");
   if (own) return own.reason;
   if (plan?.start.some((i) => i.id === id)) return "next to start";
   if (waits) return waits;
   if (plan?.held) return plan.held;
-  if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find((w) => forAPlace(w.reason))?.reason ?? `the cap of ${d!.cap} is reached`;
+  if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find(placeHeld)?.reason ?? `the cap of ${d!.cap} is reached`;
   return QUEUED;
 }
 
@@ -113,6 +112,6 @@ export function queueRows(
   const items = (pipeline?.stages ?? []).filter((s) => s.key === "waiting" || s.key === "planning").flatMap((s) => s.items.filter((x) => x.run == null));
   return [
     ...plan.start.map((issue) => ({ issue, reason: plan.planning.includes(issue.id) ? (dry ? "would plan now" : "planning") : dry ? "would start now" : "starting" })),
-    ...plan.waiting.filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, ...holdOf(items.find((x) => x.issue === w.issue.id), w.reason) })),
+    ...plan.waiting.filter((w) => waitNowKind(w) !== "run").map((w) => ({ issue: w.issue, ...holdOf(items.find((x) => x.issue === w.issue.id), w.reason) })),
   ].filter((q) => !working.has(q.issue.id));
 }

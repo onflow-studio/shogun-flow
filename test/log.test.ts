@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Db } from "../src/core/db.ts";
-import type { DispatchPlan } from "../src/core/dispatcher.ts";
+import { type DispatchPlan, planDispatch } from "../src/core/dispatcher.ts";
 import type { Issue } from "../src/core/types.ts";
 import { dispatchLine, errorText, eventLine, FileLog, formatEntry, tailLog } from "../src/log.ts";
 import { statusLog } from "../src/main.ts";
@@ -81,6 +81,12 @@ describe("the daemon's log", () => {
     db.addEvent("acme/widgets", "run-1", "shogun", "status", "working → done");
     expect(lines).toEqual(["acme/widgets dispatcher dispatch.held: held: load 3 per core (limit 2)", "acme/widgets run run-1 shogun status: working → done"]);
     db.close();
+  });
+
+  it("says an issue to plan waits to be planned, and what holds it afterwards", () => {
+    const toPlan = [{ ...issue("ENG-133"), blockedBy: ["ENG-126", "ENG-127"] }, issue("ENG-140")];
+    const line = dispatchLine([{ project: "p", plan: planDispatch({ mode: "live", cap: 3, ready: [], toPlan, live: ["a", "b", "c"] }), live: 3, cap: 3 }]);
+    expect(line).toBe("dispatch: p ENG-133 to plan once a place is free (then waits for ENG-126, ENG-127) · ENG-140 the cap of 3 is reached · 3 of 3 working");
   });
 
   it("says what a dispatch pass decided for every project in one line", () => {

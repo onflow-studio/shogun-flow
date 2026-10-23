@@ -2,7 +2,7 @@
 // latest dispatch plan, the live runs, the open cards, the handed-over and merged pull requests).
 // Nothing is kept for it and the tracker carries no stage. Pure: the API gathers the inputs.
 import type { Config } from "./config.ts";
-import { waitsFor, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
+import { waitsFor, waitNowKind, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { LineItem } from "./core/runs.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
@@ -145,7 +145,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
   const started = new Set(i.live.map((r) => r.issue));
   const queued: Array<{ issue: Issue; held: string | null }> = [
     ...(i.plan?.start ?? []).map((issue) => ({ issue, held: i.mode === "dry" ? "off until the project is live" : null })),
-    ...(i.plan?.waiting ?? []).filter((w) => w.reason !== "already has a run").map((w) => ({ issue: w.issue, held: w.reason })),
+    ...(i.plan?.waiting ?? []).filter((w) => waitNowKind(w) !== "run").map((w) => ({ issue: w.issue, held: w.reason })),
   ].filter((q) => !started.has(q.issue.id));
   const waiting = queued.filter((q) => !toPlan.has(q.issue.id)).map((q) => issueItem(q.issue, q.held));
 
