@@ -42,6 +42,8 @@ export interface PrState {
   mergeable: boolean | null;
   /** The owner marked it to stay unmerged until they say so. */
   held: boolean;
+  /** Still a draft, which the code host will not merge; left out when the code host has no drafts. */
+  draft?: boolean;
   /** The paths its diff changes; null when the code host could not list them all. */
   files: string[] | null;
   /** The names of its checks that fail; left out when the code host does not name them. */
@@ -138,6 +140,8 @@ export interface CodeHost {
   pr(number: number): Promise<PrState | null>;
   /** Merges the pull request if `head` is still its head commit; throws with the reason when the code host refuses. */
   merge(pr: number, method: MergeMethod, head: string): Promise<void>;
+  /** Takes the pull request out of draft, which a merge needs; throws with the reason when the code host refuses. Left out, the code host has no drafts. */
+  readyForReview?(pr: number): Promise<void>;
   /**
    * Brings the base branch into the pull request's branch with a merge commit, if `head` is still
    * its head; never a rebase or a force-push. The code host may make the commit a moment later.

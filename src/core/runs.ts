@@ -402,6 +402,8 @@ export interface MergeItem {
   checks: Checks | null;
   mergeable: boolean | null;
   held: boolean;
+  /** Still a draft: it is marked ready when it is merged. */
+  draft?: boolean;
   /** The merged pull request it reverts, when it is the owner's revert. */
   reverts: number | null;
   /** What auto-merge does with it, in a line. */
@@ -2227,11 +2229,25 @@ export class RunManager {
     if (behind === null) return this.queue(run, `it could not be told whether it is up to date with ${base}`);
     if (behind) return this.update(run, state, `it is behind ${base}`);
     try {
+      await this.undraft(run, state, "shogun");
+    } catch (e) {
+      const reason = `it is a draft and could not be marked ready: ${(e as Error).message}`;
+      this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${reason}`);
+      return this.finishReady(run, pr, state.url, `${REVIEWED}; merging it failed: ${reason}`);
+    }
+    try {
       await this.d.codeHost.merge(pr, merge.method, run.head!);
     } catch (e) {
       return this.update(run, state, (e as Error).message);
     }
     return this.finishMerged(run, pr, merge.method, REVIEWED);
+  }
+
+  /** A draft pull request is marked ready before it is merged, which the code host refuses on a draft; throws with the reason when it cannot. */
+  private async undraft(run: Run, state: PrState, who: "shogun" | "owner"): Promise<void> {
+    if (!state.draft || !this.d.codeHost.readyForReview) return;
+    await this.d.codeHost.readyForReview(run.pr!);
+    this.event(run, who, "pr.ready", `pull request #${run.pr} was a draft: marked ready for review before the merge`);
   }
 
   /**
@@ -3076,7 +3092,7 @@ export class RunManager {
         const isQueued = queued.has(run.pr!);
         // The review's chip says it is read again; the line does not say it twice.
         const now = review.reread && doing.get(run.pr!) === REREAD ? null : (doing.get(run.pr!) ?? null);
-        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, reverts: run.reverts ?? null, auto, noChecks, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
+        return { issue: run.issue, title: run.title, url: run.url, run: run.id, role: run.role, pr: run.pr!, prUrl: pr?.url ?? null, review, checks: pr?.checks ?? null, mergeable: pr?.mergeable ?? null, held: pr?.held ?? false, draft: pr?.draft ?? false, reverts: run.reverts ?? null, auto, noChecks, refused, doing: isQueued ? `${now ? `${now} · ` : ""}${QUEUED}` : now, queued: isQueued, files: pr?.files?.length ?? null, at: run.ended_at ?? run.started_at };
       }),
     );
   }
@@ -3119,6 +3135,7 @@ export class RunManager {
     if (behind) return this.updateForOwner(run, state, "owner");
     const { method } = this.d.settings().merge;
     try {
+      await this.undraft(run, state, "owner");
       await this.d.codeHost.merge(pr, method, state.head);
     } catch (e) {
       const reason = (e as Error).message;
@@ -3315,6 +3332,7 @@ export class RunManager {
       this.d.changed();
       const { method } = this.d.settings().merge;
       try {
+        await this.undraft(run, state, "shogun");
         await this.d.codeHost.merge(pr, method, state.head);
       } catch (e) {
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: ${(e as Error).message}`);
