@@ -3,9 +3,9 @@
 // readiness check's second half), how text typed into its input is submitted (`codexUnsent`,
 // `typedText`), and the folder it trusts (`trustConfig`).
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { gitResult, loneGit, runCommit } from "../bin/shogun-guard.mjs";
 import { hooksPinned } from "../src/adapters/claude.ts";
@@ -56,6 +56,16 @@ const env = (home: string) => ({ PATH: process.env.PATH ?? "", HOME: home });
 const checks = () => readdirSync(tmpdir()).filter((n) => n.startsWith("shogun-commit-check-"));
 const worktrees = (dir: string) => git(dir, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length;
 
+/**
+ * The guard as Codex runs it on a shell command: the payload on stdin, the run's environment, `--commit` with what git is set to
+ * (`gitDir`: the repository's git folder, the checkout's own unless said). Without `--commit` (`commit: false`), as a Claude Code session's guard.
+ */
+const guard = (dir: string, command: string, extra: Record<string, string> = {}, o: { gitDir?: string; commit?: boolean } = {}) => {
+  const flags = o.commit === false ? [] : ["--commit", JSON.stringify(hooksPinned(o.gitDir ?? join(dir, ".git")))];
+  const r = spawnSync(process.execPath, [GUARD, "--closed", "[]", ...flags], { input: JSON.stringify({ cwd: dir, tool_name: "Bash", tool_input: { command } }), env: { ...env(dir), SHOGUN_WORKTREE: dir, ...extra }, encoding: "utf8" });
+  return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+};
+
 describe("loneGit: the git commit and push lines the guard runs itself", () => {
   it("takes git commit alone, its words as bash passes them", () => {
     expect(loneGit(`git commit -m "Add the health endpoint"`)).toEqual({ args: ["commit", "-m", "Add the health endpoint"], verb: "commit" });
@@ -83,7 +93,10 @@ describe("loneGit: the git commit and push lines the guard runs itself", () => {
       "/usr/bin/git commit -m x",
       "env git commit -m x",
       "FOO=1 git commit -m x",
-      "git -C /elsewhere commit -m x",
+      "git -C a -C b commit -m x",
+      "git -C commit -m x",
+      "git --git-dir=sub/.git commit -m x",
+      "git -c user.name=x -C sub commit -m x",
       "cd sub && git commit -m x",
     ])
       expect(loneGit(line, "/tmp/run-1"), line).toBeNull();
@@ -94,6 +107,13 @@ describe("loneGit: the git commit and push lines the guard runs itself", () => {
     expect(loneGit("git push -u origin HEAD")).toEqual({ args: ["push", "-u", "origin", "HEAD"], verb: "push" });
     expect(loneGit("git push origin HEAD && gh pr create")).toBeNull();
     expect(loneGit("git push -o ci.skip=$TMPDIR", "")).toMatchObject({ why: expect.stringContaining("git push") });
+  });
+
+  it("takes one -C <path> before the verb out of git's arguments, as the folder to make it in", () => {
+    expect(loneGit("git -C vendor/plugin commit -m x")).toEqual({ args: ["commit", "-m", "x"], verb: "commit", dir: "vendor/plugin" });
+    expect(loneGit("git -C /elsewhere commit -m x")).toEqual({ args: ["commit", "-m", "x"], verb: "commit", dir: "/elsewhere" });
+    expect(loneGit("git --no-pager -C 'vendor/my plugin' push origin HEAD")).toEqual({ args: ["--no-pager", "push", "origin", "HEAD"], verb: "push", dir: "vendor/my plugin" });
+    expect(loneGit("git -C ~/plugin commit -m x")).toMatchObject({ why: expect.stringContaining("~") });
   });
 
   it("refuses a lone commit it could not pass on as bash would", () => {
@@ -123,12 +143,6 @@ describe("loneGit: the git commit and push lines the guard runs itself", () => {
 });
 
 describe("the guard making a Codex session's commit (--commit)", () => {
-  /** The guard as Codex runs it on a shell command: the payload on stdin, the run's environment, `--commit` with what git is set to. */
-  const guard = (dir: string, command: string, extra: Record<string, string> = {}) => {
-    const r = spawnSync(process.execPath, [GUARD, "--closed", "[]", "--commit", JSON.stringify(hooksPinned(join(dir, ".git")))], { input: JSON.stringify({ cwd: dir, tool_name: "Bash", tool_input: { command } }), env: { ...env(dir), SHOGUN_WORKTREE: dir, ...extra }, encoding: "utf8" });
-    return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
-  };
-
   it("makes a signed commit whose hook writes outside the worktree, and hands back its output as a denied call's reason", () => {
     const dir = repo();
     signs(dir, true);
@@ -198,6 +212,166 @@ describe("the guard making a Codex session's commit (--commit)", () => {
   it("is told to the daemon as a guard-commit signal, push or commit", () => {
     expect(new CodexAgent().signals("GuardCommit", { exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" })).toEqual([{ kind: "guard-commit", verb: "commit", exit: 0, line: "[shogun/7-x 1a2b3c4] Add a" }]);
     expect(new CodexAgent().signals("GuardCommit", { verb: "push", exit: 0, line: "To example.com:acme/widgets" })).toEqual([{ kind: "guard-commit", verb: "push", exit: 0, line: "To example.com:acme/widgets" }]);
+    expect(new CodexAgent().signals("GuardCommit", { exit: 0, line: "[detached HEAD 5d6e7f8] Fix the plugin", dir: "vendor/plugin" })).toEqual([{ kind: "guard-commit", verb: "commit", exit: 0, line: "[detached HEAD 5d6e7f8] Fix the plugin", dir: "vendor/plugin" }]);
+  });
+});
+
+describe("the guard making a Codex session's commit in a submodule of its worktree (git -C)", () => {
+  const BRANCH = "shogun/7-fix-the-plugin";
+
+  /** A script that leaves a mark when it runs: what the submodule's own hooks and config would run if git read them. */
+  const marker = (name: string) => {
+    const mark = join(tmp(), `${name}-ran`);
+    const script = join(tmp(), name);
+    writeFileSync(script, `#!/bin/sh\ndate > "${mark}"\ncat\n`, { mode: 0o755 });
+    return { mark, script };
+  };
+
+  /**
+   * A plugin repository, and a parent with it as a submodule; a linked worktree of the parent on the run's branch, with the
+   * submodule set up, its git folder under the worktree's own folder's `modules/`. The submodule's own git folder carries a
+   * pre-commit and a pre-push hook, a gpg.program, signing on and a clean filter, none of which may run.
+   */
+  const fixture = () => {
+    const plugin = join(tmp(), "plugin");
+    mkdirSync(plugin);
+    git(plugin, "init", "--quiet", "-b", "main");
+    git(plugin, "config", "user.name", "Sam Lee");
+    git(plugin, "config", "user.email", "sam@example.com");
+    writeFileSync(join(plugin, "index.js"), "export const a = 1;\n");
+    git(plugin, "add", "index.js");
+    git(plugin, "commit", "--quiet", "-m", "first");
+    const parent = repo();
+    git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", plugin, "vendor/plugin");
+    git(parent, "commit", "--quiet", "-m", "Add the plugin");
+    const wt = join(tmp(), "issue-7");
+    git(parent, "worktree", "add", "--quiet", "-b", BRANCH, wt);
+    git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet");
+    const sub = join(wt, "vendor", "plugin");
+    const subGit = join(parent, ".git", "worktrees", "issue-7", "modules", "vendor", "plugin");
+    expect(realpathSync(join(sub, readFileSync(join(sub, ".git"), "utf8").replace(/^gitdir: /, "").trim()))).toBe(subGit);
+    const hook = marker("pre-commit");
+    const prePush = marker("pre-push");
+    const signer = marker("gpg");
+    const filter = marker("clean");
+    writeFileSync(join(subGit, "hooks", "pre-commit"), `#!/bin/sh\n"${hook.script}" </dev/null\n`, { mode: 0o755 });
+    writeFileSync(join(subGit, "hooks", "pre-push"), `#!/bin/sh\n"${prePush.script}" </dev/null\n`, { mode: 0o755 });
+    git(sub, "config", "commit.gpgsign", "true");
+    git(sub, "config", "gpg.program", signer.script);
+    git(sub, "config", "filter.mark.clean", filter.script);
+    const runDir = tmp();
+    const run = { SHOGUN_RUN_ID: "r1", SHOGUN_RUN_DIR: runDir, SHOGUN_PORT_FILE: join(runDir, "no-daemon.json"), SHOGUN_BRANCH: BRANCH, SHOGUN_BASE_BRANCH: "main" };
+    const at = (command: string, extra: Record<string, string> = {}, o: { commit?: boolean } = {}) => guard(wt, command, { ...run, ...extra }, { gitDir: join(parent, ".git"), ...o });
+    const heads = () => [git(wt, "rev-parse", "HEAD"), git(sub, "rev-parse", "HEAD")];
+    return { plugin, parent, wt, sub, subGit, runDir, at, heads, marks: [hook.mark, prePush.mark, signer.mark, filter.mark] };
+  };
+
+  /** A change staged in the submodule, then a tracked file touched under a filter its own config names, so a commit reading that config would run it. */
+  const stage = (sub: string, n: number) => {
+    writeFileSync(join(sub, `fix-${n}.js`), `export const fix = ${n};\n`);
+    git(sub, "add", `fix-${n}.js`);
+    writeFileSync(join(sub, ".gitattributes"), "index.js filter=mark\n");
+    writeFileSync(join(sub, "index.js"), "export const a = 1;\n");
+  };
+
+  const reason = (r: { out: string }) => (JSON.parse(r.out) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } }).hookSpecificOutput;
+
+  it("makes the commit in the submodule through a git folder of its own, signing as the worktree's and running none of the submodule's hooks or config", () => {
+    const { parent, wt, sub, runDir, at, marks } = fixture();
+    const top = git(wt, "rev-parse", "HEAD");
+    const before = git(sub, "rev-parse", "HEAD");
+    stage(sub, 1);
+    const r = at('git -C vendor/plugin commit -m "Fix the plugin"');
+    expect(r).toMatchObject({ status: 0 });
+    expect(reason(r).permissionDecision).toBe("deny");
+    expect(reason(r).permissionDecisionReason).toMatch(/^shogun-flow ran this commit outside the sandbox: /);
+    expect(reason(r).permissionDecisionReason).toContain("The commit is made in vendor/plugin");
+    expect(reason(r).permissionDecisionReason).toContain("run git add vendor/plugin, then git commit alone on its line");
+    // Detached, as a submodule is checked out: HEAD moved, with the reflog git keeps for a commit.
+    expect(git(sub, "log", "-1", "--format=%s %an")).toBe("Fix the plugin Alex Rivera");
+    expect(git(sub, "rev-parse", "HEAD^")).toBe(before);
+    expect(git(sub, "log", "-g", "-1", "--format=%gs", "HEAD")).toBe("commit: Fix the plugin");
+    expect(git(sub, "cat-file", "-p", "HEAD")).not.toContain("SIGNATURE");
+    expect(git(wt, "rev-parse", "HEAD")).toBe(top);
+    expect(JSON.parse(readFileSync(join(runDir, "spool.jsonl"), "utf8").trim())).toMatchObject({ event: "GuardCommit", payload: { verb: "commit", exit: 0, dir: "vendor/plugin" } });
+    for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
+    // On a branch, with signing set in the repository's own config: the branch moves, and the commit is signed.
+    // The filter's attributes out first: the test's own git reads the submodule's config.
+    rmSync(join(sub, ".gitattributes"));
+    signs(parent, true);
+    git(sub, "checkout", "--quiet", "-b", BRANCH);
+    stage(sub, 2);
+    const signed = at("git -C vendor/plugin commit -m 'Fix it again'");
+    expect(reason(signed).permissionDecisionReason).toMatch(/do not run it again/);
+    expect(git(sub, "log", "-1", "--format=%s", BRANCH)).toBe("Fix it again");
+    expect(git(sub, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+    expect(git(sub, "cat-file", "-p", "HEAD")).toContain("BEGIN SSH SIGNATURE");
+    expect(git(sub, "log", "-g", "-1", "--format=%gs", BRANCH)).toBe("commit: Fix it again");
+    for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
+    expect(readdirSync(runDir)).toEqual(["spool.jsonl"]);
+    // As the result says, the worktree records it once added by name.
+    git(wt, "add", "vendor/plugin");
+    expect(git(wt, "ls-files", "--stage", "vendor/plugin")).toContain(git(sub, "rev-parse", "HEAD"));
+  });
+
+  it("refuses a folder that is not a submodule of the worktree, a git folder anywhere but the worktree's own, and a commit with no run folder", () => {
+    const { parent, wt, sub, at, heads } = fixture();
+    stage(sub, 1);
+    const outside = join(dirname(wt), "outside");
+    mkdirSync(outside);
+    git(outside, "init", "--quiet", "-b", "main");
+    git(outside, "-c", "user.name=Sam Lee", "-c", "user.email=sam@example.com", "commit", "--quiet", "--allow-empty", "-m", "first");
+    const nested = join(wt, "scratch");
+    mkdirSync(nested);
+    git(nested, "init", "--quiet", "-b", "main");
+    const was = heads();
+    const refused = (command: string, extra: Record<string, string> = {}) => {
+      const r = at(command, extra);
+      expect(r, command).toMatchObject({ status: 2, out: "" });
+      return r.err;
+    };
+    expect(refused("git -C ../outside commit --allow-empty -m x")).toContain("only a submodule of the worktree");
+    expect(refused(`git -C ${outside} commit --allow-empty -m x`)).toContain("only a submodule of the worktree");
+    expect(refused("git -C scratch commit --allow-empty -m x")).toContain("only a submodule of the worktree");
+    expect(refused("git -C vendor/plugin commit -m x", { SHOGUN_RUN_DIR: "" })).toContain("no run folder");
+    // A .git file pointing at the main checkout's clone of the submodule, or at another repository.
+    const dotGit = readFileSync(join(sub, ".git"), "utf8");
+    for (const elsewhere of [join(parent, ".git", "modules", "vendor", "plugin"), join(outside, ".git")]) {
+      expect(existsSync(elsewhere)).toBe(true);
+      writeFileSync(join(sub, ".git"), `gitdir: ${elsewhere}\n`);
+      expect(refused("git -C vendor/plugin commit -m x")).toContain("only a submodule of the worktree");
+    }
+    writeFileSync(join(sub, ".git"), dotGit);
+    expect(heads()).toEqual(was);
+    expect(git(outside, "log", "--format=%s")).toBe("first");
+    // cd into it is answered with the -C form; a Claude Code session's guard, without --commit, refuses -C as it did.
+    expect(refused("cd vendor/plugin && git commit -m x")).toContain("git -C vendor/plugin commit");
+    expect(at("git -C vendor/plugin commit -m x", {}, { commit: false })).toMatchObject({ status: 2 });
+    expect(heads()).toEqual(was);
+  });
+
+  it("pushes the submodule's HEAD to the run's branch at the url the repository's config names, and refuses any other branch", () => {
+    const { parent, sub, at, runDir, marks } = fixture();
+    const named = join(tmp(), "plugin.git");
+    const decoy = join(tmp(), "decoy.git");
+    for (const bare of [named, decoy]) git(tmp(), "init", "--quiet", "--bare", bare);
+    git(parent, "config", "submodule.vendor/plugin.url", named);
+    git(sub, "config", "remote.origin.url", decoy);
+    stage(sub, 1);
+    expect(at('git -C vendor/plugin commit -m "Fix the plugin"')).toMatchObject({ status: 0 });
+    const r = at(`git -C vendor/plugin push -u origin HEAD:${BRANCH}`);
+    expect(r).toMatchObject({ status: 0 });
+    expect(reason(r).permissionDecisionReason).toMatch(/^shogun-flow ran this push outside the sandbox: [\s\S]*The push is done from vendor\/plugin/);
+    expect(git(named, "rev-parse", BRANCH)).toBe(git(sub, "rev-parse", "HEAD"));
+    expect(git(decoy, "for-each-ref")).toBe("");
+    expect(readFileSync(join(runDir, "spool.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).payload)).toContainEqual(expect.objectContaining({ verb: "push", exit: 0, dir: "vendor/plugin" }));
+    for (const command of ["git -C vendor/plugin push origin HEAD:main", "git -C vendor/plugin push origin HEAD:other", "git -C vendor/plugin push origin main", `git -C vendor/plugin push ${decoy} HEAD:${BRANCH}`, "git -C vendor/plugin push --force-with-lease origin HEAD"])
+      expect(at(command), command).toMatchObject({ status: 2 });
+    expect(at("git -C vendor/plugin push", { SHOGUN_BRANCH: "" })).toMatchObject({ status: 2 });
+    git(parent, "config", "--unset", "submodule.vendor/plugin.url");
+    expect(at("git -C vendor/plugin push").err).toContain("the repository's config names no url for the submodule vendor/plugin: run git submodule init in your own checkout");
+    for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
+    expect(readdirSync(runDir)).toEqual(["spool.jsonl"]);
   });
 });
 

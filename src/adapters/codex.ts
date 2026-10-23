@@ -499,7 +499,7 @@ export class CodexAgent implements Agent {
     "no live stage: codex reports no plan, so a run shows no stage while it works",
     "API failures are read off the screen: a turn that fails on one (no connection, a usage limit) fires no hook",
     "a branch's own .codex/ (config, mcp servers, rules, hooks) is never loaded: it is taken out of the worktree before codex starts, and no plugin or mcp server of yours starts either, but the project's own",
-    "a git commit alone on its line is made by shogun-flow's guard outside codex's sandbox, as claude code's is, so it signs and its hooks run with your rights; a commit on a line with others runs inside, where signing with a key in ~/.ssh fails",
+    "a git commit alone on its line is made by shogun-flow's guard outside codex's sandbox, as claude code's is, so it signs and its hooks run with your rights (in a submodule of the worktree, git -C <path> commit alone, signed the same way but running none of the submodule's hooks); a commit on a line with others runs inside, where signing with a key in ~/.ssh fails",
   ];
 
   launch(req: LaunchRequest): { files: Record<string, string>; script: string } {
@@ -582,7 +582,7 @@ export class CodexAgent implements Agent {
         return [{ kind: "tool", summary: toolSummary(String(p.tool_name ?? "tool"), input) }];
       // The guard ran a git commit or push outside the sandbox (`--commit`) and says how it went.
       case "GuardCommit":
-        return [{ kind: "guard-commit", verb: p.verb === "push" ? "push" : "commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "" }];
+        return [{ kind: "guard-commit", verb: p.verb === "push" ? "push" : "commit", exit: typeof p.exit === "number" ? p.exit : 1, line: typeof p.line === "string" ? p.line.slice(0, 200) : "", ...(typeof p.dir === "string" && p.dir ? { dir: p.dir.slice(0, 200) } : {}) }];
       case "PostToolUse": {
         if (p.tool_name !== "Bash") return [];
         const command = commandOf(input);
