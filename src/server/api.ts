@@ -1064,8 +1064,13 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const label = body.option !== undefined ? card.choices[body.option]?.label : body.text;
     const host = label ? hostOfChoice(label) : null;
+    const offersAllow = card.choices.some((choice) => {
+      const choiceHost = hostOfChoice(choice.label);
+      return choiceHost !== null && choice.label === allowLabel(choiceHost);
+    });
     const offered = host && card.choices.some((choice) => choice.label === allowLabel(host));
-    if (host && (offered || host.includes(".") || host === "localhost")) {
+    if (offersAllow && host) {
+      if (card.status !== "open") return c.json({ error: "this card is no longer open" }, 400);
       if (!allowable(host)) return c.json({ error: "this machine stays closed to sessions" }, 400);
       const run = card.run_id ? db.getRun(card.run_id) : null;
       if (!run || !offered || !p.runs.wasRefused(run, host)) return c.json({ error: "this host was not refused on this run" }, 400);
