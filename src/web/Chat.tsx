@@ -5,9 +5,9 @@ import { usePoll } from "./poll.ts";
 import { Ago, Button, Orb } from "./ui.tsx";
 import { MicButton } from "./MicButton.tsx";
 
-/** What tells the board's two chats apart: HR's on Team, the product manager's on What's next. */
+/** A chat's words on the board: HR's on Team. The product manager's conversation is the Plan page's own (`PlanView.tsx`). */
 interface ChatWords {
-  /** The endpoint under the project: `/hr`, `/pm`. */
+  /** The endpoint under the project: `/hr`. */
   path: "/hr" | "/pm";
   id: string;
   /** The bar's title, and the agent's name on its lines. */
@@ -38,22 +38,6 @@ const HR: ChatWords = {
   empty: (
     <>
       tell HR how the team should change: <span className="verbatim text-muted">add a security reviewer after the builder</span>, <span className="verbatim text-muted">run the planner every hour</span>, <span className="verbatim text-muted">use a cheaper model for the ci-fixer</span>. it writes role files in .shogun/roles/ and the settings, and leaves them uncommitted.
-    </>
-  ),
-};
-
-const PM: ChatWords = {
-  path: "/pm",
-  id: "next-pm",
-  label: "product manager",
-  name: "the product manager",
-  owns: "the product manager's",
-  none: "ask what to do next",
-  end: "let the product manager's session go; its suggestions stay",
-  placeholder: "ask what to do next, or tell it what matters this week",
-  empty: (
-    <>
-      ask the product manager what to do next, tell it what matters this week, or ask what to drop. it reads the goal and the open issues; what it suggests lands beside the chat for you to accept or reject. it changes nothing itself.
     </>
   ),
 };
@@ -212,9 +196,4 @@ function Chat({ project, tick, words, className = "lg:w-[360px]", style, edge }:
 /** HR: the chat on the Team page. The owner says how the team should change; HR answers, asks and says what it changed. */
 export function Hr({ project, tick }: { project: string; tick: number }) {
   return <Chat project={project} tick={tick} words={HR} />;
-}
-
-/** The product manager: the chat on What's next, resizable from its left edge (`edge`). Its suggestions are the page's. */
-export function PmChat({ project, tick, style, className, edge }: { project: string; tick: number; style?: CSSProperties; className?: string; edge?: ReactNode }) {
-  return <Chat project={project} tick={tick} words={PM} style={style} className={className} edge={edge} />;
 }

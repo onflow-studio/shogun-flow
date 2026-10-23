@@ -580,7 +580,7 @@ export interface TriageRule {
  * A line of the chat with HR: what the owner said, what HR said, a question HR asks (`ask`, with
  * its choices, `open` until answered), a change HR made, or a note from shogun-flow.
  */
-/** The chats with an agent on the board: HR on Team, the product manager on What's next. */
+/** The chats with an agent on the board: HR on Team, the product manager on Plan. */
 export type ChatKind = "hr" | "pm";
 
 /** A line of a chat: the owner's, the agent's (`hr`, `pm`), its question (`ask`), a change made, a note. */

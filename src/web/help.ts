@@ -40,7 +40,8 @@ export const PAGES: Array<{ page: string; shows: string }> = [
   { page: "home", shows: "one sentence: moving, stalled and why, or how many questions wait for you; a row per project; more behind more" },
   { page: "inbox", shows: "what needs you, blocking first: the only place you answer anything" },
   { page: "timeline", shows: "a project's issues in motion, one line each, newest first; open a line for its steps, runs, cards and pull request" },
-  { page: "what's next", shows: "talk to the product manager: the goal, its suggestions to accept or reject, what is lined up" },
+  { page: "plan", shows: "talk to the product manager: its briefing, then the chat; sort the backlog starts a session, one unqueued issue at a time, where what you ask is about the issue in focus" },
+  { page: "what's next", shows: "the goal, the product manager's suggestions to accept or reject, what is lined up; the conversation is on plan" },
   { page: "planning", shows: "what waits to start, what is being planned, the issues not queued yet" },
   { page: "development", shows: "the runs at work and the queue; open one to read its screen or stop it" },
   { page: "merge", shows: "the pull requests handed to you, what stands before each merge, a merge button" },
@@ -89,7 +90,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
     { keys: "g l", does: "timeline" },
     { keys: "g w", does: "next: what is lined up, the backlog and what is waiting" },
     { keys: "g i", does: "inbox: every project's" },
-    { keys: "g c", does: "plan: sort the intake backlog with the product manager" },
+    { keys: "g c", does: "plan: talk to the product manager, and sort the intake backlog with it" },
     { keys: "g p", does: "planning" },
     { keys: "g d", does: "development" },
     { keys: "g r", does: "development (runs)" },
@@ -122,6 +123,8 @@ const PAGE_SHORTCUTS: Shortcut[] = [
   { keys: "m", does: "merge, then m again to confirm: inbox (merge items)" },
   { keys: "o", does: "open the pull request: inbox" },
   { keys: "z", does: "snooze the card for four hours: inbox" },
+  { keys: "t", does: "sort the backlog, one issue at a time: plan" },
+  { keys: "esc", does: "end the sorting session: plan" },
 ];
 
 export const HELP_SHORTCUTS: Shortcut[] = [

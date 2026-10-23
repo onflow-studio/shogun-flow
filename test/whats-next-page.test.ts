@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { createElement as h } from "react";
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { HrView } from "../src/core/hr.ts";
-import { WhatsNextBlocks } from "../src/web/WhatsNext.tsx";
+import { TalkOnPlan, WhatsNext, WhatsNextBlocks } from "../src/web/WhatsNext.tsx";
 import type { LinedUpIssue, NowItem, WhatsNextView } from "../src/whatsnext.ts";
 
 const P = "acme/widgets";
@@ -25,7 +26,7 @@ describe("the What's next page", () => {
     expect(titles(doc)).toEqual(["goal", "suggestions", "now"]);
     expect(doc.querySelector("[data-whats-next-goal]")!.textContent).toContain("no goal yet: write one so the product manager reads the backlog against it");
     const none = doc.querySelector("[data-no-suggestions]")!;
-    expect(none.textContent).toContain("no suggestions. ask the product manager in the chat, or it reads the backlog every 6 hours when it is on.");
+    expect(none.textContent).toContain("no suggestions. ask the product manager on Plan, or it reads the backlog every 6 hours when it is on.");
     expect(none.querySelector("[data-pm-off]")!.textContent).toContain("it is off in this project.");
     expect(none.querySelector("[data-pm-off] button")!.textContent).toBe("turn on");
     expect(none.querySelector("a")!.getAttribute("href")).toMatch(/team\/product-manager$/);
@@ -112,5 +113,37 @@ describe("the What's next page", () => {
     const doc = render({ ...empty, linedUp: null, error: "could not read the issues: gh is not logged in" });
     expect(titles(doc)).toEqual(["goal", "suggestions", "now", "lined up"]);
     expect(doc.body.textContent).toContain("could not read the issues: gh is not logged in");
+  });
+});
+
+describe("What's next without a chat", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const chat: HrView = { status: "idle", messages: [{ id: 1, project: P, ts: Date.now(), who: "pm", text: "Build the export first.", choices: [], status: null }], attach: null, quietSince: null };
+  const view: WhatsNextView = { goal: "", role: { exists: true, on: true }, suggestions: [], now: [], linedUp: { build: [], plan: [], next: [] }, error: null, chat };
+
+  it("renders no product manager chat, only a link to talk to it on Plan", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (asked.push(String(url)), new Response(JSON.stringify(view), { headers: { "content-type": "application/json" } }))));
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => root.render(h(WhatsNext, { project: P, tick: 0, onError: () => {} })));
+    await act(async () => {});
+    expect(el.querySelector("[data-whats-next-goal]")).toBeTruthy();
+    expect(el.querySelector("textarea")).toBeNull();
+    expect(el.querySelector('[aria-label="product manager"]')).toBeNull();
+    expect(el.textContent).not.toContain("Build the export first.");
+    expect(asked.some((u) => /\/pm(\?|$)/.test(u))).toBe(false);
+    const talk = el.querySelector("[data-talk-on-plan]")!;
+    expect(talk.textContent).toBe("Talk to your product manager on Plan →");
+    expect(talk.getAttribute("href")).toBe(`#/plan?project=${P}`);
+    act(() => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("links to Plan with every project picked too", () => {
+    const doc = new DOMParser().parseFromString(renderToStaticMarkup(h(TalkOnPlan, { project: null })), "text/html");
+    expect(doc.querySelector("a")!.getAttribute("href")).toBe("#/plan");
   });
 });

@@ -1,4 +1,5 @@
-// Plan (pure): the view the owner sorts the intake backlog from, one issue at a time. `planView` turns
+// Plan (pure): the product manager's page. The owner talks to it there and, in a session, sorts the
+// intake backlog one issue at a time. `planView` turns
 // the audit's open issues, their bodies and the product manager's open proposals into a stack of cards —
 // the ones the product manager has an opinion on first, then the rest, oldest first. Each card carries a
 // recommended move (build / plan / not yet), a one-line why, and, when the product manager proposed the
@@ -7,7 +8,7 @@ import type { AuditIssue } from "./audit.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { IssueProposal, Move } from "./core/proposals.ts";
-import type { Card } from "./core/types.ts";
+import type { Card, HrMessage } from "./core/types.ts";
 
 /** The three decisions the owner makes on a card: queue it to build, to plan first, or set it aside. */
 export type PlanMove = "build" | "plan" | "later";
@@ -150,4 +151,40 @@ export function planView(input: PlanInput): PlanView {
   cards.sort((a, b) => Number(b.fromPm) - Number(a.fromPm) || (recs.get(b.id)?.ts ?? 0) - (recs.get(a.id)?.ts ?? 0));
 
   return { ...base, cards, waiting: cards.length, error: input.error };
+}
+
+/** The Plan page's two modes: talking to the product manager, or a session sorting the backlog. */
+export type PlanMode = "talk" | "triage";
+
+/** The mode an address names (`mode=triage` in the page's query); talk when it names none. */
+export function planModeOf(hash: string): PlanMode {
+  const query = hash.split("?")[1] ?? "";
+  return new URLSearchParams(query).get("mode") === "triage" ? "triage" : "talk";
+}
+
+/** The address with the mode set: `mode=triage` added to its query, or taken out for talk. The rest is left as written. */
+export function withPlanMode(hash: string, mode: PlanMode): string {
+  const [path = "", query = ""] = hash.split("?");
+  const kept = query.split("&").filter((x) => x && !x.startsWith("mode="));
+  if (mode === "triage") kept.push("mode=triage");
+  return kept.length ? `${path}?${kept.join("&")}` : path;
+}
+
+/** What a message about the issue in focus starts with, so the product manager knows which issue the owner means. */
+export function aboutPrefix(card: Pick<PlanCard, "ref" | "title">): string {
+  return `About ${card.ref} [${card.title}]: `;
+}
+
+/** The ref a message is about, from its prefix; null for a message about nothing in particular. */
+export function aboutRefOf(text: string): string | null {
+  return /^About (\S+) \[/.exec(text)?.[1] ?? null;
+}
+
+/** The lines of the chat about one issue: each of the owner's messages about it and the product manager's lines after it, up to the owner's next message. */
+export function threadAbout(messages: HrMessage[], ref: string): HrMessage[] {
+  let on = false;
+  return messages.filter((m) => {
+    if (m.who === "owner") on = aboutRefOf(m.text) === ref;
+    return on;
+  });
 }

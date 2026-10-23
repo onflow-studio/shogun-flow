@@ -10,7 +10,8 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
-import type { CodeHost, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { HrView, PmChat } from "../src/core/hr.ts";
+import type { CodeHost, HrMessage, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { digestEventText } from "../src/digest.ts";
 import { BUILT_IN_ROLES } from "../src/paths.ts";
 import { secretStore } from "../src/secrets.ts";
@@ -122,6 +123,31 @@ function nowExtras(project: string): Array<{ issue: Issue; reason: string }> {
   ];
 }
 
+/** The product manager's chat on widgets' Plan page, in memory: a short conversation, and a canned answer to whatever is said. */
+function pmChat(project: string): PmChat {
+  let id = 0;
+  const line = (who: HrMessage["who"], text: string, ago: number, choices: HrMessage["choices"] = [], status: HrMessage["status"] = null): HrMessage => ({ id: ++id, project, ts: Date.now() - ago * MIN, who, text, choices, status });
+  const messages: HrMessage[] = [
+    line("owner", "What should the agents pick up after the export?", 50),
+    line("pm", "The filters. They are the other half of the list redesign, and two of them are small enough to build now. The search issues can wait for next month's goal.", 49),
+    line("owner", "Should we keep the PDF export at all?", 20),
+    line("ask", "It is the largest issue in the backlog and nobody asked for it this month. Which way?", 19, [{ label: "Plan it first (recommended)" }, { label: "Set it aside" }], "open"),
+  ];
+  const view = async (): Promise<HrView> => ({ status: "waiting", messages: [...messages], attach: null, quietSince: Date.now() - 19 * MIN });
+  return {
+    view,
+    say: async (text: string) => {
+      messages.push(line("owner", text, 0));
+      messages.push(line("pm", "Build it now: it is one pull request, the done-when is clear, and the list redesign needs it this week.", 0));
+    },
+    answer: async (message: number) => {
+      const m = messages.find((x) => x.id === message);
+      if (m) m.status = "answered";
+    },
+    end: async () => {},
+  } as unknown as PmChat;
+}
+
 export function fixtureApi(webDir?: string) {
   const db = new Db(":memory:");
   // widgets: five agents at work, three questions open and pull requests waiting; gadgets: everything merged, the last a moment ago; tools: never ran anything.
@@ -191,7 +217,7 @@ export function fixtureApi(webDir?: string) {
       db, project, baseBranch: "main", dataDir: mkdtempSync(join(tmpdir(), "shogun-fixture-")), tracker, codeHost: tracker, workspace, agent: new ClaudeAgent(), sessions, notifiers: [], roles,
       settings: () => ({ permissions: "auto", model: null, off: [], merge: { auto: false, method: "squash" } }), mayStart: () => false, hookCommand: (e) => `hook ${e}`, guardCommand: "guard", env: () => ({}), changed: () => {},
     });
-    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 1, "waits for #51"), ...waiting(project, 91, 2, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan"), ...nowExtras(project)] : [], free: 0, held: null, at: Date.now(), error: null } };
+    return { project, repo: `/tmp/${project.replace("/", "-")}`, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles, rolesDir: "", ...(project === PROJECTS[0] ? { pm: pmChat(project) } : {}), phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: { mode: "live", start: [], planning: project === PROJECTS[0] ? ["93"] : [], waiting: project === PROJECTS[0] ? [...waiting(project, 90, 1, "waits for #51"), ...waiting(project, 91, 2, "the cap of 4 is reached"), ...waiting(project, 93, 1, "queued to plan"), ...nowExtras(project)] : [], free: 0, held: null, at: Date.now(), error: null } };
   });
   sampleTwoDays(db);
   return makeApi({

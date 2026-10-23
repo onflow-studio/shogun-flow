@@ -43,7 +43,7 @@ const ask = (kind: ChatKind): JarvisTool => ({
   description:
     kind === "hr"
       ? "Says something to a project's HR, the agent that changes the team (roles, settings) on the Team page's chat: a new session starts if none runs. HR answers later; read_chat reads its answer. Never use it to answer HR's proposal cards: those are inbox cards only the owner applies, with answer_card. Never pass a secret."
-      : "Says something to a project's product manager, the agent that proposes what to build next on What's next's chat: a new session starts if none runs. It answers later; read_chat reads its answer. Never pass a secret.",
+      : "Says something to a project's product manager, the agent that proposes what to build next, whose chat is on the Plan page: a new session starts if none runs. It answers later; read_chat reads its answer. Never pass a secret.",
   parameters: {
     properties: {
       project: { type: "string", description: "The project as the brief names it: owner/name, or its short name" },
@@ -67,7 +67,7 @@ const ask = (kind: ChatKind): JarvisTool => ({
 export const askHr = ask("hr");
 export const askPm = ask("pm");
 
-const kindParam = { type: "string" as const, description: "Which chat: hr (HR, the team) or pm (the product manager, what's next)", enum: ["hr", "pm"] };
+const kindParam = { type: "string" as const, description: "Which chat: hr (HR, the team) or pm (the product manager, on Plan)", enum: ["hr", "pm"] };
 
 /** The open question of a chat, if any: its message. */
 const openAsk = (view: HrView): HrMessage | null => [...view.messages].reverse().find((m) => m.who === "ask" && m.status === "open") ?? null;
