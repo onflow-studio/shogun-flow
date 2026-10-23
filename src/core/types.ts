@@ -190,6 +190,8 @@ export interface Workspace {
    * checkout of its own, at the branch's pushed tip, apart from the one the branch is worked on in.
    */
   prepare(issue: string, branch: string, readOnly?: boolean, runId?: string): Promise<string>;
+  /** Checks out what the checkout's repository declares under it; one line per path checked out or not. */
+  submodules?(dir: string): Promise<string[]>;
   /** The commit a checkout is at; null when it cannot be told. */
   head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */

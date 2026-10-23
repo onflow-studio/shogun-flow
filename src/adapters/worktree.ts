@@ -2,8 +2,10 @@
 // from the base branch's tip on origin.
 import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { submoduleConfigRefusal } from "../../bin/shogun-guard.mjs";
 import type { Workspace } from "../core/types.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
+import { checkedOut, configuredUrls, declaredAt, firstError, submoduleUrl, withoutHooks } from "./submodules.ts";
 
 /** git, set safe for a worktree a session could change (`GIT_SAFE`): the daemon runs it outside any sandbox. */
 const git = (args: string[], cwd: string, timeoutMs?: number) => exec("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd, timeoutMs);
@@ -72,6 +74,59 @@ export class WorktreeWorkspace implements Workspace {
     return dir;
   }
 
+  /**
+   * Checks out the submodules the base branch declares (`declaredAt`) under a checkout: a submodule the
+   * repository's config names no url for gets one first, its url in the base's `.gitmodules` resolved
+   * against origin's (`submoduleUrl`), and one the owner set there is kept; a name only the branch's
+   * `.gitmodules` declares is never written. One already checked out is left as it is, with the branch
+   * and the commits a session made there. One line per path checked out or not; a failure fails nothing.
+   */
+  async submodules(dir: string): Promise<string[]> {
+    const urls = configuredUrls(dir);
+    if (!existsSync(join(dir, ".gitmodules")) && urls.size === 0) return [];
+    let declared: Awaited<ReturnType<typeof declaredAt>>;
+    try {
+      declared = await declaredAt(this.repo, this.baseBranch);
+    } catch (e) {
+      return [`the submodules could not be checked out: ${(e as Error).message}`];
+    }
+    if (!declared.length) return [];
+    const remote = (await this.git(["config", "--get", "remote.origin.url"])).stdout.trim() || this.repo;
+    const have = new Set(checkedOut(dir).map((s) => s.path));
+    return withoutHooks(async (git) => {
+      const lines: string[] = [];
+      for (const sub of declared) {
+        const path = join(dir, sub.path);
+        if (have.has(path)) continue;
+        const failed = (why: string) => lines.push(`${sub.path} could not be checked out: ${why}`);
+        if (!urls.has(sub.name)) {
+          let url: string;
+          try {
+            url = submoduleUrl(sub.url, remote);
+          } catch (e) {
+            failed((e as Error).message);
+            continue;
+          }
+          // git takes a url like an option for one.
+          if (url.startsWith("-")) {
+            failed(`its url ${url} is not one git can clone`);
+            continue;
+          }
+          const set = await git(["config", `submodule.${sub.name}.url`, url], this.repo);
+          const active = set.code === 0 ? await git(["config", `submodule.${sub.name}.active`, "true"], this.repo) : set;
+          if (active.code !== 0) {
+            failed(firstError(active.stderr));
+            continue;
+          }
+        }
+        const r = await git(["submodule", "update", "--", sub.path], dir, 300_000);
+        if (checkedOut(dir).some((s) => s.path === path)) lines.push(`checked out ${sub.path}`);
+        else failed(firstError(`${r.stderr}\n${r.stdout}`));
+      }
+      return lines;
+    });
+  }
+
   async head(dir: string): Promise<string | null> {
     const r = await git(["rev-parse", "HEAD"], dir);
     return r.code === 0 ? r.stdout.trim() || null : null;
@@ -113,7 +168,36 @@ export class WorktreeWorkspace implements Workspace {
     }
     const dirty = (await git(["status", "--porcelain"], dir)).stdout.trim();
     if (dirty) return `kept ${at}: uncommitted changes`;
-    const r = await this.git(["worktree", "remove", dir]);
+    const subs = checkedOut(dir);
+    const kept = await keptFor(dir, subs);
+    if (kept) return `kept ${at}: ${kept}`;
+    // git removes a worktree holding submodules only when forced.
+    const r = await this.git(["worktree", "remove", ...(subs.length ? ["--force"] : []), dir]);
     return r.code === 0 ? `removed ${at}` : `kept ${at}: ${r.stderr.trim().slice(0, 200)}`;
   }
+}
+
+/**
+ * Why a checkout's submodules keep it, or null: a git config the guard refuses there
+ * (`submoduleConfigRefusal`, read before any git runs in one), uncommitted changes, commits on no
+ * remote, or a gitlink moved in the worktree, which `GIT_SAFE`'s `diff.ignoreSubmodules` hides from
+ * a plain status.
+ */
+async function keptFor(dir: string, subs: ReturnType<typeof checkedOut>): Promise<string | null> {
+  if (!subs.length) return null;
+  for (const sub of subs) {
+    const why = submoduleConfigRefusal(sub.gitDir, { url: sub.url, top: sub.path });
+    if (why) return `the submodule ${relative(dir, sub.path)} ${why}`;
+  }
+  for (const sub of subs) {
+    const rel = relative(dir, sub.path);
+    const status = await git(["status", "--porcelain"], sub.path);
+    if (status.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(status.stderr)}`;
+    if (status.stdout.trim()) return `uncommitted changes in the submodule ${rel}`;
+    const ahead = await git(["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"], sub.path);
+    if (ahead.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(ahead.stderr)}`;
+    if (Number(ahead.stdout.trim()) > 0) return `commits on no remote in the submodule ${rel}`;
+  }
+  const moved = (await git(["status", "--porcelain", "--ignore-submodules=dirty"], dir)).stdout.trim();
+  return moved ? "a submodule is at another commit than the worktree records" : null;
 }

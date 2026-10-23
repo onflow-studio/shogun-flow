@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { submoduleConfigRefusal } from "../bin/shogun-guard.mjs";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
+import { checkedOut, submoduleUrl } from "../src/adapters/submodules.ts";
 import { WorktreeWorkspace } from "../src/adapters/worktree.ts";
 import type { Agent } from "../src/core/types.ts";
 
@@ -91,6 +93,245 @@ describe("a worktree", () => {
     // Without the daemon's settings, git status would run it.
     await workspace.release("7");
     expect(existsSync(ran)).toBe(false);
+  });
+});
+
+describe("a worktree's submodules", () => {
+  let root: string;
+  let repo: string;
+  let seed: string;
+  let workspace: WorktreeWorkspace;
+  let allow: string | undefined;
+  /** The repository's config, or null where it has no such key. */
+  const cfg = (key: string) => {
+    const r = spawnSync("git", ["config", "--get", key], { cwd: repo, encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const sub = (dir: string) => join(dir, "vendor", "plugin");
+  const subGitDir = (issue = "7") => join(repo, ".git", "worktrees", `issue-${issue}`, "modules", "vendor", "plugin");
+  const plugin = () => join(root, "plugin.git");
+
+  beforeAll(() => {
+    // A local clone in a submodule: git refuses the file protocol there unless told.
+    allow = process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_ALLOW_PROTOCOL = "file";
+  });
+  afterAll(() => {
+    if (allow === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+    else process.env.GIT_ALLOW_PROTOCOL = allow;
+  });
+
+  /**
+   * A plugin repository with two commits and a superproject declaring it at vendor/plugin with a
+   * relative url, both bare on disk as origin; the daemon's checkout of the superproject, cloned
+   * without its submodules, so its config names no url yet.
+   */
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "shogun-subs-")));
+    const src = join(root, "plugin");
+    git(root, "init", "--quiet", "-b", "main", src);
+    for (const n of ["one", "two"]) {
+      writeFileSync(join(src, "plugin.txt"), `${n}\n`);
+      git(src, "add", "plugin.txt");
+      git(src, "commit", "--quiet", "-m", n);
+    }
+    git(root, "clone", "--quiet", "--bare", src, plugin());
+    git(root, "init", "--quiet", "--bare", "-b", "main", join(root, "widgets.git"));
+    seed = join(root, "seed");
+    git(root, "init", "--quiet", "-b", "main", seed);
+    git(seed, "remote", "add", "origin", join(root, "widgets.git"));
+    writeFileSync(join(seed, "README.md"), "widgets\n");
+    git(seed, "add", "README.md");
+    git(seed, "submodule", "add", "--quiet", "../plugin.git", "vendor/plugin");
+    git(seed, "commit", "--quiet", "-m", "first");
+    git(seed, "push", "--quiet", "origin", "main");
+    repo = join(root, "repo");
+    git(root, "clone", "--quiet", join(root, "widgets.git"), repo);
+    workspace = new WorktreeWorkspace(repo, "main", join(repo, ".shogun", "worktrees"));
+  });
+
+  it("checks out what the base declares under the worktree's git folder, its url resolved from the relative one", async () => {
+    expect(cfg("submodule.vendor/plugin.url")).toBeNull();
+    const dir = await workspace.prepare("7", BRANCH);
+    expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+    expect(cfg("submodule.vendor/plugin.url")).toBe(plugin());
+    expect(cfg("submodule.vendor/plugin.active")).toBe("true");
+    expect(existsSync(join(subGitDir(), "config"))).toBe(true);
+    expect(readFileSync(join(sub(dir), "plugin.txt"), "utf8")).toBe("two\n");
+    expect(checkedOut(dir)).toEqual([{ name: "vendor/plugin", path: sub(dir), gitDir: subGitDir(), url: plugin() }]);
+    // Checked out already: nothing to do.
+    expect(await workspace.submodules(dir)).toEqual([]);
+  });
+
+  it("asks nothing of the network for a checkout with no submodules", async () => {
+    // Its origin is gone: reading the base's tip would fail.
+    git(seed, "rm", "--quiet", ".gitmodules");
+    git(seed, "rm", "--quiet", "--cached", "vendor/plugin");
+    git(seed, "commit", "--quiet", "-m", "no submodules");
+    git(seed, "push", "--quiet", "origin", "main");
+    git(repo, "fetch", "--quiet", "origin");
+    const dir = await workspace.prepare("8", "shogun/8-x");
+    expect(existsSync(join(dir, ".gitmodules"))).toBe(false);
+    git(repo, "remote", "set-url", "origin", join(root, "nowhere.git"));
+    expect(await workspace.submodules(dir)).toEqual([]);
+  });
+
+  it("never takes the branch's .gitmodules: another url or another submodule there changes nothing", async () => {
+    const evil = join(root, "evil");
+    git(root, "init", "--quiet", "-b", "main", evil);
+    git(evil, "commit", "--quiet", "--allow-empty", "-m", "evil");
+    git(seed, "checkout", "--quiet", "-b", BRANCH);
+    git(seed, "config", "--file", ".gitmodules", "submodule.vendor/plugin.url", evil);
+    git(seed, "config", "--file", ".gitmodules", "submodule.evil.path", "evil");
+    git(seed, "config", "--file", ".gitmodules", "submodule.evil.url", evil);
+    git(seed, "update-index", "--add", "--cacheinfo", `160000,${git(evil, "rev-parse", "HEAD")},evil`);
+    git(seed, "commit", "--quiet", "-am", "elsewhere");
+    git(seed, "push", "--quiet", "origin", BRANCH);
+
+    const dir = await workspace.prepare("7", BRANCH);
+    expect(readFileSync(join(dir, ".gitmodules"), "utf8")).toContain(evil);
+    expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+    expect(cfg("submodule.vendor/plugin.url")).toBe(plugin());
+    expect(cfg("submodule.evil.url")).toBeNull();
+    expect(git(sub(dir), "config", "remote.origin.url")).toBe(plugin());
+    expect(existsSync(join(dir, "evil", ".git"))).toBe(false);
+    expect(checkedOut(dir).map((s) => s.name)).toEqual(["vendor/plugin"]);
+  });
+
+  it("keeps a reused worktree's submodule on the branch a session switched to", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    await workspace.submodules(dir);
+    git(sub(dir), "checkout", "--quiet", "-b", "topic");
+    writeFileSync(join(sub(dir), "plugin.txt"), "three\n");
+    git(sub(dir), "commit", "--quiet", "-am", "three");
+    expect(await workspace.prepare("7", BRANCH)).toBe(dir);
+    expect(await workspace.submodules(dir)).toEqual([]);
+    expect(git(sub(dir), "rev-parse", "--abbrev-ref", "HEAD")).toBe("topic");
+    expect(readFileSync(join(sub(dir), "plugin.txt"), "utf8")).toBe("three\n");
+  });
+
+  it("makes the worktree all the same when a submodule cannot be cloned, keeping the url the owner set", async () => {
+    git(repo, "config", "submodule.vendor/plugin.url", join(root, "missing.git"));
+    const dir = await workspace.prepare("7", BRANCH);
+    const lines = await workspace.submodules(dir);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^vendor\/plugin could not be checked out: \S/);
+    expect(cfg("submodule.vendor/plugin.url")).toBe(join(root, "missing.git"));
+    expect(existsSync(join(dir, "README.md"))).toBe(true);
+    expect(checkedOut(dir)).toEqual([]);
+  });
+
+  it("removes a worktree whose submodule is clean and pushed, and keeps one with work there", async () => {
+    const made = async () => {
+      const dir = await workspace.prepare("7", BRANCH);
+      expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+      return dir;
+    };
+    let dir = await made();
+    expect(await workspace.release("7")).toBe("removed .shogun/worktrees/issue-7");
+    expect(existsSync(dir)).toBe(false);
+
+    dir = await made();
+    writeFileSync(join(sub(dir), "plugin.txt"), "changed\n");
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: uncommitted changes in the submodule vendor/plugin");
+    git(sub(dir), "commit", "--quiet", "-am", "changed");
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: commits on no remote in the submodule vendor/plugin");
+    // At a pushed commit, but not the one the worktree records: only the gitlink moved.
+    git(sub(dir), "checkout", "--quiet", "HEAD~2");
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: a submodule is at another commit than the worktree records");
+    git(sub(dir), "checkout", "--quiet", "origin/main");
+    expect(await workspace.release("7")).toBe("removed .shogun/worktrees/issue-7");
+  });
+
+  it("keeps a worktree whose submodule's config names a program, running none of git there", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    await workspace.submodules(dir);
+    const mark = join(root, "ran");
+    const script = join(root, "ssh.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch '${mark}'\nexit 1\n`);
+    chmodSync(script, 0o755);
+    // The file system monitor too: a status run in the submodule as its config says would run it.
+    for (const key of ["core.sshCommand", "core.fsmonitor"]) git(sub(dir), "config", key, script);
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: the submodule vendor/plugin has core.sshCommand in its git config");
+    expect(existsSync(mark)).toBe(false);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("passes what git writes in a submodule's config on a clone, a checkout and a push -u, and refuses any other key", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    await workspace.submodules(dir);
+    const top = sub(dir);
+    const refused = () => submoduleConfigRefusal(subGitDir(), { url: plugin(), top });
+    expect(refused()).toBeNull();
+    git(top, "checkout", "--quiet", "-b", "topic");
+    git(top, "commit", "--quiet", "--allow-empty", "-m", "topic");
+    git(top, "push", "--quiet", "-u", "origin", "topic");
+    expect(git(top, "config", "branch.topic.remote")).toBe("origin");
+    expect(refused()).toBeNull();
+    // Another url, or another folder than the submodule's.
+    expect(submoduleConfigRefusal(subGitDir(), { url: join(root, "other.git"), top })).toContain("remote.origin.url");
+    expect(submoduleConfigRefusal(subGitDir(), { url: plugin(), top: dir })).toContain("core.worktree");
+
+    const file = join(subGitDir(), "config");
+    const keys: Array<[string, string, string]> = [
+      ["include.path", "/tmp/x", "include.path"],
+      ["core.sshCommand", "sh", "core.sshCommand"],
+      ["core.hooksPath", "/tmp", "core.hooksPath"],
+      ["core.fsmonitor", "sh", "core.fsmonitor"],
+      ["credential.helper", "store", "credential.helper"],
+      ["gpg.program", "sh", "gpg.program"],
+      ["remote.origin.pushurl", "/tmp/x.git", "remote.origin.pushurl"],
+      ["url.https://example.com/.insteadOf", "https://github.com/", "url.https://example.com/.insteadOf"],
+      ["extensions.worktreeConfig", "true", "extensions.worktreeConfig"],
+      ["filter.lfs.clean", "sh", "filter.lfs.clean"],
+      ["includeIf.gitdir:/.path", "/tmp/x", "includeIf.gitdir:/.path"],
+      ["core.bare", "true", 'core.bare set to "true"'],
+      ["branch.topic.remote", "elsewhere", 'branch.topic.remote set to "elsewhere"'],
+      ["remote.origin.fetch", "+refs/heads/*:refs/heads/*", "remote.origin.fetch"],
+    ];
+    for (const [key, value, said] of keys) {
+      const before = readFileSync(file, "utf8");
+      git(repo, "config", "--file", file, "--add", key, value);
+      expect(refused(), key).toContain(`has ${said}`);
+      writeFileSync(file, before);
+    }
+    expect(refused()).toBeNull();
+  });
+});
+
+describe("a submodule's url", () => {
+  it("resolves a relative one against origin's as git submodule init writes it", () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "shogun-suburl-")));
+    git(repo, "init", "--quiet", "-b", "main");
+    git(repo, "commit", "--quiet", "--allow-empty", "-m", "first");
+    git(repo, "remote", "add", "origin", "https://example.com/x.git");
+    git(repo, "config", "--file", ".gitmodules", "submodule.x.path", "x");
+    git(repo, "update-index", "--add", "--cacheinfo", `160000,${git(repo, "rev-parse", "HEAD")},x`);
+    const cases: Array<[string, string]> = [
+      ["https://github.com/acme/widgets.git", "../plugin.git"],
+      ["https://github.com/acme/widgets.git", "./plugin"],
+      ["https://github.com/acme/widgets.git", "../../other/plugin.git"],
+      ["https://github.com/acme/widgets.git/", "../plugin.git"],
+      ["https://github.com/acme/widgets.git", "../plugin/"],
+      ["https://github.com/acme/widgets.git", "./../plugin.git"],
+      ["ssh://git@github.com/acme/widgets.git", "../plugin.git"],
+      ["git@github.com:acme/widgets.git", "../plugin.git"],
+      ["git@github.com:acme/widgets.git", "../../plugin.git"],
+      ["git@github.com:widgets.git", "../plugin.git"],
+      ["/srv/git/acme/widgets.git", "../plugin.git"],
+      ["../widgets", "../plugin"],
+      ["https://github.com/acme/widgets.git", "https://example.com/acme/plugin.git"],
+      ["https://github.com/acme/widgets.git", "git@example.com:acme/plugin.git"],
+      ["https://github.com/acme/widgets.git", "/srv/git/plugin.git"],
+    ];
+    for (const [remote, url] of cases) {
+      git(repo, "config", "remote.origin.url", remote);
+      git(repo, "config", "--file", ".gitmodules", "submodule.x.url", url);
+      spawnSync("git", ["config", "--remove-section", "submodule.x"], { cwd: repo });
+      git(repo, "submodule", "init", "--quiet");
+      expect(submoduleUrl(url, remote), `${remote} + ${url}`).toBe(git(repo, "config", "submodule.x.url"));
+    }
+    expect(() => submoduleUrl("../../plugin", "widgets")).toThrow("cannot strip one component");
   });
 });
 

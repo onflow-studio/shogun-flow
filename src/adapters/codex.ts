@@ -29,6 +29,7 @@ import { runCommit } from "../../bin/shogun-guard.mjs";
 import { PKG_ROOT } from "../paths.ts";
 import { CACHES, ClaudeAgent, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
 import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
+import { checkedOut } from "./submodules.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -508,7 +509,7 @@ export class CodexAgent implements Agent {
     const ownGitDir = worktreeGitDir(req.workdir);
     // The branch's own `.codex/` is not loaded: taken out of the worktree before the session starts, and closed to its file edits.
     hideProjectCodex(req.workdir);
-    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.json", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.json", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir, checkedOut(req.workdir));
     closed.write.push(`${req.workdir}/.codex/**`);
     const hooks = {
       SessionStart: [forward("SessionStart")],
