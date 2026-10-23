@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, words } from "../src/inbox.ts";
+import { messageTail } from "../src/core/outcome.ts";
 import { SECOND_CHANGES } from "../src/trust.ts";
 import { InboxEmpty, inboxStopped, ItemDetail, lastMerged } from "../src/web/Inbox.tsx";
 import { parseRoute } from "../src/web/route.ts";
@@ -72,6 +73,21 @@ describe("the inbox's items", () => {
     // A card written whole, or a run that says something else since, keeps the card's own text.
     const other = inboxItem(card("report", "#52 Add a health endpoint: pull request #218 is ready, reviewed, nothing must change", { detail: "https://example.com/acme/widgets/pull/218\n\nAll done.", run: run({ ...done, last_message: "Something later." }) }));
     expect(other.message).toBe("All done.");
+  });
+
+  it("shows the agent's whole last message on a blocked, plan or idle card that kept only its tail", () => {
+    const message = Array.from({ length: 60 }, (_, n) => `Paragraph ${n} of what the builder found, with enough words to fill a line of the report.`).join("\n\n");
+    const tail = messageTail(message);
+    expect(tail.length).toBeLessThan(message.length);
+    const blocked = inboxItem(card("blocked", "BLOCKED: the migration needs a decision", { detail: tail, run: run({ last_message: message }) }));
+    expect(blocked.message).toBe(message);
+    const plan = inboxItem(card("plan", "#52 Add a health endpoint: the plan is written, build it?", { detail: `https://example.com/acme/widgets/issues/52\n\n${tail}`, run: run({ role: "planner", last_message: message }) }));
+    expect(plan.message).toBe(message);
+    const idle = inboxItem(card("idle", "Paragraph 59 of what the builder found", { detail: tail, run: run({ last_message: message }) }));
+    expect(idle.message).toBe(message);
+    // A screen's lines are no message: a card whose text is not the end of the last message keeps its own.
+    const screen = inboxItem(card("screen", "the session is held on a prompt", { detail: "Do you want to proceed?\n❯ 1. Yes", run: run({ last_message: message }) }));
+    expect(screen.message).toBe("Do you want to proceed?\n❯ 1. Yes");
   });
 
   it("gives every kind its verb, the issue's own title and a sentence saying what it needs", () => {

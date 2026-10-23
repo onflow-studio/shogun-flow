@@ -2,7 +2,7 @@
 // issue opens, on Now and on Done. Escape, the close button or a click on the scrim closes it. No actions: what the
 // owner can do lives in the inbox, and the needs-you box links there.
 //
-// It reads, for its one issue: the card endpoint (title, labels, description, url), the project's pipeline (its stage,
+// It reads, for its one issue: the card endpoint (title, labels, the whole description as markdown, url), the project's pipeline (its stage,
 // its run, what it waits for), the project's state (its live runs and open cards, with the agent's message in full)
 // and the timeline (the steps with times).
 
@@ -85,7 +85,7 @@ export function IssuePanel({ project, issue, onClose, tick }: { project: string;
   const pr = data?.item?.pr ?? data?.timeline?.pr ?? data?.card?.line?.pr ?? null;
   const url = data?.card?.url || data?.item?.url || data?.timeline?.url || "";
   const { steps, earlier } = panelSteps(data?.timeline?.steps ?? []);
-  const summary = (data?.card?.summary ?? "").replace(/^(What|Goal)\.\s*/, "");
+  const description = data?.card?.body || (data?.card?.summary ?? "").replace(/^(What|Goal)\.\s*/, "");
   const message = st?.card ? [st.card.question, st.card.detail].filter(Boolean).join("\n\n") : "";
   const now = Date.now();
 
@@ -160,12 +160,10 @@ export function IssuePanel({ project, issue, onClose, tick }: { project: string;
                   </div>
                 </section>
               )}
-              {summary && (
+              {description && (
                 <section>
                   <h3>What it's for</h3>
-                  <div className="ip-what">
-                    <RefText text={summary} project={project} />
-                  </div>
+                  <Markdown text={description} project={project} className="ip-what" />
                 </section>
               )}
               {steps.length > 0 && (

@@ -29,7 +29,10 @@ export interface IssueCardData {
   /** `open`, `closed`, or the tracker's own state name (Linear's); null when the tracker did not answer. */
   state: string | null;
   labels: string[];
+  /** Its description made plain and cut: the hover card's few lines. */
   summary: string;
+  /** Its description whole, as markdown (cut only past 64 KB): the Inbox's and Now's issue panel's text. */
+  body: string;
   /** Its line on the project's timeline, when it is in motion there. */
   line: { line: string; now: string; stage: StageKey | "stopped"; pr: number | null; page: string } | null;
 }

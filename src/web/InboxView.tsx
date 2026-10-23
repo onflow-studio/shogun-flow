@@ -284,13 +284,13 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
           )}
         </div>
 
-        {task && issue?.summary && (
+        {task && (issue?.body || issue?.summary) && (
           <section className="ix-issue" data-issue-text>
             <h3>The issue</h3>
-            <Markdown text={inSections(issue.summary)} project={project} className="ix-prose" />
+            <Markdown text={issue.body || inSections(issue.summary)} project={project} className="ix-prose" />
             {issueUrl && (
               <a className="ix-src" href={issueUrl} target="_blank" rel="noopener noreferrer">
-                Read the whole issue in {sourceName(issueUrl)} ↗
+                Open the issue in {sourceName(issueUrl)} ↗
               </a>
             )}
           </section>

@@ -101,9 +101,11 @@ function messageOf(card: InboxCard): string | null {
   const text = card.detail?.trim();
   if (!text) return null;
   const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck") ? text.split("\n").slice(1).join("\n").trim() : text;
-  // A report kept only its tail once; the run still has the whole of it.
-  const whole = card.kind === "report" ? card.run?.last_message?.trim() : null;
-  if (whole && rest && whole.length > rest.length && whole.endsWith(rest)) return whole;
+  // A card keeps only the tail of the agent's message (`messageTail`, 1500 characters); the run still has the whole of it.
+  // A screen or a command is no message of the agent's: those cards keep their own text.
+  const whole = card.kind === "permission" || card.kind === "screen" ? null : card.run?.last_message?.trim();
+  const tail = rest.replace(/^…\s*/, "");
+  if (whole && tail && whole.length > tail.length && whole.endsWith(tail)) return whole;
   return rest || null;
 }
 
