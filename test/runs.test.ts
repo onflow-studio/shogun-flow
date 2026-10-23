@@ -40,6 +40,8 @@ class FakeTracker implements Tracker, CodeHost {
   prState: (repo: string, n: number) => Promise<"open" | "closed" | "merged" | null> = async () => null;
   /** The deploy workflow's runs, when a test sets them. */
   deploys?: (workflow: string, base: string, since: number) => Promise<DeployRun[]>;
+  /** The deploy statuses on the base branch's commits, when a test sets them. */
+  deployStatuses?: (context: string, base: string, since: number) => Promise<DeployRun[]>;
   rerunWorkflow?: (runId: number) => Promise<void>;
   state: PrState["state"] = "open";
   mergedAt: number | null = null;
@@ -5094,7 +5096,7 @@ describe("the deploys", () => {
     reran = [];
     tracker.deploys = async () => deploys;
     tracker.rerunWorkflow = async (id: number) => void reran.push(id);
-    runs = new RunManager({ ...deps, deployWorkflow: () => "deploy.yml" });
+    runs = new RunManager({ ...deps, deploySource: () => ({ kind: "workflow", name: "deploy.yml" }) });
   });
 
   it("is not followed without a deploy workflow", async () => {
@@ -5172,6 +5174,80 @@ describe("the deploys", () => {
     await runs.answer(card!.id, { option: 1 });
     expect(db.liveRuns().map((r) => [r.role, r.issue])).toEqual([["ci-fixer", "base-deadbee"]]);
     expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "fix the base (ci-fixer)" });
+  });
+
+  it("keeps a merge live once its deploy is no longer among the runs read", async () => {
+    await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN)];
+    await runs.monitor();
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", deploy_run: 9000 }]);
+    deploys = [];
+    await runs.monitor();
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", deploy_run: 9000 }]);
+  });
+
+  describe("followed through a commit status", () => {
+    let asked: Array<[string, string, number]> = [];
+    beforeEach(() => {
+      asked = [];
+      tracker.deploys = async () => {
+        throw new Error("the workflow is not what this project follows");
+      };
+      tracker.deployStatuses = async (context, base, since) => (asked.push([context, base, since]), deploys);
+      runs = new RunManager({ ...deps, deploySource: () => ({ kind: "status", name: "deploy/production" }) });
+    });
+
+    it("is deploying while the status is pending, then live once it is success, telling each once", async () => {
+      const run = await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production", status: "in_progress", conclusion: null, finishedAt: null })];
+      await runs.monitor();
+      expect(asked[0]![0]).toBe("deploy/production");
+      expect(asked[0]![1]).toBe("main");
+      expect(asked[0]![2]).toBe(run.merged_at);
+      expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "deploying", live_at: null }]);
+      await runs.monitor();
+      deploys = [{ ...deploys[0]!, status: "completed", conclusion: "success", finishedAt: Date.now() - 8 * MIN }];
+      await runs.monitor();
+      expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", deploy_run: 9000 }]);
+      expect(types(run.id).filter((t) => t === "deploy.started")).toHaveLength(1);
+      expect(types(run.id).filter((t) => t === "deploy.live")).toHaveLength(1);
+      // Live is done with: nothing is read for it again.
+      const calls = asked.length;
+      await runs.monitor();
+      expect(types(run.id).filter((t) => t === "deploy.live")).toHaveLength(1);
+      expect(asked.slice(calls).every(([, , since]) => since === run.merged_at)).toBe(true);
+    });
+
+    it("opens a card without retry when the status fails: the ci-fixer is the only choice", async () => {
+      const run = await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production", conclusion: "failure" })];
+      await runs.monitor();
+      expect(types(run.id)).toContain("deploy.failed");
+      const [card] = db.openCards();
+      expect(card).toMatchObject({ kind: "stuck", run_id: null, issue: "7" });
+      expect(card!.question).toBe("#7 Add a health endpoint\nthe deploy of #41 failed: open a ci-fixer on main?");
+      expect(card!.choices.map((c) => c.label)).toEqual(["fix the base (ci-fixer)"]);
+    });
+
+    it("opens no card for a failed status when there is no ci-fixer to offer; the event says it", async () => {
+      const run = await merged(30 * MIN);
+      (tracker as { baseChecks?: unknown }).baseChecks = undefined;
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production", conclusion: "failure" })];
+      await runs.monitor();
+      expect(types(run.id)).toContain("deploy.failed");
+      expect(db.openCards()).toEqual([]);
+      expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "failed" }]);
+    });
+
+    it("keeps a merge live once its status is no longer among those read", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production" })];
+      await runs.monitor();
+      expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live" }]);
+      deploys = [];
+      await runs.monitor();
+      expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", deploy_run: 9000 }]);
+    });
   });
 });
 

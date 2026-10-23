@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
-import { GithubCodeHost, GithubTracker, isSetupStep } from "../src/adapters/github.ts";
+import { GithubCodeHost, GithubTracker, isSetupStep, parseStatusDeploys } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
 
 const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next", later: "later", wontDo: "wont-do" };
@@ -133,6 +133,61 @@ describe("GitHub as the code host", () => {
     expect(runs[0]).toMatchObject({ name: "Deploy", head: "abc", url: "https://github.com/acme/widgets/actions/runs/9001" });
     await t.rerunWorkflow(9000);
     expect(calls[1]).toEqual(["run", "rerun", "9000"]);
+  });
+
+  it("lists the base branch's commits since a time, then each one's statuses, as deploys", async () => {
+    const calls: string[][] = [];
+    const commits = [{ sha: "bbb", html_url: "https://github.com/acme/widgets/commit/bbb" }, { sha: "aaa", html_url: "https://github.com/acme/widgets/commit/aaa" }, { sha: "old", html_url: "https://github.com/acme/widgets/commit/old" }];
+    const statuses: Record<string, unknown[]> = {
+      bbb: [{ id: 12, state: "pending", context: "deploy/production", target_url: "https://deploy.example.com/b", created_at: "2026-10-08T12:00:00Z" }],
+      aaa: [{ id: 11, state: "success", context: "deploy/production", target_url: "https://deploy.example.com/a", created_at: "2026-10-08T11:05:00Z" }, { id: 10, state: "pending", context: "deploy/production", target_url: null, created_at: "2026-10-08T11:00:00Z" }],
+      old: [{ id: 5, state: "success", context: "deploy/production", target_url: null, created_at: "2026-10-07T09:00:00Z" }],
+    };
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      const sha = /commits\/(\w+)\/statuses/.exec(args[1] ?? "")?.[1];
+      return { code: 0, stdout: JSON.stringify(sha ? statuses[sha] : commits), stderr: "" };
+    });
+    const runs = await t.deployStatuses("deploy/production", "main", Date.parse("2026-10-08T00:00:00Z"));
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits?sha=main&since=2026-10-07T23:55:00.000Z&per_page=30", "--jq", "[.[] | {sha, html_url}]"]);
+    expect(calls.slice(1).map((c) => c[1])).toEqual(["repos/{owner}/{repo}/commits/bbb/statuses?per_page=100", "repos/{owner}/{repo}/commits/aaa/statuses?per_page=100", "repos/{owner}/{repo}/commits/old/statuses?per_page=100"]);
+    expect(calls[1]![2]).toBe("--jq");
+    expect(calls[1]![3]).toBe("[.[] | {id, state, context, target_url, created_at}]");
+    // The commit read for its statuses that started before `since` is left out.
+    expect(runs.map((r) => [r.id, r.head, r.status, r.conclusion])).toEqual([[12, "bbb", "in_progress", null], [10, "aaa", "completed", "success"]]);
+  });
+
+  it("reads a merge commit dated before the merge time when its deploy status starts after it", async () => {
+    const mergedAt = Date.parse("2026-10-08T12:00:00Z");
+    const commitDate = Date.parse("2026-10-08T11:59:58Z");
+    const commit = { sha: "merge", html_url: "https://github.com/acme/widgets/commit/merge" };
+    const calls: string[][] = [];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      if (args[1]?.includes("/statuses?")) return { code: 0, stdout: JSON.stringify([{ id: 42, state: "success", context: "deploy/production", target_url: null, created_at: "2026-10-08T12:00:02Z" }]), stderr: "" };
+      const listedSince = Date.parse(new URL(`https://api.github.com/${args[1]}`).searchParams.get("since")!);
+      return { code: 0, stdout: JSON.stringify(listedSince <= commitDate ? [commit] : []), stderr: "" };
+    });
+
+    const runs = await t.deployStatuses("deploy/production", "main", mergedAt);
+    expect(calls[0]![1]).toContain("since=2026-10-08T11:55:00.000Z");
+    expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/merge/statuses?per_page=100");
+    expect(runs).toMatchObject([{ id: 42, head: "merge", startedAt: Date.parse("2026-10-08T12:00:02Z"), conclusion: "success" }]);
+  });
+
+  it("reads a commit's statuses of one context as a deploy: the earliest status starts it, the latest says where it stands", () => {
+    const commit = { sha: "aaa", html_url: "https://github.com/acme/widgets/commit/aaa" };
+    const row = (id: number, state: string, created_at: string, over: Record<string, unknown> = {}) => ({ id, state, context: "deploy/production", target_url: `https://deploy.example.com/${id}`, created_at, ...over });
+    const read = (rows: unknown[]) => parseStatusDeploys(commit, JSON.stringify(rows), "deploy/production");
+    expect(read([row(10, "pending", "2026-10-08T11:00:00Z")])).toEqual({ id: 10, name: "deploy/production", status: "in_progress", conclusion: null, head: "aaa", startedAt: Date.parse("2026-10-08T11:00:00Z"), finishedAt: null, url: "https://deploy.example.com/10" });
+    // GitHub lists the latest first; the id and the start stay the first status's.
+    expect(read([row(11, "success", "2026-10-08T11:05:00Z"), row(10, "pending", "2026-10-08T11:00:00Z")])).toEqual({ id: 10, name: "deploy/production", status: "completed", conclusion: "success", head: "aaa", startedAt: Date.parse("2026-10-08T11:00:00Z"), finishedAt: Date.parse("2026-10-08T11:05:00Z"), url: "https://deploy.example.com/11" });
+    expect(read([row(11, "error", "2026-10-08T11:05:00Z"), row(10, "pending", "2026-10-08T11:00:00Z")])).toMatchObject({ status: "completed", conclusion: "failure" });
+    expect(read([row(11, "failure", "2026-10-08T11:05:00Z")])).toMatchObject({ conclusion: "failure" });
+    // Other contexts are ignored, and a status with no link falls back to the commit's page.
+    expect(read([row(12, "failure", "2026-10-08T11:09:00Z", { context: "ci/test" }), row(10, "success", "2026-10-08T11:05:00Z", { target_url: null })])).toMatchObject({ id: 10, conclusion: "success", url: "https://github.com/acme/widgets/commit/aaa" });
+    expect(read([row(12, "success", "2026-10-08T11:09:00Z", { context: "ci/test" })])).toBeNull();
+    expect(read([])).toBeNull();
   });
 
   it("reads the base branch's checks at its head, check runs and statuses alike, with the names of the failing ones", async () => {
