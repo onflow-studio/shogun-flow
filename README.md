@@ -252,6 +252,14 @@ A project that needs one names it in `agent.mcpServers`, a command or a URL; its
 { "agent": { "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com/mcp" } } } }
 ```
 
+### Commit attribution
+
+A Claude Code session loads none of the repository's settings, so the `Co-Authored-By` trailer and the pull request line it adds by default would ignore a repository that turned them off. Shogun Flow reads the `attribution` (and the older `includeCoAuthoredBy`) keys of the base branch's committed `.claude/settings.json`, at the base's head and never the branch's own copy, and passes those two keys to the session; nothing else in that file loads. `agent.attribution` in `shogun.config.json` wins over the file:
+
+```json
+{ "agent": { "attribution": { "commit": "", "pr": "" } } }
+```
+
 ### Other ways around the sandbox
 
 - A session gets exactly its role's tools, as an allowlist (`--tools`): `Bash`, `Read`, `Grep`, `Glob`, `LS`, `AskUserQuestion`, `TodoWrite` and what a background shell needs (`TaskStop` to end one; its output is read with `Read`; `KillShell`, `BashOutput` and `TaskOutput` are older versions' names, which a version without them drops) for a role that reads (the reviewer, the planner, HR, the probe), and `Edit`, `Write`, `MultiEdit` and `NotebookEdit` besides for one that builds. So a tool a newer Claude Code adds never appears in a session unannounced. Under that, the tools that run commands or act on this machine in Claude Code's own process under another name than `Bash`, which neither the sandbox nor the guard sees, are denied by name: `Monitor` (it runs in the same shell environment as `Bash`, and its `ws` form opens a WebSocket from Claude Code's process), `EnterWorktree` and `ExitWorktree` (`git worktree add` outside the sandbox), `Workflow`, `Artifact`, `ArtifactComments`, `ArtifactData`, `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, `RemoteTrigger`, `PushNotification`, `SendMessage` and `ListAgents`; and the command guard is asked about `Monitor` as about `Bash`, and refuses it. The probe reads the tools its session lists and warns on any outside the list (`no tool outside the role's list`), and warns on the setup page and in `doctor` when none of the background shell's is among them: the sign Claude Code renamed them again.
