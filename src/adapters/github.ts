@@ -29,6 +29,7 @@ interface RollupItem {
 }
 
 const RED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+const DEPLOY_COMMIT_MARGIN_MS = 5 * 60_000;
 
 const isRed = (i: RollupItem) => RED.has(i.conclusion ?? "") || RED.has(i.state ?? "");
 
@@ -412,9 +413,9 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return parseDeploys(out).filter((r) => r.startedAt >= since);
   }
 
-  /** The base branch's commits since `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
+  /** The base branch's commits around `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
   async deployStatuses(context: string, base: string, since: number): Promise<DeployRun[]> {
-    const commits = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since).toISOString()}&per_page=30`, "--jq", "[.[] | {sha, html_url}]"])) as Array<{ sha: string; html_url: string }>;
+    const commits = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "--jq", "[.[] | {sha, html_url}]"])) as Array<{ sha: string; html_url: string }>;
     const runs: DeployRun[] = [];
     for (const commit of commits) {
       const statuses = await this.gh(["api", `repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "--jq", "[.[] | {id, state, context, target_url, created_at}]"]);

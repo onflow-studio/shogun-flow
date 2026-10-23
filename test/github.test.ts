@@ -141,12 +141,30 @@ describe("GitHub as the code host", () => {
       return { code: 0, stdout: JSON.stringify(sha ? statuses[sha] : commits), stderr: "" };
     });
     const runs = await t.deployStatuses("deploy/production", "main", Date.parse("2026-10-08T00:00:00Z"));
-    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits?sha=main&since=2026-10-08T00:00:00.000Z&per_page=30", "--jq", "[.[] | {sha, html_url}]"]);
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits?sha=main&since=2026-10-07T23:55:00.000Z&per_page=30", "--jq", "[.[] | {sha, html_url}]"]);
     expect(calls.slice(1).map((c) => c[1])).toEqual(["repos/{owner}/{repo}/commits/bbb/statuses?per_page=100", "repos/{owner}/{repo}/commits/aaa/statuses?per_page=100", "repos/{owner}/{repo}/commits/old/statuses?per_page=100"]);
     expect(calls[1]![2]).toBe("--jq");
     expect(calls[1]![3]).toBe("[.[] | {id, state, context, target_url, created_at}]");
     // The commit read for its statuses that started before `since` is left out.
     expect(runs.map((r) => [r.id, r.head, r.status, r.conclusion])).toEqual([[12, "bbb", "in_progress", null], [10, "aaa", "completed", "success"]]);
+  });
+
+  it("reads a merge commit dated before the merge time when its deploy status starts after it", async () => {
+    const mergedAt = Date.parse("2026-10-08T12:00:00Z");
+    const commitDate = Date.parse("2026-10-08T11:59:58Z");
+    const commit = { sha: "merge", html_url: "https://github.com/acme/widgets/commit/merge" };
+    const calls: string[][] = [];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      if (args[1]?.includes("/statuses?")) return { code: 0, stdout: JSON.stringify([{ id: 42, state: "success", context: "deploy/production", target_url: null, created_at: "2026-10-08T12:00:02Z" }]), stderr: "" };
+      const listedSince = Date.parse(new URL(`https://api.github.com/${args[1]}`).searchParams.get("since")!);
+      return { code: 0, stdout: JSON.stringify(listedSince <= commitDate ? [commit] : []), stderr: "" };
+    });
+
+    const runs = await t.deployStatuses("deploy/production", "main", mergedAt);
+    expect(calls[0]![1]).toContain("since=2026-10-08T11:55:00.000Z");
+    expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/merge/statuses?per_page=100");
+    expect(runs).toMatchObject([{ id: 42, head: "merge", startedAt: Date.parse("2026-10-08T12:00:02Z"), conclusion: "success" }]);
   });
 
   it("reads a commit's statuses of one context as a deploy: the earliest status starts it, the latest says where it stands", () => {
