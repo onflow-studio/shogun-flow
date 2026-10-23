@@ -261,6 +261,12 @@ const BASE_FIX_SETTING = "base.fix";
  * `UPDATED` once that update is made, empty while it waits for checks or for a ci-fixer.
  */
 const OWNER_MERGE = "merge.owner:";
+/**
+ * The setting, per project and pull request (`<project>:merge.owner.reread:<pr>`), set when the owner's
+ * merge was queued while readers were still at work on the pull request: that merge goes in only if they pass it.
+ * A merge queued after a finished re-read, or after the board's update, is not held by it.
+ */
+const OWNER_REREAD = "merge.owner.reread:";
 /** The owner's merge waits on a branch already updated with its base. */
 const UPDATED = "updated";
 /** What the owner's merge of a pull request not up to date and green yet does. */
@@ -3046,6 +3052,9 @@ export class RunManager {
   /** The owner's merge waits, without an update in flight, for green or for the run at work on it. */
   private async queueForOwner(run: Run, why: string): Promise<"queued"> {
     this.d.db.setSetting(`${this.d.project}:${OWNER_MERGE}${run.pr}`, "");
+    const reading = this.rereads().has(run.pr!) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === run.pr && this.placeOfRun(r) === "after-build");
+    if (reading) this.d.db.setSetting(`${this.d.project}:${OWNER_REREAD}${run.pr}`, "1");
+    else this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${run.pr}`);
     this.event(run, "owner", "merge.queued", `pull request #${run.pr} waits to merge: ${why}; ${QUEUED}`);
     await this.syncQueued();
     this.d.changed();
@@ -3074,6 +3083,7 @@ export class RunManager {
       throw new Error(`pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
     }
     this.d.db.setSetting(key, state.head);
+    this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${pr}`);
     this.event(run, by, "merge.update", `pull request #${pr} is behind ${base}: its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
     await this.syncQueued();
     this.d.changed();
@@ -3113,12 +3123,15 @@ export class RunManager {
         continue;
       }
       if (working.length || this.rereads().has(pr)) continue;
-      // A merge queued behind a re-read goes in only if that re-read passed it; otherwise the card is the owner's question again.
+      // A merge queued while a re-read was still at work goes in only if that re-read passed it; otherwise the card is the owner's question again.
+      // One queued after the verdict was in goes in once green, as the owner's click does.
       const { after } = this.roundOf(pr);
       // The re-read is on the run the round started at, a reviewer, a ci-fixer whose push was not read again or a builder that was handed over unreviewed.
-      const read = after && this.d.db.latestEvent(after.id, ["merge.reread"]) != null ? this.verdict(pr) : null;
+      const held = this.d.db.setting(`${this.d.project}:${OWNER_REREAD}${pr}`) != null;
+      const read = held && after && this.d.db.latestEvent(after.id, ["merge.reread"]) != null ? this.verdict(pr) : null;
       if (read && read.verdict !== "ok") {
         this.d.db.deleteSetting(key);
+        this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${pr}`);
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: the re-review ${read.verdict === "changes" ? `asks for changes: ${read.reason ?? "no reason given"}` : "did not pass it"}`);
         this.d.changed();
         continue;

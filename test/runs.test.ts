@@ -3555,6 +3555,25 @@ describe("the owner's answer to a report card", () => {
       expect(db.openCards().some((c) => c.id === card.id)).toBe(true);
     });
 
+    it("merges once green a merge the owner queued after a finished re-review that asked for changes", async () => {
+      await reviewed("REVIEW CHANGES: make it assert");
+      await says(db.liveRuns()[0]!.id, "READY PR 41");
+      await says(db.liveRuns()[0]!.id, "Still nothing asserted.\n\nREVIEW CHANGES: assert the body");
+      await runs.answer(db.openCards().find((c) => c.kind === "report")!.id, { option: 1 });
+      await says(db.liveRuns()[0]!.id, "REVIEW CHANGES: it deletes the table");
+      expect(db.liveRuns()).toEqual([]);
+      expect(runs.reviewOf(41)).toMatchObject({ verdict: "changes" });
+      // The owner saw that verdict and merges anyway, while the checks run: no reader is at work, so nothing holds the merge.
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      tracker.checks = "pending";
+      await runs.answer(card.id, { text: "merge once green" });
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", snoozed_until: MERGE_QUEUED });
+      tracker.checks = "green";
+      await runs.monitor();
+      expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 1f3a9c0"]);
+      expect(db.prRuns("acme/widgets", 41).flatMap((r) => events(r.id, "merge.failed"))).toEqual([]);
+    });
+
     /** The queued merge is dropped and the card is back in the inbox, whatever the role of the run that handed the pull request over. */
     const droppedAfterChanges = async (cardId: number) => {
       tracker.checks = "pending";
