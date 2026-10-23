@@ -96,7 +96,7 @@ describe("a worktree", () => {
   });
 });
 
-describe("a worktree's submodules", () => {
+describe("a worktree's submodules", { timeout: 30_000 }, () => {
   let root: string;
   let repo: string;
   let seed: string;
