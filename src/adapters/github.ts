@@ -45,6 +45,17 @@ export function failedNames(items: RollupItem[]): string[] {
   return [...new Set(items.filter(isRed).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
 }
 
+/** The workflow run and the job an Actions check run's address names (`…/actions/runs/<run>/job/<job>`); null for any other. */
+export function actionsIds(url: string): { run: number; job: number } | null {
+  const m = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(url);
+  return m ? { run: Number(m[1]), job: Number(m[2]) } : null;
+}
+
+/** Whether a step sets the runner up (the job's own setup, a checkout, a toolchain, installing tools or browsers) rather than testing anything. */
+export function isSetupStep(name: string): boolean {
+  return /^(set up|setup|checkout)\b/i.test(name) || /^run actions\/(checkout|setup-[\w-]+|cache|download-artifact)\b/i.test(name) || /\b(playwright install|install-deps|apt(-get)? install)\b/i.test(name) || /^install\b.*\b(browsers?|chrom(e|ium)|firefox|playwright|tools?|cli)\b/i.test(name);
+}
+
 /** The REST API says `completed` and `failure` where the pull request's rollup says `COMPLETED` and `FAILURE`. */
 const upper = (s: string | null | undefined) => (s == null ? s : s.toUpperCase());
 
@@ -357,17 +368,47 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   /** The base branch's head, its check runs and its commit statuses there, as one rollup. */
-  async baseChecks(base: string): Promise<BaseChecks> {
+  async baseChecks(base: string, deployWorkflow: string | null = null): Promise<BaseChecks> {
     const commit = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "--jq", "{sha, html_url}"])) as { sha: string; html_url: string };
-    const items = await this.checkItems(commit.sha);
+    const items = await this.testingChecks(await this.checkItems(commit.sha), commit.sha, deployWorkflow);
     return { head: commit.sha, checks: rollup(items), failed: failedNames(items), url: commit.html_url };
   }
 
+  /**
+   * The checks that test the code: those of the deploy workflow's runs at the commit are the deploy
+   * card's, and a job that failed in a setup step (installing tools or browsers) ran no test. What
+   * cannot be read stays in, so a base that is red is still found red.
+   */
+  private async testingChecks(items: Array<RollupItem & { id?: number; url?: string }>, sha: string, deployWorkflow: string | null): Promise<RollupItem[]> {
+    const red = items.filter((i) => isRed(i) && i.url && actionsIds(i.url));
+    if (!red.length) return items;
+    const deploys = new Set<number>();
+    if (deployWorkflow) {
+      const out = await this.run(["run", "list", "--workflow", deployWorkflow, "--commit", sha, "--limit", "30", "--json", "databaseId"], this.repo);
+      if (out.code === 0) for (const r of JSON.parse(out.stdout || "[]") as Array<{ databaseId: number }>) deploys.add(r.databaseId);
+    }
+    const left = new Set<RollupItem>();
+    for (const i of red) {
+      const ids = actionsIds(i.url!)!;
+      if (deploys.has(ids.run) || (await this.failedInSetup(ids.job))) left.add(i);
+    }
+    return items.filter((i) => !left.has(i));
+  }
+
+  /** Whether the job's first failing step is one that sets the runner up. */
+  private async failedInSetup(job: number): Promise<boolean> {
+    const out = await this.run(["api", `repos/{owner}/{repo}/actions/jobs/${job}`, "--jq", "[.steps[]? | {name, conclusion}]"], this.repo);
+    if (out.code !== 0) return false;
+    const steps = JSON.parse(out.stdout || "[]") as Array<{ name: string; conclusion: string | null }>;
+    const failed = steps.find((s) => s.conclusion != null && s.conclusion !== "success" && s.conclusion !== "skipped" && s.conclusion !== "neutral");
+    return !!failed && isSetupStep(failed.name);
+  }
+
   /** A commit's check runs and statuses, in the rollup's terms. */
-  private async checkItems(sha: string): Promise<Array<RollupItem & { id?: number }>> {
-    const runs = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "--jq", "[.check_runs[] | {id, name, status, conclusion}]"])) as Array<{ id: number; name: string; status: string; conclusion: string | null }>;
+  private async checkItems(sha: string): Promise<Array<RollupItem & { id?: number; url?: string }>> {
+    const runs = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "--jq", "[.check_runs[] | {id, name, status, conclusion, details_url}]"])) as Array<{ id: number; name: string; status: string; conclusion: string | null; details_url?: string | null }>;
     const statuses = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/status`, "--jq", "[.statuses[] | {context, state}]"])) as Array<{ context: string; state: string }>;
-    return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
+    return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion), ...(r.details_url ? { url: r.details_url } : {}) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
   }
 
   /** The deploy workflow's runs on the base branch since `since`, newest first: `gh run list` on the workflow, the 30 latest. */

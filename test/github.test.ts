@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
-import { GithubCodeHost, GithubTracker } from "../src/adapters/github.ts";
+import { GithubCodeHost, GithubTracker, isSetupStep } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
 
 const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next", later: "later", wontDo: "wont-do" };
@@ -147,6 +147,40 @@ describe("GitHub as the code host", () => {
     expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha, html_url}"]);
     expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/check-runs?per_page=100");
     expect(calls[2]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/status");
+  });
+
+  it("leaves the deploy workflow's jobs and a job that failed while setting the runner up out of the base's failing checks", async () => {
+    const calls: string[][] = [];
+    const job = (run: number, id: number) => `https://github.com/acme/widgets/actions/runs/${run}/job/${id}`;
+    const checkRuns = [
+      { id: 1, name: "test", status: "completed", conclusion: "success", details_url: job(100, 1001) },
+      { id: 2, name: "Smoke check production", status: "completed", conclusion: "failure", details_url: job(200, 2001) },
+      { id: 3, name: "Smoke inconclusive production", status: "completed", conclusion: "failure", details_url: job(300, 3001) },
+      { id: 4, name: "lint", status: "completed", conclusion: "failure", details_url: job(100, 1002) },
+    ];
+    const steps: Record<string, unknown> = {
+      "3001": [{ name: "Set up job", conclusion: "success" }, { name: "Run pnpm exec playwright install-deps", conclusion: "failure" }, { name: "Run smoke", conclusion: "skipped" }],
+      "1002": [{ name: "Set up job", conclusion: "success" }, { name: "Run pnpm lint", conclusion: "failure" }],
+    };
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      if (args[0] === "run") return { code: 0, stdout: JSON.stringify([{ databaseId: 200 }]), stderr: "" };
+      if (args[1]?.endsWith("/commits/main")) return { code: 0, stdout: JSON.stringify({ sha: "deadbeef1234", html_url: "https://github.com/acme/widgets/commit/deadbeef1234" }), stderr: "" };
+      if (args[1]?.includes("/check-runs")) return { code: 0, stdout: JSON.stringify(checkRuns), stderr: "" };
+      if (args[1]?.endsWith("/status")) return { code: 0, stdout: "[]", stderr: "" };
+      return { code: 0, stdout: JSON.stringify(steps[args[1]!.split("/").pop()!]), stderr: "" };
+    });
+    expect(await t.baseChecks("main", "deploy.yml")).toMatchObject({ checks: "red", failed: ["lint"] });
+    expect(calls.find((c) => c[0] === "run")).toEqual(["run", "list", "--workflow", "deploy.yml", "--commit", "deadbeef1234", "--limit", "30", "--json", "databaseId"]);
+    // Without a deploy workflow only the setup failure is left out.
+    expect(await t.baseChecks("main")).toMatchObject({ failed: ["Smoke check production", "lint"] });
+    checkRuns.pop();
+    expect(await t.baseChecks("main", "deploy.yml")).toMatchObject({ checks: "green", failed: [] });
+  });
+
+  it("tells the steps that set a runner up from the ones that test", () => {
+    for (const name of ["Set up job", "Run actions/checkout@v4", "Run actions/setup-node@v4", "Install Playwright browsers", "Run pnpm exec playwright install-deps"]) expect(isSetupStep(name), name).toBe(true);
+    for (const name of ["Run pnpm test", "Run pnpm lint", "Run smoke", "Build"]) expect(isSetupStep(name), name).toBe(false);
   });
 
   it("asks for each failing check run at the pull request's head again, and refuses when there is none", async () => {
