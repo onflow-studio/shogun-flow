@@ -1292,7 +1292,7 @@ export class RunManager {
 
       case "guard-commit":
         // The guard ran the session's git commit or push outside the sandbox: said with its exit status and git's first line.
-        this.event(run, "guard", s.verb === "push" ? "guard.push" : "guard.commit", `git ${s.verb} outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
+        this.event(run, "guard", s.verb === "push" ? "guard.push" : "guard.commit", `git ${s.verb}${s.dir ? ` in ${s.dir}` : ""} outside the sandbox, exit ${s.exit}${s.line ? `: ${s.line}` : ""}`);
         break;
 
       case "permission": {

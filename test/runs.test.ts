@@ -5654,6 +5654,9 @@ describe("a mixed pool: agent auto", () => {
       expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ actor: "guard", summary: "git commit outside the sandbox, exit 0: [shogun/7-add-a-health-endpoint 1a2b3c4] Add the health endpoint" });
       await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", verb: "push", exit: 1, line: "error: failed to push some refs" });
       expect(db.runEvents(run.id).find((e) => e.type === "guard.push")).toMatchObject({ actor: "guard", summary: "git push outside the sandbox, exit 1: error: failed to push some refs" });
+      // One made in a submodule of the worktree names it.
+      await runs.onHook(run.id, "GuardCommit", { hook_event_name: "GuardCommit", exit: 0, line: "[detached HEAD 5d6e7f8] Fix the plugin", dir: "vendor/plugin" });
+      expect(db.runEvents(run.id).find((e) => e.type === "guard.commit")).toMatchObject({ summary: "git commit in vendor/plugin outside the sandbox, exit 0: [detached HEAD 5d6e7f8] Fix the plugin" });
     } finally {
       vi.useRealTimers();
     }
