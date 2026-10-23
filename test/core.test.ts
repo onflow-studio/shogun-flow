@@ -8,7 +8,7 @@ import { writeLaunch } from "../src/core/rundir.ts";
 import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, permissionsConfig, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
-import { ConfigSchema, roleSwitchPatch, rolesOff } from "../src/config.ts";
+import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
@@ -1020,6 +1020,15 @@ describe("adapters and config", () => {
     expect(agent.busy("✢ Hatching… (running UserPromptSubmit hook · 6m 41s · ↓ 16.5k tokens)\n❯ \n")).toBe(true);
     expect(agent.busy("⏺ Done. Waiting… (for the owner)\n❯ \n")).toBe(false);
     expect(agent.busy("────\n❯ Try \"create a util logging.py that...\"\n────\n  ⏵⏵ bypass permissions on\n")).toBe(false);
+  });
+
+  it("follows deploys through a workflow or a commit status, not both", () => {
+    expect(deploySource(ConfigSchema.parse({}))).toBeNull();
+    expect(deploySource(ConfigSchema.parse({ codeHost: { deployWorkflow: "deploy.yml" } }))).toEqual({ kind: "workflow", name: "deploy.yml" });
+    expect(deploySource(ConfigSchema.parse({ codeHost: { deployStatus: "deploy/production" } }))).toEqual({ kind: "status", name: "deploy/production" });
+    const both = ConfigSchema.safeParse({ codeHost: { deployWorkflow: "deploy.yml", deployStatus: "deploy/production" } });
+    expect(both.success).toBe(false);
+    expect(both.error?.issues.map((i) => [i.path.join("."), i.message])).toEqual([["codeHost.deployStatus", "name a deploy workflow or a deploy status, not both"]]);
   });
 
   it("defaults everything but how agents may act", () => {

@@ -51,7 +51,7 @@ export interface PrState {
 }
 
 /** The base branch's checks at its head: what a red pull request is compared with. */
-/** One run of the deploy workflow on the base branch, as the code host lists it. */
+/** One deploy on the base branch, as the code host lists it: a run of the deploy workflow, or a commit's deploy status. */
 export interface DeployRun {
   id: number;
   name: string;
@@ -178,6 +178,8 @@ export interface CodeHost {
   prState?(repo: string, number: number): Promise<"open" | "closed" | "merged" | null>;
   /** The runs of the deploy workflow (its file name or name) on the base branch started since `since`, newest first. */
   deploys?(workflow: string, base: string, since: number): Promise<DeployRun[]>;
+  /** The base branch's commits since `since` that carry the commit status `context`, one deploy each (`codeHost.deployStatus`); newest first. */
+  deployStatuses?(context: string, base: string, since: number): Promise<DeployRun[]>;
   /** Starts a workflow run again (a failed deploy); throws with the reason when the code host refuses. */
   rerunWorkflow?(runId: number): Promise<void>;
 }
@@ -504,7 +506,7 @@ export interface Deploy {
 }
 
 export interface MergedPr extends Usage {
-  /** Its deploy, when the project follows deploys (`codeHost.deployWorkflow`); absent otherwise. */
+  /** Its deploy, when the project follows deploys (`codeHost.deployWorkflow` or `codeHost.deployStatus`); absent otherwise. */
   deploy?: Deploy;
   project: string;
   issue: string;
@@ -540,9 +542,10 @@ export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "r
 
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
- * one plain question), `note` (closed, a line on the board), `failed` (it went through as written).
+ * one plain question), `note` (closed, a line on the board), `waits` (closed, the issue parked on the
+ * project's own work it waits for), `failed` (it went through as written).
  */
-export type TriageVerdict = "handled" | "question" | "note" | "failed";
+export type TriageVerdict = "handled" | "question" | "note" | "waits" | "failed";
 
 export type ReportState = Pick<PrState, "head" | "checks" | "mergeable">;
 

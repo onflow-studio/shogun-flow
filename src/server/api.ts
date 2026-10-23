@@ -23,7 +23,7 @@ import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { runChecks, type Check, type Run } from "../checks.ts";
-import { ConfigSchema, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
+import { ConfigSchema, deploySource, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
 import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
@@ -898,7 +898,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id)) : null }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), parks: p.runs.parks(now), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -953,7 +953,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (!ISSUE_ID.test(issue)) throw new Error("an issue id is a number or a key like ENG-123");
     const { wait } = z.object({ wait: z.string().min(1).max(400) }).parse(await c.req.json());
     const probe = parseWait(wait);
-    if (!probe) throw new Error(`"${wait.slice(0, 80)}" is not a wait: wait until 2026-10-20, wait 3 days, wait for https://…, wait for pkg@1.2.3, wait for owner/repo#12 or wait for owner/repo PR 34`);
+    if (!probe) throw new Error(`"${wait.slice(0, 80)}" is not a wait: wait until 2026-10-20, wait 3 days, wait for #41, wait for PR #41, wait for https://…, wait for pkg@1.2.3, wait for owner/repo#12 or wait for owner/repo PR 34`);
     await p.runs.park(issue, probe, "owner");
     for (const r of db.liveRuns(p.project).filter((r) => r.issue === issue)) await p.runs.stop(r.id, "owner");
     auditCache.delete(p.project);
@@ -968,10 +968,10 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** Where each merged pull request's deploy stands, by pull request, when the project follows deploys; undefined otherwise. */
-  const shippedOf = (p: Served) => (p.config.codeHost.deployWorkflow ? new Map(db.shipped(p.project).map((s) => [s.pr, { state: s.state, liveAt: s.live_at, url: s.deploy_url }])) : undefined);
+  const shippedOf = (p: Served) => (deploySource(p.config) ? new Map(db.shipped(p.project).map((s) => [s.pr, { state: s.state, liveAt: s.live_at, url: s.deploy_url }])) : undefined);
   /** The merged pull requests whose deploy failed, with the issue each came from, for Home's stopped items. */
   const deployFailedOf = (p: Served) => {
-    const failed = (p.config.codeHost.deployWorkflow ? db.shipped(p.project) : []).filter((s) => s.state === "failed");
+    const failed = (deploySource(p.config) ? db.shipped(p.project) : []).filter((s) => s.state === "failed");
     if (!failed.length) return undefined;
     const merged = db.mergedRuns(Date.now() - DEPLOY_WINDOW_MS, p.project);
     return failed.map((s) => {

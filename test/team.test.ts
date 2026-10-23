@@ -142,6 +142,12 @@ describe("the feed", () => {
     expect(FEED_TYPES).not.toContain("prompt");
   });
 
+  it("says where triage parked an issue, its card's kind dropped", () => {
+    const items = feedItems([{ id: 1, ts: 1000, type: "triage.waits", summary: "blocked: waits for #8: #7 needs #8's events table first" }]);
+    expect(items.map((i) => [i.kind, i.text])).toEqual([["triaged", "parked: waits for #8: #7 needs #8's events table first"]]);
+    expect(FEED_TYPES).toContain("triage.waits");
+  });
+
   it("sums tool calls up", () => {
     expect(sumTools(["Bash: pnpm typecheck", "Grep: feedView", "Read: a.ts", "Read: b.ts", "Read: a.ts"])).toBe("read 2 files, searched the code, ran the checks");
     expect(sumTools(["Bash: ls", "Bash: cat x", "WebFetch: https://example.com"])).toBe("looked on the web, ran 2 commands");

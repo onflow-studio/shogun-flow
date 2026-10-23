@@ -20,12 +20,12 @@ import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./a
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
-import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
+import { clearedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type WorkRef } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
@@ -34,7 +34,7 @@ import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal,
 import { HUMAN_TASK, isHumanTask, taskChoices, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
-import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -97,8 +97,8 @@ export interface RunDeps {
   cleanupDelayMs?: number;
   /** How often a handed-over pull request is asked about until it is merged or closed. */
   followEveryMs?: number;
-  /** The deploy workflow whose runs on the base branch say when a merge went live (`codeHost.deployWorkflow`); null when deploys are not followed. */
-  deployWorkflow?(): string | null;
+  /** How the project's deploys are followed: the workflow whose runs on the base branch, or the commit status on it, say when a merge went live (`deploySource` in `src/config.ts`); null when deploys are not followed. */
+  deploySource?(): { kind: "workflow" | "status"; name: string } | null;
   /** How many days a finished run's folder is kept (`dispatch.keepRunsDays`); 30 without it. */
   keepRunsDays?(): number;
   /** Where each run's own temp folder is made (`makeRunTmp`); `/tmp` without it. */
@@ -172,8 +172,10 @@ const UNBLOCK = "unblock:";
 const PARTS = "parts:";
 /** A parked issue, `<project>:park:<issue>`: what it waits for and since when (`Park`). */
 const PARK = "park:";
+/** An issue a park shogun-flow made waits for, which the run manager queued, or chose not to: `<project>:blocker:<id>`. */
+const BLOCKER = "blocker:";
 /** The stuck card's last choice: the owner types what to wait for. */
-const WAIT_CHOICE: Choice = { label: "wait for…", description: "type it below: wait until 2026-10-20, or wait for https://…, pkg@1.2.3, owner/repo#12, owner/repo PR 34; shogun-flow probes it hourly and queues the issue again when it clears", takesText: true };
+const WAIT_CHOICE: Choice = { label: "wait for…", description: "type it below: wait until 2026-10-20, or wait for #41, PR #41, https://…, pkg@1.2.3, owner/repo#12, owner/repo PR 34; shogun-flow probes it and queues the issue again when it clears", takesText: true };
 /** What the dispatcher saw of a stuck issue: its blockers, the card once asked, and whether the phone was told. */
 interface StuckState {
   blockers: string[];
@@ -248,6 +250,12 @@ function accountEnv(account: Account | null): Record<string, string> {
   if (account.agent === "claude" && account.configDir && !ownClaudeDir(account.configDir)) return { ...name, CLAUDE_CONFIG_DIR: account.configDir };
   if (account.agent === "codex" && account.home) return { ...name, CODEX_HOME: account.home };
   return name;
+}
+
+/** GitHub's issue view also returns pull requests; their address identifies the kind. */
+function pullRequestNumber(issue: Issue): number | null {
+  const match = /\/pull\/(\d+)(?:\/|[?#]|$)/.exec(issue.url);
+  return match ? Number(match[1]) : null;
 }
 
 const IN_PROGRESS = "Work on this branch is already in progress: an earlier session on this issue ended unexpectedly. Check `git log` and the open pull request first, then carry on from there.";
@@ -1441,6 +1449,9 @@ export class RunManager {
       await this.planned(run, plan, message);
     } else if (outcome.kind === "ready" && !this.readOnly(run.role)) {
       await this.verify(run, outcome.pr);
+    } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.parkOnWait(run, outcome.reason))) {
+      // A builder blocked only until another issue or pull request of the project lands: parked on it, no card. Before its own
+      // pull request is read, since that one must not be handed over for a merge while it waits.
     } else if (outcome.kind === "blocked" && this.placeOfRun(run) === "build" && (await this.ownPr(run)) !== null) {
       // A builder "blocked" with its pull request open and mergeable: what blocks it is the checks, which shogun-flow reads itself (a red base gets its own fixer, a red branch a ci-fixer). A ci-fixer's blocked is a dead end the owner reads.
       const pr = (await this.ownPr(run))!;
@@ -1702,11 +1713,17 @@ export class RunManager {
     return true;
   }
 
+  /** The deploy workflow the project follows, when it follows a workflow: its jobs are the deploy card's, not the base's. */
+  private deployWorkflow(): string | null {
+    const source = this.d.deploySource?.() ?? null;
+    return source?.kind === "workflow" ? source.name : null;
+  }
+
   /** The base branch's checks, read again once they are older than a handed-over pull request's follow; null when the code host cannot say. */
   private async baseState(): Promise<BaseChecks | null> {
     if (!this.d.codeHost.baseChecks) return null;
     if (this.baseAsked.at && Date.now() - this.baseAsked.at < (this.d.followEveryMs ?? 180_000)) return this.baseAsked.value;
-    const value = await this.d.codeHost.baseChecks(this.d.baseBranch, this.d.deployWorkflow?.() ?? null).catch(() => null);
+    const value = await this.d.codeHost.baseChecks(this.d.baseBranch, this.deployWorkflow()).catch(() => null);
     this.baseAsked = { at: Date.now(), value };
     return value;
   }
@@ -3103,9 +3120,9 @@ export class RunManager {
     this.event(run, by, "keys", keys.join(" "));
   }
 
-  async stop(runId: string, by = "owner"): Promise<void> {
+  async stop(runId: string, by = "owner", outcome = `stopped by ${by}`): Promise<void> {
     const run = this.live(runId);
-    this.setStatus(run, "stopped", { outcome: `stopped by ${by}` });
+    this.setStatus(run, "stopped", { outcome });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission", "stuck"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
@@ -4307,7 +4324,17 @@ export class RunManager {
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
     const parsed = "text" in result ? parseVerdict(result.text) : null;
     const verdict = parsed ? fitted(parsed, card) : null;
-    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
+    let refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
+    // Waits: only on a builder's or a planner's card (a ci-fixer's, a reviewer's or an after-merge role's issue has its pull
+    // request open or merged already), and only on open work of the project, which the run is not on itself.
+    let probe: Probe | null = null;
+    if (refused === null && verdict?.verdict === "waits") {
+      const ref = workRef(verdict.on ?? "");
+      const parks = ["build", "plan"].includes(this.placeOfRun(run) ?? "");
+      probe = this.onProject(run) || !parks || !ref ? null : await this.resolveWait(run, ref);
+      if (!probe) refused = this.onProject(run) ? "waits, but the run works on the project, not on an issue" : !parks ? `waits, but only a builder's or a planner's card parks its issue, not the ${run.role}'s` : `waits on ${verdict.on}, which is not open work of this project`;
+      if (db.getCard(card.id)?.status !== "pending") return;
+    }
     if (refused !== null || !verdict) {
       const opened = db.triageCard(card.id, { triage: "failed" });
       this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
@@ -4327,6 +4354,21 @@ export class RunManager {
       db.closeCard(card.id, "dismissed", verdict.line);
       this.event(run, "triage", "triage.note", `${card.kind}: ${verdict.line}${why}`.slice(0, 300));
       this.d.changed();
+    } else if (verdict.verdict === "waits") {
+      // The card was pending: it closes before the run stops, so it never reaches the inbox, a count or the phone.
+      const what = probeText(probe!);
+      const parked = await this.parkRun(run, probe!, "triage", () => {
+        db.triageCard(card.id, { triage: "waits", before });
+        db.closeCard(card.id, "dismissed", `${PARKED}waits for ${what}`);
+        this.event(run, "triage", "triage.waits", `${card.kind}: waits for ${what}: ${verdict.line}${why}`.slice(0, 300));
+        this.d.changed();
+      });
+      if (!parked) {
+        const opened = db.triageCard(card.id, { triage: "failed" });
+        this.event(run, "triage", "triage.failed", `${card.kind}: waits for ${what}, but the tracker did not park the issue`.slice(0, 300));
+        this.d.changed();
+        if (opened) this.notify(opened, run);
+      }
     } else {
       const opened = db.triageCard(card.id, { triage: "question", ...rewritten(card, verdict), before, pattern: verdict.pattern });
       this.event(run, "triage", "triage.question", `${card.kind}: ${verdict.line}`.slice(0, 300));
@@ -4537,23 +4579,29 @@ export class RunManager {
   // ---- the deploys: each merge followed to the run that took it live ----
 
   /**
-   * Follows the deploy workflow's runs on the base branch, once per follow: each merged pull request
-   * of the last week gets its state in `shipped` (live, deploying, failed, waiting), and each run is
-   * told once as it starts, goes live or fails (`deploy.started`, `deploy.live`, `deploy.failed`, on
-   * the run that merged the pull request it carries, or on the project). A failed deploy opens one
-   * card on no run, with the merge's issue: retry the deploy, or give the base to a ci-fixer.
+   * Follows the base branch's deploys, once per follow, through the workflow's runs or the commit status
+   * (`deploySource`): each merged pull request of the last week gets its state in `shipped` (live,
+   * deploying, failed, waiting), and each deploy is told once as it starts, goes live or fails
+   * (`deploy.started`, `deploy.live`, `deploy.failed`, on the run that merged the pull request it carries,
+   * or on the project). A merge that went live is done with: it is not read again, so it never falls back
+   * to waiting. A failed deploy opens one card on no run, with the merge's issue: retry the deploy (a
+   * workflow only), or give the base to a ci-fixer.
    */
   private async followDeploys(now: number): Promise<void> {
-    const workflow = this.d.deployWorkflow?.() ?? null;
-    if (!workflow || !this.d.codeHost.deploys) return;
-    const { db, project } = this.d;
+    const source = this.d.deploySource?.() ?? null;
+    if (!source) return;
+    const { codeHost, db, project } = this.d;
+    if (source.kind === "workflow" ? !codeHost.deploys : !codeHost.deployStatuses) return;
     const merged = db.mergedRuns(now - DEPLOY_WINDOW_MS, project);
     if (!merged.length) return;
-    const merges = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
-    const since = Math.min(...merges.map((m) => m.mergedAt));
-    let runs;
+    const live = new Set(db.shipped(project).filter((s) => s.state === "live").map((s) => s.pr));
+    const all = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
+    const merges = all.filter((m) => !live.has(m.pr));
+    // A status costs a call per commit: it is read from the oldest merge still waiting, else from the newest one.
+    const since = source.kind === "workflow" ? Math.min(...all.map((m) => m.mergedAt)) : merges.length ? Math.min(...merges.map((m) => m.mergedAt)) : Math.max(...all.map((m) => m.mergedAt));
+    let runs: DeployRun[];
     try {
-      runs = await this.d.codeHost.deploys(workflow, this.d.baseBranch, since);
+      runs = source.kind === "workflow" ? await codeHost.deploys!(source.name, this.d.baseBranch, since) : await codeHost.deployStatuses!(source.name, this.d.baseBranch, since);
     } catch (e) {
       db.addEvent(project, null, "code-host", "deploy.warn", `the deploys could not be read: ${(e as Error).message}`.slice(0, 300));
       return;
@@ -4594,15 +4642,22 @@ export class RunManager {
     if (changes.length) this.d.changed();
   }
 
-  /** One card for a failed deploy, on the merged run's issue: retry the deploy, or a ci-fixer on the base. A card already open for the issue is kept. */
+  /**
+   * One card for a failed deploy, on the merged run's issue: retry the deploy (a workflow only: a commit status
+   * cannot be run again), or a ci-fixer on the base. With neither choice no card opens; the `deploy.failed`
+   * event and Home's stopped item say it. A card already open for the issue is kept.
+   */
   private async deployFailedCard(merged: Run, runId: number, url: string): Promise<void> {
     const { db, project } = this.d;
     if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
+    const retry = this.d.deploySource?.()?.kind === "workflow";
+    const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
     const choices: Choice[] = [
-      { label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` },
-      ...(this.roleAt("red") && this.d.codeHost.baseChecks ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
+      ...(retry ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
+      ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
     ];
-    const question = `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: retry it, or open a ci-fixer on ${this.d.baseBranch}?`;
+    if (!choices.length) return;
+    const question = `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
     const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: `${merged.url}\n\n${url}`, choices });
     db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
     db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
@@ -4715,30 +4770,119 @@ export class RunManager {
     this.d.changed();
   }
 
-  /** Parks the issue: off both queues under the waiting label or state, the probe kept, an event. A tracker that refuses throws and nothing is kept. */
-  async park(issue: string, probe: Probe, by = "owner", now = Date.now()): Promise<void> {
+  /**
+   * Parks the issue: off both queues under the waiting label or state, the probe kept with `extra`
+   * (whether shogun-flow parked it, the queue it goes back to, its title and address), an event. A
+   * tracker that refuses throws and nothing is kept.
+   */
+  async park(issue: string, probe: Probe, by = "owner", now = Date.now(), extra: Pick<Park, "auto" | "back" | "title" | "url"> = {}): Promise<void> {
     const { db, project } = this.d;
     const what = probeText(probe);
-    await this.d.tracker.mark(issue, "waiting", `The owner parked this issue from shogun-flow's inbox: it waits for ${what}. shogun-flow checks hourly and queues it again when that clears.`);
-    db.setSetting(`${project}:${PARK}${issue}`, JSON.stringify({ probe, since: now } satisfies Park));
+    const note = by === "owner" ? `The owner parked this issue from shogun-flow's inbox: it waits for ${what}. shogun-flow checks ${onWork(probe) ? "every few minutes" : "hourly"} and queues it again when that clears.` : `shogun-flow parked this issue: it waits for ${what}, and queues it again once that lands.`;
+    await this.d.tracker.mark(issue, "waiting", note);
+    db.setSetting(`${project}:${PARK}${issue}`, JSON.stringify({ probe, since: now, ...extra } satisfies Park));
     db.addEvent(project, null, by, "issues.park", `${issueRef(issue)} parked: ${probe.kind === "date" ? `until ${what}` : `waits for ${what}`}`);
     this.d.changed();
   }
 
-  /** The issue goes back to the queue: the probe cleared, or the owner said so. */
+  /** The issue goes back to its queue (to plan when it was parked from a plan, else to build): the probe cleared, or the owner said so. */
   async unpark(issue: string, by = "owner", why = "the owner unparked it"): Promise<void> {
     const { db, project } = this.d;
     const park = this.parkOf(issue);
     if (!park) return;
-    await this.d.tracker.mark(issue, "ready", `Queued to build again by shogun-flow: ${why}.`);
+    const plan = park.back === "plan";
+    const to = plan ? "plan" : "build";
+    await this.d.tracker.mark(issue, plan ? "plan" : "ready", `Queued to ${to} again by shogun-flow: ${why}.`);
     db.deleteSetting(`${project}:${PARK}${issue}`);
     const card = park.card != null ? db.getCard(park.card) : null;
     if (card?.status === "open") db.closeCard(card.id, "dismissed", why);
-    db.addEvent(project, null, by, "issues.unpark", `${issueRef(issue)} queued to build again: ${why}`);
+    db.addEvent(project, null, by, "issues.unpark", `${issueRef(issue)} queued to ${to} again: ${why}`);
     this.d.changed();
   }
 
-  /** What a probe reads: a URL's status, the registry's versions, an issue's or pull request's state. Nothing on a failure, which never clears a probe. */
+  /**
+   * The run waits only for the project's own work (`probe`): its issue is parked on it with no card,
+   * to be asked about after a day, and the run stops as waiting, not failing (`parked: …`), so the next
+   * builder keeps its tier. `parked` runs once the park went through, before the run stops (which
+   * closes its cards). False when the tracker refused the park: the caller opens the card it would have.
+   */
+  private async parkRun(run: Run, probe: Probe, by: string, parked?: () => void): Promise<boolean> {
+    const what = probeText(probe);
+    this.event(run, by, "park.wait", `the ${run.role} waits for ${what}: parking ${issueRef(run.issue)} to start again once ${probe.kind === "base" ? "they are green" : "it lands"}`);
+    try {
+      await this.park(run.issue, probe, by, Date.now(), { auto: true, ...(this.placeOfRun(run) === "plan" ? { back: "plan" as const } : {}), title: run.title, url: run.url });
+    } catch (e) {
+      this.event(run, "tracker", "tracker.warn", `${issueRef(run.issue)} could not be parked on ${what}: ${(e as Error).message}`.slice(0, 300));
+      return false;
+    }
+    parked?.();
+    if (LIVE.includes(this.d.db.getRun(run.id)?.status ?? "failed")) await this.stop(run.id, by, `${PARKED}waits for ${what}`);
+    return true;
+  }
+
+  /** A builder's `BLOCKED` line naming only open work of the project (`waitOf`, `resolveWait`): its issue is parked on it. False when it names none, or the park did not go through. */
+  private async parkOnWait(run: Run, reason: string): Promise<boolean> {
+    const ref = waitOf(reason);
+    const probe = ref ? await this.resolveWait(run, ref) : null;
+    return probe ? this.parkRun(run, probe, "shogun") : false;
+  }
+
+  /**
+   * The probe for the work a run says it waits for, when it is open work of this project: an issue
+   * the tracker finds open, not the run's own and not merged by a run here (a number the tracker
+   * returns as a pull request, or does not find, may be a pull request); an open pull request that
+   * is not the run's own; the base branch while its checks are red. Null on any read that fails.
+   */
+  async resolveWait(run: Run, ref: WorkRef): Promise<Probe | null> {
+    const prWait = async (n: number): Promise<Probe | null> => {
+      const pr = await this.d.codeHost.pr(n);
+      return pr && pr.state === "open" && run.pr !== n && pr.branch !== run.branch ? { kind: "work-pr", pr: n } : null;
+    };
+    try {
+      if (ref.kind === "base") return (await this.baseState())?.checks === "red" ? { kind: "base", branch: this.d.baseBranch } : null;
+      if (ref.kind === "pr") return await prWait(ref.pr);
+      if (ref.id === run.issue || this.d.db.issueRuns(this.d.project, ref.id).some((r) => r.merged_at != null)) return null;
+      const issue = await this.d.tracker.issue(ref.id);
+      if (issue) {
+        const pr = pullRequestNumber(issue);
+        if (pr != null) return await prWait(pr);
+        return issue.closed ? null : { kind: "work", issue: issue.id };
+      }
+      return /^\d+$/.test(ref.id) ? await prWait(Number(ref.id)) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The issues a park shogun-flow made waits for, queued when nobody did, as `queueAs` says (to build,
+   * to plan, or not at all): once per blocker (`<project>:blocker:<id>`, a refusal kept too, so one the
+   * owner takes off the queue stays off), never one on its way, parked itself or closed, and never for
+   * the owner's own parks.
+   */
+  async queueBlockers(onTheWay: Set<string>, queueAs: (issue: Issue) => "ready" | "plan" | null): Promise<void> {
+    const { db, project, tracker } = this.d;
+    const prefix = `${project}:${PARK}`;
+    for (const s of db.settingsLike(prefix)) {
+      const issue = s.key.slice(prefix.length);
+      const park = JSON.parse(s.value) as Park;
+      if (!park.auto || park.probe.kind !== "work") continue;
+      const id = park.probe.issue;
+      const key = `${project}:${BLOCKER}${id}`;
+      if (onTheWay.has(id) || this.parkOf(id) || db.setting(key) || db.issueRuns(project, id).some((r) => r.merged_at != null)) continue;
+      const blocker = await tracker.issue(id).catch(() => null);
+      if (!blocker || blocker.closed || pullRequestNumber(blocker)) continue;
+      const as = queueAs(blocker);
+      db.setSetting(key, JSON.stringify({ for: issue, as }));
+      if (!as) continue;
+      const words = `queued ${issueRef(id)} to ${as === "ready" ? "build" : "plan"}: ${issueRef(issue)} waits for it`;
+      await tracker.mark(id, as, `shogun-flow ${words}.`);
+      db.addEvent(project, null, "shogun", "issues.mark", words);
+      this.d.changed();
+    }
+  }
+
+  /** What a probe reads: a URL's status, the registry's versions, an issue's or pull request's state, the base's checks. Nothing on a failure, which never clears a probe. */
   private async probeRead(probe: Probe): Promise<ProbeInput> {
     const fetch = this.d.fetch ?? globalThis.fetch;
     const signal = AbortSignal.timeout(10_000);
@@ -4752,6 +4896,30 @@ export class RunManager {
       }
       if (probe.kind === "issue") return { issueState: (await this.d.codeHost.issueState?.(probe.repo, probe.number)) ?? undefined };
       if (probe.kind === "pr") return { prState: (await this.d.codeHost.prState?.(probe.repo, probe.number)) ?? undefined };
+      if (probe.kind === "work") {
+        // Merged by a run here is landed, with no call; else the tracker says whether it is closed.
+        if (this.d.db.issueRuns(this.d.project, probe.issue).some((r) => r.merged_at != null)) return { work: "merged" };
+        const issue = await this.d.tracker.issue(probe.issue);
+        if (issue) {
+          const number = pullRequestNumber(issue);
+          if (number != null) {
+            const pr = await this.d.codeHost.pr(number);
+            return pr ? { work: pr.state === "merged" ? "merged" : "open" } : {};
+          }
+          return { work: issue.closed ? "closed" : "open" };
+        }
+        // A number the tracker does not find may be a pull request: the owner's `wait for #41` on one.
+        const pr = /^\d+$/.test(probe.issue) ? await this.d.codeHost.pr(Number(probe.issue)) : null;
+        return pr ? { work: pr.state === "merged" ? "merged" : "open" } : {};
+      }
+      if (probe.kind === "work-pr") {
+        const pr = await this.d.codeHost.pr(probe.pr);
+        return pr ? { prState: pr.state } : {};
+      }
+      if (probe.kind === "base") {
+        const base = await this.baseState();
+        return base ? { base: base.checks } : {};
+      }
     } catch {
       return {};
     }
@@ -4759,9 +4927,10 @@ export class RunManager {
   }
 
   /**
-   * From the monitor loop: each parked issue's probe, once an hour (a date needs no read). One that
-   * clears queues the issue again with a comment and an event; one failing for a month asks the
-   * owner once, on a card of the stuck kind, whether to unpark it or keep waiting.
+   * From the monitor loop: each parked issue's probe, once an hour (the project's own work on every
+   * pass of the follow; a date needs no read). One that clears queues the issue again with a comment
+   * and an event; one failing for a month (a day, for a park shogun-flow made) asks the owner once,
+   * on a card of the stuck kind, whether to unpark it or keep waiting.
    */
   async probes(now = Date.now()): Promise<void> {
     const { db, project } = this.d;
@@ -4772,18 +4941,19 @@ export class RunManager {
       if (probeDue(park, now)) {
         const input = park.probe.kind === "date" ? {} : await this.probeRead(park.probe);
         if (probeResult(park.probe, input, now)) {
-          await this.unpark(issue, "shogun", park.probe.kind === "date" ? `the date came, ${probeText(park.probe)}` : `what it waited for came: ${probeText(park.probe)}`).catch((e) => db.addEvent(project, null, "tracker", "tracker.warn", `${issueRef(issue)} could not be queued again: ${(e as Error).message}`));
+          await this.unpark(issue, "shogun", clearedText(park.probe)).catch((e) => db.addEvent(project, null, "tracker", "tracker.warn", `${issueRef(issue)} could not be queued again: ${(e as Error).message}`));
           continue;
         }
         park.probed = now;
         db.setSetting(s.key, JSON.stringify(park));
       }
       if (parkStale(park, now)) {
-        const title = (await this.d.tracker.issue(issue).catch(() => null))?.title ?? "";
-        const question = `${issueRef(issue)} ${title}\nhas waited a month for ${probeText(park.probe)}, which has not come. Unpark it now, or keep waiting?`;
-        const card = db.openCard({ project, run_id: null, issue, kind: "stuck", question: question.slice(0, 600), detail: null, choices: [{ label: "unpark now", description: `${issueRef(issue)} is queued to build on the next pass` }, { label: "keep waiting", description: "the probe goes on; you are not asked again" }] });
+        const what = probeText(park.probe);
+        const title = park.title ?? (await this.d.tracker.issue(issue).catch(() => null))?.title ?? "";
+        const question = park.auto ? `${issueRef(issue)} ${title}\nhas waited a day for ${what}, which has not landed. Unpark it now, or keep waiting?` : `${issueRef(issue)} ${title}\nhas waited a month for ${what}, which has not come. Unpark it now, or keep waiting?`;
+        const card = db.openCard({ project, run_id: null, issue, kind: "stuck", question: question.slice(0, 600), detail: null, choices: [{ label: "unpark now", description: `${issueRef(issue)} is queued to ${park.back === "plan" ? "plan" : "build"} on the next pass` }, { label: "keep waiting", description: "the probe goes on; you are not asked again" }] });
         db.setSetting(s.key, JSON.stringify({ ...park, asked: true, card: card.id } satisfies Park));
-        db.addEvent(project, null, "shogun", "park.ask", `${issueRef(issue)} has waited a month for ${probeText(park.probe)}: unpark it, or keep waiting?`);
+        db.addEvent(project, null, "shogun", "park.ask", `${issueRef(issue)} has waited a ${park.auto ? "day" : "month"} for ${what}: unpark it, or keep waiting?`);
         this.d.changed();
         this.notifyStuck(card);
       }

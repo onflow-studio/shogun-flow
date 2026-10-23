@@ -19,7 +19,7 @@ import { baseAttribution } from "../adapters/attribution.ts";
 import { attributionOf } from "../core/attribution.ts";
 import { LoopHealth } from "../core/loops.ts";
 import { SleepWatch } from "../core/clock.ts";
-import { ensureDataDir, loadConfig, rolesOff } from "../config.ts";
+import { deploySource, ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
 import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
@@ -312,7 +312,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
         settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, review: config.review, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers, agent: config.agent.kind }),
-        deployWorkflow: () => config.codeHost.deployWorkflow,
+        deploySource: () => deploySource(config),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
         // guard. It waits while a dispatch runs.
@@ -551,6 +551,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const canPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length > 0;
           const queueAs = (part: Issue) => (skipLabel(part, [...p.config.tracker.skipLabels, p.config.tracker.holdLabel]) ? null : canPlan && issueFlags(part).includes("no-done-when") ? "plan" : "ready");
           await p.runs.queueParts(partsOn(next, seen.onTheWay), queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "parts.error", (e as Error).message));
+          // What an issue shogun-flow parked waits for is queued too, the same way, when nobody did.
+          await p.runs.queueBlockers(seen.onTheWay, queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "blockers.error", (e as Error).message));
         }
       }
     } catch (e) {
