@@ -453,6 +453,8 @@ export class RunManager {
   /** Runs whose turn ended while their own background work runs: what runs, since when, and the line it replaced. */
   private background = new Map<string, { what: string; since: number; stage: string | null }>();
   private nudges = new Map<string, number>();
+  /** The owner's replies to a run still `starting`, typed once its session has taken the role's prompt (`reply`, `typeHeldReplies`). */
+  private heldReplies = new Map<string, { text: string; by: string }[]>();
   /** Runs whose new session is being started, so two passes of the monitor never resume one twice. */
   private resuming = new Set<string>();
 
@@ -1247,6 +1249,8 @@ export class RunManager {
   async onSignal(run: Run, s: AgentSignal): Promise<void> {
     const { db } = this.d;
     db.updateRun(run.id, { last_event_at: Date.now() });
+    // The session has its prompt (or is already past it): the owner's words held while it started go in now.
+    if (s.kind !== "started") await this.typeHeldReplies(run.id);
     switch (s.kind) {
       case "started":
         db.updateRun(run.id, { session_id: s.sessionId });
@@ -3023,8 +3027,34 @@ export class RunManager {
     this.d.changed();
   }
 
+  /**
+   * The owner's words to a live run. While its session is still `starting` they are held and typed
+   * right after the session takes the role's prompt (`typeHeldReplies`): typed earlier, an agent
+   * still booting does not read them until its first turn is over.
+   */
   async reply(runId: string, text: string, by = "owner"): Promise<void> {
     const run = this.live(runId);
+    if (run.status === "starting") {
+      this.heldReplies.set(run.id, [...(this.heldReplies.get(run.id) ?? []), { text, by }]);
+      this.event(run, by, "reply.held", `${firstLine(text)} (typed once the session has its prompt)`);
+      return;
+    }
+    await this.typeReply(run, text, by);
+  }
+
+  /** The replies held while the run started, typed in order: on its first signal after the session started. */
+  private async typeHeldReplies(runId: string): Promise<void> {
+    const held = this.heldReplies.get(runId);
+    if (!held) return;
+    this.heldReplies.delete(runId);
+    for (const { text, by } of held) {
+      const run = this.d.db.getRun(runId);
+      if (!run || !LIVE.includes(run.status)) return;
+      await this.typeReply(run, text, by).catch((e: Error) => this.event(run, "shogun", "run.warn", `the held reply was not typed: ${e.message}`.slice(0, 300)));
+    }
+  }
+
+  private async typeReply(run: Run, text: string, by: string): Promise<void> {
     await this.d.sessions.sendText(run.session, text, this.agentOf(run.agent).typing);
     this.event(run, by, "reply", firstLine(text));
     this.idleSince.delete(run.id);
@@ -3044,7 +3074,7 @@ export class RunManager {
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission", "stuck"], "dismissed", "the run was stopped");
     this.event(run, by, "run.stop", `${issueRef(run.issue)} stopped`);
     if (!this.onProject(run)) await this.track(run, this.d.tracker.release(run.issue, `shogun-flow's run ${run.id} was stopped.`), `released ${issueRef(run.issue)}: the run was stopped`);
-    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited]) m.delete(run.id);
+    for (const m of [this.lastTool, this.idleSince, this.background, this.nudges, this.apiErrors, this.limited, this.heldReplies]) m.delete(run.id);
     await this.tidy(run);
   }
 
