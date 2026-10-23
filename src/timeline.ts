@@ -95,7 +95,7 @@ export interface TimelineInput {
   /** The pull requests auto-merge merged on its own. */
   autoMerged: number[];
   autoMerge: boolean;
-  /** The issues the owner parked (`RunManager.parks`): each a line on the timeline saying what it waits for. */
+  /** The parked issues (`RunManager.parks`), the owner's and shogun-flow's: each a line on the timeline saying what it waits for. */
   parks?: ParkView[];
   /** Where each merged pull request's deploy stands, when the project follows deploys (`shipped`); absent otherwise. */
   shipped?: Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>;
@@ -212,8 +212,8 @@ export function timelineView(i: TimelineInput): TimelineView {
       } else if (ship?.state === "deploying") steps.push({ text: "deploying", at: null, stage: "merged" });
       else if (ship?.state === "failed") steps.push({ text: "deploy failed", at: null, stage: "stopped" });
     }
-    // The plan written and waiting for the owner, and a handed-over pull request, say what they wait for.
-    if (staged && !staged.item.run && (staged.stage === "waiting" || staged.stage === "planning")) {
+    // The plan written and waiting for the owner, and a handed-over pull request, say what they wait for. A parked one is not queued: its park says it below.
+    if (staged && !staged.item.run && !staged.item.parked && (staged.stage === "waiting" || staged.stage === "planning")) {
       const pulledAt = i.pulled?.get(issue);
       if (pulledAt != null) steps.push({ text: "pulled from next", at: pulledAt, stage: staged.stage });
       steps.push({ text: staged.stage === "planning" ? "queued to plan" : "queued", at: null, stage: staged.stage });

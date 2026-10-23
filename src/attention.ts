@@ -78,7 +78,7 @@ export interface AttentionView {
 export interface AttentionInput {
   mode: Mode;
   pipeline: PipelineView;
-  /** The issues the owner parked on something outside the repository (`RunManager.parks`): held by the owner, each with its line. */
+  /** The parked issues (`RunManager.parks`): by the owner, or by shogun-flow on the project's own work; held, each with its line. */
   parks?: ParkView[];
   /** The project's open cards, each with its run. */
   cards: Array<Card & { run: Run | null }>;
@@ -166,8 +166,10 @@ export function attentionView(i: AttentionInput): AttentionView {
 
   const stopped: StoppedItem[] = [];
   const held: StoppedItem[] = [];
-  // Parked issues wait by the owner's choice: held, never stalled, each saying what it waits for and since when.
-  for (const park of i.parks ?? []) held.push({ kind: "issue", issue: park.issue, title: "", reason: park.line, quiet: true, run: null, pr: null, page: "/planning", since: park.since });
+  // Parked issues wait by the owner's choice, or on the project's own work: held, never stalled, each saying what it waits for and since
+  // when. One whose work is on no stage is stuck, said once below with its fix.
+  const stuckParks = new Set([...stage("waiting"), ...stage("planning")].filter((x) => x.parked && x.stuck).map((x) => x.issue));
+  for (const park of (i.parks ?? []).filter((p) => !stuckParks.has(p.issue))) held.push({ kind: "issue", issue: park.issue, title: "", reason: park.line, quiet: true, run: null, pr: null, page: "/planning", since: park.since });
   // The agent's usage limit, once: the sessions stopped on it and the places it holds are not stopped on their own.
   if (i.limit) {
     const waits = i.limit.runs ? `${count(i.limit.runs, "session waits", "sessions wait")} on it and no new one starts` : "no new session starts";
@@ -179,7 +181,7 @@ export function attentionView(i: AttentionInput): AttentionView {
   // way, or for a place while places change hands, is the plan working; a stuck one offers its fix.
   const plan = !!i.canPlan && i.pipeline.stages.some((s) => s.key === "planning");
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
-    if (x.waitsOn && !x.stuck) continue;
+    if ((x.waitsOn || x.parked) && !x.stuck) continue;
     const hold = holdOf(x, x.held!);
     // Held by the usage limit: the one line above says it, also when an issue to plan adds what will hold its build (`<line> (then waits for …)`).
     if (i.limit && (hold.reason === i.limit.line || hold.reason.startsWith(`${i.limit.line} (then `))) continue;
@@ -193,8 +195,8 @@ export function attentionView(i: AttentionInput): AttentionView {
     stopped.push({ kind: "issue", issue: x.issue, title: x.title, reason, quiet, run: null, pr: null, page: "/planning", since: null, ...(hold.stuck ? { fix: { ids: hold.stuck, plan } } : {}) });
   }
 
-  // A place idle while issues wait that the owner does not hold. A project not live yet is the owner's choice: its issues are held, not stopped.
-  const waiting = stage("waiting").filter((x) => !x.run && !(x.held && heldByOwner(x.held))).length;
+  // A place idle while issues wait that the owner does not hold, nor a park. A project not live yet is the owner's choice: its issues are held, not stopped.
+  const waiting = stage("waiting").filter((x) => !x.run && !x.parked && !(x.held && heldByOwner(x.held))).length;
   if (waiting && i.mode === "live" && i.free > 0 && idle) {
     stopped.push({ kind: "place", issue: null, title: `${count(i.free, "place", "places")} idle for ${duration(idleFor!)}`, reason: `${count(waiting, "issue waits", "issues wait")}, but none of the waiting issues can start`, quiet: false, run: null, pr: null, page: "/planning", since: i.lastChange });
   }

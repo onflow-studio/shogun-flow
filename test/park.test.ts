@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PARK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park } from "../src/core/park.ts";
+import { clearedText, PARK_ASK_MS, PARK_WORK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, WORK_PROBE_MS, workRef, type Park } from "../src/core/park.ts";
 
 const NOW = new Date(2026, 9, 13, 12, 0).getTime();
 const DAY = 86_400_000;
@@ -22,12 +22,71 @@ describe("what the owner types on a card", () => {
     expect(parseWait("wait until someday", NOW)).toBeNull();
   });
 
+  it("reads the project's own work: an issue by its number or key, a pull request, never a bare number", () => {
+    expect(parseWait("wait for #41", NOW)).toEqual({ kind: "work", issue: "41" });
+    expect(parseWait("Wait for ENG-12.", NOW)).toEqual({ kind: "work", issue: "ENG-12" });
+    expect(parseWait("wait for PR #41", NOW)).toEqual({ kind: "work-pr", pr: 41 });
+    expect(parseWait("wait for pull request 41", NOW)).toEqual({ kind: "work-pr", pr: 41 });
+    expect(parseWait("wait for 41", NOW)).toBeNull();
+    expect(parseWait("wait for base", NOW)).toBeNull();
+    // Another repository's keep their forms.
+    expect(parseWait("wait for acme/widgets#12", NOW)).toEqual({ kind: "issue", repo: "acme/widgets", number: 12 });
+  });
+
   it("says each probe in a few words", () => {
     expect(probeText({ kind: "date", until: new Date(2026, 9, 20).getTime() })).toBe("20 Oct");
     expect(probeText({ kind: "url", url: "https://a.example.com/x" })).toBe("https://a.example.com/x");
     expect(probeText({ kind: "package", name: "widgets", version: "1.2.3" })).toBe("widgets 1.2.3 on the registry");
     expect(probeText({ kind: "issue", repo: "acme/widgets", number: 12 })).toBe("acme/widgets#12 closed");
     expect(probeText({ kind: "pr", repo: "acme/widgets", number: 34 })).toBe("acme/widgets PR 34 merged");
+    expect(probeText({ kind: "work", issue: "41" })).toBe("#41");
+    expect(probeText({ kind: "work", issue: "ENG-12" })).toBe("ENG-12");
+    expect(probeText({ kind: "work-pr", pr: 41 })).toBe("pull request #41");
+    expect(probeText({ kind: "base", branch: "main" })).toBe("main's checks");
+    expect(clearedText({ kind: "work", issue: "41" })).toBe("#41 landed");
+    expect(clearedText({ kind: "base", branch: "main" })).toBe("main's checks are green again");
+    expect(clearedText({ kind: "url", url: "https://x" })).toBe("what it waited for came: https://x");
+  });
+});
+
+describe("the project's own work, named", () => {
+  it("reads a bare reference: an issue, a pull request or the base; anything else is none", () => {
+    expect(workRef("#41")).toEqual({ kind: "issue", id: "41" });
+    expect(workRef(" 41 ")).toEqual({ kind: "issue", id: "41" });
+    expect(workRef("ENG-12")).toEqual({ kind: "issue", id: "ENG-12" });
+    expect(workRef("PR #41")).toEqual({ kind: "pr", pr: 41 });
+    expect(workRef("PR 41")).toEqual({ kind: "pr", pr: 41 });
+    expect(workRef("pull request #41")).toEqual({ kind: "pr", pr: 41 });
+    expect(workRef("base")).toEqual({ kind: "base" });
+    for (const no of ["", "#41 and #42", "eng-12", "the table", "acme/widgets#12", "main"]) expect(workRef(no)).toBeNull();
+  });
+
+  it("reads a builder's BLOCKED line that only waits for one issue or pull request of the project", () => {
+    expect(waitOf("waits for #8: it adds the table this reads")).toEqual({ kind: "issue", id: "8" });
+    expect(waitOf("after ENG-12 merges")).toEqual({ kind: "issue", id: "ENG-12" });
+    expect(waitOf("Blocked by PR #41.")).toEqual({ kind: "pr", pr: 41 });
+    expect(waitOf("needs #41 to merge first; the endpoint reads its column")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("waiting for pull request 41 to land - it moves the router")).toEqual({ kind: "pr", pr: 41 });
+    expect(waitOf("until #41 is merged — the migration comes first")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("blocked on issue #41, which renames the module")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("**waits for #41**")).toEqual({ kind: "issue", id: "41" });
+  });
+
+  it("is none for two references, more joined on, another ask, the base, or anything else", () => {
+    for (const no of [
+      "waits for #41 and #42",
+      "waits for #41 and the owner's answer on the port",
+      "waits for #41: which port should it use?",
+      "waits for #41; also needs the API key",
+      "waits for #41, or carry the fix in this PR",
+      "waits for #41: you could merge it first",
+      "waits for base",
+      "after 3 days",
+      "until 2026-10-20",
+      "needs an API key",
+      "the vendor's API is down until their fix ships",
+      "waits for #41 merges lands",
+    ]) expect(waitOf(no)).toBeNull();
   });
 });
 
@@ -44,6 +103,32 @@ describe("the probe", () => {
     expect(probeResult({ kind: "issue", repo: "a/b", number: 1 }, { issueState: "open" })).toBe(false);
     expect(probeResult({ kind: "pr", repo: "a/b", number: 1 }, { prState: "merged" })).toBe(true);
     expect(probeResult({ kind: "pr", repo: "a/b", number: 1 }, { prState: "closed" })).toBe(false);
+  });
+
+  it("clears the project's own work once it landed: an issue closed or merged, a pull request merged, the base green", () => {
+    const work = { kind: "work" as const, issue: "41" };
+    expect(probeResult(work, { work: "closed" })).toBe(true);
+    expect(probeResult(work, { work: "merged" })).toBe(true);
+    expect(probeResult(work, { work: "open" })).toBe(false);
+    expect(probeResult(work, {})).toBe(false);
+    const pr = { kind: "work-pr" as const, pr: 41 };
+    expect(probeResult(pr, { prState: "merged" })).toBe(true);
+    expect(probeResult(pr, { prState: "closed" })).toBe(false);
+    expect(probeResult(pr, {})).toBe(false);
+    const base = { kind: "base" as const, branch: "main" };
+    expect(probeResult(base, { base: "green" })).toBe(true);
+    expect(probeResult(base, { base: "red" })).toBe(false);
+    expect(probeResult(base, { base: "pending" })).toBe(false);
+    expect(probeResult(base, {})).toBe(false);
+  });
+
+  it("probes the project's own work on every pass of the follow, not hourly", () => {
+    for (const probe of [{ kind: "work" as const, issue: "41" }, { kind: "work-pr" as const, pr: 41 }, { kind: "base" as const, branch: "main" }]) {
+      const park: Park = { probe, since: NOW - DAY, auto: true };
+      expect(probeDue(park, NOW)).toBe(true);
+      expect(probeDue({ ...park, probed: NOW - WORK_PROBE_MS + 1 }, NOW)).toBe(false);
+      expect(probeDue({ ...park, probed: NOW - WORK_PROBE_MS }, NOW)).toBe(true);
+    }
   });
 
   it("is due once an hour, and a date only once it passes", () => {
@@ -63,6 +148,16 @@ describe("the probe", () => {
     expect(parkStale({ ...url, asked: true }, NOW)).toBe(false);
     expect(parkStale({ probe: { kind: "date", until: NOW + 90 * DAY }, since: NOW - PARK_ASK_MS }, NOW)).toBe(false);
   });
+
+  it("asks once after a day for a park shogun-flow made, and still after a month for the owner's own on the same work", () => {
+    const auto: Park = { probe: { kind: "work", issue: "41" }, since: NOW - PARK_WORK_ASK_MS, auto: true };
+    expect(parkStale(auto, NOW)).toBe(true);
+    expect(parkStale({ ...auto, since: NOW - PARK_WORK_ASK_MS + 1 }, NOW)).toBe(false);
+    expect(parkStale({ ...auto, asked: true }, NOW)).toBe(false);
+    const owner: Park = { probe: { kind: "work", issue: "41" }, since: NOW - PARK_WORK_ASK_MS };
+    expect(parkStale(owner, NOW)).toBe(false);
+    expect(parkStale({ ...owner, since: NOW - PARK_ASK_MS }, NOW)).toBe(true);
+  });
 });
 
 describe("the line the board says", () => {
@@ -72,5 +167,14 @@ describe("the line the board says", () => {
     expect(parkLine({ probe: { kind: "url", url: "https://x" }, since: NOW - 10 * DAY }, NOW)).toBe("waiting for https://x since 3 Oct");
     expect(parkLine({ probe: { kind: "date", until: new Date(2026, 9, 20).getTime() }, since: tuesday }, NOW)).toBe("waiting until 20 Oct");
     expect(parkView("7", { probe: { kind: "url", url: "https://x" }, since: tuesday }, NOW)).toEqual({ issue: "7", probe: { kind: "url", url: "https://x" }, since: tuesday, line: "waiting for https://x since Tuesday", what: "https://x" });
+  });
+
+  it("says the project's own work by its reference, and a park shogun-flow made carries what the board shows", () => {
+    const tuesday = new Date(2026, 9, 13, 9, 0).getTime();
+    expect(parkLine({ probe: { kind: "work", issue: "41" }, since: tuesday }, NOW)).toBe("waiting for #41 since Tuesday");
+    expect(parkLine({ probe: { kind: "work-pr", pr: 41 }, since: tuesday }, NOW)).toBe("waiting for pull request #41 since Tuesday");
+    expect(parkLine({ probe: { kind: "base", branch: "main" }, since: tuesday }, NOW)).toBe("waiting for main's checks since Tuesday");
+    const park: Park = { probe: { kind: "work", issue: "8" }, since: tuesday, auto: true, back: "plan", title: "Add a health endpoint", url: "https://github.com/acme/widgets/issues/7" };
+    expect(parkView("7", park, NOW)).toEqual({ issue: "7", probe: { kind: "work", issue: "8" }, since: tuesday, line: "waiting for #8 since Tuesday", what: "#8", auto: true, back: "plan", title: "Add a health endpoint", url: "https://github.com/acme/widgets/issues/7" });
   });
 });

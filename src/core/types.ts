@@ -525,9 +525,10 @@ export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "r
 
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
- * one plain question), `note` (closed, a line on the board), `failed` (it went through as written).
+ * one plain question), `note` (closed, a line on the board), `waits` (closed, the issue parked on the
+ * project's own work it waits for), `failed` (it went through as written).
  */
-export type TriageVerdict = "handled" | "question" | "note" | "failed";
+export type TriageVerdict = "handled" | "question" | "note" | "waits" | "failed";
 
 export type ReportState = Pick<PrState, "head" | "checks" | "mergeable">;
 

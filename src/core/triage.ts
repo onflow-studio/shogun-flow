@@ -1,14 +1,16 @@
 // Triage: the role on cards (`on: card`) reads every card before the owner does, in a headless
 // one-shot session with the run's sandbox and guard, and answers with one JSON line. The run
 // manager applies the verdict: `handled` answers the session on the owner's behalf, `question`
-// rewrites the card as one plain question, `note` closes it as a line on the board. The pure parts
-// here (what is read, what the verdict must look like, how a card is rewritten) are tested on their
-// own; `triageSession` runs the session.
+// rewrites the card as one plain question, `note` closes it as a line on the board, `waits` closes
+// it and parks the issue on the project's own work it waits for. The pure parts here (what is
+// read, what the verdict must look like, how a card is rewritten) are tested on their own;
+// `triageSession` runs the session.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exec } from "../adapters/exec.ts";
 import { hostOfChoice } from "./hosts.ts";
 import { issueRef } from "./outcome.ts";
+import { workRef } from "./park.ts";
 import type { Role } from "./roles.ts";
 import { LIVE, type Agent, type Card, type CardKind, type Choice, type EventRow, type Permissions, type PrState, type Run, type TriageVerdict } from "./types.ts";
 
@@ -50,6 +52,8 @@ export interface Verdict {
   precedent?: number | null;
   /** The situation in a few words, on `handled` and `question`: what a rule is made of. */
   pattern?: string;
+  /** What it waits for, on `waits`: an issue or pull request of the project, or the base (`#41`, `ENG-12`, `PR #41`, `base`). */
+  on?: string;
 }
 
 /** A pattern is a few words. */
@@ -66,7 +70,7 @@ export function parseVerdict(text: string): Verdict | null {
   } catch {
     return null;
   }
-  if (v.verdict !== "handled" && v.verdict !== "question" && v.verdict !== "note") return null;
+  if (v.verdict !== "handled" && v.verdict !== "question" && v.verdict !== "note" && v.verdict !== "waits") return null;
   const str = (x: unknown) => (typeof x === "string" ? x.trim() : "");
   const precedent = typeof v.precedent === "number" ? v.precedent : /^\d+$/.test(str(v.precedent).replace(/^card\s*/, "")) ? Number(str(v.precedent).replace(/^card\s*/, "")) : null;
   return {
@@ -77,6 +81,7 @@ export function parseVerdict(text: string): Verdict | null {
     why: str(v.why),
     precedent: Number.isInteger(precedent) && precedent! > 0 ? precedent : null,
     pattern: oneLine(str(v.pattern)).slice(0, PATTERN_MAX),
+    ...(str(v.on) ? { on: str(v.on) } : {}),
   };
 }
 
@@ -93,8 +98,8 @@ export function keepsChoices(card: Pick<Card, "kind" | "choices">): boolean {
 /**
  * Why a verdict cannot be applied to this card, or null when it can: a `question` is one sentence
  * under `LINE_MAX` (two lines for a report) with two or three short choices where the card had none;
- * `handled` needs an answer and a session to give it to; a report, a failed run or a plan can only
- * be rewritten.
+ * `handled` needs an answer and a session to give it to; `waits` names the work it waits for; a
+ * report, a failed run or a plan can only be rewritten.
  */
 /**
  * A verdict as the card takes it: on a card that can only be rewritten (a report, a failed run, a
@@ -130,6 +135,7 @@ export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, l
     return null;
   }
   if (REWRITE_ONLY.includes(card.kind)) return `a ${card.kind} card can only be rewritten, not ${v.verdict}`;
+  if (v.verdict === "waits" && !workRef(v.on ?? "")) return "waits without the work it waits for";
   if (named.length) return `${v.verdict}, but the issue names ${named[0]} as its source: the owner decides`;
   const host = hostOfChoice(v.answer ?? "");
   if (v.verdict === "handled" && host && (host.includes(".") || host === "localhost")) return "triage cannot allow a host for the project";

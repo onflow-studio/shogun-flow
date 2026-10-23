@@ -5,11 +5,13 @@ import { describe, expect, it } from "vitest";
 import { Phone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
+import type { ParkView } from "../src/core/park.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { Card, CodeHost, Issue, Run, Sessions, Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineView } from "../src/pipeline.ts";
 import { secretStore } from "../src/secrets.ts";
 import { historyIssues, historyRoles, runPage } from "../src/web/history.ts";
+import { stateOf } from "../src/web/now.ts";
 import { queueRows } from "../src/web/queue.ts";
 import { missingProject, parseRoute, unknownNotice } from "../src/web/route.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
@@ -97,6 +99,33 @@ describe("the pipeline", () => {
       ["6", "held: load 3.1 per core (limit 2)"],
     ]);
     expect(waiting).toMatchObject({ count: 5, state: "moving", detail: "1 issue starting · 4 held" });
+  });
+
+  it("keeps an issue shogun-flow parked on other work waiting, saying after what; the owner's own parks stay off the stages", () => {
+    const since = NOW - HOUR;
+    const parks: ParkView[] = [
+      { issue: "7", probe: { kind: "work", issue: "8" }, since, line: "waiting for #8 since Thursday", what: "#8", auto: true, title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7" },
+      { issue: "9", probe: { kind: "work-pr", pr: 42 }, since, line: "waiting for pull request #42 since Thursday", what: "pull request #42", auto: true, title: "Add a router" },
+      { issue: "10", probe: { kind: "url", url: "https://status.example.com" }, since, line: "waiting for https://status.example.com since Thursday", what: "https://status.example.com" },
+    ];
+    const plan = { start: [], planning: [], waiting: [{ issue: issue("8"), reason: "the cap of 2 is reached" }] };
+    const v = pipelineView(input({ plan, parks }));
+    const [eight, seven, nine] = stage(v, "waiting").items;
+    expect(stage(v, "waiting").items.map((x) => x.issue)).toEqual(["8", "7", "9"]);
+    expect(seven).toMatchObject({ title: "Add a health endpoint", url: "https://example.com/acme/widgets/issues/7", run: null, at: since, held: "waiting for #8 since Thursday", parked: true, waitsOn: { ids: ["8"], sub: false } });
+    expect(seven!.stuck).toBeUndefined();
+    expect(eight!.parked).toBeUndefined();
+    expect(nine).toMatchObject({ parked: true, held: "waiting for pull request #42 since Thursday" });
+    expect(nine!.waitsOn).toBeUndefined();
+    // On Now: `⏸ after #8` for the issue, its line for the pull request.
+    expect(stateOf("acme/widgets", seven!, "waiting", [], [])).toMatchObject({ after: ["8"], hold: null, card: null });
+    expect(stateOf("acme/widgets", nine!, "waiting", [], [])).toMatchObject({ after: null, hold: "waiting for pull request #42 since Thursday" });
+    // A park whose blocker is on no stage is stuck, as one the dispatcher holds; one to go back to plan waits in planning.
+    const stuck = pipelineView(input({ parks: [{ ...parks[0]!, back: "plan" }] }));
+    expect(ids(stuck, "waiting")).toEqual([]);
+    expect(stage(stuck, "planning").items).toMatchObject([{ issue: "7", parked: true, stuck: ["8"], held: "stuck: waits for #8, which isn't queued" }]);
+    // A park on an issue a run took again is not said twice.
+    expect(ids(pipelineView(input({ parks, live: [run("7")] })), "waiting")).toEqual(["9"]);
   });
 
   it("lists an issue being started in one place only, and says why one is held as the dispatcher does", () => {
