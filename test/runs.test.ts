@@ -3205,6 +3205,36 @@ describe("a ci-fixer", () => {
     expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "stop the run" });
   });
 
+  async function endedFixerCard() {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    return { fixer: fixer!, card: db.openCards()[0]! };
+  }
+
+  it("starts nothing when the owner answers the card of the ended ci-fixer with carry on", async () => {
+    const { card } = await endedFixerCard();
+    await runs.answer(card.id, { text: "carry on" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "carry on" });
+  });
+
+  it("queues the issue the owner wants fixed first from the card of an ended run, and starts no builder", async () => {
+    const { fixer, card } = await endedFixerCard();
+    await runs.answer(card.id, { text: "fix #9 first" });
+    expect(tracker.log).toContain("markReady 9");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.runEvents(fixer.id).find((e) => e.type === "fix.first")!.summary).toBe("#9 is queued to build first; this run has ended, pull request #41 waits for it");
+    expect(db.runEvents(fixer.id).filter((e) => e.type === "blocked.fix")).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered" });
+  });
+
   it("queues the issue the owner wants fixed first and stops the run, whose pull request then waits", async () => {
     await ready();
     tracker.checks = "red";

@@ -139,8 +139,8 @@ const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour:
 
 /** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
 export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
-/** An answer to a blocked card of an ended run that asks for nothing to be done: "stop the run", "leave it". */
-const DECLINES = /^\s*(stop|leave|ignore|dismiss|skip|no\b|never ?mind|do nothing)/i;
+/** An answer to a blocked card of an ended run that asks for nothing to be done: "stop the run", "leave it", "carry on" (hand the pull request over as it is). */
+const DECLINES = /^\s*(stop|leave|ignore|dismiss|skip|no\b|never ?mind|do nothing|carry on)/i;
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
 export const KEEP_EVENTS_DAYS = 180;
 /** The events the sweep never prunes: merges, reverts, settings changes, and the owner's touches (counted from events alone). */
@@ -2825,6 +2825,15 @@ export class RunManager {
     // An answer to a hand-over acts on its pull request; an empty one (dismiss) only closes the card.
     const asked = a.option !== undefined ? card.choices[a.option]?.label : a.text?.trim();
     if (card.kind === "report" && run.pr != null && asked) return this.answerReport(card, run, asked, a.option === undefined, by, close);
+    // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run (one that has ended is not stopped); its pull request waits for the fix.
+    const first = fixFirst(label);
+    if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
+      const live = LIVE.includes(run.status);
+      close();
+      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
+      this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; ${live ? "this run stops" : "this run has ended"}${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
+      return live ? this.stop(run.id, by) : undefined;
+    }
     // A blocked card of a run that has ended (a reviewer's, a ci-fixer's) about its open pull request: "fix it in this PR" starts a builder on it.
     if (card.kind === "blocked" && !LIVE.includes(run.status) && run.pr != null && asked && !DECLINES.test(asked)) return this.answerBroken(card, run, asked, a.option === undefined, by, close);
     if (!LIVE.includes(run.status)) return close();
@@ -2836,14 +2845,6 @@ export class RunManager {
     }
     if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && cardHosts.length) {
       close();
-      return this.stop(run.id, by);
-    }
-    // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run; its pull request waits for the fix.
-    const first = fixFirst(label);
-    if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
-      close();
-      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
-      this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; this run stops${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
       return this.stop(run.id, by);
     }
     // A blocked card's choices, its own or the board's two (`BLOCKED_CHOICES`) on a card the agent opened with none and triage did not rewrite.
