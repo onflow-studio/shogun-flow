@@ -71,6 +71,13 @@ const BRIEFING_LINE = /^BRIEFING\s*:?\s*(.*)$/i;
 const BRIEFING_END = /^END\s+BRIEFING$/i;
 /** The briefing text kept, at most. */
 export const BRIEFING_MAX = 600;
+/** `GOAL: <text>` or a `GOAL` … `END GOAL` block, in capitals: the goal the product manager suggests when the project has none, or a vague one. */
+const GOAL_LINE = /^GOAL(?:\s*:\s*(.*)|\s*)$/;
+const GOAL_END = /^END\s+GOAL$/i;
+/** The suggested goal kept, at most. */
+export const GOAL_MAX = 400;
+/** A briefing or goal block opening, as a new issue's body or another block stops at it: in capitals only, so a body's own words never end it. */
+const BLOCK_START = /^(?:BRIEFING|GOAL)(?:\s*:.*|\s*)$/;
 
 /** What a move is, in a few words. */
 export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of" | "titles" | "title" | "build">): string {
@@ -130,25 +137,31 @@ function firstLines(body: string): string {
 
 /**
  * The message's lines read in order: each `PROPOSE` line, and for `file` the body under it, which
- * runs to `END PROPOSE`, the next `PROPOSE` line, or the end of the message.
+ * runs to `END PROPOSE`, the next `PROPOSE` line, a `BRIEFING` or `GOAL` block, or the end of the
+ * message; then the briefing and the suggested goal, each running to its own `END` line, the next
+ * block or `PROPOSE` line, or the end. Any order parses, the prompts ask for proposals, briefing, goal.
  */
-function walk(message: string, on: { proposal(p: IssueProposal): void; words?(line: string): void; briefing?(text: string): void }): void {
+function walk(message: string, on: { proposal(p: IssueProposal): void; words?(line: string): void; briefing?(text: string): void; goal?(text: string): void }): void {
   const lines = message.split("\n");
   const starts = (line: string) => FILE_LINE.test(line.trim()) || LINE.test(line.trim());
+  const block = (line: string) => BRIEFING_LINE.test(line.trim()) || GOAL_LINE.test(line.trim());
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!.trim();
-    const brief = raw.match(BRIEFING_LINE);
+    const brief = raw.match(BRIEFING_LINE) ?? raw.match(GOAL_LINE);
     if (brief) {
-      const body: string[] = brief[1]!.trim() ? [brief[1]!.trim()] : [];
-      while (i + 1 < lines.length && !BRIEFING_END.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!) && !BRIEFING_LINE.test(lines[i + 1]!.trim())) body.push(lines[++i]!);
-      if (i + 1 < lines.length && BRIEFING_END.test(lines[i + 1]!.trim())) i++;
-      on.briefing?.(body.join(" ").replace(/\s+/g, " ").trim());
+      const end = BRIEFING_LINE.test(raw) ? BRIEFING_END : GOAL_END;
+      const body: string[] = brief[1]?.trim() ? [brief[1].trim()] : [];
+      while (i + 1 < lines.length && !end.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!) && !block(lines[i + 1]!)) body.push(lines[++i]!);
+      if (i + 1 < lines.length && end.test(lines[i + 1]!.trim())) i++;
+      const text = body.join(" ").replace(/\s+/g, " ").trim();
+      if (end === BRIEFING_END) on.briefing?.(text);
+      else on.goal?.(text);
       continue;
     }
     const file = raw.match(FILE_LINE);
     if (file) {
       const body: string[] = [];
-      while (i + 1 < lines.length && !END_LINE.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!)) body.push(lines[++i]!);
+      while (i + 1 < lines.length && !END_LINE.test(lines[i + 1]!.trim()) && !starts(lines[i + 1]!) && !BLOCK_START.test(lines[i + 1]!.trim())) body.push(lines[++i]!);
       if (i + 1 < lines.length && END_LINE.test(lines[i + 1]!.trim())) i++;
       const title = file[2]!.replace(/\s+/g, " ").trim();
       if (!title) continue;
@@ -200,7 +213,14 @@ export function parseBriefing(message: string): string | null {
   return out;
 }
 
-/** A message with its `PROPOSE …` lines and its briefing taken out (a new issue's body and its `END PROPOSE` with it): the chat shows the words, What's next the proposals. */
+/** The goal the product manager suggests in a message (`GOAL: …` or a `GOAL` block), the last one wins; null when it names none. */
+export function parseGoal(message: string): string | null {
+  let out: string | null = null;
+  walk(message, { proposal() {}, goal: (t) => (t ? (out = t.slice(0, GOAL_MAX)) : undefined) });
+  return out;
+}
+
+/** A message with its `PROPOSE …` lines, its briefing and its suggested goal taken out (a new issue's body and its `END PROPOSE` with it): the chat shows the words, What's next the proposals. */
 export function withoutProposals(message: string): string {
   const kept: string[] = [];
   walk(message, { proposal() {}, words: (line) => kept.push(line) });

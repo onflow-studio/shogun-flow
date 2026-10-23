@@ -48,3 +48,45 @@ export function GoalEditor({ project, goal, compact = false, labelled = true, em
     </div>
   );
 }
+
+/**
+ * The goal the product manager suggests while the project has none: its words and one button that
+ * saves them as the goal (`POST /goal`, which drops the suggestion too), then `onUsed` to read again.
+ * `plan` sits in the Plan view's thread under the briefing; `bar` under Planning's goal editor.
+ */
+export function GoalSuggestion({ project, text, variant, onUsed, onError }: { project: string; text: string; variant: "plan" | "bar"; onUsed?(): void; onError(e: string): void }) {
+  const [busy, setBusy] = useState(false);
+  const use = () => {
+    setBusy(true);
+    post(scoped("/goal", project), { goal: text })
+      .then(() => onUsed?.())
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setBusy(false));
+  };
+  const words = (
+    <>
+      No goal yet — I'd aim for:{" "}
+      <span className="verbatim text-text" data-goal-suggestion-text>
+        {text}
+      </span>
+    </>
+  );
+  if (variant === "plan") {
+    return (
+      <div className="plan-goal" data-goal-suggestion>
+        <p>{words}</p>
+        <button type="button" className="plan-continue" disabled={busy} onClick={use} data-use-goal>
+          {busy ? "saving…" : "Use this goal"}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-2 text-12 text-muted" data-goal-suggestion>
+      <span className="min-w-0 flex-1">{words}</span>
+      <Button disabled={busy} onClick={use} data-use-goal>
+        {busy ? "saving…" : "Use this goal"}
+      </Button>
+    </div>
+  );
+}

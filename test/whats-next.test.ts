@@ -220,6 +220,45 @@ describe("the product manager's chat", () => {
   });
 });
 
+describe("the goal the product manager suggests", () => {
+  it("the Plan endpoint offers it only while the project has no goal, and saving a goal drops it", async () => {
+    const { db, get, post, p } = setup();
+    db.setSetting(`${P}:pm.briefing`, JSON.stringify({ text: "Clear the merge line first.", ts: 1000 }));
+    db.setSetting(`${P}:pm.goal`, JSON.stringify({ text: "Ship the checkout by June.", ts: 2000 }));
+    const plan = async () => (await (await get(`${p}/plan`)).json()) as { goal: string; briefing: { text: string } | null; goalSuggestion: { text: string; ts: number } | null };
+    expect((await plan()).goalSuggestion).toEqual({ text: "Ship the checkout by June.", ts: 2000 });
+    expect((await plan()).briefing?.text).toBe("Clear the merge line first.");
+    // A goal written by hand hides it at once, and the save clears the cache, so clearing the goal again does not bring it back.
+    await post(`${p}/goal`, { goal: "Ship the checkout by June." });
+    const after = await plan();
+    expect(after.goal).toBe("Ship the checkout by June.");
+    expect(after.goalSuggestion).toBeNull();
+    expect(db.setting(`${P}:pm.goal`)).toBeNull();
+    await post(`${p}/goal`, { goal: "" });
+    expect((await plan()).goalSuggestion).toBeNull();
+    // A suggestion cached while a goal exists is not offered either.
+    await post(`${p}/goal`, { goal: "Something else." });
+    db.setSetting(`${P}:pm.goal`, JSON.stringify({ text: "A newer idea.", ts: 3000 }));
+    expect((await plan()).goalSuggestion).toBeNull();
+  });
+
+  it("both prompts ask for the briefing and, without a goal, a GOAL block", () => {
+    const role = loadRoles(BUILT_IN_ROLES, join(tmpdir(), "no-such-roles")).find((r) => r.name === "product-manager")!;
+    const chat = readFileSync(PM_PROMPT, "utf8");
+    for (const prompt of [role.prompt, chat]) {
+      expect(prompt).toContain("## The briefing");
+      expect(prompt).toContain("BRIEFING\n");
+      expect(prompt).toContain("END BRIEFING");
+      expect(prompt).toContain("(no goal yet)");
+      expect(prompt).toContain("GOAL\n");
+      expect(prompt).toContain("END GOAL");
+    }
+    // The role's own ending lists the proposals, then the briefing, so both parse from its report.
+    const ending = role.prompt.slice(role.prompt.indexOf("## How to end"));
+    expect(ending.indexOf("BRIEFING")).toBeGreaterThan(ending.indexOf("PROPOSE split"));
+  });
+});
+
 describe("the suggestions", () => {
   it("stay out of the inbox and its counts, while HR's own proposals stay in", async () => {
     const { db, get, project } = setup();

@@ -14,7 +14,7 @@ const issue = (id: string, over: Partial<AuditIssue> = {}): AuditIssue => ({ id,
 const proposal = (id: string, move: Move, why = "the product manager's reason"): IssueProposal => ({ kind: "issue", move, issue: id, rank: null, of: null, titles: [], why, what: `queue #${id}` });
 const prop = (card: number, id: string, move: Move, ts = 1000) => ({ card: { id: card, ts }, proposal: proposal(id, move) });
 
-const input = (over: Partial<PlanInput> = {}): PlanInput => ({ goal: "", role: { exists: true, on: true }, briefing: null, pipeline: null, issues: [], bodies: new Map(), proposals: [], error: null, chat, ...over });
+const input = (over: Partial<PlanInput> = {}): PlanInput => ({ goal: "", role: { exists: true, on: true }, briefing: null, goalSuggestion: null, pipeline: null, issues: [], bodies: new Map(), proposals: [], error: null, chat, ...over });
 
 describe("planView (pure)", () => {
   it("keeps only the unqueued issues: not ready, plan, working, review, next or skipped", () => {
@@ -78,6 +78,13 @@ describe("planView (pure)", () => {
     expect(unread.briefing).toEqual(brief);
     expect(unread.pipeline).toBeNull();
   });
+
+  it("carries the suggested goal only while the project has no goal", () => {
+    const goal = { text: "Ship the export by June.", ts: 1000 };
+    expect(planView(input({ goalSuggestion: goal })).goalSuggestion).toEqual(goal);
+    expect(planView(input({ issues: null, error: "boom", goalSuggestion: goal })).goalSuggestion).toEqual(goal);
+    expect(planView(input({ goal: "Ship the export.", goalSuggestion: goal })).goalSuggestion).toBeNull();
+  });
 });
 
 const card = (over: Partial<PlanCard> = {}): PlanCard => ({ id: "58", ref: "#58", title: "Flaky checkout test", url: "https://example.com/i/58", labels: ["bug"], flags: [], body: "The test is flaky.", rec: "build", why: "small and clear", card: null, fromPm: false, ...over });
@@ -110,7 +117,7 @@ describe("the Plan cards (pure render)", () => {
   });
 
   it("opens with the product manager's briefing and the pipeline at a glance", () => {
-    const doc = dom(renderToStaticMarkup(h(Intro, { briefing: { text: "Clear the merge line, then sort the rest.", ts: Date.now() }, pipeline: { building: 2, reviewing: 1, ready: 0, queued: 3 }, waiting: 4 })));
+    const doc = dom(renderToStaticMarkup(h(Intro, { project: "acme/widgets", goalSuggestion: null, onError: () => {}, briefing: { text: "Clear the merge line, then sort the rest.", ts: Date.now() }, pipeline: { building: 2, reviewing: 1, ready: 0, queued: 3 }, waiting: 4 })));
     expect(doc.querySelector("[data-briefing]")?.textContent).toContain("Clear the merge line");
     const line = doc.querySelector("[data-pipeline]")?.textContent ?? "";
     expect(line).toContain("2 building");
@@ -120,9 +127,20 @@ describe("the Plan cards (pure render)", () => {
   });
 
   it("falls back to a plain opener when the product manager has written no briefing", () => {
-    const doc = dom(renderToStaticMarkup(h(Intro, { briefing: null, pipeline: { building: 0, reviewing: 0, ready: 0, queued: 0 }, waiting: 2 })));
+    const doc = dom(renderToStaticMarkup(h(Intro, { project: "acme/widgets", goalSuggestion: null, onError: () => {}, briefing: null, pipeline: { building: 0, reviewing: 0, ready: 0, queued: 0 }, waiting: 2 })));
     expect(doc.querySelector("[data-briefing-none]")?.textContent).toContain("not queued yet");
     expect(doc.querySelector("[data-briefing]")).toBeNull();
+    expect(doc.querySelector("[data-goal-suggestion]")).toBeNull();
+  });
+
+  it("offers the goal the product manager suggests under the briefing, with a button to use it", () => {
+    const doc = dom(renderToStaticMarkup(h(Intro, { project: "acme/widgets", briefing: { text: "Clear the merge line.", ts: Date.now() }, goalSuggestion: { text: "Ship the export by June.", ts: Date.now() }, pipeline: null, waiting: 1, onError: () => {} })));
+    const offer = doc.querySelector("[data-goal-suggestion]");
+    expect(offer?.textContent).toContain("No goal yet — I'd aim for: Ship the export by June.");
+    expect(doc.querySelector("[data-use-goal]")?.textContent).toBe("Use this goal");
+    // It sits under the briefing, above the pipeline line.
+    const order = [...doc.querySelectorAll("[data-briefing], [data-goal-suggestion], [data-pipeline]")].map((n) => (n.hasAttribute("data-briefing") ? "briefing" : n.hasAttribute("data-goal-suggestion") ? "goal" : "pipeline"));
+    expect(order).toEqual(["briefing", "goal", "pipeline"]);
   });
 
   it("tallies the batch in the summary, leaving out the moves nobody used", () => {

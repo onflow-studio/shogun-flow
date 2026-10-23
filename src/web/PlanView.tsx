@@ -7,6 +7,7 @@ import "./plan.css";
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { get, type HrMessage, type HrView, type PlanCard, type PlanMove, type PlanView as PlanData, post, scoped } from "./api.ts";
 import { shortProject } from "./cards.tsx";
+import { GoalSuggestion } from "./Goal.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { usePoll } from "./poll.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
@@ -152,8 +153,11 @@ function pipelineLine(p: PlanData["pipeline"], waiting: number): string {
   return parts.length ? parts.join(" · ") : "the pipeline is clear";
 }
 
-/** The intro: the product manager's cached briefing (its strategy and why), with the pipeline at a glance beneath. */
-export function Intro({ briefing, pipeline, waiting }: { briefing: PlanData["briefing"]; pipeline: PlanData["pipeline"]; waiting: number }) {
+/**
+ * The intro: the product manager's cached briefing (its strategy and why), the goal it suggests while
+ * the project has none (with a button that makes it the goal), and the pipeline at a glance beneath.
+ */
+export function Intro({ project, briefing, goalSuggestion, pipeline, waiting, onGoal, onError }: { project: string; briefing: PlanData["briefing"]; goalSuggestion: PlanData["goalSuggestion"]; pipeline: PlanData["pipeline"]; waiting: number; onGoal?(): void; onError(e: string): void }) {
   return (
     <div className="plan-turn">
       <div className="plan-pm">
@@ -170,6 +174,7 @@ export function Intro({ briefing, pipeline, waiting }: { briefing: PlanData["bri
                 : "Nothing's waiting to be sorted. I'll pull a briefing together next time I run."}
             </p>
           )}
+          {goalSuggestion && <GoalSuggestion project={project} text={goalSuggestion.text} variant="plan" onUsed={onGoal} onError={onError} />}
           <p className="why" data-pipeline>
             {pipelineLine(pipeline, waiting)}
             {briefing ? (
@@ -322,6 +327,13 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
       .finally(() => setBusy(false));
   };
 
+  // Read the page again once the suggested goal is saved, so the suggestion gives way to the goal.
+  const reload = () => {
+    get<PlanData>(scoped("/plan", proj ?? ""))
+      .then(setData)
+      .catch((e: Error) => onError(e.message));
+  };
+
   const overflow = (card: PlanCard, kind: "split" | "file") => {
     const seed = kind === "split" ? `${card.ref} looks too big — how should it split into parts?` : `File a related issue to ${card.ref}: `;
     setDraft(seed);
@@ -379,11 +391,11 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
               </p>
             ) : !data ? (
               <Empty title="loading" />
-            ) : total === 0 && chat.messages.length === 0 && !data.briefing ? (
+            ) : total === 0 && chat.messages.length === 0 && !data.briefing && !data.goalSuggestion ? (
               <Empty title="Nothing to sort" hint="Every open issue is queued or set aside. New ones show up here as they come in — or ask the product manager below." />
             ) : (
               <>
-                <Intro briefing={data.briefing} pipeline={data.pipeline} waiting={remaining.length} />
+                <Intro project={proj ?? ""} briefing={data.briefing} goalSuggestion={data.goalSuggestion} pipeline={data.pipeline} waiting={remaining.length} onGoal={reload} onError={onError} />
                 {decided.map((d, k) => (
                   <DecidedCard key={d.card.id} d={d} last={k === decided.length - 1 && remaining.length === 0} gate={gate === d.card.id} onContinue={() => setGate(null)} />
                 ))}

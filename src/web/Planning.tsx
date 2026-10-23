@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent as KeyEvent, type PointerEvent, 
 import { createPortal } from "react-dom";
 import { get, type IssueAudit, issueRef, link, type PipelineView, post, scoped, type State } from "./api.ts";
 import { StuckFix } from "./Home.tsx";
-import { GoalEditor } from "./Goal.tsx";
+import { GoalEditor, GoalSuggestion } from "./Goal.tsx";
 import { IssuesPanel, ProposalChip } from "./Issues.tsx";
 import { nextView, type PlanningRow, planningView } from "./queue.ts";
 import { DRAG_PX, dropIndex, LONG_PRESS_MS, moveBy, moveTo } from "./rail.ts";
@@ -74,9 +74,12 @@ export function Planning({ state, focus, onError }: { state: State; focus?: stri
 
   return (
     <div className="h-full min-h-0 overflow-auto" style={{ "--gutter": "var(--page-x)" } as CSSProperties}>
-      {(state.settings.goalRead || state.settings.goal) && (
-        <div className="flex items-start gap-3 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4" data-planning-goal>
-          <GoalEditor project={state.project} goal={state.settings.goal} compact onError={onError} />
+      {(state.settings.goalRead || state.settings.goal || state.settings.goalSuggestion) && (
+        <div className="flex flex-col gap-2 border-b border-border px-[var(--gutter,1.5rem)] py-3 max-md:px-4" data-planning-goal>
+          <div className="flex items-start gap-3">
+            <GoalEditor project={state.project} goal={state.settings.goal} compact onError={onError} />
+          </div>
+          {!state.settings.goal && state.settings.goalSuggestion && <GoalSuggestion project={state.project} text={state.settings.goalSuggestion.text} variant="bar" onError={onError} />}
         </div>
       )}
       <Section title={view ? `waiting · ${view.waiting.length}` : "waiting"} right={<span className="text-11 text-muted max-md:hidden">ready to build and not started yet, each with what holds it</span>}>
