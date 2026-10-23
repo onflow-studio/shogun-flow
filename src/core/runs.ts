@@ -4153,12 +4153,14 @@ export class RunManager {
     const parsed = "text" in result ? parseVerdict(result.text) : null;
     const verdict = parsed ? fitted(parsed, card) : null;
     let refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
-    // Waits: only on open work of the project, which the run is not on itself.
+    // Waits: only on a builder's or a planner's card (a ci-fixer's, a reviewer's or an after-merge role's issue has its pull
+    // request open or merged already), and only on open work of the project, which the run is not on itself.
     let probe: Probe | null = null;
     if (refused === null && verdict?.verdict === "waits") {
       const ref = workRef(verdict.on ?? "");
-      probe = this.onProject(run) || !ref ? null : await this.resolveWait(run, ref);
-      if (!probe) refused = this.onProject(run) ? "waits, but the run works on the project, not on an issue" : `waits on ${verdict.on}, which is not open work of this project`;
+      const parks = ["build", "plan"].includes(this.placeOfRun(run) ?? "");
+      probe = this.onProject(run) || !parks || !ref ? null : await this.resolveWait(run, ref);
+      if (!probe) refused = this.onProject(run) ? "waits, but the run works on the project, not on an issue" : !parks ? `waits, but only a builder's or a planner's card parks its issue, not the ${run.role}'s` : `waits on ${verdict.on}, which is not open work of this project`;
       if (db.getCard(card.id)?.status !== "pending") return;
     }
     if (refused !== null || !verdict) {

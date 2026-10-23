@@ -544,6 +544,22 @@ describe("triage on a card", () => {
       expect(db.getRun(run.id)!.status).toBe("idle");
     });
 
+    it("opens a ci-fixer's card as written: its pull request is open, so its issue is never parked", async () => {
+      verdict = async () => json({ verdict: "waits", line: "#7's failing test is fixed by #8", on: "#8" });
+      const run = await runs.start(ISSUE, "dispatcher");
+      db.updateRun(run.id, { role: "ci-fixer", pr: 41 });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: `BLOCKED: ${because}` });
+      const card = db.openCards(run.id, undefined, true)[0]!;
+      await triaged(card.id);
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", question: because });
+      expect(events("triage.failed").map((e) => e.summary)).toEqual(["blocked: waits, but only a builder's or a planner's card parks its issue, not the ci-fixer's"]);
+      expect(events("triage.waits")).toEqual([]);
+      expect(events("park.wait")).toEqual([]);
+      expect(runs.parks()).toEqual([]);
+      expect(marks).toEqual([]);
+      expect(db.getRun(run.id)!.status).toBe("idle");
+    });
+
     it("parks a planner's blocked card to go back to the plan queue", async () => {
       deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}}", "built-in"), TRIAGE_ROLE];
       runs = new RunManager(deps);
