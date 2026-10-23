@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
-import { ntfyMessage, ntfySetup, NtfyNotifier, phoneConfig, phoneSetUp } from "../src/adapters/ntfy.ts";
+import { ntfyMessage, ntfySetup, NtfyNotifier, phoneConfig, phoneSetUp, reachesPhone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { STUCK_PHONE_MS } from "../src/core/dispatcher.ts";
@@ -36,6 +36,15 @@ describe("the ntfy notifier", () => {
     expect(http.posts.map((p) => p.body.priority)).toEqual([3, 3, 3, 4, 4]);
     expect(ntfyMessage(TOPIC, card("report"), run)).toBeNull();
     expect(ntfyMessage(TOPIC, card("idle"), run)).toBeNull();
+  });
+
+  it("never sends the owner's own task, whatever its age: no agent waits on it", async () => {
+    const http = fakeHttp();
+    const task = card("task", { run_id: null, issue: "120", question: "#120 Rotate the keys\nis yours: an issue labelled human task, which no agent takes." });
+    for (const now of [0, STUCK_PHONE_MS * 30]) expect(reachesPhone(task, now)).toBe(false);
+    expect(reachesPhone({ ...task, triage: "question" })).toBe(false);
+    await new NtfyNotifier("https://ntfy.sh", TOPIC, http.send).cardOpened(task, null);
+    expect(http.posts).toEqual([]);
   });
 
   it("with triage: a card it made a question of and a permission reach the phone; one it handled, noted or still reads does not", () => {

@@ -98,6 +98,10 @@ export interface Tracker {
   create?(title: string, body: string): Promise<Issue>;
   /** Closes the issue with the note as a comment: a duplicate of `of` when given (the product manager's accepted move), else dropped (the board's drop). Left out, duplicates are only commented. */
   close?(issue: string, note: string, of?: string): Promise<void>;
+  /** Closes the issue as done, the note always its comment: the owner did their own task. Left out, a task card offers no Done. */
+  complete?(issue: string, note: string): Promise<void>;
+  /** Takes one label off the issue, commenting when issue comments are on. Left out, a task card offers no Not mine. */
+  unlabel?(issue: string, label: string, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */
@@ -519,9 +523,10 @@ export interface TokenStats extends Usage {
 /**
  * `proposal`: a change HR made that only the owner applies; its run is HR's session. `stuck`: a
  * ready issue waits for an issue nobody queued (the dispatcher's, on no run), or a run moved
- * between accounts twice within an hour and hit its usage limit again (on that run).
+ * between accounts twice within an hour and hit its usage limit again (on that run). `task`: an
+ * open issue labelled human task, the owner's own to do and no agent's (on no run; `src/core/tasks.ts`).
  */
-export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck";
+export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck" | "task";
 
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
@@ -543,7 +548,7 @@ export interface Choice {
 export interface Card {
   id: number;
   project: string;
-  /** The run it is about; null for the dispatcher's own (`stuck`), which is about an issue. */
+  /** The run it is about; null for the dispatcher's own (`stuck`) and the owner's tasks (`task`), which are about an issue. */
   run_id: string | null;
   /** The issue a card without a run is about. */
   issue: string | null;

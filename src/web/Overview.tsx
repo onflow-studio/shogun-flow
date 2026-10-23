@@ -245,6 +245,7 @@ const GROUPED: Partial<Record<InboxItem["verb"], (n: number) => string>> = {
   RETRY: (n) => `${n} runs to retry`,
   UNBLOCK: (n) => `${n} issues to unblock`,
   APPLY: (n) => `${n} changes to apply`,
+  DO: (n) => `${n} tasks of yours`,
 };
 
 export function needsOf(items: InboxItem[]): Need[] {

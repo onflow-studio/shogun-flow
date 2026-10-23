@@ -435,6 +435,18 @@ export class LinearTracker implements Tracker {
     await this.update(issue, state ? { state: state.name } : {}, note, true);
   }
 
+  /** To the team's first completed state, the note always said: the owner did the task. */
+  async complete(issue: string, note: string): Promise<void> {
+    const team = await this.team();
+    const done = team.states.nodes.find((s) => s.type === "completed");
+    if (!done) throw new Error(`linear: the team ${team.key} has no completed state to close an issue to`);
+    await this.update(issue, { state: done.name }, note, true);
+  }
+
+  async unlabel(issue: string, label: string, note: string): Promise<void> {
+    await this.update(issue, { remove: [label] }, note);
+  }
+
   async markReady(issue: string, note: string): Promise<void> {
     const r = this.opts().ready;
     await this.update(issue, "label" in r ? { add: r.label } : { state: r.state }, note);

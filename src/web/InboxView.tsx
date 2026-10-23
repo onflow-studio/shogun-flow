@@ -133,7 +133,7 @@ function ItemRow({ item, labels, selected, named, now, onSelect }: { item: Inbox
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   const { card } = item;
-  const task = isHumanTask(labels);
+  const task = card.kind === "task" || isHumanTask(labels);
   return (
     <button ref={ref} type="button" className="ix-item" aria-current={selected ? "true" : undefined} onClick={onSelect} data-card={card.id}>
       <span className="ix-kind" data-task={task || undefined}>
@@ -186,6 +186,9 @@ function AskText({ text, project }: { text: string; project: string }) {
 
 const KINDS_WITH_SCREEN = new Set(["permission", "screen", "idle"]);
 
+/** An issue's description as markdown: one run together into a line split back at its section words, a written one as it is. */
+const sectioned = (text: string) => (text.includes("\n") ? text : inSections(text));
+
 /** The open item: where it comes from, what it is for, the ask, its own choices, and what the agent wrote. */
 function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void }) {
   const { card } = item;
@@ -213,11 +216,15 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
   };
 
   const labels = issue?.labels ?? [];
-  const task = isHumanTask(labels);
+  // A task card is the owner's own: its kind shows before the card endpoint answers with the labels.
+  const own = card.kind === "task";
+  const task = own || isHumanTask(labels);
   const issueUrl = item.issue?.url ?? issue?.url ?? null;
   const prUrl = prUrlOf(item, merge, issueUrl);
   const ask = askOf(item, issue?.summary);
-  const wrote = agentText(item, ask);
+  // A task card keeps the issue's description itself, whole; on another card about a task it is the card endpoint's.
+  const description = own ? sectioned(item.message ?? "") : issue?.body || (issue?.summary ? inSections(issue.summary) : "");
+  const wrote = own ? null : agentText(item, ask);
   const screen = item.screen && KINDS_WITH_SCREEN.has(card.kind);
   const isMerge = item.verb === "MERGE";
   const refused = isMerge ? (merge ? merge.item.refused : "reading the pull request") : null;
@@ -284,10 +291,10 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
           )}
         </div>
 
-        {task && (issue?.body || issue?.summary) && (
+        {task && (description || (own && issueUrl)) && (
           <section className="ix-issue" data-issue-text>
             <h3>The issue</h3>
-            <Markdown text={issue.body || inSections(issue.summary)} project={project} className="ix-prose" />
+            {description && <Markdown text={description} project={project} className="ix-prose" />}
             {issueUrl && (
               <a className="ix-src" href={issueUrl} target="_blank" rel="noopener noreferrer">
                 Open the issue in {sourceName(issueUrl)} ↗

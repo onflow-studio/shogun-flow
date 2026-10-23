@@ -235,6 +235,15 @@ export class GithubTracker extends Gh implements Tracker {
     await this.gh(["issue", "close", issue, "--reason", "not planned", "--comment", named ? note : `${note}\n\nDuplicate of #${of}.`]);
   }
 
+  /** Closed as completed, the note as its comment: the owner did the task. */
+  async complete(issue: string, note: string): Promise<void> {
+    await this.gh(["issue", "close", issue, "--reason", "completed", "--comment", note]);
+  }
+
+  async unlabel(issue: string, label: string, note: string): Promise<void> {
+    await this.relabel(issue, null, [label], note);
+  }
+
   /** A parked issue's probe: an issue in any repository the login can read. */
   async issueState(repo: string, number: number): Promise<"open" | "closed" | null> {
     const out = await this.gh(["api", `repos/${repo}/issues/${number}`, "--jq", ".state"]).catch(() => null);
