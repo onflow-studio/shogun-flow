@@ -110,7 +110,7 @@ export function stateOf(project: string, item: PipelineItem, stage: ColumnKey | 
   const run = item.run ? (runs.find((r) => r.id === item.run) ?? null) : null;
   const live = run && run.status !== "idle" ? run : null;
   const after = item.waitsOn && !item.waitsOn.sub ? item.waitsOn.ids : null;
-  const hold = !card && !live && !after && item.held && !placeOnly(item.held) && !/^waits for you/.test(item.held) && !/sub-issues/.test(item.held) ? item.held : null;
+  const hold = !card && !live && !after && item.held && !placeOnly(item.held) && !/^waits for you/.test(item.held) && !item.held.startsWith("waits for its sub-issues") ? item.held : null;
   if (card) {
     const verb = needsVerb(card.kind, stage);
     return { card, summary: firstSentence(card) || null, verb, live: null, role: item.role ?? run?.role ?? null, doing: item.role || run ? "paused" : null, after, hold: null };

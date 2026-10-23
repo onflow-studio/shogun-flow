@@ -61,6 +61,17 @@ describe("Now's board", () => {
     expect(capNote(0)).toBeNull();
   });
 
+  it("shows the later hold for planned issues with blockers and sub-issues alike", () => {
+    const cols = nowBoard({ pipelines: [{ project: P, view: view({ planning: [
+      item("2", { held: "to plan once a place is free (then waits for #4)" }),
+      item("3", { held: "to plan once a place is free (then waits for its sub-issues (#5))" }),
+    ] }) }], runs: [], cards: [] });
+    expect(col(cols, "planning").cards.map((c) => c.state.hold)).toEqual([
+      "to plan once a place is free (then waits for #4)",
+      "to plan once a place is free (then waits for its sub-issues (#5))",
+    ]);
+  });
+
   it("leaves parents and the owner's tasks out, and keeps a parent's parts together under it", () => {
     const parent = item("10", { title: "[Export] Export in three formats", held: "waits for its sub-issues (#11, #12)", waitsOn: { ids: ["11", "12"], sub: true } });
     const cols = nowBoard({

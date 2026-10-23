@@ -1306,6 +1306,14 @@ describe("what a waiting issue waits for", () => {
     expect(placeHeld(waiting[0]!)).toBe(true);
   });
 
+  it("keeps skipped blockers out of the machine-cap reason too", () => {
+    const unblock = { "6": ["3"] };
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [], toPlan: [iss(5), iss(6, { blockedBy: ["2", "3"] })], live: [], unblock });
+    const waiting = shareCap(1, [{ project: "acme/widgets", live: 0, plan, unblock }]).get("acme/widgets")!.waiting;
+    expect(waiting[0]!.wait).toEqual({ to: "plan", now: { kind: "machine-cap", cap: 1 }, then: { blockers: ["2"], children: [] } });
+    expect(waiting[0]!.reason).toBe("to plan once the machine has a place (then waits for #2)");
+  });
+
   it("says a hold on the machine in front of what follows the plan", () => {
     const plan = planDispatch({ mode: "live", cap: 3, ready: [], toPlan: [iss(5, { blockedBy: ["2"] })], live: [], limit: "Claude's usage limit, resumes ~11:00" });
     expect(plan.waiting[0]!.reason).toBe("Claude's usage limit, resumes ~11:00 (then waits for #2)");

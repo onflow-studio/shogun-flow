@@ -504,7 +504,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
           const onTheWay = new Set([...ready, ...toPlan].map((i) => i.id).concat(db.liveRuns(p.project).map((r) => r.issue), db.followedRuns(p.project).map((r) => r.issue)));
           stuck.set(p.project, { unblock, onTheWay });
-          own.push({ project: p.project, live: holds(p), plan });
+          own.push({ project: p.project, live: holds(p), plan, unblock });
         } catch (e) {
           // It starts nothing, but its live runs still count against the machine's cap.
           errors.set(p.project, (e as Error).message);
@@ -524,7 +524,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         if (!next) continue;
         p.plan = { ...next, at: now, error: errors.get(p.project) ?? null };
         // Only new starts are held: nothing here touches a session that already runs.
-        const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.reason === next.held);
+        const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.wait?.now.kind === "hold");
         if (holding && !p.wasHolding) db.addEvent(p.project, null, "dispatcher", "dispatch.held", next.held!);
         if (!holding && p.wasHolding) db.addEvent(p.project, null, "dispatcher", "dispatch.resumed", "the machine has room again");
         p.wasHolding = holding;

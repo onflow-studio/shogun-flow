@@ -7,7 +7,7 @@
 // issues as the daemon knows them through `Tracker.open()` (so GitHub and Linear read alike) and the
 // suggestions already open. It lives outside the core because it reads the issues audit.
 import type { AuditIssue } from "./audit.ts";
-import { type DispatchPlan, placeHeld, thenWords, type Waiting } from "./core/dispatcher.ts";
+import { type DispatchPlan, placeHeld, thenWords, type Waiting, waitNowKind } from "./core/dispatcher.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef, SCHEDULED } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
@@ -139,7 +139,7 @@ const placeOr = (w: Pick<Waiting, "reason" | "wait">): string => {
  * a place holds it, and null when the next pass takes it.
  */
 function waitOf(i: AuditIssue, item: PipelineItem | undefined, plan: WhatsNextInput["plan"], park: ParkView | undefined): string | null {
-  const own = plan?.waiting.find((w) => w.issue.id === i.id && w.reason !== "already has a run");
+  const own = plan?.waiting.find((w) => w.issue.id === i.id && waitNowKind(w) !== "run");
   if (item) return item.held ? placeOr(own?.reason === item.held ? own : { reason: item.held }) : null;
   if (own) return placeOr(own);
   if (plan?.start.some((s) => s.id === i.id)) return null;

@@ -6,7 +6,7 @@ import { Phone } from "../src/adapters/ntfy.ts";
 import { runChecks, type Check } from "../src/checks.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
-import type { Mode } from "../src/core/dispatcher.ts";
+import { planDispatch, type Mode } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, Sessions, Tracker } from "../src/core/types.ts";
 import { loadHome, saveHome } from "../src/home.ts";
@@ -116,6 +116,13 @@ describe("the setup page", () => {
   it("previews what starting would do, leaving out issues that already have a run or carry a skip label", () => {
     const plan = { start: [issue("3"), issue("7"), issue("9")], waiting: [{ issue: issue("12"), reason: "the cap of 3 is reached" }, { issue: issue("2"), reason: "already has a run" }, { issue: issue("4"), reason: "labelled blocked" }], planning: ["9"], error: null };
     expect(setupView(input({ plan })).preview).toEqual({ builds: ["3", "7"], plans: ["9"], waiting: 1, error: null });
+  });
+
+  it("leaves out a planned issue with a run even when its reason names later blockers", () => {
+    const plan = planDispatch({ mode: "live", cap: 1, ready: [], toPlan: [{ ...issue("2"), blockedBy: ["4"] }, issue("3")], live: ["2"] });
+    expect(plan.waiting[0]!.reason).toBe("already has a run (then waits for #4)");
+    expect(setupView(input({ plan: { ...plan, error: null } })).preview.waiting).toBe(1);
+    expect(section(setupView(input({ plan: { ...plan, error: null } })), "issues").detail).toBe("1 queued to plan");
   });
 
   it("counts what is queued from the latest plan and the live runs, and never blocks on the issues", () => {

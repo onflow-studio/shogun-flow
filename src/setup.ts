@@ -6,6 +6,7 @@ import { agentDifferences } from "./adapters/agents.ts";
 import type { Check } from "./checks.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./core/db.ts";
+import { waitNowKind } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { Issue } from "./core/types.ts";
 
@@ -222,7 +223,7 @@ export function setupView(i: SetupInput): SetupView {
 
   // From the latest dispatch plan, never the tracker: the audit itself is read only when the board opens it.
   // An issue kept out by a skip label, or one that already has a run, is not queued.
-  const queued = [...(plan?.start ?? []), ...(plan?.waiting ?? []).filter((w) => w.reason !== "already has a run" && !w.reason.startsWith("labelled ")).map((w) => w.issue)];
+  const queued = [...(plan?.start ?? []), ...(plan?.waiting ?? []).filter((w) => waitNowKind(w) !== "run" && waitNowKind(w) !== "label").map((w) => w.issue)];
   const toPlan = new Set(plan?.planning ?? []);
   const builds = queued.filter((x) => !toPlan.has(x.id)).length;
   const plans = queued.filter((x) => toPlan.has(x.id)).length;
@@ -247,7 +248,7 @@ export function setupView(i: SetupInput): SetupView {
     builds: (plan?.start ?? []).filter((x) => !planning.has(x.id)).map((x) => x.id),
     plans: (plan?.start ?? []).filter((x) => planning.has(x.id)).map((x) => x.id),
     // An issue that already has a run, or carries a skip label, is not waiting to start; one blocked or over the cap is.
-    waiting: plan?.waiting.filter((w) => w.reason !== "already has a run" && !w.reason.startsWith("labelled ")).length ?? 0,
+    waiting: plan?.waiting.filter((w) => waitNowKind(w) !== "run" && waitNowKind(w) !== "label").length ?? 0,
     error: plan?.error ?? null,
   };
 

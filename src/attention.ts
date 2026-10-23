@@ -120,8 +120,6 @@ export const RED_MS = HOUR;
 /** A live run with no sign of work this long, and no card open, has stopped. */
 export const RUN_QUIET_MS = 30 * MINUTE;
 
-/** Waiting only for a place under a cap: nothing for the owner to do. */
-
 const OFF = "off until the project is live";
 
 /** Held by the owner's own choice: the project not live yet, or a label that keeps the issue from starting. */
