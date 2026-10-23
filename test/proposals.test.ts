@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, BRIEFING_MAX, fileRefusal, moveLine, moveWords, parseBriefing, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -178,5 +178,45 @@ describe("the product manager's proposals", () => {
     expect(parseBriefing("BRIEFING: first\nBRIEFING: second")).toBe("second");
     expect(parseBriefing("no briefing here")).toBeNull();
     expect(parseBriefing(`BRIEFING: ${"x".repeat(BRIEFING_MAX + 50)}`)!.length).toBe(BRIEFING_MAX);
+  });
+
+  it("reads the suggested goal after the proposals and the briefing, all three parsing, and strips it from the chat words", () => {
+    const message = [
+      "There is no goal yet, so here is one.",
+      "",
+      "PROPOSE build #12: it is ready",
+      "PROPOSE file: Export the cart",
+      "A body with no END line.",
+      "",
+      "BRIEFING",
+      "Clear the merge line first.",
+      "END BRIEFING",
+      "",
+      "GOAL",
+      "Ship the cart export by the end of the month:",
+      "one CSV per cart, nothing else.",
+      "END GOAL",
+    ].join("\n");
+    expect(parseGoal(message)).toBe("Ship the cart export by the end of the month: one CSV per cart, nothing else.");
+    expect(parseBriefing(message)).toBe("Clear the merge line first.");
+    const proposals = parseProposals(message);
+    expect(proposals.map((p) => p.move)).toEqual(["build", "file"]);
+    // An unterminated new issue's body stops at the briefing, so neither block is swallowed into it.
+    expect(proposals[1]!.body).toBe("A body with no END line.");
+    const words = withoutProposals(message);
+    expect(words).toBe("There is no goal yet, so here is one.");
+  });
+
+  it("reads an inline goal, the last wins, and leaves a goal written in prose alone", () => {
+    expect(parseGoal("GOAL: ship the redesign by June")).toBe("ship the redesign by June");
+    expect(parseGoal("GOAL: first\nGOAL: second")).toBe("second");
+    expect(parseGoal("no goal here")).toBeNull();
+    // Only the capitals mark a block: the product manager's own words about a goal stay in the chat.
+    expect(parseGoal("Goal: ship it\nGoals matter.")).toBeNull();
+    expect(withoutProposals("Goal: ship it")).toBe("Goal: ship it");
+    expect(parseGoal(`GOAL: ${"x".repeat(GOAL_MAX + 50)}`)!.length).toBe(GOAL_MAX);
+    // A goal block before the briefing parses too.
+    expect(parseBriefing("GOAL\nShip it.\nEND GOAL\nBRIEFING: then this")).toBe("then this");
+    expect(parseGoal("GOAL\nShip it.\nEND GOAL\nBRIEFING: then this")).toBe("Ship it.");
   });
 });

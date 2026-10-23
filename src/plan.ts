@@ -62,6 +62,8 @@ export interface PlanView {
   role: { exists: boolean; on: boolean };
   /** The product manager's briefing, when it has written one; null until it has. */
   briefing: PlanBriefing | null;
+  /** The goal the product manager suggests, only while the project has none; null otherwise. */
+  goalSuggestion: PlanBriefing | null;
   /** The pipeline at a glance; null when the issues could not be read. */
   pipeline: PlanPipeline | null;
   /** The unqueued issues to sort, the product manager's recommendations first. */
@@ -78,6 +80,8 @@ export interface PlanInput {
   role: { exists: boolean; on: boolean };
   /** The product manager's cached briefing, or null. */
   briefing: PlanBriefing | null;
+  /** The product manager's cached goal suggestion, or null; dropped once the project has a goal. */
+  goalSuggestion: PlanBriefing | null;
   /** The pipeline counts, or null when unknown. */
   pipeline: PlanPipeline | null;
   /** The audit's issues, or null when the tracker did not answer. */
@@ -120,7 +124,7 @@ function heuristic(flags: AuditIssue["flags"]): { rec: PlanMove; why: string } {
 }
 
 export function planView(input: PlanInput): PlanView {
-  const base = { goal: input.goal, role: input.role, briefing: input.briefing, pipeline: input.pipeline, chat: input.chat };
+  const base = { goal: input.goal, role: input.role, briefing: input.briefing, goalSuggestion: input.goal.trim() ? null : input.goalSuggestion, pipeline: input.pipeline, chat: input.chat };
   if (!input.issues) return { ...base, pipeline: null, cards: [], waiting: 0, error: input.error };
 
   // The product manager's recommendation on each issue: the newest proposal that maps to one of the three moves.

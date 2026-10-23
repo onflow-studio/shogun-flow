@@ -868,7 +868,7 @@ export function makeApi(d: ApiDeps): Hono {
       project: p.project,
       baseBranch: p.baseBranch,
       mode: d.mode(p.project),
-      settings: { ...settingsView(here(p), p.project), goalRead: p.roles().some((r) => r.prompt.includes("{{goal}}") && isOn(r, rolesOff(p.config, p.roles()))) },
+      settings: { ...settingsView(here(p), p.project), goalRead: p.roles().some((r) => r.prompt.includes("{{goal}}") && isOn(r, rolesOff(p.config, p.roles()))), goalSuggestion: goalSuggestionOf(p.project) },
       machine: d.machine(p),
       plan: p.plan,
       runs: live,
@@ -1254,6 +1254,19 @@ export function makeApi(d: ApiDeps): Hono {
   /** The backlog pull's switch, per project and per machine (local state, like the mode): on, the dispatcher pulls from the next list while the queue is short. */
   /** The project's goal: what the product manager reads the backlog against; one paragraph the owner writes. */
   const goalOf = (project: string) => (db.setting(`${project}:goal`) ?? "").trim();
+  /** A product manager's cached text (`<project>:pm.briefing`, `<project>:pm.goal`: `{ text, ts }`), or null. */
+  const pmCached = (project: string, what: "briefing" | "goal"): { text: string; ts: number } | null => {
+    const raw = db.setting(`${project}:pm.${what}`);
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw) as { text?: unknown; ts?: unknown };
+      return typeof v.text === "string" && typeof v.ts === "number" ? { text: v.text, ts: v.ts } : null;
+    } catch {
+      return null;
+    }
+  };
+  /** The goal the product manager suggests, only while the project has none. */
+  const goalSuggestionOf = (project: string) => (goalOf(project) ? null : pmCached(project, "goal"));
   app.get("/api/p/:project/goal", (c) => c.json({ goal: goalOf(served(c).project) }));
   app.post("/api/p/:project/goal", async (c) => {
     const p = served(c);
@@ -1261,6 +1274,8 @@ export function makeApi(d: ApiDeps): Hono {
     const text = goal.trim();
     if (text) db.setSetting(`${p.project}:goal`, text);
     else db.deleteSetting(`${p.project}:goal`);
+    // A goal written answers the product manager's suggestion: it is not offered again.
+    if (text) db.deleteSetting(`${p.project}:pm.goal`);
     db.addEvent(p.project, null, "owner", "goal", text ? `the goal: ${text.split("\n")[0]}`.slice(0, 300) : "the goal was cleared");
     d.changed();
     return c.json({ goal: goalOf(p.project) });
@@ -1953,18 +1968,6 @@ export function makeApi(d: ApiDeps): Hono {
 
   // ---- Plan: the owner sorts the intake backlog one issue at a time, the product manager advising ----
 
-  /** The product manager's cached briefing for the Plan view, or null. */
-  const briefingOf = (project: string): PlanInput["briefing"] => {
-    const raw = db.setting(`${project}:pm.briefing`);
-    if (!raw) return null;
-    try {
-      const v = JSON.parse(raw) as { text?: unknown; ts?: unknown };
-      return typeof v.text === "string" && typeof v.ts === "number" ? { text: v.text, ts: v.ts } : null;
-    } catch {
-      return null;
-    }
-  };
-
   /** The intake backlog as the Plan view sorts it: the unqueued issues, their bodies, the product manager's recommendations, its briefing, the pipeline at a glance and its chat. One read of the tracker. */
   const planFor = async (p: Served): Promise<PlanInput> => {
     const empty = { status: "none" as const, messages: [], attach: null, quietSince: null };
@@ -1985,7 +1988,7 @@ export function makeApi(d: ApiDeps): Hono {
     const at = (key: string) => whole?.view.stages.find((s) => s.key === key)?.count ?? 0;
     const pipeline = whole ? { building: at("building"), reviewing: at("reviewing"), ready: at("ready"), queued: at("waiting") + at("planning") } : null;
     const proposals = typeof p.runs.proposals === "function" ? p.runs.proposals() : [];
-    return { goal: goalOf(p.project), role: pmRole(p), briefing: briefingOf(p.project), pipeline, issues, bodies, proposals, error, chat };
+    return { goal: goalOf(p.project), role: pmRole(p), briefing: pmCached(p.project, "briefing"), goalSuggestion: goalSuggestionOf(p.project), pipeline, issues, bodies, proposals, error, chat };
   };
   app.get("/api/p/:project/plan", async (c) => c.json(planView(await planFor(served(c)))));
 

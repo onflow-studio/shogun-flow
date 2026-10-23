@@ -107,6 +107,25 @@
   color: var(--color-muted);
   margin-top: 4px;
 }
+.plan-pm .body .plan-goal {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  color: var(--color-muted);
+}
+.plan-pm .body .plan-goal p {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.plan-pm .body .plan-goal .plan-continue {
+  margin-left: 0;
+}
+.plan-pm .body .plan-goal .plan-continue:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 
 .plan-you {
   display: flex;

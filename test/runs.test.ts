@@ -4007,6 +4007,25 @@ describe("roles on a trigger", () => {
     expect(runs.proposalOf(open[0]!)).toMatchObject({ move: "wont-do", issue: "90" });
   });
 
+  it("a scheduled product manager's report keeps its briefing and its suggested goal per project, with events, beside its proposals", async () => {
+    extraRoles = [role("product-manager", "every 6h")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    await says(pm!.id, "Read it all.\n\nPROPOSE later #34: next quarter\n\nBRIEFING\nClear the merge line first.\nEND BRIEFING\n\nGOAL\nShip the export by June.\nEND GOAL");
+    expect(db.suggestionCards("acme/widgets")).toHaveLength(1);
+    expect(JSON.parse(db.setting("acme/widgets:pm.briefing")!)).toMatchObject({ text: "Clear the merge line first." });
+    expect(JSON.parse(db.setting("acme/widgets:pm.goal")!)).toMatchObject({ text: "Ship the export by June." });
+    expect(db.runEvents(pm!.id).find((e) => e.type === "pm.briefing")!.summary).toBe("Clear the merge line first.");
+    expect(db.runEvents(pm!.id).find((e) => e.type === "pm.goal")!.summary).toBe("Ship the export by June.");
+    // A report with no proposals still keeps them; the latest wins.
+    db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
+    await runs.monitor();
+    const [again] = db.liveRuns();
+    await says(again!.id, "Nothing to move.\n\nBRIEFING: Hold steady.\nGOAL: Ship the export by May.");
+    expect(JSON.parse(db.setting("acme/widgets:pm.briefing")!).text).toBe("Hold steady.");
+    expect(JSON.parse(db.setting("acme/widgets:pm.goal")!).text).toBe("Ship the export by May.");
+  });
+
   it("keeps the product manager's suggestions out of every open card the inbox and the counts read", async () => {
     extraRoles = [role("product-manager", "every 6h")];
     await runs.monitor();

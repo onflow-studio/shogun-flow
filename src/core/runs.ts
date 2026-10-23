@@ -28,7 +28,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, tierLaunch, tierOf } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import { LIVE, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
@@ -2314,9 +2314,16 @@ export class RunManager {
       if (run) this.event(run, "shogun", "pm.briefing", briefing.slice(0, 200));
       else this.d.db.addEvent(this.d.project, null, by, "pm.briefing", briefing.slice(0, 200));
     }
+    // The goal it suggests while the project has none (or a vague one), for the Plan view and Planning to offer: the latest wins.
+    const goal = parseGoal(message);
+    if (goal) {
+      this.d.db.setSetting(`${this.d.project}:pm.goal`, JSON.stringify({ text: goal, ts: Date.now() }));
+      if (run) this.event(run, "shogun", "pm.goal", goal.slice(0, 200));
+      else this.d.db.addEvent(this.d.project, null, by, "pm.goal", goal.slice(0, 200));
+    }
     const parsed = parseProposals(message);
     if (!parsed.length) {
-      if (briefing) this.d.changed();
+      if (briefing || goal) this.d.changed();
       return [];
     }
     const proposals: IssueProposal[] = [];

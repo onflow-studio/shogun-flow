@@ -79,6 +79,8 @@ export interface Settings {
   goal: string;
   /** Whether a role on the project reads the goal (`{{goal}}`): Planning shows the goal only then, or once one is written. */
   goalRead?: boolean;
+  /** The goal the product manager suggests while the project has none; null (or absent) otherwise. */
+  goalSuggestion?: { text: string; ts: number } | null;
 }
 
 export interface State {
