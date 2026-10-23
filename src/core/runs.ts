@@ -25,7 +25,7 @@ import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch,
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
-import { clearedText, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type WorkRef } from "./park.ts";
+import { clearedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type WorkRef } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
@@ -4549,7 +4549,7 @@ export class RunManager {
   async park(issue: string, probe: Probe, by = "owner", now = Date.now(), extra: Pick<Park, "auto" | "back" | "title" | "url"> = {}): Promise<void> {
     const { db, project } = this.d;
     const what = probeText(probe);
-    const note = by === "owner" ? `The owner parked this issue from shogun-flow's inbox: it waits for ${what}. shogun-flow checks hourly and queues it again when that clears.` : `shogun-flow parked this issue: it waits for ${what}, and queues it again once that lands.`;
+    const note = by === "owner" ? `The owner parked this issue from shogun-flow's inbox: it waits for ${what}. shogun-flow checks ${onWork(probe) ? "every few minutes" : "hourly"} and queues it again when that clears.` : `shogun-flow parked this issue: it waits for ${what}, and queues it again once that lands.`;
     await this.d.tracker.mark(issue, "waiting", note);
     db.setSetting(`${project}:${PARK}${issue}`, JSON.stringify({ probe, since: now, ...extra } satisfies Park));
     db.addEvent(project, null, by, "issues.park", `${issueRef(issue)} parked: ${probe.kind === "date" ? `until ${what}` : `waits for ${what}`}`);
@@ -4579,7 +4579,7 @@ export class RunManager {
    */
   private async parkRun(run: Run, probe: Probe, by: string, parked?: () => void): Promise<boolean> {
     const what = probeText(probe);
-    this.event(run, by, "park.wait", `the ${run.role} waits for ${what}: ${issueRef(run.issue)} is parked and starts again once ${probe.kind === "base" ? "they are green" : "it lands"}`);
+    this.event(run, by, "park.wait", `the ${run.role} waits for ${what}: parking ${issueRef(run.issue)} to start again once ${probe.kind === "base" ? "they are green" : "it lands"}`);
     try {
       await this.park(run.issue, probe, by, Date.now(), { auto: true, ...(this.placeOfRun(run) === "plan" ? { back: "plan" as const } : {}), title: run.title, url: run.url });
     } catch (e) {

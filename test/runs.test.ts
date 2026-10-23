@@ -5138,7 +5138,7 @@ describe("a builder that only waits for other work of the project", () => {
     expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for #8" });
     expect(endingOf(db.getRun(run.id)!)).toBe("stopped");
     expect(tracker.log).toEqual(["claim 7", "mark 7 waiting", "release 7"]);
-    expect(db.runEvents(run.id).filter((e) => e.type === "park.wait").map((e) => [e.actor, e.summary])).toEqual([["shogun", "the builder waits for #8: #7 is parked and starts again once it lands"]]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "park.wait").map((e) => [e.actor, e.summary])).toEqual([["shogun", "the builder waits for #8: parking #7 to start again once it lands"]]);
     expect(labels()).toContainEqual(["shogun", "issues.park", "#7 parked: waits for #8"]);
     expect(told).toEqual([]);
     expect(runs.parks()).toMatchObject([{ issue: "7", what: "#8", line: expect.stringMatching(/^waiting for #8 since /), auto: true, title: ISSUE.title, url: ISSUE.url }]);

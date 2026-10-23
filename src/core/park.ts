@@ -25,6 +25,11 @@ export type Probe =
 /** The probes on the project's own work. */
 const WORK: Probe["kind"][] = ["work", "work-pr", "base"];
 
+/** Whether the probe waits on the project's own work, read every pass of the follow rather than hourly. */
+export function onWork(probe: Probe): boolean {
+  return WORK.includes(probe.kind);
+}
+
 /** A park as the setting keeps it (`<project>:park:<issue>`). */
 export interface Park {
   probe: Probe;
@@ -82,14 +87,28 @@ const WAIT_LINE = new RegExp(`^${OPENS}\\s+(${REF})${LANDS}`, "i");
 /** What may come between the wait and its explanation. */
 const WHY = /^(?:\s*[:;,]\s*|\s+[-—–]\s+|\.\s+)/;
 /** An explanation that asks for something besides the wait, or joins more work on. */
-const MORE = /\?|^(?:and|or|but|unless)\b|\b(?:also|too|as well|meanwhile|in the meantime|you|your|owner)\b/i;
+const MORE = /\?|^(?:and|or|but|unless)\b|\b(?:also|too|as well|meanwhile|in the meantime|you|your|owner|please|confirm|decide|let me know|(?:should|shall|can|could) (?:i|we))\b/i;
+/** Work an explanation names: `#42`, `issue 42`, `PR 42`, `pull request #42`, `ENG-12`. */
+const NAMED = /(?:\b(?:[Pp][Rr]|[Pp]ull [Rr]equest|[Ii]ssue)\s*#?\d+|#\d+|\b[A-Z][A-Z0-9]*-\d+)\b/g;
+
+/** Whether an explanation names work besides `ref` (another issue or pull request, or a bare `42` opening it, as in `#41, 42`): the wait is on more than one. */
+function namesMore(why: string, ref: WorkRef): boolean {
+  if (/^\d+\b/.test(why)) return true;
+  return [...why.matchAll(NAMED)].some((m) => {
+    const named = workRef(m[0].replace(/^issue\s*/i, ""));
+    if (named?.kind === "issue" && ref.kind === "issue") return named.id !== ref.id;
+    if (named?.kind === "pr" && ref.kind === "pr") return named.pr !== ref.pr;
+    return true;
+  });
+}
 
 /**
  * A builder's `BLOCKED` sentence as the one piece of the project's work it waits for (an issue or a
  * pull request, never the base), or null. The sentence must say only that: `waits for #41`, `after
  * ENG-12 merges`, `blocked by PR #41`, `needs #41 first`, then at most an explanation after `:`,
- * `;`, `,`, ` - `, ` — ` or a full stop. Two references, more joined with `and`, or a line that also
- * asks for something are null: they go to the owner as a card.
+ * `;`, `,`, ` - `, ` — ` or a full stop that names no other work. Two references (`#41, #42`, `#41;
+ * #42 has to merge first`), more joined with `and`, or a line that also asks for something are null:
+ * they go to the owner as a card.
  */
 export function waitOf(reason: string): WorkRef | null {
   const text = reason.trim().replace(/^[*_`\s]+|[*_`\s]+$/g, "");
@@ -101,7 +120,8 @@ export function waitOf(reason: string): WorkRef | null {
   if (rest === "" || rest === ".") return ref;
   const sep = WHY.exec(rest);
   if (!sep) return null;
-  return MORE.test(rest.slice(sep[0].length)) ? null : ref;
+  const why = rest.slice(sep[0].length);
+  return MORE.test(why) || namesMore(why, ref) ? null : ref;
 }
 
 /**
@@ -178,7 +198,7 @@ export function probeResult(p: Probe, input: ProbeInput, now = Date.now()): bool
 /** Whether the probe is due: never run, or an hour since the last (the project's own work: every pass of the follow). A date needs no read: it is due when it passes. */
 export function probeDue(park: Park, now = Date.now()): boolean {
   if (park.probe.kind === "date") return now >= park.probe.until;
-  return park.probed == null || now - park.probed >= (WORK.includes(park.probe.kind) ? WORK_PROBE_MS : PROBE_EVERY_MS);
+  return park.probed == null || now - park.probed >= (onWork(park.probe) ? WORK_PROBE_MS : PROBE_EVERY_MS);
 }
 
 /** Whether the park has failed its probes long enough to ask the owner once: a month for the owner's own, a day for one shogun-flow made. */

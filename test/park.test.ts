@@ -70,6 +70,9 @@ describe("the project's own work, named", () => {
     expect(waitOf("until #41 is merged — the migration comes first")).toEqual({ kind: "issue", id: "41" });
     expect(waitOf("blocked on issue #41, which renames the module")).toEqual({ kind: "issue", id: "41" });
     expect(waitOf("**waits for #41**")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("waits for #41: #41 adds the column this reads")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("waits for PR #41, since PR 41 moves the router")).toEqual({ kind: "pr", pr: 41 });
+    expect(waitOf("waits for #41: it adds 3 columns")).toEqual({ kind: "issue", id: "41" });
   });
 
   it("is none for two references, more joined on, another ask, the base, or anything else", () => {
@@ -86,6 +89,17 @@ describe("the project's own work, named", () => {
       "needs an API key",
       "the vendor's API is down until their fix ships",
       "waits for #41 merges lands",
+      "waits for #41, #42",
+      "waits for #41, #42 and #43",
+      "waits for #41; #42 has to merge first",
+      "waits for #41. Then #42",
+      "waits for #41, 42",
+      "waits for #41 - PR #42 moves the router",
+      "waits for #41: issue 42 renames the module",
+      "after ENG-12 merges: ENG-13 adds the endpoint",
+      "waits for PR #41: #41 is its issue",
+      "waits for #41: please confirm the schema",
+      "waits for #41: should I carry it in instead",
     ]) expect(waitOf(no)).toBeNull();
   });
 });
