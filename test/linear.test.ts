@@ -157,13 +157,27 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
         }
         case "Comment":
           return { commentCreate: { success: true } };
+        case "Relations": {
+          const found = issues.find((i) => i.id === variables.id)!;
+          const nodes = relations.filter((r) => r.from === found.identifier).map((r) => ({ type: r.type, relatedIssue: { id: issues.find((i) => i.identifier === r.to)!.id } }));
+          return { issue: { relations: { nodes } } };
+        }
+        case "Relate": {
+          const input = variables.input as { issueId: string; relatedIssueId: string; type: string };
+          const from = issues.find((i) => i.id === input.issueId)!;
+          relations.push({ type: input.type, from: from.identifier, to: issues.find((i) => i.id === input.relatedIssueId)!.identifier });
+          // Linear moves an issue marked a duplicate to the team's duplicate state on its own.
+          const dup = input.type === "duplicate" ? states.find((st) => st.type === "duplicate") : undefined;
+          if (dup) from.state = dup.name;
+          return { issueRelationCreate: { success: true } };
+        }
       }
       throw new Error(`the fake does not know ${op}`);
     })();
     if (data === null) return Response.json({ errors: [{ message: "Entity not found: Issue" }] });
     return Response.json({ data });
   };
-  return { fetch, calls, issues, labels, relations, issue, comments };
+  return { fetch, calls, issues, labels, relations, issue, comments, states };
 }
 
 const OPTIONS: LinearOptions = { team: "WID", ready: { label: "ready" }, states: { working: "In Progress", review: "In Review" }, comments: true, waiting: { label: "waiting" } };
@@ -245,6 +259,38 @@ describe("the Linear tracker", () => {
     expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Todo", labels: ["bug"] });
     expect(issues.find((i) => i.identifier === "WID-3")).toMatchObject({ state: "Todo", labels: [] });
     expect(calls.some((c) => c.op === "Comment")).toBe(false);
+  });
+
+  it("closes a duplicate: the duplicate relation first, which moves it to the duplicate state, then the note as a comment", async () => {
+    const { t, issues, calls, relations, states } = linear({ comments: false });
+    states.push({ id: "s-dup", name: "Duplicate", type: "duplicate" }, { id: "s-cancel", name: "Canceled", type: "canceled" });
+    await t.close("WID-5", "Duplicate of WID-12.", "WID-12");
+    expect(relations).toEqual([{ type: "duplicate", from: "WID-5", to: "WID-12" }]);
+    expect(calls.find((c) => c.op === "Relate")!.variables).toEqual({ input: { issueId: "uuid-WID-5", relatedIssueId: "uuid-WID-12", type: "duplicate" } });
+    expect(issues.find((i) => i.identifier === "WID-5")!.state).toBe("Duplicate");
+    // Linear moved it already: no state update of its own.
+    expect(calls.some((c) => c.op === "Update")).toBe(false);
+    expect(calls.find((c) => c.op === "Comment")!.variables).toEqual({ input: { issueId: "uuid-WID-5", body: "Duplicate of WID-12." } });
+  });
+
+  it("closes a duplicate that already has its relation: no second relation, and the state moved when Linear did not", async () => {
+    const { t, issues, calls, relations, states } = linear();
+    states.push({ id: "s-dup", name: "Duplicate", type: "duplicate" });
+    relations.push({ type: "duplicate", from: "WID-5", to: "WID-12" });
+    await t.close("WID-5", "Duplicate of WID-12.", "WID-12");
+    expect(calls.some((c) => c.op === "Relate")).toBe(false);
+    expect(relations).toHaveLength(1);
+    expect(calls.find((c) => c.op === "Update")!.variables).toEqual({ id: "uuid-WID-5", input: { stateId: "s-dup" } });
+    expect(issues.find((i) => i.identifier === "WID-5")!.state).toBe("Duplicate");
+  });
+
+  it("closes an issue with no original to the cancelled state, never the duplicate one", async () => {
+    const { t, issues, calls, states } = linear({ comments: false });
+    states.push({ id: "s-dup", name: "Duplicate", type: "duplicate" }, { id: "s-cancel", name: "Canceled", type: "canceled" });
+    await t.close("WID-5", "The owner dropped this issue from shogun-flow's board.");
+    expect(calls.some((c) => c.op === "Relations" || c.op === "Relate")).toBe(false);
+    expect(issues.find((i) => i.identifier === "WID-5")!.state).toBe("Canceled");
+    expect(calls.find((c) => c.op === "Comment")!.variables).toEqual({ input: { issueId: "uuid-WID-5", body: "The owner dropped this issue from shogun-flow's board." } });
   });
 
   it("closes out a merged issue it moved to In Progress or In Review: it goes to the completed state", async () => {

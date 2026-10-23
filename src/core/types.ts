@@ -95,8 +95,8 @@ export interface Tracker {
   mark(issue: string, as: "ready" | "plan" | "off" | "waiting" | "next" | "later" | "wont-do", note: string): Promise<void>;
   /** Files a new issue with the owner's title and description, on no queue; the issue as filed. Left out, the tracker cannot file one from the board. */
   create?(title: string, body: string): Promise<Issue>;
-  /** Closes the issue as a duplicate of another, with the note as a comment (the product manager's accepted move). Left out, duplicates are only commented. */
-  close?(issue: string, note: string): Promise<void>;
+  /** Closes the issue with the note as a comment: a duplicate of `of` when given (the product manager's accepted move), else dropped (the board's drop). Left out, duplicates are only commented. */
+  close?(issue: string, note: string, of?: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */
   handOver(issue: string, pr: number, note: string): Promise<void>;
   /** The run ended without one; the issue does not go back to ready on its own. */

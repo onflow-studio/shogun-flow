@@ -229,9 +229,10 @@ export class GithubTracker extends Gh implements Tracker {
     return { id: number, title, body, url, labels: [] };
   }
 
-  /** Closed as not planned, the note as its comment: a duplicate the owner accepted. */
-  async close(issue: string, note: string): Promise<void> {
-    await this.gh(["issue", "close", issue, "--reason", "not planned", "--comment", note]);
+  /** Closed as not planned, the note as its comment, naming the original of a duplicate when the note does not. */
+  async close(issue: string, note: string, of?: string): Promise<void> {
+    const named = !of || new RegExp(`#${of}\\b`).test(note);
+    await this.gh(["issue", "close", issue, "--reason", "not planned", "--comment", named ? note : `${note}\n\nDuplicate of #${of}.`]);
   }
 
   /** A parked issue's probe: an issue in any repository the login can read. */
