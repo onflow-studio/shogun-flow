@@ -329,12 +329,12 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async pr(number: number): Promise<PrState | null> {
-    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles,commits"], this.repo);
+    const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"], this.repo);
     if (r.code !== 0) {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
       throw new Error(`gh pr view: ${r.stderr.trim().slice(0, 300)}`);
     }
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
+    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
     const files = (pr.files ?? []).map((f) => f.path);
     const headDate = pr.commits?.findLast((commit) => commit.oid === pr.headRefOid)?.committedDate;
     return {
@@ -349,6 +349,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       headAt: headDate ? Date.parse(headDate) : null,
       mergeable: pr.mergeable === "MERGEABLE" ? true : pr.mergeable === "CONFLICTING" ? false : null,
       held: (pr.labels ?? []).some((l) => l.name === this.holdLabel()),
+      draft: pr.isDraft === true,
       // gh lists the first 100 files; a longer diff is not known whole.
       files: files.length >= pr.changedFiles ? files : null,
     };
@@ -356,6 +357,10 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
     await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
+  }
+
+  async readyForReview(pr: number): Promise<void> {
+    await this.gh(["pr", "ready", String(pr)]);
   }
 
   async updateBranch(pr: number, head: string): Promise<void> {

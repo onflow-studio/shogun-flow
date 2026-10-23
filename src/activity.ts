@@ -61,6 +61,7 @@ const TYPE_NAMES: Record<string, string> = {
   "base.green": "base is green",
   "checks.rerun": "checks run again",
   "checks.rerun.failed": "checks not run again",
+  "pr.ready": "marked ready",
   "merge.held": "left to owner",
   "merge.failed": "not merged",
   "merge.refused": "merge refused",

@@ -48,6 +48,12 @@ class FakeTracker implements Tracker, CodeHost {
   branch = "shogun/7-add-a-health-endpoint";
   mergeable: boolean | null = true;
   held = false;
+  /** Set when the pull requests are still drafts: the code host refuses to merge one until it is marked ready. */
+  draft = false;
+  readyForReview = async (pr: number) => {
+    this.log.push(`ready ${pr}`);
+    this.draft = false;
+  };
   head = "1f3a9c0";
   headAt = Date.now();
   files: string[] | null = ["src/health.ts"];
@@ -85,7 +91,7 @@ class FakeTracker implements Tracker, CodeHost {
     if (this.silent) throw new Error("gh: connection refused");
     // 44 is the pull request a ci-fixer opens on a red base branch.
     return number === 41 || number === 42 || number === 43 || number === 44
-      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, headAt: this.headAt, mergeable: this.mergeable, held: this.held, files: this.filesOf.get(number) ?? this.files }
+      ? { number, url: `https://github.com/acme/widgets/pull/${number}`, state: this.mergedPrs.has(number) ? "merged" : this.state, checks: this.checks, failed: this.checks === "red" ? this.failed : [], mergedAt: this.mergedAt, branch: number === 44 ? "shogun/base-deadbee" : number === 43 ? "revert-41-shogun/7-add-a-health-endpoint" : number === 42 ? "shogun/8-add-a-version-endpoint" : this.branch, head: this.heads.get(number) ?? this.head, headAt: this.headAt, mergeable: this.mergeable, held: this.held, draft: this.draft, files: this.filesOf.get(number) ?? this.files }
       : null;
   };
   /** Pull requests merged here; merging one leaves the other one behind its base. */
@@ -103,6 +109,7 @@ class FakeTracker implements Tracker, CodeHost {
   touches: string[] = [];
   merge = async (pr: number, method: MergeMethod, head: string) => {
     if (this.refuses) throw new Error(this.refuses);
+    if (this.draft) throw new Error("gh pr merge: GraphQL: Pull Request is still a draft");
     if (this.strict && this.behindBase.has(pr)) throw new Error("Base branch was modified. Review and try the merge again.");
     this.log.push(`merge ${pr} ${method} ${head}`);
     this.mergedPrs.add(pr);
@@ -2318,6 +2325,35 @@ describe("auto-merge", () => {
     expect(tracker.asked).toBe(asked);
   });
 
+  it("marks a reviewed, green draft pull request ready, with an event, before it merges it", async () => {
+    tracker.draft = true;
+    const run = await reviewed();
+    expect(tracker.log).toEqual(["claim 7", "ready 41", "merge 41 squash 1f3a9c0", "merged 7 41"]);
+    expect(run.merged_at).toBeTypeOf("number");
+    const event = db.runEvents(run.id).find((e) => e.type === "pr.ready")!;
+    expect(event).toMatchObject({ actor: "shogun" });
+    expect(event.summary).toBe("pull request #41 was a draft: marked ready for review before the merge");
+    expect(db.openCards(undefined, "acme/widgets")).toEqual([]);
+  });
+
+  it("hands over a draft pull request it could not mark ready, saying why", async () => {
+    tracker.draft = true;
+    tracker.readyForReview = async () => {
+      throw new Error("gh pr ready: GraphQL: Resource not accessible");
+    };
+    const run = await reviewed();
+    expect(merges()).toEqual([]);
+    expect(run.merged_at).toBeNull();
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.failed")!.summary).toBe("pull request #41 was not merged: it is a draft and could not be marked ready: gh pr ready: GraphQL: Resource not accessible");
+    expect(db.openCards()[0]!.question).toContain("merging it failed: it is a draft and could not be marked ready");
+  });
+
+  it("leaves a pull request that is not a draft alone", async () => {
+    const run = await reviewed();
+    expect(tracker.log).not.toContain("ready 41");
+    expect(types(run.id)).not.toContain("pr.ready");
+  });
+
   it("waits for checks that have not started yet where pull requests get them, and merges once they pass", async () => {
     tracker.runsChecks = true;
     const run = await reviewed("REVIEW OK", () => void (tracker.checks = "none"));
@@ -3880,6 +3916,15 @@ describe("the owner's merge", () => {
     expect(db.touchStats(7)).toEqual({ days: 7, merged: 1, touches: 0 });
     // The owner merged it: not one shogun-flow merged on its own.
     expect(db.autoMerged(7)).toBe(0);
+  });
+
+  it("marks a draft ready on the owner's click, with an event, and says draft on the merge queue", async () => {
+    const run = await handed();
+    tracker.draft = true;
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, draft: true, refused: null }]);
+    await runs.mergeByOwner(41);
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41", "ready 41", "merge 41 squash 1f3a9c0", "merged 7 41"]);
+    expect(db.runEvents(run.id).find((e) => e.type === "pr.ready")).toMatchObject({ actor: "owner", summary: "pull request #41 was a draft: marked ready for review before the merge" });
   });
 
   it("merges one the hold label or a missing review keeps from auto-merge", async () => {

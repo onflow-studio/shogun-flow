@@ -61,8 +61,16 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, files: ["src/health.ts"] });
-    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,labels,files,changedFiles,commits"]]);
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"] });
+    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"]]);
+  });
+
+  it("reads whether a pull request is a draft, and marks it ready", async () => {
+    expect(await pr({ isDraft: true })).toMatchObject({ draft: true });
+    expect(await pr({ isDraft: false })).toMatchObject({ draft: false });
+    const { t, calls } = host({});
+    await t.readyForReview(41);
+    expect(calls).toEqual([["pr", "ready", "41"]]);
   });
 
   it("maps whether it merges cleanly, the hold label and its state", async () => {
