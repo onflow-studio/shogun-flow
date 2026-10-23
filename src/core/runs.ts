@@ -25,7 +25,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
-import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
+import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
@@ -992,13 +992,19 @@ export class RunManager {
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
     const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
-    const configuredModel = role?.model ?? tiered?.model ?? (agent === this.d.agent ? settings.model : null);
+    const baseModel = agent === this.d.agent ? settings.model : null;
+    const configuredModel = agent.kind === "claude"
+      ? claudeLaunchModel({ role: role?.model, table: settings.tiers, tier: run.tier, base: baseModel })
+      : role?.model ?? tiered?.model ?? baseModel;
     let launchModel = account?.provider === "bedrock" ? this.bedrockModelFor(role?.model, run.tier ?? null) : configuredModel;
-    // A model the agent does not offer would fail the session: it starts on the agent's own default instead.
+    // A model the agent does not offer would fail the session.
     if (launchModel && account?.provider !== "bedrock" && !offersModel(agent.models?.(account ?? null), launchModel)) {
-      this.event(run, "shogun", "run.warn", unknownModelLine(agent.kind, launchModel));
-      launchModel = null;
+      this.event(run, "shogun", "run.warn", agent.kind === "claude"
+        ? `claude does not offer the model ${launchModel}: the session starts on ${claudeLaunchModel({})} instead`
+        : unknownModelLine(agent.kind, launchModel));
+      launchModel = agent.kind === "claude" ? claudeLaunchModel({}) : null;
     }
+    if (agent.kind === "claude") writePrivate(join(runDir, "launch-model"), launchModel!);
     const attribution = await this.d.attribution?.().catch((): Attribution => ({}));
     const launch = agent.launch({
       runId: run.id,
@@ -1121,6 +1127,16 @@ export class RunManager {
     const usage = agent.usage?.(payload);
     if (usage) {
       this.d.db.recordUsage(runId, usage, account !== undefined && this.wasOn(started, account) ? account : undefined);
+      if (agent.kind === "claude" && usage.model) {
+        try {
+          const launched = readFileSync(join(this.d.dataDir, "runs", runId, "launch-model"), "utf8").trim();
+          if (launched && usage.model !== launched && !this.d.db.runEvents(runId).some((e) => e.type === "run.warn" && e.summary === `requested model ${launched}, transcript reports ${usage.model}`)) {
+            this.event(started, "shogun", "run.warn", `requested model ${launched}, transcript reports ${usage.model}`);
+          }
+        } catch {
+          /* the run's directory is gone */
+        }
+      }
       this.d.changed();
     }
     for (const signal of agent.signals(event, payload)) {
