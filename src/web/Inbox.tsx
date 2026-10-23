@@ -1,7 +1,8 @@
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type InboxItem, inboxView, type Verb } from "../inbox.ts";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type BoardCard, get, type HomeView, issueRef, link, type MergeItem, type MergeQueue, type Overview, post, projectIndex, type Run, scoped, type State } from "./api.ts";
+import { pressChoice } from "./arm.ts";
 import { runPage } from "./history.ts";
 import { stageHue } from "./hues.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -250,7 +251,7 @@ function Facts({ item, merge, reviewerIndex }: { item: InboxItem; merge: MergeFa
 }
 
 /** The open item: its title, what it needs, its facts, the message, and its own actions, primary first. */
-export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed, setMergeArmed }: { item: InboxItem; merge: MergeFact | undefined; roleIndex(role: string): number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void }) {
+export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed }: { item: InboxItem; merge: MergeFact | undefined; roleIndex(role: string): number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void }) {
   const { card } = item;
   const run = card.run;
   const [text, setText] = useState("");
@@ -270,6 +271,12 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
   const doMerge = () => {
     setMergeArmed(false);
     if (run?.pr) act(post(scoped(`/merge/${run.pr}`, card.project)));
+  };
+  const press = (i: number) => {
+    const p = pressChoice(choiceArmed, card.choices, i);
+    setChoiceArmed(p.armed);
+    if (p.armed !== null) setMergeArmed(false);
+    if (p.act) answer({ option: i });
   };
   const live = run && run.ended_at === null;
 
@@ -342,12 +349,29 @@ export function ItemDetail({ item, merge, roleIndex, onBack, onError, mergeArmed
               </Button>
             </>
           ) : (
-            <Button className={busy ? "" : "btn-flow"} shortcut="m" disabled={busy} onClick={() => setMergeArmed(true)}>
+            <Button
+              className={busy ? "" : "btn-flow"}
+              shortcut="m"
+              disabled={busy}
+              onClick={() => {
+                setChoiceArmed(null);
+                setMergeArmed(true);
+              }}
+            >
               {busy ? "merging" : "merge"}
             </Button>
           ))}
-        {card.choices.map((choice, i) => choice.takesText ? null : (
-          <Button key={i} variant={i === 0 && !card.recommended ? "primary" : "secondary"} className={card.recommended === i ? "btn-recommended" : ""} shortcut={LETTERS[i]} disabled={busy} onClick={() => answer({ option: i })} title={choice.description}>
+        {card.choices.map((choice, i) => choice.takesText ? null : choiceArmed === i ? (
+          <Fragment key={i}>
+            <Button variant="primary" shortcut={LETTERS[i]} disabled={busy} onClick={() => press(i)} title={choice.description} data-armed>
+              <span className="wrap-words">{`yes, ${choice.label.replace(/\s*\(recommended\)\s*/i, "")}`}</span>
+            </Button>
+            <Button variant="ghost" onClick={() => setChoiceArmed(null)}>
+              not yet
+            </Button>
+          </Fragment>
+        ) : (
+          <Button key={i} variant={i === 0 && !card.recommended ? "primary" : "secondary"} className={card.recommended === i ? "btn-recommended" : ""} shortcut={LETTERS[i]} disabled={busy} onClick={() => press(i)} title={choice.description}>
             <span className="wrap-words">{choice.label.replace(/\s*\(recommended\)\s*/i, "")}</span>
             {card.recommended === i && <span className="text-11 text-info">recommended</span>}
           </Button>
@@ -614,6 +638,7 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
     if (openId) setSelectedId(Number(openId));
   }, [openId]);
   const [mergeArmed, setMergeArmed] = useState(false);
+  const [choiceArmed, setChoiceArmed] = useState<number | null>(null);
   const list = usePanelWidth("inbox", LIST_BOUNDS);
   const width = list.width ?? LIST_DEFAULT;
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
@@ -625,7 +650,10 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
   useEffect(() => {
     seen.current = new Set(cards.map((c) => c.id));
   });
-  useEffect(() => setMergeArmed(false), [item?.card.id]);
+  useEffect(() => {
+    setMergeArmed(false);
+    setChoiceArmed(null);
+  }, [item?.card.id]);
   const select = (i: number) => {
     const next = items[Math.max(0, Math.min(items.length - 1, i))];
     if (next) setSelectedId(next.card.id);
@@ -653,6 +681,7 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
       } else if (e.key === "m" && item.verb === "MERGE") {
         const merge = mergeOf(item);
         if (!merge || merge.item.refused || merge.item.queued || !card.run?.pr) return;
+        setChoiceArmed(null);
         if (!mergeArmed) setMergeArmed(true);
         else {
           setMergeArmed(false);
@@ -661,7 +690,10 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
       } else {
         const i = LETTERS.indexOf(e.key);
         if (i < 0 || i >= card.choices.length) return;
-        post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
+        const p = pressChoice(choiceArmed, card.choices, i);
+        setChoiceArmed(p.armed);
+        if (p.armed !== null) setMergeArmed(false);
+        if (p.act) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
       }
       e.preventDefault();
     };
@@ -704,7 +736,7 @@ export function Inbox({ cards: every, snoozed: everySnoozed = [], projects, filt
             <PanelEdge side="right" label="resize the list" width={list.width} fallback={LIST_DEFAULT} bounds={LIST_BOUNDS} onWidth={list.set} onReset={list.reset} />
           </div>
           <div className={`min-w-0 flex-1 overflow-y-auto ${opened ? "" : "max-md:hidden"}`} data-inbox-detail>
-            <ItemDetail key={item.card.id} item={item} merge={mergeOf(item)} roleIndex={roleIndex} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} />
+            <ItemDetail key={item.card.id} item={item} merge={mergeOf(item)} roleIndex={roleIndex} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} />
           </div>
         </div>
       ) : (

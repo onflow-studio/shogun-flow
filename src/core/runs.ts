@@ -18,11 +18,13 @@ import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
+import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueRef, messageTail, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
+import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
 import { parkStale, parkView, parseWait, probeDue, probeResult, probeText, type Park, type ParkView, type Probe, type ProbeInput } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
@@ -263,6 +265,12 @@ const BASE_FIX_SETTING = "base.fix";
  * `UPDATED` once that update is made, empty while it waits for checks or for a ci-fixer.
  */
 const OWNER_MERGE = "merge.owner:";
+/**
+ * The setting, per project and pull request (`<project>:merge.owner.reread:<pr>`), set when the owner's
+ * merge was queued while readers were still at work on the pull request: that merge goes in only if they pass it.
+ * A merge queued after a finished re-read, or after the board's update, is not held by it.
+ */
+const OWNER_REREAD = "merge.owner.reread:";
 /** The owner's merge waits on a branch already updated with its base. */
 const UPDATED = "updated";
 /** What the owner's merge of a pull request not up to date and green yet does. */
@@ -979,7 +987,7 @@ export class RunManager {
   }
 
   /** Writes what the agent needs into the run's directory; returns the script that starts its session. */
-  private async launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null }): Promise<string> {
+  private async launchScript(run: Run, promptFile: string, resume?: { sessionId: string | null; note?: string }): Promise<string> {
     const runDir = join(this.d.dataDir, "runs", run.id);
     const settings = this.d.settings();
     const readOnly = this.readOnly(run.role);
@@ -1067,24 +1075,24 @@ export class RunManager {
     return readFileSync(existsSync(own) ? own : join(runDir, "prompt.txt"), "utf8");
   }
 
-  /** The run's session died: a new one takes over in the same workspace, on the same branch, with the prompt of the agent it runs as. */
-  private async resume(run: Run, why: string): Promise<void> {
+  /** Start the session again in the same workspace and on the same branch, with the prompt of the agent it runs as. */
+  private async resume(run: Run, why: string, o: { note?: string; counts?: boolean } = {}): Promise<void> {
     const runDir = join(this.d.dataDir, "runs", run.id);
-    const n = run.resumes + 1;
+    const n = run.resumes + (o.counts === false ? 0 : 1);
     const now = Date.now();
     const lost = run.session_id !== null && run.resumed_at !== null && now - run.resumed_at < RESUME_LOST_MS;
     const sessionId = lost ? null : run.session_id;
     const how = sessionId ? `conversation ${sessionId}` : lost ? `fresh start, conversation ${run.session_id} did not resume` : "fresh start, no conversation to resume";
     this.resuming.add(run.id);
     this.d.db.updateRun(run.id, { resumes: n, session_id: sessionId, resumed_at: sessionId ? now : null, last_event_at: now });
-    this.event(run, "shogun", "run.resume", `${why} · resume ${n} of ${MAX_RESUMES} · ${how}`);
+    this.event(run, "shogun", "run.resume", `${why}${o.counts === false ? "" : ` · resume ${n} of ${MAX_RESUMES}`} · ${how}`);
     this.closeCards(run, ["idle", "screen", "ask", "permission"], "dismissed", "the session was resumed");
     for (const m of [this.lastTool, this.idleSince, this.background, this.limited]) m.delete(run.id);
     try {
       run = await this.ensureWorkdir(run);
       const promptFile = join(runDir, "resume.txt");
-      writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n`);
-      const script = await this.launchScript(run, promptFile, { sessionId });
+      writePrivate(promptFile, `${this.rolePrompt(runDir, run.agent).trimEnd()}\n\n${IN_PROGRESS}\n${o.note ? `\n${o.note}\n` : ""}`);
+      const script = await this.launchScript(run, promptFile, { sessionId, note: o.note });
       await this.d.sessions.kill(run.session);
       if (!existsSync(run.workdir)) throw new Error(WORKTREE_MISSING);
       await this.d.sessions.start(run.session, run.workdir, script);
@@ -1272,8 +1280,9 @@ export class RunManager {
         break;
 
       case "output":
-        // The sandbox probe's result, when this is the command it ran in front of; nothing else is read from it.
+        // Read the sandbox probe's result and any network host the command was refused.
         this.d.probeOutput?.(run.id, s.text, s.toolUseId);
+        this.noteRefused(run, s);
         break;
 
       case "guard-commit":
@@ -1321,6 +1330,51 @@ export class RunManager {
     }
   }
 
+  private noteRefused(run: Run, s: Extract<AgentSignal, { kind: "output" }>): void {
+    const refused = refusedHosts(s.command ?? "", `${s.text}\n${s.errors ?? ""}`);
+    if (!refused.length) return;
+    const allowed = [...(this.agentOf(run.agent).allowedHosts ?? []), ...(this.d.settings().hosts ?? [])];
+    const known = new Set<string>();
+    for (const event of this.d.db.runEventsOf(run.id, ["net.refused", "answer"], 1000)) {
+      if (event.type === "answer") break;
+      const host = /^the sandbox refused ([^:]+):/.exec(event.summary)?.[1];
+      if (host) known.add(host);
+    }
+    for (const host of refused) {
+      if (allowedBy(host, allowed) || known.has(host)) continue;
+      this.event(run, "sandbox", "net.refused", `the sandbox refused ${host}: not on the project's hosts`);
+      known.add(host);
+    }
+  }
+
+  refusedOn(run: Run): string[] {
+    const found: string[] = [];
+    const allowed = [...(this.agentOf(run.agent).allowedHosts ?? []), ...(this.d.settings().hosts ?? [])];
+    for (const event of this.d.db.runEventsOf(run.id, ["net.refused", "answer"], 1000)) {
+      if (event.type === "answer") break;
+      const host = /^the sandbox refused ([^:]+):/.exec(event.summary)?.[1];
+      if (host && !found.includes(host) && !allowedBy(host, allowed)) found.push(host);
+      if (found.length === 2) break;
+    }
+    return found;
+  }
+
+  /** A refusal on this run, even when another card or Settings has since allowed the host. */
+  wasRefused(run: Run, host: string): boolean {
+    return this.d.db.runEventsOf(run.id, ["net.refused"], 1000).some((e) => e.summary.startsWith(`the sandbox refused ${host}:`));
+  }
+
+  async allowHost(cardId: number, host: string, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run || !this.wasRefused(run, host)) return;
+    this.d.db.closeCard(card.id, "answered", allowLabel(host));
+    this.event(run, by, "answer", `${card.kind}: ${allowLabel(host)}`.slice(0, 300));
+    this.event(run, by, "host.allowed", `allowed ${host} for ${run.project}: sessions reach it from now on`);
+    this.d.changed();
+    if (LIVE.includes(run.status)) await this.resume(run, `the owner allowed ${host}`, { note: allowedNote(host), counts: false });
+  }
+
   /** The agent asks the owner: an ask card, its choices when it is one question that takes one answer. */
   private async asked(run: Run, questions: AskQuestion[]): Promise<void> {
     const q = questions.length === 1 && !questions[0]!.multiSelect ? questions[0]! : null;
@@ -1329,7 +1383,7 @@ export class RunManager {
     this.setStatus(run, "waiting");
     await this.openCard(run, "ask", question, {
       detail: q ? null : questions.map((x) => `${x.question}\n${x.options.map((o) => `  - ${o.label}`).join("\n")}`).join("\n\n"),
-      choices: q?.options ?? [],
+      choices: [...(q?.options ?? []), ...this.refusedOn(run).map((host) => ({ label: allowLabel(host) }))],
       recommended: recommended >= 0 ? recommended : null,
     });
   }
@@ -1364,7 +1418,8 @@ export class RunManager {
       await this.verify(run, pr);
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
-      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
+      const refused = this.refusedOn(run);
+      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message), ...(refused.length ? { choices: [...refused.map((host) => ({ label: allowLabel(host) })), { label: ANOTHER_SOURCE }, { label: "stop the run" }] } : {}) });
     } else if (outcome.kind === "done" && place === "build" && !this.onProject(run)) {
       const pr = run.pr ?? (await this.ownPr(run));
       if (pr === null) await this.finishNoPr(run, outcome.note, message);
@@ -1856,8 +1911,16 @@ export class RunManager {
   /** The round and the run that started it: a writer, or a reader whose pull request was updated and read again. */
   private roundOf(pr: number): { readers: Run[]; after: Run | null } {
     const runs = this.d.db.prRuns(this.d.project, pr);
+    const waitingForReader = this.rereads().has(pr);
     // A run that wrote to it starts a new round, and so does a reader whose pull request was updated and read again.
-    const from = runs.findLastIndex((r) => (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") || this.rereadAfter(r));
+    const from = runs.findLastIndex((r, i) => {
+      if (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") return true;
+      if (!this.rereadAfter(r)) return false;
+      if (waitingForReader) return true;
+      // A failed launch left a marker but no new round; keep the previous readers' verdict.
+      const since = this.d.db.latestEvent(r.id, ["merge.reread"])!.ts;
+      return runs.slice(i + 1).some((next) => this.placeOfRun(next) === "after-build" && next.started_at >= since);
+    });
     // A read again starts its round at the reread: the other readers of the round it ended started before it, though after the run carrying it.
     const since = from >= 0 && this.rereadAfter(runs[from]!) ? (this.d.db.latestEvent(runs[from]!.id, ["merge.reread"])?.ts ?? 0) : 0;
     return { readers: runs.slice(from + 1).filter((r) => this.placeOfRun(r) === "after-build" && r.started_at >= since), after: runs[from] ?? null };
@@ -2551,7 +2614,7 @@ export class RunManager {
       this.d.db.closeCard(card.id, "answered", "handed over again");
       this.event(run, "shogun", "card.closed", `report: pull request #${pr} handed over again`);
     }
-    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.trim() ?? ""}`.trim() });
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.trim() ?? ""}`.trim(), choices: REPORT_CHOICES });
     this.cleanup(run);
   }
 
@@ -2724,11 +2787,17 @@ export class RunManager {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    const allowedHost = hostOfChoice(label);
+    const cardHosts = card.choices.flatMap((choice) => {
+      const host = hostOfChoice(choice.label);
+      return host && choice.label === allowLabel(host) ? [host] : [];
+    });
+    if (allowedHost && cardHosts.includes(allowedHost)) return;
     // Choices triage put on a card the agent gave none are the owner's words: the one chosen is typed to the session.
     if (a.option !== undefined && card.before && !card.before.choices.length && card.choices.length) a = { text: label };
-    const close = () => {
-      this.d.db.closeCard(card.id, "answered", label);
-      this.event(run, by, "answer", `${card.kind}: ${label}`.slice(0, 300));
+    const close = (as = label) => {
+      this.d.db.closeCard(card.id, "answered", as);
+      this.event(run, by, "answer", `${card.kind}: ${as}`.slice(0, 300));
       if (card.kind === "ask") {
         for (const c of this.d.db.openCards(run.id, undefined, true).filter((c) => c.kind === "permission" && Math.abs(c.ts - card.ts) <= ASK_PERMISSION_MS)) this.d.db.closeCard(c.id, "dismissed", "the question it came with was answered");
       }
@@ -2747,7 +2816,20 @@ export class RunManager {
       if (a.option === 0) await this.retry(run);
       return;
     }
+    // An answer to a hand-over acts on its pull request; an empty one (dismiss) only closes the card.
+    const asked = a.option !== undefined ? card.choices[a.option]?.label : a.text?.trim();
+    if (card.kind === "report" && run.pr != null && asked) return this.answerReport(card, run, asked, a.option === undefined, by, close);
     if (!LIVE.includes(run.status)) return close();
+    if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && cardHosts.length) {
+      close();
+      if (card.kind === "ask" && !this.agentOf(run.agent).asksInText) await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).cancelKeys());
+      await this.d.sessions.sendText(run.session, anotherSourceText(cardHosts[0]!), this.agentOf(run.agent).typing);
+      return this.setStatus(run, "working");
+    }
+    if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && cardHosts.length) {
+      close();
+      return this.stop(run.id, by);
+    }
     // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run; its pull request waits for the fix.
     const first = fixFirst(label);
     if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
@@ -2804,6 +2886,76 @@ export class RunManager {
     const issue = await this.d.tracker.issue(run.issue);
     if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
     await (place === "plan" ? this.plan(issue, "retry") : this.start(issue, "retry"));
+  }
+
+  /**
+   * The owner answered a hand-over's report card (`REPORT_CHOICES`, or words: `parseReportAnswer`).
+   * `back` starts a builder on the pull request's branch, with the owner's words as its note;
+   * `reread` has the after-build roles read the pull request as it is now (a new round, so what they
+   * said before no longer counts); `merge` is the owner's merge (`mergeByOwner`), queued until the
+   * pull request is up to date and green. Both in that order when asked. A pull request merged or
+   * closed meanwhile closes the card and starts nothing. A refusal throws and the card stays open,
+   * unless something was done already. The card closes with what was done as its label; a merge
+   * that is queued or updating leaves it open instead, folded under queued like the Merge page's
+   * click, so the card is back if that merge does not go through.
+   */
+  private async answerReport(card: Card, run: Run, asked: string, typed: boolean, by: string, close: (as: string) => void): Promise<void> {
+    const pr = run.pr!;
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    if (!state) throw new Error(`pull request #${pr} was not touched: the code host did not answer`);
+    if (state.state !== "open") {
+      this.event(run, by, "report.moot", `the answer to pull request #${pr}'s report was not acted on: it is ${state.state}${typed ? ` (${firstLine(asked)})` : ""}`.slice(0, 300));
+      return this.closeReport(run, state.state);
+    }
+    const actions = parseReportAnswer(asked);
+    // Nothing is started before every refusal that can be told is known.
+    if (actions.some((x) => x !== "merge")) {
+      const busy = this.d.db.liveRuns(this.d.project).find((r) => r.pr === pr || r.issue === run.issue);
+      if (busy) throw new Error(`pull request #${pr} was not touched: a ${busy.role} run is working on it`);
+    }
+    const builderRole = actions.includes("back") ? this.roleAt("build") : null;
+    if (actions.includes("back") && !builderRole) throw new Error("no role builds: give one role on: build, or turn it on");
+    const readers = actions.includes("reread") ? rolesAt(this.d.roles(), "after-build", this.d.settings().off) : [];
+    if (actions.includes("reread") && !readers.length) throw new Error("no role reads pull requests: give one role on: after-build, or turn it on");
+    if (actions.includes("merge")) {
+      const refused = mergeRefused(state, await this.ownerNoChecks(state));
+      if (refused && refused !== CONFLICTS && refused !== "its checks are pending") throw new Error(`pull request #${pr} was not merged: ${refused}`);
+    }
+
+    const done: string[] = [];
+    // A merge that goes in closes the card with the rest of the pull request's (`mergedByOwner`). One queued stays open, folded under
+    // `queued` (`syncQueued`), so it is the owner's question again if the merge does not go through.
+    let waiting = false;
+    let merged = false;
+    try {
+      for (const action of actions) {
+        if (action === "back") {
+          const note = typed
+            ? `The owner read pull request #${pr}'s report and answered: ${asked}\n\nThe pull request is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Do what the owner asks, push, wait for the checks, then end with READY PR ${pr}.`
+            : `The owner sent pull request #${pr} back to a builder from its report card. It is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Read it, fix what is wrong, push, wait for the checks, then end with READY PR ${pr}.`;
+          const builder = await this.launch(await this.issueOf(run), builderRole!.name, by, { branch: run.branch, pr, note });
+          this.event(run, by, "report.back", `pull request #${pr} goes back to a builder${typed ? `: ${firstLine(asked)}` : ""} · run ${builder.id}`.slice(0, 300));
+          done.push("sent back to a builder");
+        } else if (action === "reread") {
+          // A new round, written before the readers start so that only they count towards the verdict.
+          this.event(run, by, "merge.reread", `pull request #${pr} is read again: the owner asked for it`);
+          if (!(await this.startReaders(run, pr, readers, "the owner asked"))) throw new Error(`pull request #${pr} was not read again: no reader started`);
+          done.push("read again");
+        } else {
+          merged = (await this.mergeByOwner(pr)) === "merged";
+          waiting = !merged;
+          done.push(merged ? "merged" : "merge queued");
+        }
+      }
+    } catch (e) {
+      if (done.length) close(done.join(", then "));
+      throw e;
+    }
+    if (merged) return;
+    if (!waiting) return close(done.join(", then "));
+    // Folded, not closed: the answer is written here, and the card is back (`card.back`) if the queued merge fails.
+    this.event(run, by, "answer", `report: ${done.join(", then ")}; the card waits under queued`.slice(0, 300));
+    this.d.changed();
   }
 
   /**
@@ -2985,6 +3137,9 @@ export class RunManager {
   /** The owner's merge waits, without an update in flight, for green or for the run at work on it. */
   private async queueForOwner(run: Run, why: string): Promise<"queued"> {
     this.d.db.setSetting(`${this.d.project}:${OWNER_MERGE}${run.pr}`, "");
+    const reading = this.rereads().has(run.pr!) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === run.pr && this.placeOfRun(r) === "after-build");
+    if (reading) this.d.db.setSetting(`${this.d.project}:${OWNER_REREAD}${run.pr}`, "1");
+    else this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${run.pr}`);
     this.event(run, "owner", "merge.queued", `pull request #${run.pr} waits to merge: ${why}; ${QUEUED}`);
     await this.syncQueued();
     this.d.changed();
@@ -3013,6 +3168,7 @@ export class RunManager {
       throw new Error(`pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
     }
     this.d.db.setSetting(key, state.head);
+    this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${pr}`);
     this.event(run, by, "merge.update", `pull request #${pr} is behind ${base}: its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
     await this.syncQueued();
     this.d.changed();
@@ -3052,6 +3208,19 @@ export class RunManager {
         continue;
       }
       if (working.length || this.rereads().has(pr)) continue;
+      // A merge queued while a re-read was still at work goes in only if that re-read passed it; otherwise the card is the owner's question again.
+      // One queued after the verdict was in goes in once green, as the owner's click does.
+      const { after } = this.roundOf(pr);
+      // The re-read is on the run the round started at, a reviewer, a ci-fixer whose push was not read again or a builder that was handed over unreviewed.
+      const held = this.d.db.setting(`${this.d.project}:${OWNER_REREAD}${pr}`) != null;
+      const read = held && after && this.d.db.latestEvent(after.id, ["merge.reread"]) != null ? this.verdict(pr) : null;
+      if (read && read.verdict !== "ok") {
+        this.d.db.deleteSetting(key);
+        this.d.db.deleteSetting(`${this.d.project}:${OWNER_REREAD}${pr}`);
+        this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: the re-review ${read.verdict === "changes" ? `asks for changes: ${read.reason ?? "no reason given"}` : "did not pass it"}`);
+        this.d.changed();
+        continue;
+      }
       const state = await this.d.codeHost.pr(pr).catch(() => null);
       if (!state) continue;
       // Merged or closed elsewhere: its follow records it and closes its card; the key goes once it is no longer handed over.
@@ -3378,17 +3547,25 @@ export class RunManager {
       return true;
     }
     this.d.db.deleteSetting(key);
+    await this.startReaders(run, pr, roles, `updated with ${this.d.baseBranch}`);
+    this.d.changed();
+    return true;
+  }
+
+  /** Starts each of these after-build roles on a pull request, saying every start; how many started. */
+  private async startReaders(run: Run, pr: number, roles: Role[], why: string): Promise<number> {
     const issue = await this.issueOf(run);
+    let started = 0;
     for (const role of roles) {
       try {
         const reader = await this.launch(issue, role.name, "shogun", { branch: run.branch, pr });
-        this.event(run, "shogun", "review.start", `pull request #${pr} goes to ${role.name} (updated with ${this.d.baseBranch}) · run ${reader.id}`);
+        this.event(run, "shogun", "review.start", `pull request #${pr} goes to ${role.name} (${why}) · run ${reader.id}`);
+        started++;
       } catch (e) {
         this.event(run, "shogun", "review.skipped", `${role.name} did not start: ${(e as Error).message}`);
       }
     }
-    this.d.changed();
-    return true;
+    return started;
   }
 
   /**
@@ -3937,9 +4114,11 @@ export class RunManager {
     const { db } = this.d;
     const timeoutMs = this.d.triageTimeoutMs ?? TRIAGE_TIMEOUT_MS;
     let result: TriageSessionResult;
+    const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
+    const named = card.choices.map((choice) => hostOfChoice(choice.label)).filter((host): host is string => !!host && namesHost(`${issue?.title ?? run.title}\n${issue?.body ?? ""}`, host));
     try {
       const settings = this.d.settings();
-      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role));
+      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role, issue));
       const agent = this.agentOf(role.agent ?? null);
       const account = await this.triageAccount(agent, role, run.workdir);
       const session = (this.d.triageSession ?? triageSession)({
@@ -3968,7 +4147,7 @@ export class RunManager {
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
     const parsed = "text" in result ? parseVerdict(result.text) : null;
     const verdict = parsed ? fitted(parsed, card) : null;
-    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live) ?? this.learn.refusal(verdict, card.kind));
+    const refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
     if (refused !== null || !verdict) {
       const opened = db.triageCard(card.id, { triage: "failed" });
       this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
@@ -3997,10 +4176,9 @@ export class RunManager {
   }
 
   /** What the role on cards is told: the issue's placeholders as any role's, and the card's own (`ON_A_CARD`). */
-  private async triageVars(card: Card, run: Run, role: Role): Promise<Record<PlaceholderName, string | number>> {
+  private async triageVars(card: Card, run: Run, role: Role, issue: Issue | null): Promise<Record<PlaceholderName, string | number>> {
     const { db, project } = this.d;
     const fresh = db.getRun(run.id) ?? run;
-    const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
     const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     return {
       ask: this.agentOf(role.agent ?? null).ask,

@@ -172,7 +172,7 @@ function writtenItem(card: InboxCard): InboxItem {
     case "failed":
       return { ...base, group: "stopped", what: words(first), needs: `The ${role}'s run failed: retry it, or leave it.`, dismiss: null };
     case "blocked": {
-      if (card.choices.length) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is stuck: try again, or stop the run.`, paused: live, dismiss: null, takesText: live };
+      if (card.choices.length) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is stuck: ${card.choices.map((choice) => choice.label).join(", ")}.`, paused: live, dismiss: null, takesText: live };
       if (live) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is blocked on something only you can give: reply with it, or dismiss.`, paused: true, dismiss: "dismiss: nothing to give", takesText: true };
       return { ...base, group: "stopped", what: words(first), needs: `The ${role} stopped on something only you can sort out; read why below.`, dismiss: "dismiss: nothing to do" };
     }
@@ -189,7 +189,7 @@ function writtenItem(card: InboxCard): InboxItem {
           : /^reviewed, nothing must change$/.test(said)
             ? "Merge it. The reviewer passed it and auto-merge is off."
             : `Merge it, or leave it: ${words(said, 120)}.`;
-      return { ...base, group: "merge", what, needs, hold, dismiss: "dismiss: handled elsewhere" };
+      return { ...base, group: "merge", what, needs, hold, dismiss: "dismiss: handled elsewhere", takesText: true };
     }
   }
 }
