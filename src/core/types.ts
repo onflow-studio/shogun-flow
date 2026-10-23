@@ -342,6 +342,13 @@ export interface Agent {
    */
   rateLimits?(account: { configDir?: string; home?: string }): Promise<UsageReport | null>;
   /**
+   * The models the agent offers on the account (the owner's own login when null), as its CLI takes
+   * them; null when it cannot say. A model the setup names outside the list is warned of by the
+   * checks and dropped at launch for the agent's default (`unknownModels`). An agent without it is
+   * taken to offer any.
+   */
+  models?(account: { configDir?: string; home?: string } | null): string[] | null;
+  /**
    * Why the agent cannot work in this checkout, in a few words; null when it can. Codex: its config
    * does not load there (`codex mcp list --json` with the account's home), or a commit made the way a
    * session makes one fails (`codexCommitReady`: signing that needs a closed path, a commit hook

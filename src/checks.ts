@@ -1,10 +1,13 @@
 // What shogun-flow needs before it can run, each with the exact thing to do when it is missing.
-import { makeAgents } from "./adapters/agents.ts";
+import { AGENT_KINDS, makeAgents } from "./adapters/agents.ts";
 import { exec, type ExecResult } from "./adapters/exec.ts";
 import type { LinearTracker } from "./adapters/linear.ts";
 import { makeTracker } from "./adapters/trackers.ts";
 import type { Config } from "./config.ts";
 import { envFileView, loginWarning } from "./envfile.ts";
+import { agentKinds } from "./core/auto.ts";
+import { placeOf, type Role } from "./core/roles.ts";
+import { namedModels, unknownModels } from "./core/tiers.ts";
 import type { Agent } from "./core/types.ts";
 import { secretStore, type Secrets } from "./secrets.ts";
 
@@ -41,8 +44,12 @@ export function platformCheck(platform: NodeJS.Platform): Check | null {
   return platform === "win32" ? { name: "platform", ok: false, detail: "Windows is not supported, use WSL", fix: "install WSL (wsl --install) and run shogun-flow inside it" } : null;
 }
 
-/** `agents`: the agents the setup runs on, by kind. `config`: the repository's, once it has one. */
-export async function runChecks(cwd: string, agents: string[], config?: Config, secrets: Secrets = secretStore(), platform: NodeJS.Platform = process.platform, run: Run = exec): Promise<Check[]> {
+/**
+ * `agents`: the agents the setup runs on, by kind. `config`: the repository's, once it has one.
+ * `o.roles`: the project's roles, whose models are checked with the tier table's; `o.models`: what an
+ * agent offers (tests), else the agent's own `models`.
+ */
+export async function runChecks(cwd: string, agents: string[], config?: Config, secrets: Secrets = secretStore(), platform: NodeJS.Platform = process.platform, run: Run = exec, o: { roles?: Role[]; models?: (agent: Agent) => string[] | null } = {}): Promise<Check[]> {
   const linear = config?.tracker.kind === "linear";
   const checks: Check[] = [];
   const [major, minor] = process.versions.node.split(".").map(Number) as [number, number];
@@ -114,8 +121,30 @@ export async function runChecks(cwd: string, agents: string[], config?: Config, 
     }
     const login = await run(agent.bin, agent.setup.status);
     checks.push(login.code === 0 ? { name: `${agent.bin} login`, ok: true, detail: "logged in" } : { name: `${agent.bin} login`, ok: false, detail: `${agent.bin} is not logged in`, fix: agent.setup.login });
+    const models = config ? modelsCheck(agent, config, o.roles ?? [], agents, o.models ?? ((a) => a.models?.(null) ?? null)) : null;
+    if (models) checks.push(models);
   }
   return checks;
+}
+
+/**
+ * Whether the models the tier table and the roles name for an agent are ones it offers: a warning
+ * naming each one it does not, since a run on it starts on the agent's default instead. Null when
+ * nothing is named for the agent or it cannot say what it offers.
+ */
+export function modelsCheck(agent: Agent, config: Config, roles: Role[], kinds: string[], offered: (agent: Agent) => string[] | null): Check | null {
+  const roleModels = roles.map((r) => ({ name: r.name, model: r.model, kinds: agentKinds(r.agent ?? config.agent.kind, placeOf(r), AGENT_KINDS) }));
+  const named = namedModels(config.tiers, roleModels, kinds).filter((n) => n.agent === agent.kind);
+  const list = named.length ? offered(agent) : null;
+  if (!list) return null;
+  const name = `${agent.bin} models`;
+  const unknown = unknownModels(named, () => list);
+  const models = [...new Set(named.map((n) => n.model))];
+  if (!unknown.length) return { name, ok: true, detail: `${models.join(", ")} offered` };
+  const where = new Map<string, string[]>();
+  for (const n of unknown) where.set(n.model, [...(where.get(n.model) ?? []), n.where]);
+  const detail = [...where].map(([model, at]) => `${model} (${at.join(", ")})`).join("; ");
+  return { name, ok: true, warn: true, detail: `${agent.bin} does not offer ${detail}: runs on it start on ${agent.bin}'s default model instead`, fix: `name a model ${agent.bin} offers (${list.slice(0, 6).join(", ")}${list.length > 6 ? ", …" : ""}), or leave it out for ${agent.bin}'s default` };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ConfigSchema } from "../src/config.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { bedrockLaunchModel, burnOf, DEFAULT_TIERS, estimateTier, labelTier, planTier, stepUp, tierLaunch, tierOf, TIERS } from "../src/core/tiers.ts";
+import { bedrockLaunchModel, burnOf, DEFAULT_TIERS, estimateTier, labelTier, namedModels, offersModel, planTier, stepUp, tierLaunch, tierOf, TIERS, unknownModels } from "../src/core/tiers.ts";
 import type { Issue } from "../src/core/types.ts";
 
 const LANES = [{ name: "db", paths: ["packages/db/migrations/*"] }];
@@ -87,7 +87,9 @@ describe("an issue's tier", () => {
   it("picks the model and effort for an agent from the table, and nothing without one", () => {
     expect(tierLaunch(DEFAULT_TIERS, "claude", "low")).toEqual({ model: "sonnet", effort: "low" });
     expect(tierLaunch(DEFAULT_TIERS, "claude", "xhigh")).toEqual({ model: "opus", effort: "xhigh" });
-    expect(tierLaunch(DEFAULT_TIERS, "codex", "high")).toEqual({ model: "gpt-5.3-codex", effort: "high" });
+    // No Codex model by default: Codex starts on its own, never on a fixed name that goes stale.
+    expect(TIERS.map((t) => DEFAULT_TIERS[t].codex.model)).toEqual([null, null, null, null]);
+    expect(tierLaunch(DEFAULT_TIERS, "codex", "high")).toEqual({ model: null, effort: "high" });
     expect(tierLaunch(DEFAULT_TIERS, "other", "high")).toBeNull();
     expect(tierLaunch(null, "claude", "high")).toBeNull();
     expect(tierLaunch(DEFAULT_TIERS, "claude", null)).toBeNull();
@@ -108,6 +110,14 @@ describe("the tier table in shogun.config.json", () => {
     expect(ConfigSchema.parse({ tiers: {} }).tiers).toEqual(DEFAULT_TIERS);
     expect(ConfigSchema.parse({ tiers: { low: { claude: { model: "claude-haiku-4-5" } } } }).tiers!.low.claude).toEqual({ ...DEFAULT_TIERS.low.claude, model: "claude-haiku-4-5" });
     expect(tierLaunch(DEFAULT_TIERS, "claude", "high", true)?.model).toBe("global.anthropic.claude-opus-5-5");
+  });
+
+  it("keeps a Codex model the table names, and none when it says null", () => {
+    expect(ConfigSchema.parse({ tiers: { high: { codex: { model: "gpt-6-sol" } } } }).tiers!.high.codex).toEqual({ model: "gpt-6-sol", effort: "high" });
+    expect(ConfigSchema.parse({ tiers: { high: { codex: { model: null } } } }).tiers!.high.codex).toEqual({ model: null, effort: "high" });
+    // Written back by the config endpoint and read again, the table stays the same.
+    const table = ConfigSchema.parse({ tiers: {} }).tiers;
+    expect(ConfigSchema.parse(JSON.parse(JSON.stringify({ tiers: table }))).tiers).toEqual(table);
   });
 
   it("refuses a bad model name, effort or tier, naming the key", () => {
@@ -132,5 +142,34 @@ describe("the tier table in shogun.config.json", () => {
     expect(bedrockLaunchModel({ role: "claude-sonnet-5-5", tier: "high" })).toBe(sonnet);
     const table = ConfigSchema.parse({ tiers: { medium: { claude: { bedrockModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" } } } }).tiers;
     expect(bedrockLaunchModel({ table, tier: "medium", base: "opus" })).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+  });
+});
+
+describe("the models the setup names", () => {
+  const table = ConfigSchema.parse({ tiers: { high: { codex: { model: "gpt-6-sol" } }, low: { codex: { model: "gpt-5.1-codex-mini" } } } }).tiers;
+  const roles = [
+    { name: "builder", model: null, kinds: ["claude", "codex"] },
+    { name: "reviewer", model: "gpt-5.3-codex", kinds: ["codex"] },
+    { name: "gardener", model: "haiku", kinds: ["claude"] },
+  ];
+
+  it("lists the tier table's and the roles', for the agents in use only", () => {
+    expect(namedModels(table, roles, ["codex"])).toEqual([
+      { agent: "codex", model: "gpt-5.1-codex-mini", where: "tiers.low.codex.model" },
+      { agent: "codex", model: "gpt-6-sol", where: "tiers.high.codex.model" },
+      { agent: "codex", model: "gpt-5.3-codex", where: "role reviewer" },
+    ]);
+    expect(namedModels(null, roles, ["claude"])).toEqual([{ agent: "claude", model: "haiku", where: "role gardener" }]);
+    expect(namedModels(table, [], ["claude"]).map((n) => n.where)).toEqual(TIERS.map((t) => `tiers.${t}.claude.model`));
+  });
+
+  it("catches the ones the agent does not offer, and none when it cannot say", () => {
+    const named = namedModels(table, roles, ["claude", "codex"]);
+    const offered = (agent: string) => (agent === "codex" ? ["gpt-6-sol", "gpt-6-sol-mini"] : null);
+    expect(unknownModels(named, offered).map((n) => `${n.model} (${n.where})`)).toEqual(["gpt-5.1-codex-mini (tiers.low.codex.model)", "gpt-5.3-codex (role reviewer)"]);
+    expect(unknownModels(named, () => null)).toEqual([]);
+    expect(offersModel(null, "anything")).toBe(true);
+    expect(offersModel(["gpt-6-sol"], "gpt-6-sol")).toBe(true);
+    expect(offersModel(["gpt-6-sol"], "gpt-5.3-codex")).toBe(false);
   });
 });

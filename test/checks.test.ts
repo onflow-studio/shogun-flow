@@ -1,6 +1,11 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cachedModels, CodexAgent, codexModels } from "../src/adapters/codex.ts";
 import { platformCheck, protectionCheck, runChecks, signingCheck, withBedrockNote } from "../src/checks.ts";
+import { ConfigSchema } from "../src/config.ts";
+import { parseRole } from "../src/core/roles.ts";
 
 describe("platform", () => {
   it("passes on macOS and Linux", () => {
@@ -98,5 +103,48 @@ describe("a Bedrock account", () => {
     expect(withBedrockNote([login], bedrock)).toEqual([{ ...login, detail: "not logged in; runs use Bedrock while it has credit" }]);
     expect(withBedrockNote([{ ...login, ok: true, detail: "logged in" }], bedrock)[0]).toMatchObject({ ok: true, detail: "logged in" });
     expect(withBedrockNote([login], [{}])).toEqual([login]);
+  });
+});
+
+describe("the models the setup names", () => {
+  const ok = async () => ({ code: 0, stdout: "1.0\n", stderr: "" });
+  const config = ConfigSchema.parse({ agent: { kind: "auto" }, tiers: { high: { codex: { model: "gpt-6-sol" } }, low: { codex: { model: "gpt-5.1-codex-mini" } } } });
+  const roles = [parseRole("builder.md", "---\nname: builder\n---\nWork", "built-in"), parseRole("reviewer.md", "---\nname: reviewer\nagent: codex\nmodel: gpt-5.3-codex\non: after-build\n---\nReview", "repository")];
+  const offered = (agent: { kind: string }) => (agent.kind === "codex" ? ["gpt-6-sol", "gpt-6-sol-mini"] : null);
+
+  it("warns of a model in the tiers or on a role the agent does not offer, and says what it offers", async () => {
+    const checks = await runChecks(tmpdir(), ["claude", "codex"], config, { get: () => undefined } as never, "darwin", ok, { roles, models: offered });
+    expect(checks.find((c) => c.name === "codex models")).toEqual({
+      name: "codex models",
+      ok: true,
+      warn: true,
+      detail: "codex does not offer gpt-5.1-codex-mini (tiers.low.codex.model); gpt-5.3-codex (role reviewer): runs on it start on codex's default model instead",
+      fix: "name a model codex offers (gpt-6-sol, gpt-6-sol-mini), or leave it out for codex's default",
+    });
+    // Claude cannot say what it offers: nothing to check.
+    expect(checks.find((c) => c.name === "claude models")).toBeUndefined();
+  });
+
+  it("passes when every model named is offered, and says nothing when the agent cannot tell", async () => {
+    const fine = ConfigSchema.parse({ agent: { kind: "codex" }, tiers: { high: { codex: { model: "gpt-6-sol" } } } });
+    const checks = await runChecks(tmpdir(), ["codex"], fine, { get: () => undefined } as never, "darwin", ok, { models: offered });
+    expect(checks.find((c) => c.name === "codex models")).toEqual({ name: "codex models", ok: true, detail: "gpt-6-sol offered" });
+    const unknown = await runChecks(tmpdir(), ["codex"], config, { get: () => undefined } as never, "darwin", ok, { roles, models: () => null });
+    expect(unknown.find((c) => c.name === "codex models")).toBeUndefined();
+    // The default table names no Codex model: nothing to go stale.
+    const defaults = await runChecks(tmpdir(), ["codex"], ConfigSchema.parse({ agent: { kind: "codex" }, tiers: {} }), { get: () => undefined } as never, "darwin", ok, { models: offered });
+    expect(defaults.find((c) => c.name === "codex models")).toBeUndefined();
+  });
+
+  it("reads what Codex offers from the models cache in its home", () => {
+    const home = mkdtempSync(join(tmpdir(), "shogun-codex-"));
+    expect(codexModels(home)).toBeNull();
+    writeFileSync(join(home, "models_cache.json"), JSON.stringify({ fetched_at: "2026-10-20T08:00:00Z", etag: "x", models: [{ slug: "gpt-6-sol", visibility: "list" }, { slug: "gpt-6-sol-mini", visibility: "hide" }, { display_name: "no slug" }] }));
+    expect(codexModels(home)).toEqual(["gpt-6-sol", "gpt-6-sol-mini"]);
+    expect(new CodexAgent({ home }).models(null)).toEqual(["gpt-6-sol", "gpt-6-sol-mini"]);
+    expect(new CodexAgent().models({ home })).toEqual(["gpt-6-sol", "gpt-6-sol-mini"]);
+    expect(cachedModels("not json")).toBeNull();
+    expect(cachedModels(JSON.stringify({ models: [] }))).toBeNull();
+    expect(cachedModels(JSON.stringify({ other: 1 }))).toBeNull();
   });
 });
