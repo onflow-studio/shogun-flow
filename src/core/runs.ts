@@ -1300,9 +1300,17 @@ export class RunManager {
   }
 
   private noteRefused(run: Run, s: Extract<AgentSignal, { kind: "output" }>): void {
-    const known = new Set(this.d.db.runEventsOf(run.id, ["net.refused"], 1000).map((e) => /^the sandbox refused ([^:]+):/.exec(e.summary)?.[1]));
-    for (const host of refusedHosts(s.command ?? "", `${s.text}\n${s.errors ?? ""}`)) {
-      if (allowedBy(host, this.d.settings().hosts ?? []) || known.has(host)) continue;
+    const refused = refusedHosts(s.command ?? "", `${s.text}\n${s.errors ?? ""}`);
+    if (!refused.length) return;
+    const allowed = [...(this.agentOf(run.agent).allowedHosts ?? []), ...(this.d.settings().hosts ?? [])];
+    const known = new Set<string>();
+    for (const event of this.d.db.runEventsOf(run.id, ["net.refused", "answer"], 1000)) {
+      if (event.type === "answer") break;
+      const host = /^the sandbox refused ([^:]+):/.exec(event.summary)?.[1];
+      if (host) known.add(host);
+    }
+    for (const host of refused) {
+      if (allowedBy(host, allowed) || known.has(host)) continue;
       this.event(run, "sandbox", "net.refused", `the sandbox refused ${host}: not on the project's hosts`);
       known.add(host);
     }
@@ -1310,18 +1318,25 @@ export class RunManager {
 
   refusedOn(run: Run): string[] {
     const found: string[] = [];
-    for (const event of this.d.db.runEventsOf(run.id, ["net.refused"], 1000)) {
+    const allowed = [...(this.agentOf(run.agent).allowedHosts ?? []), ...(this.d.settings().hosts ?? [])];
+    for (const event of this.d.db.runEventsOf(run.id, ["net.refused", "answer"], 1000)) {
+      if (event.type === "answer") break;
       const host = /^the sandbox refused ([^:]+):/.exec(event.summary)?.[1];
-      if (host && !found.includes(host) && !allowedBy(host, this.d.settings().hosts ?? [])) found.push(host);
+      if (host && !found.includes(host) && !allowedBy(host, allowed)) found.push(host);
       if (found.length === 2) break;
     }
     return found;
   }
 
+  /** A refusal on this run, even when another card or Settings has since allowed the host. */
+  wasRefused(run: Run, host: string): boolean {
+    return this.d.db.runEventsOf(run.id, ["net.refused"], 1000).some((e) => e.summary.startsWith(`the sandbox refused ${host}:`));
+  }
+
   async allowHost(cardId: number, host: string, by = "owner"): Promise<void> {
     const card = this.d.db.getCard(cardId);
     const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
-    if (!card || card.status !== "open" || !run || !this.d.db.runEventsOf(run.id, ["net.refused"], 1000).some((e) => e.summary.startsWith(`the sandbox refused ${host}:`))) return;
+    if (!card || card.status !== "open" || !run || !this.wasRefused(run, host)) return;
     this.d.db.closeCard(card.id, "answered", allowLabel(host));
     this.event(run, by, "host.allowed", `allowed ${host} for ${run.project}: sessions reach it from now on`);
     this.d.changed();
@@ -2705,7 +2720,11 @@ export class RunManager {
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
     const allowedHost = hostOfChoice(label);
-    if (allowedHost && this.refusedOn(run).includes(allowedHost)) return;
+    const cardHosts = card.choices.flatMap((choice) => {
+      const host = hostOfChoice(choice.label);
+      return host && choice.label === allowLabel(host) ? [host] : [];
+    });
+    if (allowedHost && cardHosts.includes(allowedHost)) return;
     // Choices triage put on a card the agent gave none are the owner's words: the one chosen is typed to the session.
     if (a.option !== undefined && card.before && !card.before.choices.length && card.choices.length) a = { text: label };
     const close = () => {
@@ -2727,12 +2746,13 @@ export class RunManager {
       return;
     }
     if (!LIVE.includes(run.status)) return close();
-    if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && this.refusedOn(run).length) {
+    if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && cardHosts.length) {
       close();
-      await this.d.sessions.sendText(run.session, anotherSourceText(this.refusedOn(run)[0]!), this.agentOf(run.agent).typing);
+      if (card.kind === "ask" && !this.agentOf(run.agent).asksInText) await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).cancelKeys());
+      await this.d.sessions.sendText(run.session, anotherSourceText(cardHosts[0]!), this.agentOf(run.agent).typing);
       return this.setStatus(run, "working");
     }
-    if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && this.refusedOn(run).length) {
+    if ((card.kind === "blocked" || card.kind === "ask") && label === "stop the run" && cardHosts.length) {
       close();
       return this.stop(run.id, by);
     }

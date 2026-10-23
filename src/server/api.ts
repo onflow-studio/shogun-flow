@@ -16,7 +16,7 @@ import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
-import { allowable, hostOfChoice } from "../core/hosts.ts";
+import { allowable, allowLabel, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
@@ -1064,10 +1064,11 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const label = body.option !== undefined ? card.choices[body.option]?.label : body.text;
     const host = label ? hostOfChoice(label) : null;
-    if (host) {
+    const offered = host && card.choices.some((choice) => choice.label === allowLabel(host));
+    if (host && (offered || host.includes(".") || host === "localhost")) {
       if (!allowable(host)) return c.json({ error: "this machine stays closed to sessions" }, 400);
       const run = card.run_id ? db.getRun(card.run_id) : null;
-      if (!run || !p.runs.refusedOn(run).includes(host)) return c.json({ error: "this host was not refused on this run" }, 400);
+      if (!run || !offered || !p.runs.wasRefused(run, host)) return c.json({ error: "this host was not refused on this run" }, 400);
       if (!p.config.agent.hosts.some((item) => item.toLowerCase() === host)) {
         const updated = await applyConfig(p, { agent: { hosts: [...p.config.agent.hosts, host] } }, "owner");
         if (updated.status !== 200) return c.json(updated.body, updated.status);

@@ -290,6 +290,8 @@ export interface LaunchRequest {
 /** Who does the work and how it reports. */
 export interface Agent {
   readonly kind: string;
+  /** Hosts its sandbox permits without project settings. */
+  readonly allowedHosts?: readonly string[];
   /** The CLI the agent needs on PATH. */
   readonly bin: string;
   /** How to install the CLI, the arguments that exit 0 only when it is logged in, and how to log in. */

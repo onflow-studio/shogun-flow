@@ -489,6 +489,7 @@ export class CodexAgent implements Agent {
 
   readonly kind = "codex";
   readonly bin = "codex";
+  readonly allowedHosts = HOSTS;
   readonly setup = { install: "install the Codex CLI: npm install -g @openai/codex (macOS: brew install codex)", status: ["login", "status"], login: "run: codex login" };
   readonly ask = "ask one question at a time by ending your turn with it: the question on a line of its own, then two or three short options, each on its own line lettered `A)`, `B)`, `C)`, your recommendation first and marked `(Recommended)`. Nothing after the options. shogun-flow turns it into a card in the owner's inbox and types the answer back to you.";
   readonly asksInText = true;

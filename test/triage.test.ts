@@ -190,8 +190,10 @@ describe("the verdict", () => {
     expect(checkVerdict({ ...ok, verdict: "note", choices: [] }, { kind: "plan", choices: [{ label: "build it" }, { label: "not now" }] }, true)).toMatch(/can only be rewritten, not note/);
     const hostCard = { kind: "blocked" as const, choices: [{ label: "allow data.example.org for this project" }, { label: "use another source" }] };
     expect(checkVerdict({ ...handled, answer: "Build the data from another reachable source." }, hostCard, true, ["data.example.org"])).toMatch(/owner decides/);
+    expect(checkVerdict({ ...note, line: "the builder can use a different source" }, hostCard, true, ["data.example.org"])).toMatch(/owner decides/);
     expect(checkVerdict({ ...handled, answer: "Build the data from another reachable source." }, hostCard, true)).toBeNull();
     expect(checkVerdict({ ...handled, answer: "allow data.example.org" }, hostCard, true)).toMatch(/cannot allow/);
+    expect(checkVerdict({ ...handled, answer: "allow data.example.org" }, blockedCard, true)).toMatch(/cannot allow/);
     expect(checkVerdict(ok, hostCard, true, ["data.example.org"])).toBeNull();
   });
 
@@ -271,6 +273,27 @@ describe("triage on a card", () => {
     expect(sessions.sent).toContain("text:Build the data from another reachable source.");
   });
 
+  it("leaves a named source on the owner's card when triage says note", async () => {
+    tracker.issue = async () => ({ ...ISSUE, body: "Use https://data.example.org/elements as the data source." });
+    verdict = async () => json({ verdict: "note", line: "Another source will do" });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id, undefined, true)[0]!;
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed" });
+    expect(events("triage.failed")[0]?.summary).toMatch(/owner decides/);
+  });
+
+  it("does not offer the sandbox's built-in hosts when a request redirects to a refused host", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://github.com/acme/data https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    expect(events("net.refused").map((e) => e.summary)).toEqual([expect.stringContaining("data.example.org")]);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    expect(db.openCards(run.id)[0]?.choices.map((choice) => choice.label)).toEqual(["allow data.example.org for this project", "use another source", "stop the run"]);
+  });
+
   it("adds an allow choice after the agent's ask options", async () => {
     off = ["triage"];
     const run = await runs.start(ISSUE, "dispatcher");
@@ -311,10 +334,56 @@ describe("triage on a card", () => {
     await runs.answer(card.id, { option: 1 });
     expect(sessions.sent.at(-1)).toContain("say in the pull request which source and licence you used");
     expect(db.getRun(first.id)?.status).toBe("working");
+    await runs.onSignal(first, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
     await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: still refused" });
     const next = db.openCards(first.id)[0]!;
     await runs.answer(next.id, { option: 2 });
     expect(db.getRun(first.id)?.status).toBe("stopped");
+  });
+
+  it("uses a blocked card's labels after Settings allows its host", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id)[0]!;
+    hosts.push("data.example.org");
+    expect(runs.refusedOn(run)).toEqual([]);
+    await runs.answer(card.id, { option: 1 });
+    expect(sessions.sent.at(-1)).toContain("say in the pull request which source and licence you used");
+    expect(db.getRun(run.id)?.status).toBe("working");
+  });
+
+  it("still stops when Settings allows the host before the owner answers", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id)[0]!;
+    hosts.push("data.example.org");
+    await runs.answer(card.id, { option: 2 });
+    expect(db.getRun(run.id)?.status).toBe("stopped");
+    expect(sessions.sent).toEqual([]);
+  });
+
+  it("does not attach an old refusal to a later unrelated card", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    await runs.answer(db.openCards(run.id)[0]!.id, { option: 1 });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the tests need Postgres" });
+    expect(db.openCards(run.id)[0]?.choices).toEqual([]);
+  });
+
+  it("cancels an ask screen before telling the session to use another source", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onSignal(run, { kind: "ask", questions: [{ question: "Use another source?", options: [{ label: "Wait" }, { label: "Continue" }] }] });
+    const card = db.openCards(run.id)[0]!;
+    await runs.answer(card.id, { text: "use another source" });
+    expect(sessions.sent).toEqual([`keys:${new ClaudeAgent().cancelKeys().join(",")}`, expect.stringContaining("text:The owner says: don't wait for data.example.org")]);
   });
 
   it("holds the card pending, off the inbox and the phone, while the role reads it", async () => {

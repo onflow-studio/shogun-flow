@@ -358,8 +358,6 @@ export const HOSTS = [
  */
 export const KEYCHAINS = ["~/Library/Keychains/**"];
 
-/** This machine, refused to a sandboxed shell whatever `agent.hosts` says: the daemon listens there. */
-
 /** The package managers' caches, which a build writes outside the worktree. */
 export const CACHES = ["~/.npm", "~/.cache", "~/Library/Caches", "~/Library/pnpm", "~/.local/share/pnpm", "~/.pnpm-store", "~/.yarn", "~/.bun/install/cache", "~/.cargo/registry", "~/.cargo/git", "~/go/pkg/mod", "~/.gradle", "~/.m2"];
 
@@ -745,6 +743,7 @@ export function transcriptUsage(path: unknown): SessionUsage | null {
 export class ClaudeAgent implements Agent {
   readonly kind = "claude";
   readonly bin = "claude";
+  readonly allowedHosts = HOSTS;
   readonly setup = { install: "install Claude Code: https://claude.com/claude-code", status: ["auth", "status"], login: "run: claude, then /login" };
   readonly sandboxNeeds = { linux: { bins: ["bwrap", "socat"], install: "install bubblewrap and socat (Debian: apt install bubblewrap socat, Fedora: dnf install bubblewrap socat)" } };
   readonly ask = "ask one question at a time with your question tool, with two or three short options, your recommendation first and marked `(Recommended)`.";

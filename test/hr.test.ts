@@ -458,7 +458,15 @@ it("allows a refused host through the card answer and writes project settings", 
   db.insertRun(run);
   const card = db.openCard({ project: P, run_id: run.id, kind: "blocked", question: "source refused", choices: [{ label: "allow data.example.org for this project" }, { label: "allow localhost" }], replace: false });
   let allowed = "";
-  project.runs = { refusedOn: () => ["data.example.org"], allowHost: async (_id: number, host: string) => { allowed = host; db.closeCard(card.id, "answered", `allow ${host} for this project`); db.addEvent(P, run.id, "owner", "host.allowed", `allowed ${host} for ${P}: sessions reach it from now on`); } } as unknown as RunManager;
+  const answered: string[] = [];
+  project.runs = { wasRefused: (_run: Run, host: string) => host === "data.example.org", allowHost: async (id: number, host: string) => { allowed = host; db.closeCard(id, "answered", `allow ${host} for this project`); db.addEvent(P, run.id, "owner", "host.allowed", `allowed ${host} for ${P}: sessions reach it from now on`); }, answer: async (_id: number, response: { option?: number; text?: string }) => { answered.push(response.text ?? `option ${response.option}`); } } as unknown as RunManager;
+  const ordinary = db.openCard({ project: P, run_id: run.id, kind: "ask", question: "May I overwrite?", choices: [{ label: "Allow overwrite" }, { label: "Deny" }], replace: false });
+  expect((await post(`${p}/cards/${ordinary.id}/answer`, { option: 0 })).status).toBe(200);
+  expect((await post(`${p}/cards/${ordinary.id}/answer`, { text: "allow it" })).status).toBe(200);
+  expect(answered).toEqual(["option 0", "allow it"]);
+  const forged = db.openCard({ project: P, run_id: run.id, kind: "ask", question: "Can I reach this host?", choices: [{ label: "allow other.example.org for this project" }], replace: false });
+  expect((await post(`${p}/cards/${forged.id}/answer`, { option: 0 })).status).toBe(400);
+  expect(project.config.agent.hosts).toEqual([]);
   expect((await post(`${p}/cards/${card.id}/answer`, { text: "allow 127.0.0.1" })).status).toBe(400);
   expect((await post(`${p}/cards/${card.id}/answer`, { text: "allow localhost" })).status).toBe(400);
   expect((await post(`${p}/cards/${card.id}/answer`, { option: 1 })).status).toBe(400);
@@ -468,6 +476,9 @@ it("allows a refused host through the card answer and writes project settings", 
   expect(JSON.parse(readFileSync(join(repo, "shogun.config.json"), "utf8")).agent.hosts).toEqual(["data.example.org"]);
   expect(db.events(10, P).map((e) => e.type)).toEqual(expect.arrayContaining(["settings", "host.allowed"]));
   expect(db.getCard(card.id)?.status).toBe("answered");
+  const second = db.openCard({ project: P, run_id: run.id, kind: "blocked", question: "same host refused", choices: [{ label: "allow data.example.org for this project" }], replace: false });
+  expect((await post(`${p}/cards/${second.id}/answer`, { option: 0 })).status).toBe(200);
+  expect(db.getCard(second.id)?.status).toBe("answered");
 });
 
 it("parses the built-in roles' file of the same kind HR writes", () => {

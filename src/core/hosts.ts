@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 
+/** This machine stays closed to sandboxed sessions, including the daemon's port. */
 export const LOOPBACK = ["localhost", "*.localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
 export const ANOTHER_SOURCE = "use another source";
 
@@ -21,8 +22,10 @@ export function fetchHosts(command: string): string[] {
   return found;
 }
 
+/** Prefer the sandbox's exact host list; infer from URLs only when the proxy gives no list. */
 export function refusedHosts(command: string, output: string): string[] {
   const found: string[] = [];
+  const hasViolations = /<sandbox_violations>/i.test(output);
   const withoutViolations = output.replace(/<sandbox_violations>[\s\S]*?<\/sandbox_violations>/gi, "");
   for (const block of output.matchAll(/<sandbox_violations>([\s\S]*?)<\/sandbox_violations>/gi)) {
     for (const line of block[1]!.split("\n")) {
@@ -31,13 +34,13 @@ export function refusedHosts(command: string, output: string): string[] {
       if (host && allowable(host) && !found.includes(host)) found.push(host);
     }
   }
-  if (/X-Proxy-Error:\s*blocked-by-allowlist|host is not on the allow list|CONNECT tunnel failed, response 403|Tunnel connection failed:\s*403/i.test(withoutViolations)) {
+  if (!hasViolations && /X-Proxy-Error:\s*blocked-by-allowlist|host is not on the allow list|CONNECT tunnel failed, response 403|Tunnel connection failed:\s*403/i.test(withoutViolations)) {
     for (const host of fetchHosts(`${command}\n${withoutViolations}`)) if (!found.includes(host)) found.push(host);
   }
   return found;
 }
 
-export function allowedBy(host: string, list: string[]): boolean {
+export function allowedBy(host: string, list: readonly string[]): boolean {
   const name = host.toLowerCase();
   return list.some((item) => {
     const rule = item.toLowerCase();
