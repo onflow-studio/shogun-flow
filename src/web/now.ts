@@ -5,8 +5,8 @@ import type { StageKey } from "../pipeline.ts";
 import type { BoardCard, PipelineItem, PipelineView, Run } from "./api.ts";
 import { issueRef } from "./api.ts";
 
-/** The columns, in their order: the pipeline's stages but merged. */
-export type ColumnKey = Exclude<StageKey, "merged">;
+/** The columns, in their order: the pipeline's stages but merged and live. */
+export type ColumnKey = Exclude<StageKey, "merged" | "live">;
 export const COLUMNS: Array<{ key: ColumnKey; name: string }> = [
   { key: "planning", name: "Planning" },
   { key: "waiting", name: "Ready" },

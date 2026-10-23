@@ -243,7 +243,8 @@ function recentOf(pipeline: PipelineView): RecentItem[] {
     (pipeline.stages.find((s) => s.key === key)?.items ?? [])
       .filter((x) => x.at != null && !x.line)
       .map((x): RecentItem => ({ kind, issue: x.issue, title: x.title, pr: x.pr, run: x.run, at: x.at!, page: kind === "merged" || !x.run ? "/done" : `/development/${x.run}` }));
-  return [...items("merged", "merged"), ...items("ready", "handed")].sort((a, b) => b.at - a.at).slice(0, RECENT);
+  // A live pull request is merged too: it moved on to live once its deploy went live.
+  return [...items("merged", "merged"), ...items("live", "merged"), ...items("ready", "handed")].sort((a, b) => b.at - a.at).slice(0, RECENT);
 }
 
 /** What the next dispatch pass would start: the issues not started that nothing holds but, in a dry run, the project being off. */
@@ -295,7 +296,10 @@ export interface CombinedPipeline {
   recent: RecentItem[];
 }
 
-const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing", "ready", "merged"];
+const STAGE_ORDER: StageKey[] = ["waiting", "planning", "building", "reviewing", "ready", "merged", "live"];
+
+/** The stages of what has merged: merged, and live while deploys are followed. */
+const SHIPPED: StageKey[] = ["merged", "live"];
 
 export function projectPipeline(home: AttentionView & { stages: PipelineStage[] }): ProjectPipeline {
   const first = [...home.needs].sort((a, b) => a.at - b.at)[0] ?? null;
@@ -304,7 +308,7 @@ export function projectPipeline(home: AttentionView & { stages: PipelineStage[] 
 
 const EVERY = (n: number, state: StageSummary["state"]) => `in ${n} projects${state === "held" ? " · all held" : ""}`;
 
-/** Merged's figures added up: today's is said unless today is every project's whole window. */
+/** The last stage's figures added up (merged's, or live's): today's is said unless today is every project's whole window. */
 function merge(each: StageSummary[]): StageSummary["figures"] {
   const all = each.filter((s) => s.figures);
   if (!all.length) return undefined;
@@ -326,11 +330,14 @@ export function combinePipelines(rows: Array<ProjectPipeline & { project?: strin
     const count = each.reduce((n, s) => n + s.count, 0);
     const busy = each.filter((s) => s.count);
     const state = !count ? "empty" : busy.some((s) => s.state === "moving") ? "moving" : "held";
-    // Merged names its window once: every project's, or the week when they differ.
+    // The last stage names its window once: every project's, or the week when they differ. It is live in a project
+    // that follows deploys and merged in one that does not, so with both each stage adds up the figures it carries.
     const windows = new Set(each.map((s) => s.window).filter((w) => w != null));
     const window = windows.size ? (windows.size === 1 ? [...windows][0] : "this week") : undefined;
     const figures = merge(each);
-    const detail = !count ? each[0]!.detail : busy.length === 1 ? busy[0]!.detail : figures && window ? mergedLine(figures.day, figures.auto, window) || EVERY(busy.length, state) : EVERY(busy.length, state);
+    // Merged without figures in a project that follows deploys: its figures then count only some of the stage.
+    const whole = figures && window && busy.every((s) => s.figures);
+    const detail = !count ? each[0]!.detail : busy.length === 1 ? busy[0]!.detail : whole ? mergedLine(figures.day, figures.auto, window) || EVERY(busy.length, state) : EVERY(busy.length, state);
     stages.push({ key, count, detail, state, ...(window ? { window } : {}), ...(figures ? { figures } : {}) });
   }
   const recent = rows
@@ -440,6 +447,13 @@ function stoppedShort(x: StoppedItem): string {
   return `${x.issue ? issueRef(x.issue) : "a run"} gone quiet`;
 }
 
+/** What merged this week, newest first: merged's items, and live's while deploys are followed (a live pull request is merged too). */
+const shipped = (p: Pick<PulseInput, "stages">): PipelineItem[] =>
+  p.stages
+    .filter((s) => SHIPPED.includes(s.key))
+    .flatMap((s) => s.items)
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+
 /** A stage's issues in a few words: `#585`, `#585, #590`, `3 issues`. */
 function few(items: PipelineItem[]): string {
   return items.length > 2 ? count(items.length, "issue", "issues") : refs(items.map((x) => x.issue));
@@ -463,7 +477,7 @@ export function projectDoing(p: PulseInput, now = Date.now()): string {
   const waiting = [...items("waiting"), ...items("planning")].filter((x) => !x.run);
   if (p.mode === "dry") return "off";
   if (waiting.length) return `${few(waiting)} waiting to start`;
-  const merged = items("merged").filter((x) => x.at != null && now - x.at < MOVING_MS);
+  const merged = shipped(p).filter((x) => x.at != null && now - x.at < MOVING_MS);
   if (merged.length) return `merged ${few(merged)}`;
   return "nothing queued";
 }
@@ -473,8 +487,8 @@ export type ProjectState = "needs" | "working" | "stopped" | "quiet" | "off" | "
 /** What actually stops a project: the usage limit, or a stopped item that is not a place merely idle or a quiet wait. */
 const realStop = (p: Pick<PulseInput, "stopped">) => p.stopped.find((x) => x.kind === "limit") ?? p.stopped.find((x) => !x.quiet && x.kind !== "place");
 
-/** Whether there is work in the project at all: something live, stopped, or on a stage but merged. */
-const hasWork = (p: PulseInput) => p.live.length > 0 || realStop(p) != null || p.stages.some((s) => s.key !== "merged" && s.items.length > 0);
+/** Whether there is work in the project at all: something live, stopped, or on a stage but merged and live. */
+const hasWork = (p: PulseInput) => p.live.length > 0 || realStop(p) != null || p.stages.some((s) => !SHIPPED.includes(s.key) && s.items.length > 0);
 
 /** A project's state on Home, one of six. */
 export function projectState(p: PulseInput): ProjectState {
@@ -523,7 +537,7 @@ export function projectLine(p: PulseInput, now = Date.now()): string {
   const stopped = realStop(p);
   if (stopped) parts.push(`Stopped: ${stopped.title.trim() || stoppedShort(stopped)}`);
   if (parts.length) return parts.slice(0, 2).join(" · ");
-  const merged = items("merged").filter((x) => x.at != null && now - x.at < DAY_MS);
+  const merged = shipped(p).filter((x) => x.at != null && now - x.at < DAY_MS);
   if (merged.length) return `Shipped today: ${titled(merged)}`;
   const waiting = [...items("waiting"), ...items("planning")];
   if (waiting.length) return `${count(waiting.length, "issue waits", "issues wait")} for a place.`;
@@ -531,6 +545,6 @@ export function projectLine(p: PulseInput, now = Date.now()): string {
 }
 
 export function projectPulse(p: PulseInput, now: number): ProjectPulse {
-  const shippedToday = (p.stages.find((s) => s.key === "merged")?.items ?? []).filter((x) => x.at != null && now - x.at < DAY_MS).length;
+  const shippedToday = shipped(p).filter((x) => x.at != null && now - x.at < DAY_MS).length;
   return { doing: projectDoing(p, now), line: projectLine(p, now), shippedToday, state: projectState(p), lastActivity: p.lastActivity, sentence: homeSentence([p], now) };
 }

@@ -38,6 +38,7 @@
   --color-stage-reviewing: #8c9eff;
   --color-stage-ready: #ede95c;
   --color-stage-merged: #39ff9e;
+  --color-stage-live: #a6e22e;
   /* The deep end of the light running round a live card: periwinkle into the dark. */
   --color-light-deep: #3a3f9e;
 
@@ -1491,6 +1492,7 @@ main {
 .glow-reviewing,
 .glow-ready,
 .glow-merged,
+.glow-live,
 .glow-signal {
   box-shadow: 0 0 12px -2px color-mix(in srgb, var(--hue, var(--color-accent)) 45%, transparent);
   animation: glow 6s var(--ease-snap) infinite alternate;
@@ -1506,6 +1508,7 @@ main {
 .glow-reviewing { --hue: var(--color-stage-reviewing); }
 .glow-ready { --hue: var(--color-stage-ready); }
 .glow-merged { --hue: var(--color-stage-merged); }
+.glow-live { --hue: var(--color-stage-live); }
 .glow-signal { --hue: var(--color-signal); }
 /* ---- Team and HR ---- */
 /* A role card's top edge in its hue; a feed group's left edge in its role's hue at rest. */
