@@ -1341,6 +1341,7 @@ export class RunManager {
     const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!card || card.status !== "open" || !run || !this.wasRefused(run, host)) return;
     this.d.db.closeCard(card.id, "answered", allowLabel(host));
+    this.event(run, by, "answer", `${card.kind}: ${allowLabel(host)}`.slice(0, 300));
     this.event(run, by, "host.allowed", `allowed ${host} for ${run.project}: sessions reach it from now on`);
     this.d.changed();
     if (LIVE.includes(run.status)) await this.resume(run, `the owner allowed ${host}`, { note: allowedNote(host), counts: false });

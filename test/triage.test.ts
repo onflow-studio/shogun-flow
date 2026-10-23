@@ -264,6 +264,18 @@ describe("triage on a card", () => {
     expect(events("triage.failed")[0]?.summary).toMatch(/owner decides/);
   });
 
+  it("keeps a source named at the end of a sentence for the owner", async () => {
+    tracker.issue = async () => ({ ...ISSUE, body: "The element data comes from data.example.org." });
+    verdict = async () => json({ verdict: "handled", line: "Use another reachable source", answer: "Build the data from another reachable source." });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "output", command: "curl https://data.example.org/elements", text: "CONNECT tunnel failed, response 403", toolUseId: null });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: source refused" });
+    const card = db.openCards(run.id, undefined, true)[0]!;
+    await triaged(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed" });
+    expect(events("triage.failed")[0]?.summary).toMatch(/owner decides/);
+  });
+
   it("lets triage choose another source when the issue leaves it open", async () => {
     verdict = async () => json({ verdict: "handled", line: "Use another reachable source", answer: "Build the data from another reachable source." });
     const run = await runs.start(ISSUE, "dispatcher");
@@ -320,6 +332,7 @@ describe("triage on a card", () => {
     expect(db.getCard(card.id)?.status).toBe("answered");
     expect(db.getRun(run.id)?.resumes).toBe(0);
     expect(events("host.allowed")).toHaveLength(1);
+    expect(events("answer")).toEqual([expect.objectContaining({ actor: "owner", run_id: run.id, summary: "blocked: allow data.example.org for this project" })]);
     expect(sessions.started).toHaveLength(2);
     expect(readFileSync(sessions.started[1]!, "utf8")).toContain("The owner allowed data.example.org for this project");
     const settings = JSON.parse(readFileSync(join(deps.dataDir, "runs", run.id, "settings.json"), "utf8"));

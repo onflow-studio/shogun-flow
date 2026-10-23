@@ -8,6 +8,8 @@ export function allowable(host: string): boolean {
   if (host.length > 253 || host !== host.trim() || isIP(host) || /[:/\[\]*]/.test(host)) return false;
   const labels = host.toLowerCase().split(".");
   if (labels.length < 2 || labels.some((s) => !s || s.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(s))) return false;
+  // A last label that is a number makes the whole name an IPv4 address to a URL parser and the resolver: `127.1`, `0x7f.1`.
+  if (/^(?:\d+|0x[0-9a-f]*)$/.test(labels.at(-1)!)) return false;
   return !labels.includes("localhost") && !LOOPBACK.includes(host.toLowerCase());
 }
 
@@ -68,7 +70,8 @@ export function namesHost(text: string, host: string): boolean {
     let at = lower.indexOf(name);
     while (at !== -1) {
       const before = lower[at - 1] ?? "";
-      const after = lower[at + name.length] ?? "";
+      // Sentence punctuation after a name ends it: "Use data.example.org." names data.example.org.
+      const after = lower.slice(at + name.length).replace(/^[.,;:)!?]+(?=[^a-z0-9-]|$)/, "")[0] ?? "";
       if (!/[a-z0-9.-]/.test(before) && !/[a-z0-9.-]/.test(after)) return true;
       at = lower.indexOf(name, at + 1);
     }
