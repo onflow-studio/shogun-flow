@@ -6,6 +6,7 @@ import { Phone } from "../src/adapters/ntfy.ts";
 import { attentionView, combinePipelines, headline, projectPipeline, type AttentionInput, type AttentionView, type ProjectPipeline, type StageSummary } from "../src/attention.ts";
 import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
+import { waitWords } from "../src/core/dispatcher.ts";
 import type { RunManager } from "../src/core/runs.ts";
 import { type Card, type CodeHost, type Issue, ON_BACKGROUND, ON_LIMIT, type Run, type Sessions, type Tracker } from "../src/core/types.ts";
 import { pipelineView, type PipelineInput, type PipelineStage } from "../src/pipeline.ts";
@@ -238,6 +239,14 @@ describe("stopped", () => {
     // Without the limit the same picture is a place idle for hours and a run quiet for hours.
     const after = view({ plan: { ...plan, waiting: [{ issue: issue("5"), reason: "conflicts with a run" }] }, live: [{ ...stuck, stage: null }] }, { free: 2, lastChange: NOW - 19 * HOUR });
     expect(after.stopped.map((x) => x.kind)).toEqual(["issue", "place", "run"]);
+  });
+
+  it("folds an issue to plan under the usage limit, though its reason adds what will hold the build", () => {
+    const line = "Claude's usage limit, resumes ~11:00";
+    const plan = { start: [], planning: ["5"], waiting: [{ issue: { ...issue("5"), blockedBy: ["2", "3"] }, reason: waitWords({ to: "plan", now: { kind: "limit", text: line }, then: { blockers: ["2", "3"], children: [] } }) }] };
+    expect(plan.waiting[0]!.reason).toBe(`${line} (then waits for #2, #3)`);
+    const v = view({ plan }, { free: 2, lastChange: NOW - 19 * HOUR, limit: { line, since: NOW - 19 * HOUR, runs: 0 } });
+    expect(v.stopped.map((x) => x.kind)).toEqual(["limit"]);
   });
 
   it("moves a pull request red for hours from needs you to stopped", () => {
