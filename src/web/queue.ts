@@ -3,7 +3,7 @@
 // the page follows at once; the pipeline adds why each one is held, and the planner's runs and plans.
 import type { IssueAudit } from "./api.ts";
 import { type Hold, holdOf, type PipelineView } from "../pipeline.ts";
-import type { DispatchPlan } from "../core/dispatcher.ts";
+import { type DispatchPlan, forAPlace, placeHeld } from "../core/dispatcher.ts";
 import type { Issue } from "../core/types.ts";
 
 /** The latest dispatch plan, and the project's cap, for an issue the pipeline does not list yet. */
@@ -12,7 +12,6 @@ export interface PlanningPlan {
   cap: number;
 }
 
-const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
 const QUEUED = "queued: the next pass picks it up";
 /** The reasons of an issue that goes as soon as its turn comes. */
 const MOVING = ["next to start", "next to plan", QUEUED];
@@ -25,7 +24,7 @@ function dispatcherReason(id: string, waits: string | null, d: PlanningPlan | un
   if (plan?.start.some((i) => i.id === id)) return "next to start";
   if (waits) return waits;
   if (plan?.held) return plan.held;
-  if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find((w) => forAPlace(w.reason))?.reason ?? `the cap of ${d!.cap} is reached`;
+  if (plan && plan.free - plan.start.length <= 0) return plan.waiting.find(placeHeld)?.reason ?? `the cap of ${d!.cap} is reached`;
   return QUEUED;
 }
 

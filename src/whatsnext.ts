@@ -7,7 +7,7 @@
 // issues as the daemon knows them through `Tracker.open()` (so GitHub and Linear read alike) and the
 // suggestions already open. It lives outside the core because it reads the issues audit.
 import type { AuditIssue } from "./audit.ts";
-import type { DispatchPlan } from "./core/dispatcher.ts";
+import { type DispatchPlan, placeHeld, thenWords, type Waiting } from "./core/dispatcher.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef, SCHEDULED } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
@@ -126,8 +126,12 @@ type LiveRun = Pick<Run, "id" | "issue" | "title" | "url" | "role" | "status" | 
 
 /** What a lined-up row says while only a place holds it. */
 export const NEXT_FREE = "next free place";
-const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
-const placeOr = (reason: string) => (forAPlace(reason) ? NEXT_FREE : reason);
+/** A place-held reason says `next free place`, with what follows the plan when there is something (`next free place (then waits for #2)`). */
+const placeOr = (w: Pick<Waiting, "reason" | "wait">): string => {
+  if (!placeHeld(w)) return w.reason;
+  const after = w.wait ? thenWords(w.wait.then) : null;
+  return after ? `${NEXT_FREE} (then ${after})` : NEXT_FREE;
+};
 
 /**
  * What a queued issue waits for, in the words Planning uses: the pipeline's hold on it (a stuck one named as
@@ -135,9 +139,9 @@ const placeOr = (reason: string) => (forAPlace(reason) ? NEXT_FREE : reason);
  * a place holds it, and null when the next pass takes it.
  */
 function waitOf(i: AuditIssue, item: PipelineItem | undefined, plan: WhatsNextInput["plan"], park: ParkView | undefined): string | null {
-  if (item) return item.held ? placeOr(item.held) : null;
   const own = plan?.waiting.find((w) => w.issue.id === i.id && w.reason !== "already has a run");
-  if (own) return placeOr(own.reason);
+  if (item) return item.held ? placeOr(own?.reason === item.held ? own : { reason: item.held }) : null;
+  if (own) return placeOr(own);
   if (plan?.start.some((s) => s.id === i.id)) return null;
   if (i.waits) return i.waits;
   if (park) return park.line;

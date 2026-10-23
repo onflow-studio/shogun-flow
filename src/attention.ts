@@ -2,7 +2,7 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import { type ParkView } from "./core/park.ts";
-import type { Mode } from "./core/dispatcher.ts";
+import { forAPlace, type Mode } from "./core/dispatcher.ts";
 import { type Card, NO_CHECKS_MS, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { issueRef } from "./core/outcome.ts";
 import { holdOf, mergedLine, type PipelineItem, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
@@ -121,7 +121,6 @@ export const RED_MS = HOUR;
 export const RUN_QUIET_MS = 30 * MINUTE;
 
 /** Waiting only for a place under a cap: nothing for the owner to do. */
-const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
 
 const OFF = "off until the project is live";
 
