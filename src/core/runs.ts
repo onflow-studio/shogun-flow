@@ -3084,7 +3084,8 @@ export class RunManager {
       if (working.length || this.rereads().has(pr)) continue;
       // A merge queued behind a re-read goes in only if that re-read passed it; otherwise the card is the owner's question again.
       const { after } = this.roundOf(pr);
-      const read = after && this.rereadAfter(after) ? this.verdict(pr) : null;
+      // The re-read is on the run the round started at, a reviewer, a ci-fixer whose push was not read again or a builder that was handed over unreviewed.
+      const read = after && this.d.db.latestEvent(after.id, ["merge.reread"]) != null ? this.verdict(pr) : null;
       if (read && read.verdict !== "ok") {
         this.d.db.deleteSetting(key);
         this.event(run, "shogun", "merge.failed", `pull request #${pr} was not merged: the re-review ${read.verdict === "changes" ? `asks for changes: ${read.reason ?? "no reason given"}` : "did not pass it"}`);

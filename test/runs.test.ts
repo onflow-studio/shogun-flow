@@ -3462,6 +3462,63 @@ describe("the owner's answer to a report card", () => {
       expect(db.openCards().some((c) => c.id === card.id)).toBe(true);
     });
 
+    /** The queued merge is dropped and the card is back in the inbox, whatever the role of the run that handed the pull request over. */
+    const droppedAfterChanges = async (cardId: number) => {
+      tracker.checks = "pending";
+      await runs.answer(cardId, { text: "Re-review it and merge it once it is green." });
+      const [reader] = db.liveRuns();
+      expect(reader).toMatchObject({ role: "reviewer", pr: 41 });
+      expect(db.getCard(cardId)).toMatchObject({ status: "open", snoozed_until: MERGE_QUEUED });
+      await says(reader!.id, "REVIEW CHANGES: it deletes the table");
+      expect(db.liveRuns()).toEqual([]);
+      tracker.checks = "green";
+      await runs.monitor();
+      expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+      const failed = db.prRuns("acme/widgets", 41).flatMap((r) => events(r.id, "merge.failed"));
+      expect(failed).toEqual(["pull request #41 was not merged: the re-review asks for changes: it deletes the table"]);
+      expect(db.getCard(cardId)).toMatchObject({ status: "open", snoozed_until: null });
+      expect(db.openCards().some((c) => c.id === cardId)).toBe(true);
+    };
+
+    it("does not merge after a re-review that asks for changes when the card is a ci-fixer's, whose push was not read again", async () => {
+      reviewRounds = 0;
+      review = false;
+      const builder = await runs.start(ISSUE, "dispatcher");
+      await says(builder.id, "READY PR 41");
+      await runs.answer(db.openCards()[0]!.id, {});
+      tracker.checks = "red";
+      await runs.monitor();
+      await runs.monitor();
+      const fixer = db.liveRuns()[0]!;
+      expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+      tracker.checks = "green";
+      await says(fixer.id, "Fixed the test.\n\nREADY PR 41");
+      expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "ready" });
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      expect(card.run_id).toBe(fixer.id);
+      review = true;
+      await droppedAfterChanges(card.id);
+      expect(events(fixer.id, "merge.reread")).toEqual(["pull request #41 is read again: the owner asked for it"]);
+    });
+
+    it("does not merge after a re-review that asks for changes when the card is a builder's that was handed over unreviewed", async () => {
+      reviewRounds = 0;
+      let broken = true;
+      const prepare = workspace.prepare;
+      workspace.prepare = async (n, b, readOnly, runId) => {
+        if (readOnly && broken) throw new Error("git worktree add: no space left");
+        return prepare(n, b, readOnly, runId);
+      };
+      const builder = await runs.start(ISSUE, "dispatcher");
+      await says(builder.id, "READY PR 41");
+      expect(db.runEvents(builder.id).some((e) => e.type === "review.skipped")).toBe(true);
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      expect(card.run_id).toBe(builder.id);
+      broken = false;
+      await droppedAfterChanges(card.id);
+      expect(events(builder.id, "merge.reread")).toEqual(["pull request #41 is read again: the owner asked for it"]);
+    });
+
     it("keeps the card and starts nothing when the checks are red and the words ask a re-review and a merge", async () => {
       const { card } = await reviewed();
       tracker.checks = "red";
