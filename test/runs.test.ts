@@ -3403,6 +3403,24 @@ describe("the owner's answer to a report card", () => {
       expect(runs.reviewOf(41)).toEqual({ verdict: "ok", reason: null });
     });
 
+    it("keeps the changes verdict and the card when every re-review launch fails", async () => {
+      await reviewed("REVIEW CHANGES: the test asserts nothing");
+      await says(db.liveRuns()[0]!.id, "READY PR 41");
+      await says(db.liveRuns()[0]!.id, "REVIEW CHANGES: the test still asserts nothing");
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      const previous = runs.reviewOf(41);
+      expect(previous.verdict).toBe("changes");
+      workspace.prepare = async (_n, _branch, readOnly) => {
+        if (readOnly) throw new Error("git worktree add: no space left");
+        return workspace.dirOf("7");
+      };
+
+      await expect(runs.answer(card.id, { option: 1 })).rejects.toThrow("no reader started");
+      expect(db.getCard(card.id)!.status).toBe("open");
+      expect(db.liveRuns()).toEqual([]);
+      expect(runs.reviewOf(41)).toEqual(previous);
+    });
+
     it("does not read it again while a run is working on it", async () => {
       const { builder, card } = await reviewed();
       await runs.start(OTHER, "dispatcher");

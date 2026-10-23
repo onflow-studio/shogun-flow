@@ -1829,8 +1829,16 @@ export class RunManager {
   /** The round and the run that started it: a writer, or a reader whose pull request was updated and read again. */
   private roundOf(pr: number): { readers: Run[]; after: Run | null } {
     const runs = this.d.db.prRuns(this.d.project, pr);
+    const waitingForReader = this.rereads().has(pr);
     // A run that wrote to it starts a new round, and so does a reader whose pull request was updated and read again.
-    const from = runs.findLastIndex((r) => (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") || this.rereadAfter(r));
+    const from = runs.findLastIndex((r, i) => {
+      if (this.placeOfRun(r) !== "after-build" && !this.onProject(r) && this.placeOfRun(r) !== "after-merge") return true;
+      if (!this.rereadAfter(r)) return false;
+      if (waitingForReader) return true;
+      // A failed launch left a marker but no new round; keep the previous readers' verdict.
+      const since = this.d.db.latestEvent(r.id, ["merge.reread"])!.ts;
+      return runs.slice(i + 1).some((next) => this.placeOfRun(next) === "after-build" && next.started_at >= since);
+    });
     // A read again starts its round at the reread: the other readers of the round it ended started before it, though after the run carrying it.
     const since = from >= 0 && this.rereadAfter(runs[from]!) ? (this.d.db.latestEvent(runs[from]!.id, ["merge.reread"])?.ts ?? 0) : 0;
     return { readers: runs.slice(from + 1).filter((r) => this.placeOfRun(r) === "after-build" && r.started_at >= since), after: runs[from] ?? null };
