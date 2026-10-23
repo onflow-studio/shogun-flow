@@ -7,6 +7,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exec } from "../adapters/exec.ts";
+import { hostOfChoice } from "./hosts.ts";
 import { issueRef } from "./outcome.ts";
 import type { Role } from "./roles.ts";
 import { LIVE, type Agent, type Card, type CardKind, type Choice, type EventRow, type Permissions, type PrState, type Run, type TriageVerdict } from "./types.ts";
@@ -113,7 +114,7 @@ export function fitted(v: Verdict, card: Pick<Card, "kind">): Verdict {
   }).join("\n") };
 }
 
-export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, live: boolean): string | null {
+export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, live: boolean, named: string[] = []): string | null {
   if (!v.line) return "no line";
   if (v.verdict === "question") {
     const lines = v.line.split("\n").map(oneLine).filter(Boolean);
@@ -129,6 +130,9 @@ export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, l
     return null;
   }
   if (REWRITE_ONLY.includes(card.kind)) return `a ${card.kind} card can only be rewritten, not ${v.verdict}`;
+  if (named.length) return `${v.verdict}, but the issue names ${named[0]} as its source: the owner decides`;
+  const host = hostOfChoice(v.answer ?? "");
+  if (v.verdict === "handled" && host && (host.includes(".") || host === "localhost")) return "triage cannot allow a host for the project";
   if (v.verdict === "handled" && !v.answer) return "handled without an answer";
   if (v.verdict === "handled" && !live) return "handled, but the run has ended: nobody is there to answer";
   return null;

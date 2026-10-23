@@ -203,7 +203,7 @@ export type AgentSignal =
   | { kind: "ask-answered" }
   | { kind: "tool"; summary: string }
   /** What a shell command of the session printed, as its hook carried it out: the sandbox probe's result travels in it (`SandboxProbe.offer`). */
-  | { kind: "output"; text: string; toolUseId: string | null }
+  | { kind: "output"; text: string; toolUseId: string | null; command?: string; errors?: string }
   | { kind: "permission"; message: string }
   /** A git commit the guard made outside the sandbox for the session (a Codex session's lone `git commit`): its exit status and its first line. */
   | { kind: "guard-commit"; verb: "commit" | "push"; exit: number; line: string }
@@ -287,12 +287,14 @@ export interface LaunchRequest {
    * then says that work is already in progress. `sessionId` is null when there is no conversation
    * or the last try to pick it up died at once.
    */
-  resume?: { sessionId: string | null };
+  resume?: { sessionId: string | null; note?: string };
 }
 
 /** Who does the work and how it reports. */
 export interface Agent {
   readonly kind: string;
+  /** Hosts its sandbox permits without project settings. */
+  readonly allowedHosts?: readonly string[];
   /** The CLI the agent needs on PATH. */
   readonly bin: string;
   /** How to install the CLI, the arguments that exit 0 only when it is logged in, and how to log in. */
