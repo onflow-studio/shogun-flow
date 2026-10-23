@@ -12,6 +12,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
+import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
@@ -3279,6 +3280,193 @@ describe("tokens", () => {
     await runs.monitor();
     expect(db.tokenStats(7)).toEqual({ days: 7, merged: 1, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 });
     expect(db.mergedPrs()).toMatchObject([{ pr: 41, input: 30, output: 200, cacheRead: 4000, cacheWrite: 4600 }]);
+  });
+});
+
+describe("the owner's answer to a report card", () => {
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  const says = (id: string, message: string) => runs.onHook(id, "Stop", { last_assistant_message: message });
+  /** A builder run that handed pull request 41 over, and the report card it opened. */
+  const handed = async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await says(run.id, "READY PR 41");
+    return { run: db.getRun(run.id)!, card: db.openCards().find((c) => c.kind === "report")! };
+  };
+  const events = (id: string, type: string) => db.runEvents(id).filter((e) => e.type === type).map((e) => e.summary);
+
+  it("has the three choices on a hand-over's card", async () => {
+    const { card } = await handed();
+    expect(card.choices.map((c) => c.label)).toEqual(["send it back to a builder", "read it again", "merge once green"]);
+  });
+
+  it("sends it back to a builder on the pull request's branch with the choice", async () => {
+    const { run, card } = await handed();
+    await runs.answer(card.id, { option: 0 });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41, branch: run.branch, issue: "7" });
+    expect(prompt(builder!.id)).toContain("sent pull request #41 back to a builder from its report card");
+    expect(prompt(builder!.id)).toContain("end with READY PR 41");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent back to a builder" });
+    expect(events(run.id, "report.back")).toEqual([`pull request #41 goes back to a builder · run ${builder!.id}`]);
+    expect(events(run.id, "answer")).toEqual(["report: sent back to a builder"]);
+    // The issue was claimed once; the builder follows the run that handed it over.
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+  });
+
+  it("sends it back with the owner's words as the builder's note", async () => {
+    const { run, card } = await handed();
+    await runs.answer(card.id, { text: "Fix it: the membership check must also require the active flag. Add a test for the deactivated case." });
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41, branch: run.branch });
+    expect(prompt(builder!.id)).toContain("answered: Fix it: the membership check must also require the active flag. Add a test for the deactivated case.");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent back to a builder" });
+    expect(events(run.id, "report.back")[0]).toMatch(/^pull request #41 goes back to a builder: Fix it: the membership check/);
+  });
+
+  it("starts a builder on words that match no action, rather than losing them", async () => {
+    const { card } = await handed();
+    await runs.answer(card.id, { text: "The screenshot is not in the description" });
+    expect(db.liveRuns()).toMatchObject([{ role: "builder", pr: 41 }]);
+    expect(prompt(db.liveRuns()[0]!.id)).toContain("The screenshot is not in the description");
+    expect(db.getCard(card.id)!.answer).toBe("sent back to a builder");
+  });
+
+  describe("with a reviewer", () => {
+    beforeEach(() => {
+      review = true;
+    });
+    /** A pull request the reviewer passed: the builder's run, the reviewer's, and the report card. */
+    const reviewed = async (verdict = "REVIEW OK") => {
+      const builder = await runs.start(ISSUE, "dispatcher");
+      await says(builder.id, "READY PR 41");
+      const reviewer = db.liveRuns()[0]!;
+      await says(reviewer.id, verdict);
+      return { builder, reviewer: db.getRun(reviewer.id)!, card: db.openCards().find((c) => c.kind === "report")! };
+    };
+
+    it("reads it again: the after-build roles start on the pull request, and what they said before no longer counts", async () => {
+      // One round of changes goes back to a builder; the second is handed to the owner.
+      const first = await reviewed("The test asserts nothing.\n\nREVIEW CHANGES: make it assert");
+      expect(db.openCards()).toEqual([]);
+      const again = db.liveRuns()[0]!;
+      await says(again.id, "READY PR 41");
+      await says(db.liveRuns()[0]!.id, "Still nothing asserted.\n\nREVIEW CHANGES: assert the body");
+      const card = db.openCards().find((c) => c.kind === "report")!;
+      const reviewer = db.prRuns("acme/widgets", 41).filter((r) => r.role === "reviewer").at(-1)!;
+      expect(runs.reviewOf(41)).toMatchObject({ verdict: "changes" });
+      await runs.answer(card.id, { option: 1 });
+      const [reader] = db.liveRuns();
+      expect(reader).toMatchObject({ role: "reviewer", pr: 41, branch: first.builder.branch });
+      expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "read again" });
+      expect(events(reviewer.id, "merge.reread")).toEqual(["pull request #41 is read again: the owner asked for it"]);
+      expect(events(reviewer.id, "review.start")).toEqual([`pull request #41 goes to reviewer (the owner asked) · run ${reader!.id}`]);
+      expect(runs.reviewOf(41)).toMatchObject({ verdict: "ok", reread: true });
+      await says(reader!.id, "REVIEW OK");
+      expect(runs.reviewOf(41)).toEqual({ verdict: "ok", reason: null });
+    });
+
+    it("does not read it again while a run is working on it", async () => {
+      const { builder, card } = await reviewed();
+      await runs.start(OTHER, "dispatcher");
+      db.updateRun(db.liveRuns()[0]!.id, { pr: 41 });
+      await expect(runs.answer(card.id, { option: 1 })).rejects.toThrow("pull request #41 was not touched: a builder run is working on it");
+      expect(db.getCard(card.id)!.status).toBe("open");
+      expect(events(builder.id, "report.back")).toEqual([]);
+    });
+
+    it("says so, and keeps the card, when no role reads pull requests", async () => {
+      const { card } = await reviewed();
+      review = false;
+      await expect(runs.answer(card.id, { option: 1 })).rejects.toThrow("no role reads pull requests");
+      expect(db.getCard(card.id)!.status).toBe("open");
+      expect(db.liveRuns()).toEqual([]);
+    });
+
+    it("reads it again and merges once green, in that order, from words that ask both", async () => {
+      const { reviewer, card } = await reviewed();
+      tracker.checks = "pending";
+      await runs.answer(card.id, { text: "The screenshot is done in commit abc1234. Re-review the PR and merge it once it is green." });
+      const [reader] = db.liveRuns();
+      expect(reader).toMatchObject({ role: "reviewer", pr: 41 });
+      expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "read again, then merge queued" });
+      const types = db.runEvents(reviewer.id).map((e) => e.type).reverse();
+      expect(types.indexOf("merge.reread")).toBeLessThan(types.indexOf("review.start"));
+      expect(types.indexOf("review.start")).toBeLessThan(types.indexOf("merge.queued"));
+      expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+      // The reader passes it and its checks turn green: the queued merge goes in.
+      await says(reader!.id, "REVIEW OK");
+      tracker.checks = "green";
+      await runs.monitor();
+      expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 1f3a9c0"]);
+    });
+
+    it("keeps the card and starts nothing when the checks are red and the words ask a re-review and a merge", async () => {
+      const { card } = await reviewed();
+      tracker.checks = "red";
+      await expect(runs.answer(card.id, { text: "Re-review it and merge it" })).rejects.toThrow("its checks are red");
+      expect(db.getCard(card.id)!.status).toBe("open");
+      expect(db.liveRuns()).toEqual([]);
+    });
+  });
+
+  it("merges once green: now when it is green, queued when its checks run", async () => {
+    const { run, card } = await handed();
+    await runs.answer(card.id, { option: 2 });
+    expect(tracker.log).toContain("merge 41 squash 1f3a9c0");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "merged by the owner" });
+    expect(db.getRun(run.id)!.merged_at).toBeTypeOf("number");
+    expect(events(run.id, "pr.merged")).toHaveLength(1);
+    expect(db.liveRuns()).toEqual([]);
+
+    tracker.log.length = 0;
+    const second = await runs.start(OTHER, "dispatcher");
+    await says(second.id, "READY PR 42");
+    tracker.checks = "pending";
+    const queued = db.openCards().find((c) => c.kind === "report")!;
+    await runs.answer(queued.id, { text: "merge once green" });
+    expect(db.getCard(queued.id)).toMatchObject({ status: "answered", answer: "merge queued" });
+    expect(events(second.id, "merge.queued")).toHaveLength(1);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+  });
+
+  it("refuses a merge of a red pull request, keeps the card and starts nothing", async () => {
+    const { card } = await handed();
+    tracker.checks = "red";
+    await expect(runs.answer(card.id, { option: 2 })).rejects.toThrow("its checks are red");
+    expect(db.getCard(card.id)!.status).toBe("open");
+    expect(db.liveRuns()).toEqual([]);
+  });
+
+  it.each(["merged", "closed"] as const)("closes the card and starts nothing when the pull request %s meanwhile", async (state) => {
+    const { run, card } = await handed();
+    tracker.state = state;
+    const answers = [{ option: 0 }, { option: 1 }, { option: 2 }, { text: "Fix it: add a test" }];
+    for (const [i, answer] of answers.entries()) {
+      // A later card on the run replaces the one before it, so each is answered in turn.
+      if (i) db.openCard({ project: "acme/widgets", run_id: run.id, kind: "report", question: "again", choices: REPORT_CHOICES, status: "open" });
+      const open = db.openCards().find((c) => c.kind === "report")!;
+      await runs.answer(open.id, answer);
+      expect(db.getCard(open.id)).toMatchObject({ status: "answered", answer: state });
+    }
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    expect(events(run.id, "report.moot")).toHaveLength(4);
+  });
+
+  it("only closes the card on a dismiss, as before", async () => {
+    const { run, card } = await handed();
+    await runs.answer(card.id, {});
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "acknowledged" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(events(run.id, "report.back")).toEqual([]);
+  });
+
+  it("says the code host did not answer, and keeps the card", async () => {
+    const { card } = await handed();
+    tracker.silent = true;
+    await expect(runs.answer(card.id, { option: 0 })).rejects.toThrow("the code host did not answer");
+    expect(db.getCard(card.id)!.status).toBe("open");
+    expect(db.liveRuns()).toEqual([]);
   });
 });
 
