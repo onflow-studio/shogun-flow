@@ -299,6 +299,25 @@ describe("the Linear tracker", () => {
     expect(calls.find((c) => c.op === "Comment")!.variables).toEqual({ input: { issueId: "uuid-WID-5", body: "The owner dropped this issue from shogun-flow's board." } });
   });
 
+  it("closes the owner's task to the completed state, the note always said, and refuses when the team has none", async () => {
+    const { t, issues, calls } = linear({ comments: false });
+    await t.complete("WID-5", "The owner did this task.");
+    expect(issues.find((i) => i.identifier === "WID-5")!.state).toBe("Done");
+    expect(calls.find((c) => c.op === "Comment")!.variables).toEqual({ input: { issueId: "uuid-WID-5", body: "The owner did this task." } });
+    const none = fakeLinear();
+    none.states.splice(none.states.findIndex((s) => s.type === "completed"), 1);
+    await expect(linear({}, none).t.complete("WID-12", "done")).rejects.toThrow("the team WID has no completed state");
+  });
+
+  it("takes one label off the owner's task, in any case, and comments only when told to", async () => {
+    const { t, issues, labels, calls } = linear({ comments: false });
+    labels.push({ id: "l-human", name: "Human Task", team: { id: "t-wid" } });
+    issues.find((i) => i.identifier === "WID-12")!.labels = ["bug", "Human Task"];
+    await t.unlabel("WID-12", "human task", "Back to the backlog.");
+    expect(issues.find((i) => i.identifier === "WID-12")).toMatchObject({ state: "Todo", labels: ["bug"] });
+    expect(calls.some((c) => c.op === "Comment")).toBe(false);
+  });
+
   it("closes out a merged issue it moved to In Progress or In Review: it goes to the completed state", async () => {
     const { t, issues } = linear();
     await t.claim("WID-12", "started");

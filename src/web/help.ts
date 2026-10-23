@@ -146,6 +146,7 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
   { kind: "plan ready", answer: "a planner wrote the plan: build it, or not yet" },
   { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait; or a run moved between accounts twice in an hour and hit its usage limit again: wait for the reset, or stop it" },
   { kind: "failed", answer: "the run failed: retry it, or leave it" },
+  { kind: "your task", answer: "an open issue labelled human task, which no agent takes: do it, then Done closes it in the tracker; Not mine sends it back to the backlog" },
 ];
 
 export const OUTCOMES: Array<{ line: string; means: string }> = [

@@ -119,13 +119,8 @@ describe("the run manager", () => {
 });
 
 describe("the API", () => {
-  it("snoozes a card of the project through its route, and lists the snoozed ones apart from the open ones", async () => {
-    const db = new Db(":memory:");
-    db.setSetting(`${P}:started`, "yes");
-    db.insertRun(row("aaaa0001", 7));
-    const card = db.openCard({ project: P, run_id: "aaaa0001", kind: "ask", question: "Which port?" });
-    const other = db.openCard({ project: P, run_id: "aaaa0001", kind: "blocked", question: "No database" });
-    const snoozed: number[] = [];
+  const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
+  const appOf = (db: Db, runs: Partial<RunManager>, mode: "dry" | "live" = "dry") => {
     const project: Served = {
       project: P,
       repo: "/src/widgets",
@@ -133,19 +128,19 @@ describe("the API", () => {
       config: ConfigSchema.parse({ agent: { permissions: "auto" } }),
       tracker: {} as Tracker,
       codeHost: {} as CodeHost,
-      runs: { snooze: (id: number) => void (snoozed.push(id), db.snoozeCard(id, Date.now() + SNOOZE_MS)), mergeLineView: () => [], parks: () => [] } as unknown as RunManager,
+      runs: { mergeLineView: () => [], parks: () => [], ...runs } as unknown as RunManager,
       roles: () => [],
       rolesDir: "",
       phone: { check: () => ({ name: "ntfy", ok: true, detail: "" }) } as unknown as Phone,
       plan: null,
     };
-    const app = makeApi({
+    return makeApi({
       token: "test-token",
       db,
       sessions: { capture: async () => "", attachCommand: (s: string) => `attach ${s}` } as unknown as Sessions,
       projects: () => [project],
       problems: () => [],
-      mode: () => "dry",
+      mode: () => mode,
       setMode: () => {},
       machine: () => ({ loadPerCore: 0, freeMemory: 1, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } }),
       maxAgents: () => 3,
@@ -158,7 +153,16 @@ describe("the API", () => {
       changed: () => {},
       listeners: new Set(),
     });
-    const host = { host: "127.0.0.1:4700", "x-shogun-token": "test-token" };
+  };
+
+  it("snoozes a card of the project through its route, and lists the snoozed ones apart from the open ones", async () => {
+    const db = new Db(":memory:");
+    db.setSetting(`${P}:started`, "yes");
+    db.insertRun(row("aaaa0001", 7));
+    const card = db.openCard({ project: P, run_id: "aaaa0001", kind: "ask", question: "Which port?" });
+    const other = db.openCard({ project: P, run_id: "aaaa0001", kind: "blocked", question: "No database" });
+    const snoozed: number[] = [];
+    const app = appOf(db, { snooze: (id: number) => void (snoozed.push(id), db.snoozeCard(id, Date.now() + SNOOZE_MS)) });
     const p = `/api/p/${encodeURIComponent(P)}`;
     expect((await app.request(`${p}/cards/${card.id}/snooze`, { method: "POST", headers: { ...host, "content-type": "application/json" }, body: "{}" })).status).toBe(200);
     expect(snoozed).toEqual([card.id]);
@@ -170,6 +174,19 @@ describe("the API", () => {
     expect(overview.cards.map((c) => c.id)).toEqual([other.id]);
     expect(overview.snoozed.map((c) => c.id)).toEqual([card.id]);
     expect(overview.projects[0]!.pulse.doing).toBe("1 question for you");
+  });
+
+  it("counts the owner's own task in the inbox, never in Home's sentence nor the project's dot", async () => {
+    const db = new Db(":memory:");
+    db.setSetting(`${P}:started`, "yes");
+    const task = db.openCard({ project: P, run_id: null, issue: "120", kind: "task", question: "#120 Rotate the keys\nis yours: an issue labelled human task, which no agent takes.", detail: "https://github.com/acme/widgets/issues/120" });
+    const app = appOf(db, {}, "live");
+    const overview = (await (await app.request("/api/overview", { headers: host })).json()) as { cards: Card[]; sentence: { kind: string; text: string }; projects: Array<{ pulse: { state: string; sentence: { kind: string } } }> };
+    expect(overview.cards.map((c) => c.id)).toEqual([task.id]);
+    expect(overview.sentence.kind).not.toBe("questions");
+    expect(overview.sentence.text).not.toMatch(/question/);
+    expect(overview.projects[0]!.pulse.state).not.toBe("needs");
+    expect(overview.projects[0]!.pulse.sentence.kind).not.toBe("questions");
   });
 });
 

@@ -19,7 +19,8 @@ const card = (kind: Card["kind"], question: string, over: Partial<BoardCard> = {
 
 describe("the inbox's words", () => {
   it("names every verb in plain words, and a task for a person as the owner's own", () => {
-    expect(Object.values(KIND_LABELS)).toEqual(["Answer", "Allow", "Decide", "Merge", "Retry", "Unblock", "Proposal"]);
+    expect(Object.values(KIND_LABELS)).toEqual(["Answer", "Allow", "Decide", "Merge", "Retry", "Unblock", "Proposal", "Your task"]);
+    expect(kindLabel("DO")).toBe("Your task");
     expect(kindLabel("ANSWER", ["ready"])).toBe("Answer");
     expect(kindLabel("ANSWER", ["Human task", "area: infra"])).toBe("Your task");
     expect(isHumanTask(undefined)).toBe(false);
