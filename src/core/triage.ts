@@ -170,7 +170,7 @@ export function checksText(pr: PrState | null, base: string, prNumber: number | 
   if (!prNumber) return "(no pull request)";
   if (!pr) return `pull request #${prNumber}: not read (the code host did not answer)`;
   const merge = pr.state !== "open" ? pr.state : pr.mergeable === false ? "conflicts with its base" : pr.mergeable === null ? "mergeability unknown yet" : "no conflicts";
-  return [`pull request #${pr.number} (${pr.url}): ${pr.state}, checks ${pr.checks}, ${merge}${pr.held ? ", held by the owner's label" : ""}`, `the base branch is ${base}; its own checks: not read, run gh to see them (see below)`].join("\n");
+  return [`pull request #${pr.number} (${pr.url}): ${pr.state}, head ${pr.head}, checks ${pr.checks}, ${merge}${pr.held ? ", held by the owner's label" : ""}`, `the base branch is ${base}; its own checks: not read, run gh to see them (see below)`].join("\n");
 }
 
 /** The owner's past answers to cards of the kind, for `{{answers}}`, each named by its card (`card 12`: a `precedent`). */
