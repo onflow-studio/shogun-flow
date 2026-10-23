@@ -268,11 +268,11 @@ describe("settings through the API", () => {
   it("writes a project's sections to its shogun.config.json, the machine's to the home", async () => {
     const { home, repo, calls, get, post, p, project, db } = setup();
     const file = join(repo, "shogun.config.json");
-    const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } } });
+    const r = await post(`${p}/config`, { patch: { tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, review: { rounds: 3 }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } } });
     expect(r.status).toBe(200);
     expect(((await r.json()) as { reserved: boolean }).reserved).toBe(false);
     const written = JSON.parse(readFileSync(file, "utf8")) as ReturnType<typeof ConfigSchema.parse>;
-    expect(written).toMatchObject({ tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } });
+    expect(written).toMatchObject({ tracker: { readyLabel: "go", holdLabel: "keep" }, roles: { review: false }, review: { rounds: 3 }, merge: { auto: true, method: "rebase" }, dispatch: { maxAgents: 5, minFreeMemory: 0.2 }, notify: { ntfy: { enabled: false } } });
     // The live config is the same object: the tracker and the runs see the change at once.
     expect(project.config.tracker.readyLabel).toBe("go");
     expect(calls).toEqual(["tracker.setup", "codeHost.setup"]);
@@ -409,10 +409,10 @@ describe("settings through the API", () => {
     expect(JSON.parse(readFileSync(file, "utf8")).tracker).not.toHaveProperty("workingState");
 
     const before = readFileSync(file, "utf8");
-    const bad = await post(`${p}/config`, { patch: { tracker: { kind: "linear" }, dispatch: { maxAgents: 0 }, notify: { ntfy: { enabled: "yes" } } } });
+    const bad = await post(`${p}/config`, { patch: { tracker: { kind: "linear" }, dispatch: { maxAgents: 0 }, review: { rounds: -1 }, notify: { ntfy: { enabled: "yes" } } } });
     expect(bad.status).toBe(400);
     const { fields } = (await bad.json()) as { fields: Record<string, string> };
-    expect(Object.keys(fields).sort()).toEqual(["dispatch.maxAgents", "notify.ntfy.enabled", "tracker.team"]);
+    expect(Object.keys(fields).sort()).toEqual(["dispatch.maxAgents", "notify.ntfy.enabled", "review.rounds", "tracker.team"]);
     expect(fields["tracker.team"]).toBe("a Linear tracker needs tracker.team, the team's key");
     expect(readFileSync(file, "utf8")).toBe(before);
   });
