@@ -4071,6 +4071,107 @@ describe("a pull request waiting for the owner", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("is read by a reviewer, then merged once green, though an idle ci-fixer that already ended ready on it waits on the owner", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    // The ci-fixer resolves it and ends ready while the checks run; then the session idles on the owner's reply.
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Merged main, kept both.\n\nREADY PR 41" });
+    expect(db.getRun(fixer.id)!.status).toBe("checking");
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Nothing more to do on my side." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    tracker.checks = "green";
+    await runs.monitor();
+    // The conflict resolution is read before anything merges: the fixer's hand-over is finished, and the merge waits for the reviewer.
+    expect(merges()).toEqual([]);
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "review" });
+    const again = db.liveRuns()[0]!;
+    expect(again).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(db.runEvents(fixer.id).findLast((e) => e.type === "review.start")!.summary).toContain(`run ${again.id}`);
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.runEvents(again.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
+  });
+
+  it("keeps a queued merge while an idle ci-fixer that ended ready has red checks", async () => {
+    const reviewer = await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for the owner." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "merge.red")).toBe(false);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "card.back")).toBe(false);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", run_id: reviewer.id, snoozed_until: MERGE_QUEUED }]);
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+  });
+
+  it("keeps waiting for a ci-fixer that has not ended ready on it", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Which side should win in health.ts?" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("keeps waiting while a ci-fixer is held on a permission mid-turn after ending ready", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for your reply." });
+    await runs.onHook(fixer.id, "PreToolUse", { tool_name: "Bash", tool_input: { command: "npm test" } });
+    sessions.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+    await runs.onHook(fixer.id, "Notification", { message: "Claude needs your permission to use Bash" });
+    expect(db.getRun(fixer.id)!.status).toBe("waiting");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
+  it("keeps waiting when a ci-fixer ends blocked after an earlier ready outcome", async () => {
+    await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "BLOCKED: I need the owner to decide which fix to keep" });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    expect(db.openCards()).toMatchObject([{ kind: "blocked", run_id: fixer.id }]);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+  });
+
   it("is updated when its base moves, and keeps its review when the update touches none of its files", async () => {
     const reviewer = await kept();
     tracker.behindBase.add(41);
