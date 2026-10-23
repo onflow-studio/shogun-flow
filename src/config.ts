@@ -145,6 +145,12 @@ export const ConfigSchema = z.object({
       on: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
     })
     .prefault({}),
+  review: z
+    .object({
+      /** How many requests for changes send a pull request back to a builder before hand-over. */
+      rounds: z.number().int().min(0).max(10).default(1),
+    })
+    .prefault({}),
   notify: z
     .object({
       /** Whether this project's cards that block a run reach the phone. The phone itself (its topic, server, on or off) is the machine's (`home.ts`). */

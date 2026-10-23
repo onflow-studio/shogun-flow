@@ -29,8 +29,8 @@ export const CLOSED_FILES =
 export const PROMPTS_OFF = "agents act on their own, and a guard refuses known dangerous commands (merging, force-pushing, sudo, reading credentials). this is the mode shogun-flow is built for.";
 export const PROMPTS_ON = "agents edit files freely, and every command they want to run becomes a card in your inbox. safer, and much slower.";
 
-/** The one round of changes: what a reviewer's second ask does. */
-export const SECOND_CHANGES = "a second REVIEW CHANGES hands the pull request to you and never merges";
+/** The review rounds: what a request for changes past `review.rounds` does. */
+export const SECOND_CHANGES = "a request for changes past the review rounds hands the pull request to you and never merges";
 
 /** `text` wrapped at `width` columns, each line after `indent`. */
 function wrap(text: string, width: number, indent: string): string {
