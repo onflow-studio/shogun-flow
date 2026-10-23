@@ -31,6 +31,7 @@ You are in a git worktree of the repository, on branch `{{branch}}`, made from `
 - Make every commit with `git commit`, on a line of its own: it is the one git command that runs outside the sandbox and signs, when the owner signs commits. To bring `{{base}}` in, `git merge --no-commit --no-ff origin/{{base}}`, resolve any conflicts, then `git commit --no-edit`. Never let `git merge`, `cherry-pick`, `rebase`, `revert` or `am` make a commit themselves.
 - Never touch production data, secrets, credentials or infrastructure. If the issue needs that, stop and say so.
 - Decide ordinary things yourself and note the decision in the pull request. Ask only what the owner alone can answer: {{ask}}
+- When the issue asks for a comment on it as part of the work, such as findings or an answer, post it with `shogun-issue comment {{number}} --body-file <file>`, the file in `$TMPDIR`, alone on its line. It works on GitHub and on Linear; do not comment through `gh`, which reaches no Linear issue.
 - Stay on this issue. Something else you notice goes in the pull request description as a note, not in the diff.
 
 ## How to end

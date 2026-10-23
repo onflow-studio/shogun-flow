@@ -446,7 +446,7 @@ A role is a markdown file: a few lines of frontmatter (`name`, `title`, `descrip
 | `at 07:00`, `at 08:30, 18:30`, `at 07:30 mon` | on the project, once per time of day (the machine's local time); with a day of the week, on that day; a day missed is not made up | |
 | `on deploy.failed`, `on pr.red`, any event type | on the project, when the daemon writes the event for it, the event in `{{event}}`; never on an event a run of the role itself wrote | |
 
-Three built-in roles keep a project healthy while nothing else runs. They are off until you turn them on (`default: off` in their file; the switch is on Settings → Roles, or `roles.on` by name), and they read only: they file issues through `gh`, and queue nothing themselves.
+Three built-in roles keep a project healthy while nothing else runs. They are off until you turn them on (`default: off` in their file; the switch is on Settings → Roles, or `roles.on` by name), and they read only: they read and file issues through `shogun-issue` (the same on GitHub and Linear), and queue nothing themselves.
 
 | Role | Runs | What it does |
 | --- | --- | --- |
