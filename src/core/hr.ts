@@ -18,6 +18,7 @@ import { firstLine } from "./outcome.ts";
 import { withoutProposals } from "./proposals.ts";
 import { makeRunDir, writeLaunch, writePrivate } from "./rundir.ts";
 import { fillPrompt, parseRole, placeOf, SINGLE_PLACES, type Place, type Role } from "./roles.ts";
+import { claudeLaunchModel } from "./tiers.ts";
 import type { Agent, AgentSignal, ChatKind, HrMessage, Sessions } from "./types.ts";
 
 /** Where a chat's session is: `none` before the first message, `ended` once its session is gone. */
@@ -374,7 +375,7 @@ export class Chat {
       promptFile,
       // The session cannot write a file and runs no command but its own: nothing is left to ask about.
       permissions: "auto",
-      model: this.d.model(),
+      model: agent.kind === "claude" ? claudeLaunchModel({ base: this.d.model() }) : this.d.model(),
       env,
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,

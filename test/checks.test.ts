@@ -119,10 +119,10 @@ describe("the models the setup names", () => {
       ok: true,
       warn: true,
       detail: "codex does not offer gpt-5.1-codex-mini (tiers.low.codex.model); gpt-5.3-codex (role reviewer): runs on it start on codex's default model instead",
-      fix: "name a model codex offers (gpt-6-sol, gpt-6-sol-mini), or leave it out for codex's default",
+      fix: "name a model codex offers (gpt-6-sol, gpt-6-sol-mini), or leave it out to use codex's default",
     });
-    // Claude cannot say what it offers: nothing to check.
-    expect(checks.find((c) => c.name === "claude models")).toBeUndefined();
+    // Claude cannot list its models, but the effective tier and fallback choices are still visible.
+    expect(checks.find((c) => c.name === "claude models")?.detail).toBe("low: sonnet, medium: sonnet, high: opus, xhigh: opus; fallback: sonnet");
   });
 
   it("passes when every model named is offered, and says nothing when the agent cannot tell", async () => {
@@ -134,6 +134,12 @@ describe("the models the setup names", () => {
     // The default table names no Codex model: nothing to go stale.
     const defaults = await runChecks(tmpdir(), ["codex"], ConfigSchema.parse({ agent: { kind: "codex" }, tiers: {} }), { get: () => undefined } as never, "darwin", ok, { models: offered });
     expect(defaults.find((c) => c.name === "codex models")).toBeUndefined();
+  });
+
+  it("shows the built-in fallback when Claude has no model or tiers configured", async () => {
+    const defaults = ConfigSchema.parse({ agent: { kind: "claude" } });
+    const checks = await runChecks(tmpdir(), ["claude"], defaults, { get: () => undefined } as never, "darwin", ok);
+    expect(checks.find((c) => c.name === "claude models")?.detail).toBe("low: sonnet, medium: sonnet, high: sonnet, xhigh: sonnet; fallback: sonnet");
   });
 
   it("reads what Codex offers from the models cache in its home", () => {

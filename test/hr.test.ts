@@ -187,6 +187,7 @@ describe("the HR chat", () => {
     const dir = join(paths.data, "hr", hrId());
     const script = readFileSync(join(dir, "launch.sh"), "utf8");
     expect(script).toContain("SHOGUN_HR='1'");
+    expect(script).toContain("--model 'sonnet'");
     expect(script).toContain("--disallowedTools=");
     expect(script).not.toContain(KEY);
     const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as { permissions: { deny: string[] } };
