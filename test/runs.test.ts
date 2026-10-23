@@ -3162,6 +3162,46 @@ describe("a ci-fixer", () => {
     expect(db.touchStats(7).merged).toBe(1);
   });
 
+  it("starts a builder on the pull request when the owner answers the card of the ended ci-fixer with fix it in this PR", async () => {
+    const builder = await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    const card = db.openCards()[0]!;
+    expect(card).toMatchObject({ kind: "blocked", run_id: fixer!.id });
+    expect(db.liveRuns()).toEqual([]);
+
+    await runs.answer(card.id, { text: "fix it in this PR" });
+    const [fix] = db.liveRuns();
+    expect(fix).toMatchObject({ role: "builder", pr: 41, branch: builder.branch, issue: "7" });
+    expect(db.runEvents(fix!.id).map((e) => e.type)).toContain("run.start");
+    expect(prompt(fix!.id)).toContain("a ci-fixer already ran on it today");
+    expect(prompt(fix!.id)).toContain("fix it in this PR");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent to a builder" });
+    expect(db.runEvents(fixer!.id).filter((e) => e.type === "blocked.fix")).toHaveLength(1);
+  });
+
+  it("starts nothing when the owner answers that card with stop the run", async () => {
+    await ready();
+    tracker.checks = "red";
+    await runs.monitor();
+    const [fixer] = db.liveRuns();
+    tracker.checks = "green";
+    await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.answer(db.openCards()[0]!.id, {});
+    tracker.checks = "red";
+    await runs.monitor();
+    const card = db.openCards()[0]!;
+    await runs.answer(card.id, { text: "stop the run" });
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "stop the run" });
+  });
+
   it("queues the issue the owner wants fixed first and stops the run, whose pull request then waits", async () => {
     await ready();
     tracker.checks = "red";
