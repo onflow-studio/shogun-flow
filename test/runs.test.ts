@@ -31,7 +31,9 @@ class FakeTracker implements Tracker, CodeHost {
   failed: string[] = [];
   /** The base branch's checks at its head. */
   base: BaseChecks = { head: "deadbeef1234", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
-  baseChecks = async () => this.base;
+  /** The workflow each read of the base was asked to leave out. */
+  baseAsked: Array<string | null | undefined> = [];
+  baseChecks = async (_base?: string, workflow?: string | null) => (this.baseAsked.push(workflow), this.base);
   rerunChecks = async (pr: number) => void this.log.push(`rerun ${pr}`);
   /** A parked issue's probe reads these: an issue or a pull request anywhere the login can read. */
   issueState: (repo: string, n: number) => Promise<"open" | "closed" | null> = async () => null;
@@ -5097,6 +5099,24 @@ describe("the deploys", () => {
     await runs.monitor();
     expect(db.getCard(again!.id)).toMatchObject({ status: "dismissed", answer: "pull request #41 is live" });
     expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live" }]);
+  });
+
+  it("starts no base ci-fixer for a deploy that failed with the code's checks green: the card is the deploy's, and the base is read without the deploy workflow's jobs", async () => {
+    const run = await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    // The base as the code host reports it: the deploy's smoke job is not among the checks that test the code.
+    tracker.base = { head: "deadbeef1234", checks: "green", failed: [], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+    const other = await runs.start(OTHER, "dispatcher");
+    tracker.checks = "red";
+    tracker.failed = ["Smoke check production"];
+    await runs.onHook(other.id, "Stop", { last_assistant_message: "READY PR 42" });
+    await runs.monitor();
+    expect(tracker.baseAsked.length).toBeGreaterThan(0);
+    expect(new Set(tracker.baseAsked)).toEqual(new Set(["deploy.yml"]));
+    expect(types(run.id)).toContain("deploy.failed");
+    expect(types(other.id)).not.toContain("base.red");
+    expect(db.liveRuns().filter((r) => r.issue.startsWith("base-"))).toEqual([]);
+    expect(db.openCards().filter((c) => c.kind === "stuck")).toMatchObject([{ run_id: null, issue: "7" }]);
   });
 
   it("gives the base to a ci-fixer from the card", async () => {

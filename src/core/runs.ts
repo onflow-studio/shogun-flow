@@ -1685,7 +1685,7 @@ export class RunManager {
   private async baseState(): Promise<BaseChecks | null> {
     if (!this.d.codeHost.baseChecks) return null;
     if (this.baseAsked.at && Date.now() - this.baseAsked.at < (this.d.followEveryMs ?? 180_000)) return this.baseAsked.value;
-    const value = await this.d.codeHost.baseChecks(this.d.baseBranch).catch(() => null);
+    const value = await this.d.codeHost.baseChecks(this.d.baseBranch, this.d.deployWorkflow?.() ?? null).catch(() => null);
     this.baseAsked = { at: Date.now(), value };
     return value;
   }
