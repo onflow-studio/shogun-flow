@@ -111,9 +111,6 @@ export const EXHAUSTED_FOR_MS = 5 * 3_600_000;
 export const WINDOW_5H_MS = 5 * 3_600_000;
 export const WINDOW_7D_MS = 7 * 86_400_000;
 
-/** The one implicit account an agent has when the owner configured none: the owner's own login. */
-export const OWN_ACCOUNT = "own";
-
 /** The name an account's folder is written under in `~/.shogun/accounts/`: letters, digits and dashes. */
 export const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 

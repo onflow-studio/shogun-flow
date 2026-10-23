@@ -28,8 +28,6 @@ const CHOICE_MAX = 40;
 const CHOICES = { min: 2, max: 3 };
 /** The turns a triage session gets: the answer, and a few `gh` reads before it. */
 export const TRIAGE_TURNS = 8;
-/** The label the inbox shows the agent's own text behind, on a card triage rewrote. */
-export const SHOW_NOTE = "show the agent's note";
 
 /**
  * The cards triage reads. Never an `idle` one (the daemon resumes or stops the session itself), a
