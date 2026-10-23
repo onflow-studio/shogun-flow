@@ -5,7 +5,7 @@ import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumb
 import { sampleMinute, type UsageSample } from "./accounts.ts";
 import type { BedrockTokens } from "./bedrock.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, MERGE_QUEUED, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, MERGE_QUEUED, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -75,7 +75,7 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null, report_state: r.report_state ? JSON.parse(String(r.report_state)) as ReportState : null, reread_heads: r.reread_heads ? JSON.parse(String(r.reread_heads)) as string[] : [] };
 }
 
 function triageRule(r: Row): TriageRule {
@@ -104,6 +104,8 @@ export class Db {
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
     for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
     if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
+    if (!cardColumns.includes("report_state")) this.db.exec("ALTER TABLE cards ADD COLUMN report_state TEXT");
+    if (!cardColumns.includes("reread_heads")) this.db.exec("ALTER TABLE cards ADD COLUMN reread_heads TEXT");
     // The product manager's open proposals were inbox cards (`proposal`); they are What's next's suggestions now.
     this.db.exec(`UPDATE cards SET kind = 'suggestion' WHERE kind = 'proposal' AND status IN ('open', 'pending') AND EXISTS (SELECT 1 FROM settings s WHERE s.key = cards.project || ':hr.proposal:' || cards.id AND s.value LIKE '{"kind":"issue"%')`);
     // Each transcript is charged to the account its session ran on; an older row takes its run's account, the best known.
@@ -593,21 +595,40 @@ export class Db {
    * run or issue is replaced, so nothing stacks duplicates, unless `replace` is false. `pending`
    * while triage reads it: open to nobody yet.
    */
-  openCard(c: { project: string; run_id: string | null; issue?: string | null; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean; status?: "open" | "pending" }): Card {
+  openCard(c: { project: string; run_id: string | null; issue?: string | null; kind: CardKind; question: string; detail?: string | null; choices?: Choice[]; recommended?: number | null; replace?: boolean; status?: "open" | "pending"; report_state?: ReportState | null }): Card {
     const issue = c.issue ?? null;
     if (c.replace !== false) {
       if (c.run_id) this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id = ? AND kind = ? AND status IN ('open', 'pending')").run(Date.now(), c.run_id, c.kind);
       else this.db.prepare("UPDATE cards SET status = 'dismissed', answer = 'replaced', answered_at = ? WHERE run_id IS NULL AND project = ? AND issue IS ? AND kind = ? AND status IN ('open', 'pending')").run(Date.now(), c.project, issue, c.kind);
     }
     const r = this.db
-      .prepare("INSERT INTO cards (project, run_id, issue, ts, kind, question, detail, choices, recommended, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(c.project, c.run_id, issue, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null, c.status ?? "open");
+      .prepare("INSERT INTO cards (project, run_id, issue, ts, kind, question, detail, choices, recommended, status, report_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(c.project, c.run_id, issue, Date.now(), c.kind, c.question, c.detail ?? null, JSON.stringify(c.choices ?? []), c.recommended ?? null, c.status ?? "open", c.report_state ? JSON.stringify(c.report_state) : null);
     return this.getCard(Number(r.lastInsertRowid))!;
   }
 
   getCard(id: number): Card | null {
     const r = this.db.prepare("SELECT * FROM cards WHERE id = ?").get(id) as Row | undefined;
     return r ? card(r) : null;
+  }
+
+  /** Report cards still in play, including ones folded under a hold or a queued merge. */
+  reportCards(runIds: string[]): Card[] {
+    return runIds.flatMap((id) => (this.db.prepare("SELECT * FROM cards WHERE run_id = ? AND kind = 'report' AND status IN ('open', 'pending')").all(id) as Row[]).map(card));
+  }
+
+  setReportState(id: number, state: ReportState, reread = false): void {
+    const heads = this.getCard(id)?.reread_heads ?? [];
+    this.db.prepare("UPDATE cards SET report_state = ?, reread_heads = ? WHERE id = ?").run(JSON.stringify(state), JSON.stringify(reread ? [...heads, state.head] : heads), id);
+  }
+
+  noteStaleReport(id: number, head: string): boolean {
+    const c = this.getCard(id);
+    if (!c || c.status !== "open") return false;
+    const note = `This card's text is older than the current head ${head.slice(0, 9)}.`;
+    if (c.detail?.includes(note)) return false;
+    this.db.prepare("UPDATE cards SET detail = ? WHERE id = ?").run(`${c.detail ?? ""}\n\n${note}`.trim(), id);
+    return true;
   }
 
   /**

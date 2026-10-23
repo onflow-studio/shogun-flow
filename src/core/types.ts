@@ -526,6 +526,8 @@ export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "r
  */
 export type TriageVerdict = "handled" | "question" | "note" | "failed";
 
+export type ReportState = Pick<PrState, "head" | "checks" | "mergeable">;
+
 export interface Choice {
   label: string;
   description?: string;
@@ -556,6 +558,10 @@ export interface Card {
   triage: TriageVerdict | null;
   /** The card as the agent wrote it, kept when triage rewrote it, so the owner can still read the agent's note. */
   before: { question: string; detail: string | null; choices: Choice[] } | null;
+  /** Pull request state when this report's words were written. */
+  report_state?: ReportState | null;
+  /** Heads whose changed state triage has already read again. */
+  reread_heads?: string[];
   /** The situation in triage's few words, on a card it handled or asked about: what a rule is made of. */
   pattern?: string | null;
   /** The owner snoozed it: out of the inbox, the counts and the phone until then, back as new after. Null otherwise. */

@@ -152,6 +152,15 @@ describe("classifyMessage", () => {
     expect(classifyMessage("BLOCKED: waiting\nREADY PR 3")).toEqual({ kind: "ready", pr: 3 });
     expect(classifyMessage("I will end with READY PR 3 once it is green")).toEqual({ kind: "none" });
   });
+
+  it("reads a builder done without a pull request, the last outcome winning", () => {
+    expect(classifyMessage("Findings are on the issue.\n\nDONE: the spike found the cache is the slow part")).toEqual({ kind: "done", note: "the spike found the cache is the slow part" });
+    expect(classifyMessage("**DONE: posted the findings**")).toEqual({ kind: "done", note: "posted the findings" });
+    expect(classifyMessage("DONE: nothing to change\nBLOCKED: the logs are private")).toEqual({ kind: "blocked", reason: "the logs are private" });
+    expect(classifyMessage("BLOCKED: waiting\nDONE: answered on the issue")).toEqual({ kind: "done", note: "answered on the issue" });
+    expect(classifyMessage("DONE: no change\nREADY PR 3")).toEqual({ kind: "ready", pr: 3 });
+    expect(classifyMessage("I will say DONE: once it is posted")).toEqual({ kind: "none" });
+  });
 });
 
 describe("messageTail", () => {
