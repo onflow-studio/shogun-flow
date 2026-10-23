@@ -464,6 +464,18 @@ it("allows a refused host through the card answer and writes project settings", 
   expect((await post(`${p}/cards/${ordinary.id}/answer`, { option: 0 })).status).toBe(200);
   expect((await post(`${p}/cards/${ordinary.id}/answer`, { text: "allow node.js" })).status).toBe(200);
   expect(answered).toEqual(["option 0", "allow node.js"]);
+  // A card with an allow-host choice beside the agent's own "Allow …" option: only the host's choice is a host allow.
+  const mixed = db.openCard({ project: P, run_id: run.id, kind: "ask", question: "May I overwrite the data file?", choices: [{ label: "Allow overwrite" }, { label: "allow data.example.org for this project" }], replace: false });
+  expect((await post(`${p}/cards/${mixed.id}/answer`, { option: 0 })).status).toBe(200);
+  expect((await post(`${p}/cards/${mixed.id}/answer`, { text: "allow it" })).status).toBe(200);
+  expect((await post(`${p}/cards/${mixed.id}/answer`, { text: "allow package.json" })).status).toBe(200);
+  expect(answered).toEqual(["option 0", "allow node.js", "option 0", "allow it", "allow package.json"]);
+  expect((await post(`${p}/cards/${mixed.id}/answer`, { text: "allow localhost" })).status).toBe(400);
+  expect((await post(`${p}/cards/${mixed.id}/answer`, { text: "allow 127.0.0.1:4700" })).status).toBe(400);
+  expect(answered).toHaveLength(5);
+  expect(project.config.agent.hosts).toEqual([]);
+  expect(db.getCard(mixed.id)?.status).toBe("open");
+  db.closeCard(mixed.id, "dismissed", "not this test's");
   const forged = db.openCard({ project: P, run_id: run.id, kind: "ask", question: "Can I reach this host?", choices: [{ label: "allow other.example.org for this project" }], replace: false });
   expect((await post(`${p}/cards/${forged.id}/answer`, { option: 0 })).status).toBe(400);
   expect(project.config.agent.hosts).toEqual([]);

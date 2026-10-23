@@ -16,7 +16,7 @@ import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
-import { allowable, allowLabel, hostOfChoice } from "../core/hosts.ts";
+import { allowable, allowLabel, closedHost, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
@@ -1068,12 +1068,13 @@ export function makeApi(d: ApiDeps): Hono {
       const choiceHost = hostOfChoice(choice.label);
       return choiceHost !== null && choice.label === allowLabel(choiceHost);
     });
-    const offered = host && card.choices.some((choice) => choice.label === allowLabel(host));
-    if (offersAllow && host) {
+    const offered = host !== null && card.choices.some((choice) => choice.label === allowLabel(host));
+    // Only an answer naming a host the card offers, or one this machine never opens, is a host allow: "Allow overwrite" or "allow it" is the agent's.
+    if (offersAllow && host && (offered || closedHost(host))) {
       if (card.status !== "open") return c.json({ error: "this card is no longer open" }, 400);
       if (!allowable(host)) return c.json({ error: "this machine stays closed to sessions" }, 400);
       const run = card.run_id ? db.getRun(card.run_id) : null;
-      if (!run || !offered || !p.runs.wasRefused(run, host)) return c.json({ error: "this host was not refused on this run" }, 400);
+      if (!run || !p.runs.wasRefused(run, host)) return c.json({ error: "this host was not refused on this run" }, 400);
       if (!p.config.agent.hosts.some((item) => item.toLowerCase() === host)) {
         const updated = await applyConfig(p, { agent: { hosts: [...p.config.agent.hosts, host] } }, "owner");
         if (updated.status !== 200) return c.json(updated.body, updated.status);

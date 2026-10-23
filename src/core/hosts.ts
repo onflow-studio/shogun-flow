@@ -11,6 +11,12 @@ export function allowable(host: string): boolean {
   return !labels.includes("localhost") && !LOOPBACK.includes(host.toLowerCase());
 }
 
+/** A host no answer opens: this machine's names, anything under `localhost`, an IP literal, with or without a port. */
+export function closedHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[([^\]]*)\](?::\d+)?$/, "$1").replace(/^([^:]*):\d+$/, "$1");
+  return name === "localhost" || name.endsWith(".localhost") || isIP(name) !== 0;
+}
+
 export function fetchHosts(command: string): string[] {
   const found: string[] = [];
   for (const match of command.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowable, allowedBy, allowLabel, ANOTHER_SOURCE, fetchHosts, hostOfChoice, namesHost, refusedHosts } from "../src/core/hosts.ts";
+import { allowable, allowedBy, allowLabel, ANOTHER_SOURCE, closedHost, fetchHosts, hostOfChoice, namesHost, refusedHosts } from "../src/core/hosts.ts";
 
 describe("refused network hosts", () => {
   it("reads sandbox violations and proxy refusals, deduplicating safe DNS names", () => {
@@ -15,6 +15,8 @@ describe("refused network hosts", () => {
   it("only proposes exact DNS hosts outside the machine", () => {
     for (const host of ["localhost", "foo.localhost", "127.0.0.1", "0.0.0.0", "[::1]", "192.168.1.1", "data.example.org:443", "data.example.org/path", "*.example.org", "-bad.example.org"]) expect(allowable(host)).toBe(false);
     expect(allowable("data.example.org")).toBe(true);
+    for (const host of ["localhost", "LOCALHOST:4700", "foo.localhost", "127.0.0.1", "127.0.0.1:4700", "0.0.0.0", "[::1]", "[::1]:80", "::1", "192.168.1.1"]) expect(closedHost(host)).toBe(true);
+    for (const host of ["overwrite", "it", "package.json", "data.example.org"]) expect(closedHost(host)).toBe(false);
     expect(fetchHosts("curl https://data.example.org/file https://127.0.0.1:4700" )).toEqual(["data.example.org"]);
     expect(allowedBy("data.example.org", ["*.example.org"])).toBe(true);
     expect(allowedBy("example.org", ["*.example.org"])).toBe(false);
