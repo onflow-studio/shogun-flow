@@ -5481,6 +5481,23 @@ describe("a builder that only waits for other work of the project", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("does not queue a blocker again after a run here merged it while the tracker still says open", async () => {
+    await block("waits for #8: it adds the table this reads");
+    await runs.queueBlockers(new Set(["8"]), () => "ready");
+    expect(db.setting("acme/widgets:blocker:8")).toBeNull();
+
+    const other = await runs.start(OTHER, "dispatcher");
+    db.updateRun(other.id, { status: "done", outcome: "ready", pr: 42, merged_at: Date.now(), ended_at: Date.now() });
+    tracker.log.length = 0;
+    let queueAsCalls = 0;
+    await runs.queueBlockers(new Set(), () => { queueAsCalls++; return "ready"; });
+
+    expect(queueAsCalls).toBe(0);
+    expect(tracker.log).toEqual([]);
+    expect(db.issueRuns("acme/widgets", "8").map((run) => run.id)).toEqual([other.id]);
+    expect(db.setting("acme/widgets:blocker:8")).toBeNull();
+  });
+
   it("queues it to plan when queueAs says so, and leaves one on its way, parked itself, closed or held", async () => {
     await block("waits for #8");
     await runs.queueBlockers(new Set(["8"]), () => "ready");

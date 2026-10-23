@@ -4783,7 +4783,7 @@ export class RunManager {
       if (!park.auto || park.probe.kind !== "work") continue;
       const id = park.probe.issue;
       const key = `${project}:${BLOCKER}${id}`;
-      if (onTheWay.has(id) || this.parkOf(id) || db.setting(key)) continue;
+      if (onTheWay.has(id) || this.parkOf(id) || db.setting(key) || db.issueRuns(project, id).some((r) => r.merged_at != null)) continue;
       const blocker = await tracker.issue(id).catch(() => null);
       if (!blocker || blocker.closed || pullRequestNumber(blocker)) continue;
       const as = queueAs(blocker);
