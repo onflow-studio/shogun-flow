@@ -20,6 +20,8 @@ class FakeTracker implements Tracker, CodeHost {
   kind = "fake";
   log: string[] = [];
   checks: PrState["checks"] = "green";
+  head = "1f3a9c0";
+  mergeable: PrState["mergeable"] = true;
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
@@ -33,7 +35,7 @@ class FakeTracker implements Tracker, CodeHost {
   open = async () => [ISSUE];
   mark = async () => {};
   prForBranch = async () => null;
-  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: "1f3a9c0", mergeable: true, held: false, files: ["src/health.ts"] } : null);
+  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: this.head, mergeable: this.mergeable, held: false, files: ["src/health.ts"] } : null);
   merge = async () => {};
   updateBranch = async () => {};
   behind = async () => false;
@@ -210,7 +212,7 @@ describe("what the prompt gets", () => {
     expect(feedText([{ id: 2, project: "p", run_id: "r", ts: 0, actor: "agent", type: "turn.end", summary: "BLOCKED: x" }, { id: 1, project: "p", run_id: "r", ts: 0, actor: "agent", type: "tool", summary: "Bash: pnpm test" }])).toBe("00:00 agent tool: Bash: pnpm test\n00:00 agent turn.end: BLOCKED: x");
     expect(feedText([])).toBe("(nothing yet)");
     expect(checksText(null, "main", null)).toBe("(no pull request)");
-    expect(checksText({ number: 41, url: "u", state: "open", checks: "red", branch: "b", head: "h", mergeable: false, held: false, files: null }, "main", 41)).toMatch(/^pull request #41 \(u\): open, checks red, conflicts with its base\nthe base branch is main/);
+    expect(checksText({ number: 41, url: "u", state: "open", checks: "red", branch: "b", head: "h", mergeable: false, held: false, files: null }, "main", 41)).toMatch(/^pull request #41 \(u\): open, head h, checks red, conflicts with its base\nthe base branch is main/);
     expect(answersText([])).toBe("(none yet)");
     expect(answersText([{ question: "which framework", answer: "the one in package.json", ts: 0 }])).toBe('- 1970-01-01: asked "which framework" → answered "the one in package.json"');
     expect(answersText([{ id: 12, question: "which framework", answer: "the one in package.json", ts: 0 }])).toBe('- card 12, 1970-01-01: asked "which framework" → answered "the one in package.json"');
@@ -427,6 +429,111 @@ describe("triage on a card", () => {
     expect(item).toMatchObject({ verb: "MERGE", group: "merge", what: "The health endpoint is built, reviewed and green.", needs: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", prUrl: "https://github.com/acme/widgets/pull/41" });
     expect(item.note).toMatch(/^#7 Add a health endpoint: pull request #41 is ready/);
     expect(ntfyMessage("topic", now, db.getRun(run.id)!)).toBeNull();
+  });
+
+  it("reads a held report again when its head changes, and only once on that head", async () => {
+    let line = "The health endpoint is ready at the old head.";
+    verdict = async () => json({ verdict: "question", line });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    expect(db.getCard(card.id)!.report_state).toEqual({ head: "1f3a9c0", checks: "green", mergeable: true });
+    tracker.checks = "pending";
+    await runs.monitor();
+    expect(db.openCards(run.id)).toEqual([]);
+    tracker.head = "5a6b7c8";
+    line = "The health endpoint is ready at the new head.";
+    tracker.checks = "green";
+    await runs.monitor();
+    await vi.waitFor(() => expect(db.getCard(card.id)!.question).toBe(line));
+    expect(db.runEvents(run.id).filter((e) => e.type === "card.held" || e.type === "card.back").map((e) => e.type)).toEqual(["card.back", "card.held"]);
+    expect(db.getCard(card.id)!.report_state).toEqual({ head: "5a6b7c8", checks: "green", mergeable: true });
+    expect(events("triage.again").map((e) => e.summary)).toContain(`report: card ${card.id} read once more, pull request #41 head changed`);
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(events("triage.again").filter((e) => e.summary.includes(`card ${card.id} `))).toHaveLength(1);
+  });
+
+  it("brings back an unchanged held report without reading it again", async () => {
+    verdict = async () => json({ verdict: "question", line: "The health endpoint is ready." });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    tracker.checks = "pending";
+    await runs.monitor();
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(db.getCard(card.id)!.question).toBe("The health endpoint is ready.");
+    expect(prompts).toHaveLength(1);
+    expect(events("triage.again")).toEqual([]);
+  });
+
+  it("reads changed checks on the same head once", async () => {
+    let line = "The checks are green.";
+    verdict = async () => json({ verdict: "question", line });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    tracker.checks = "red";
+    line = "The checks are red.";
+    await runs.monitor();
+    await vi.waitFor(() => expect(db.getCard(card.id)!.question).toBe(line));
+    expect(events("triage.again").map((e) => e.summary)).toContain(`report: card ${card.id} read once more, pull request #41 checks changed`);
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(events("triage.again").filter((e) => e.summary.includes(`card ${card.id} `))).toHaveLength(1);
+  });
+
+  it("does not count an unknown conflict state as a change, so the head's one read is kept", async () => {
+    let line = "The checks are green.";
+    verdict = async () => json({ verdict: "question", line });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    tracker.mergeable = null;
+    await runs.monitor();
+    expect(prompts).toHaveLength(1);
+    expect(events("triage.again")).toEqual([]);
+    expect(db.getCard(card.id)!.report_state).toEqual({ head: "1f3a9c0", checks: "green", mergeable: true });
+    tracker.checks = "red";
+    line = "The checks are red.";
+    await runs.monitor();
+    await vi.waitFor(() => expect(db.getCard(card.id)!.question).toBe(line));
+    expect(events("triage.again").map((e) => e.summary)).toContain(`report: card ${card.id} read once more, pull request #41 checks changed`);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("refreshes a queued merge card before bringing it back", async () => {
+    let line = "The health endpoint is ready at the old head.";
+    verdict = async () => json({ verdict: "question", line });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    tracker.checks = "pending";
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.head = "5a6b7c8";
+    tracker.checks = "red";
+    line = "The updated pull request has a red check.";
+    await runs.monitor();
+    await vi.waitFor(() => expect(db.getCard(card.id)!.question).toBe(line));
+    expect(events("card.back")).toHaveLength(1);
+    expect(events("triage.again").map((e) => e.summary)).toContain(`report: card ${card.id} read once more, pull request #41 head, checks changed`);
+  });
+
+  it("notes an older head in the detail when triage is off", async () => {
+    off = ["triage"];
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id)[0]!;
+    tracker.head = "5a6b7c8";
+    await runs.monitor();
+    expect(db.getCard(card.id)!.detail).toContain("This card's text is older than the current head 5a6b7c8.");
+    expect(db.getCard(card.id)!.question).toBe(card.question);
   });
 
   it("an idle card never reaches triage, and a permission goes straight through", async () => {
