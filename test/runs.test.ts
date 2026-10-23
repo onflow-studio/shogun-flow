@@ -4100,6 +4100,26 @@ describe("a pull request waiting for the owner", () => {
     expect(db.runEvents(again.id).findLast((e) => e.type === "pr.merged")!.summary).toContain("pull request #41 merged (squash) by the owner");
   });
 
+  it("keeps a queued merge while an idle ci-fixer that ended ready has red checks", async () => {
+    const reviewer = await kept();
+    tracker.mergeable = false;
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(await runs.mergeByOwner(41)).toBe("queued");
+    tracker.mergeable = true;
+    tracker.checks = "pending";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "READY PR 41" });
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Waiting for the owner." });
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "merge.red")).toBe(false);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "card.back")).toBe(false);
+    expect(db.snoozedCards()).toMatchObject([{ kind: "report", run_id: reviewer.id, snoozed_until: MERGE_QUEUED }]);
+    expect(db.getRun(fixer.id)!.status).toBe("idle");
+  });
+
   it("keeps waiting for a ci-fixer that has not ended ready on it", async () => {
     await kept();
     tracker.mergeable = false;

@@ -3223,7 +3223,7 @@ export class RunManager {
         this.d.changed();
         continue;
       }
-      if (working.some((r) => !this.handedBack(r, pr)) || this.rereads().has(pr)) continue;
+      if (working.length || this.rereads().has(pr)) continue;
       // A merge queued while a re-read was still at work goes in only if that re-read passed it; otherwise the card is the owner's question again.
       // One queued after the verdict was in goes in once green, as the owner's click does.
       const { after } = this.roundOf(pr);
