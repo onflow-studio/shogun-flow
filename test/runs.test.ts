@@ -1850,6 +1850,17 @@ describe("a review", () => {
     expect(db.runEvents(first.next!.id).some((e) => e.type === "review.changes")).toBe(false);
   });
 
+  it("does not say review rounds are used up when no builder can start", async () => {
+    const first = await built();
+    const roles = deps.roles;
+    deps.roles = () => roles().filter((role) => role.name !== "builder");
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.runEvents(first.next!.id).find((e) => e.type === "review.warn")!.summary).toContain("no role builds");
+    expect(db.openCards()[0]!.question).toContain("the reviewer asks for changes: add a test");
+    expect(db.openCards()[0]!.question).not.toContain("review rounds used up");
+  });
+
   it("sends three rounds back, carrying every earlier finding, then hands over", async () => {
     reviewRounds = 3;
     let { next } = await built();

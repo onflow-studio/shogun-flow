@@ -1945,7 +1945,11 @@ export class RunManager {
     }
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
-    if (asks.length) return this.finishReady(run, pr, url, `${asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; ")}; review rounds used up (${Math.min(earlierRounds, maxRounds)} of ${maxRounds})`);
+    if (asks.length) {
+      const findings = asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; ");
+      const usedUp = earlierRounds >= maxRounds ? `; review rounds used up (${Math.min(earlierRounds, maxRounds)} of ${maxRounds})` : "";
+      return this.finishReady(run, pr, url, `${findings}${usedUp}`);
+    }
     // Only a role that said REVIEW OK passes it: one that ended without a verdict did not review it, and merging stays the owner's.
     const passed = review?.kind === "ok" || round.some((r) => r.id !== run.id && r.outcome === "ok");
     if (!passed) return this.finishReady(run, pr, url, `no verdict from ${[...new Set(round.map((r) => r.role))].join(", ")}`);
