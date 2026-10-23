@@ -288,6 +288,15 @@ describe("a run", () => {
     expect(db.runEvents(run.id).find((e) => e.type === "turn.end")!.summary).toBe("DONE: the spike found the cache is the slow part");
   });
 
+  it("reads a pull request found on the branch when a builder says DONE without naming it", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.prForBranch = async (branch: string) => (branch === run.branch ? 41 : null);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "DONE: fixed the review's points" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 41 });
+    expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
+    expect(db.openCards().map((card) => card.question)).toEqual([expect.stringContaining("pull request #41 is ready")]);
+  });
+
   it("ends on a green pull request handed to the owner", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "Stop", { last_assistant_message: "Opened the pull request.\n\nREADY PR 41" });
@@ -1891,6 +1900,20 @@ describe("a review", () => {
     expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body; review rounds used up (1 of 1)");
     expect(card!.detail).toContain("The test is there but asserts nothing.");
     expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+  });
+
+  it("verifies a builder's existing pull request after DONE instead of releasing the issue", async () => {
+    const first = await built();
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    const [builder] = db.liveRuns();
+    expect(builder).toMatchObject({ role: "builder", pr: 41 });
+
+    await says(builder!.id, "DONE: fixed the review's points");
+
+    expect(db.getRun(builder!.id)).toMatchObject({ status: "done", outcome: "review", pr: 41 });
+    expect(db.liveRuns()).toMatchObject([{ role: "reviewer", pr: 41 }]);
+    expect(tracker.log).toEqual(["claim 7"]);
+    expect(db.openCards()).toEqual([]);
   });
 
   it("hands the first request for changes to the owner when review.rounds is 0", async () => {

@@ -1345,7 +1345,9 @@ export class RunManager {
       this.setStatus(run, "idle");
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message) });
     } else if (outcome.kind === "done" && place === "build" && !this.onProject(run)) {
-      await this.finishNoPr(run, outcome.note, message);
+      const pr = run.pr ?? (await this.ownPr(run));
+      if (pr === null) await this.finishNoPr(run, outcome.note, message);
+      else await this.verify(run, pr);
     } else if (limit) {
       await this.stoppedOnLimit(run, limit, Date.now());
     } else if (apiError) {
