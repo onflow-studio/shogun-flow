@@ -2762,7 +2762,9 @@ export class RunManager {
    * said before no longer counts); `merge` is the owner's merge (`mergeByOwner`), queued until the
    * pull request is up to date and green. Both in that order when asked. A pull request merged or
    * closed meanwhile closes the card and starts nothing. A refusal throws and the card stays open,
-   * unless something was done already. The card closes with what was done as its label.
+   * unless something was done already. The card closes with what was done as its label; a merge
+   * that is queued or updating leaves it open instead, folded under queued like the Merge page's
+   * click, so the card is back if that merge does not go through.
    */
   private async answerReport(card: Card, run: Run, asked: string, typed: boolean, by: string, close: (as: string) => void): Promise<void> {
     const pr = run.pr!;
@@ -2788,6 +2790,10 @@ export class RunManager {
     }
 
     const done: string[] = [];
+    // A merge that goes in closes the card with the rest of the pull request's (`mergedByOwner`). One queued stays open, folded under
+    // `queued` (`syncQueued`), so it is the owner's question again if the merge does not go through.
+    let waiting = false;
+    let merged = false;
     try {
       for (const action of actions) {
         if (action === "back") {
@@ -2803,14 +2809,20 @@ export class RunManager {
           if (!(await this.startReaders(run, pr, readers, "the owner asked"))) throw new Error(`pull request #${pr} was not read again: no reader started`);
           done.push("read again");
         } else {
-          done.push((await this.mergeByOwner(pr)) === "merged" ? "merged" : "merge queued");
+          merged = (await this.mergeByOwner(pr)) === "merged";
+          waiting = !merged;
+          done.push(merged ? "merged" : "merge queued");
         }
       }
     } catch (e) {
       if (done.length) close(done.join(", then "));
       throw e;
     }
-    close(done.join(", then "));
+    if (merged) return;
+    if (!waiting) return close(done.join(", then "));
+    // Folded, not closed: the answer is written here, and the card is back (`card.back`) if the queued merge fails.
+    this.event(run, by, "answer", `report: ${done.join(", then ")}; the card waits under queued`.slice(0, 300));
+    this.d.changed();
   }
 
   /**

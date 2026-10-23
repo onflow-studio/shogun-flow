@@ -3388,7 +3388,10 @@ describe("the owner's answer to a report card", () => {
       await runs.answer(card.id, { text: "The screenshot is done in commit abc1234. Re-review the PR and merge it once it is green." });
       const [reader] = db.liveRuns();
       expect(reader).toMatchObject({ role: "reviewer", pr: 41 });
-      expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "read again, then merge queued" });
+      // The card is folded under queued, not closed: it is the owner's question again if the merge does not go through.
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", snoozed_until: MERGE_QUEUED });
+      expect(db.openCards()).toEqual([]);
+      expect(db.runEvents(reviewer.id).find((e) => e.type === "answer")!.summary).toBe("report: read again, then merge queued; the card waits under queued");
       const types = db.runEvents(reviewer.id).map((e) => e.type).reverse();
       expect(types.indexOf("merge.reread")).toBeLessThan(types.indexOf("review.start"));
       expect(types.indexOf("review.start")).toBeLessThan(types.indexOf("merge.queued"));
@@ -3424,9 +3427,34 @@ describe("the owner's answer to a report card", () => {
     tracker.checks = "pending";
     const queued = db.openCards().find((c) => c.kind === "report")!;
     await runs.answer(queued.id, { text: "merge once green" });
-    expect(db.getCard(queued.id)).toMatchObject({ status: "answered", answer: "merge queued" });
+    // Folded under queued, not closed, as the Merge page's click leaves it.
+    expect(db.getCard(queued.id)).toMatchObject({ status: "open", snoozed_until: MERGE_QUEUED });
+    expect(db.openCards()).toEqual([]);
     expect(events(second.id, "merge.queued")).toHaveLength(1);
+    expect(events(second.id, "answer")).toEqual(["report: merge queued; the card waits under queued"]);
     expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+  });
+
+  it("brings the card back when a merge queued from it does not go through", async () => {
+    const { run, card } = await handed();
+    tracker.checks = "pending";
+    await runs.answer(card.id, { option: 2 });
+    expect(db.openCards()).toEqual([]);
+    tracker.checks = "red";
+    await runs.monitor();
+    expect(events(run.id, "card.back")).toHaveLength(1);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", snoozed_until: null });
+    expect(db.openCards().map((c) => c.id)).toContain(card.id);
+  });
+
+  it("sends it back, merging nothing, when the words ask for work as well as a merge", async () => {
+    const { run, card } = await handed();
+    await runs.answer(card.id, { text: "Add a test for the deactivated case, then merge it" });
+    expect(db.liveRuns()).toMatchObject([{ role: "builder", pr: 41, branch: run.branch }]);
+    expect(prompt(db.liveRuns()[0]!.id)).toContain("Add a test for the deactivated case, then merge it");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent back to a builder" });
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    expect(events(run.id, "pr.merged")).toEqual([]);
   });
 
   it("refuses a merge of a red pull request, keeps the card and starts nothing", async () => {

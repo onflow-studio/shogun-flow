@@ -32,6 +32,19 @@ describe("what an answer to a report card asks", () => {
     expect(parseReportAnswer("Read it again, but do not merge yet")).toEqual(["reread"]);
   });
 
+  it("sends it back when the words ask for work as well as a merge or a re-review", () => {
+    expect(parseReportAnswer("Add a test for the deactivated case, then merge it")).toEqual(["back"]);
+    expect(parseReportAnswer("Fix the typo and merge")).toEqual(["back"]);
+    expect(parseReportAnswer("Merge it once green, but first rename the helper")).toEqual(["back"]);
+    expect(parseReportAnswer("Remove the debug log. Re-review it and merge it once it is green.")).toEqual(["back"]);
+    expect(parseReportAnswer("Change the label, then read it again")).toEqual(["back"]);
+  });
+
+  it("does not take a report of work done for work asked", () => {
+    expect(parseReportAnswer("The fix is in abc1234, re-review it and merge once green")).toEqual(["reread", "merge"]);
+    expect(parseReportAnswer("Added the test in abc1234. Merge it once it is green.")).toEqual(["merge"]);
+  });
+
   it("sends it back whenever it says so, whatever else it mentions", () => {
     expect(parseReportAnswer("Send it back to a builder and re-review it after")).toEqual(["back"]);
   });
