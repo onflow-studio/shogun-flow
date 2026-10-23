@@ -10,7 +10,7 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
-import { heldReason, MACHINE_LIMITS, partsOn, planDispatch, stuckOn } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
@@ -1268,6 +1268,56 @@ describe("the Codex agent", () => {
     expect(ConfigSchema.safeParse({ agent: { kind: "gemini" } }).success).toBe(false);
     expect(parseRole("reviewer.md", "---\nname: reviewer\nagent: codex\n---\nReview", "repository").agent).toBe("codex");
     expect(parseRole("builder.md", "Build", "built-in").agent).toBeNull();
+  });
+});
+
+describe("what a waiting issue waits for", () => {
+  const iss = (n: number, extra: Record<string, unknown> = {}) => ({ id: String(n), title: `Issue ${n}`, body: "", url: `https://example.com/acme/widgets/issues/${n}`, labels: ["ready"], ...extra });
+
+  it("says an issue to plan at the cap waits to be planned, and what will hold the build after", () => {
+    const plan = planDispatch({ mode: "live", cap: 1, ready: [], toPlan: [iss(5, { blockedBy: ["2", "3"] }), iss(6, { openChildren: ["7"] }), iss(8)], live: ["1"] });
+    expect(plan.waiting.map((w) => w.reason)).toEqual([
+      "to plan once a place is free (then waits for #2, #3)",
+      "to plan once a place is free (then waits for its sub-issues (#7))",
+      "the cap of 1 is reached",
+    ]);
+    expect(plan.waiting[0]!.wait).toEqual({ to: "plan", now: { kind: "cap", cap: 1 }, then: { blockers: ["2", "3"], children: [] } });
+    expect(plan.waiting[2]!.wait).toEqual({ to: "plan", now: { kind: "cap", cap: 1 }, then: { blockers: [], children: [] } });
+    // A plan waits for nothing: it is never stuck or split into parts.
+    expect(stuckOn(plan, new Set())).toEqual([]);
+    expect(partsOn(plan, new Set())).toEqual([]);
+  });
+
+  it("leaves the blockers the owner skipped out of what follows the plan", () => {
+    const plan = planDispatch({ mode: "live", cap: 1, ready: [], toPlan: [iss(5, { blockedBy: ["2", "3"] })], live: ["1"], unblock: { "5": ["3"] } });
+    expect(plan.waiting.map((w) => w.reason)).toEqual(["to plan once a place is free (then waits for #2)"]);
+  });
+
+  it("keeps the blocker as the reason for a ready issue at the cap", () => {
+    const plan = planDispatch({ mode: "live", cap: 1, ready: [iss(5, { blockedBy: ["2"] })], live: ["1"] });
+    expect(plan.waiting.map((w) => [w.reason, w.wait])).toEqual([["waits for #2", { to: "build", now: { kind: "blockers", ids: ["2"] }, then: { blockers: [], children: [] } }]]);
+  });
+
+  it("says the same of an issue to plan held by the machine's cap", () => {
+    const plans = shareCap(1, [{ project: "acme/widgets", live: 0, plan: planDispatch({ mode: "live", cap: 3, ready: [], toPlan: [iss(5, { blockedBy: ["2"] }), iss(6, { blockedBy: ["2"] })], live: [] }) }]);
+    const waiting = plans.get("acme/widgets")!.waiting;
+    expect(waiting.map((w) => w.reason)).toEqual(["to plan once the machine has a place (then waits for #2)"]);
+    expect(waiting[0]!.wait!.now).toEqual({ kind: "machine-cap", cap: 1 });
+    expect(placeHeld(waiting[0]!)).toBe(true);
+  });
+
+  it("keeps skipped blockers out of the machine-cap reason too", () => {
+    const unblock = { "6": ["3"] };
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [], toPlan: [iss(5), iss(6, { blockedBy: ["2", "3"] })], live: [], unblock });
+    const waiting = shareCap(1, [{ project: "acme/widgets", live: 0, plan, unblock }]).get("acme/widgets")!.waiting;
+    expect(waiting[0]!.wait).toEqual({ to: "plan", now: { kind: "machine-cap", cap: 1 }, then: { blockers: ["2"], children: [] } });
+    expect(waiting[0]!.reason).toBe("to plan once the machine has a place (then waits for #2)");
+  });
+
+  it("says a hold on the machine in front of what follows the plan", () => {
+    const plan = planDispatch({ mode: "live", cap: 3, ready: [], toPlan: [iss(5, { blockedBy: ["2"] })], live: [], limit: "Claude's usage limit, resumes ~11:00" });
+    expect(plan.waiting[0]!.reason).toBe("Claude's usage limit, resumes ~11:00 (then waits for #2)");
+    expect(placeHeld(plan.waiting[0]!)).toBe(false);
   });
 });
 

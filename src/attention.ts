@@ -2,7 +2,7 @@
 // needs the owner (open cards, pull requests handed over) and what has quietly stopped moving, each
 // with the reason in plain words. Pure: the API gathers the inputs.
 import { type ParkView } from "./core/park.ts";
-import type { Mode } from "./core/dispatcher.ts";
+import { forAPlace, type Mode } from "./core/dispatcher.ts";
 import { type Card, NO_CHECKS_MS, ON_BACKGROUND, ON_LIMIT, type Run } from "./core/types.ts";
 import { issueRef } from "./core/outcome.ts";
 import { holdOf, mergedLine, type PipelineItem, type PipelineStage, type PipelineView, type StageKey } from "./pipeline.ts";
@@ -120,9 +120,6 @@ export const RED_MS = HOUR;
 /** A live run with no sign of work this long, and no card open, has stopped. */
 export const RUN_QUIET_MS = 30 * MINUTE;
 
-/** Waiting only for a place under a cap: nothing for the owner to do. */
-const forAPlace = (reason: string) => /cap of \d+ is reached/.test(reason);
-
 const OFF = "off until the project is live";
 
 /** Held by the owner's own choice: the project not live yet, or a label that keeps the issue from starting. */
@@ -184,8 +181,8 @@ export function attentionView(i: AttentionInput): AttentionView {
   for (const x of [...stage("waiting"), ...stage("planning")].filter((x) => !x.run && x.held)) {
     if (x.waitsOn && !x.stuck) continue;
     const hold = holdOf(x, x.held!);
-    // Held by the usage limit: the one line above says it.
-    if (i.limit && hold.reason === i.limit.line) continue;
+    // Held by the usage limit: the one line above says it, also when an issue to plan adds what will hold its build (`<line> (then waits for …)`).
+    if (i.limit && (hold.reason === i.limit.line || hold.reason.startsWith(`${i.limit.line} (then `))) continue;
     if (heldByOwner(hold.reason)) {
       held.push({ kind: "issue", issue: x.issue, title: x.title, reason: hold.reason, quiet: true, run: null, pr: null, page: "/planning", since: null });
       continue;

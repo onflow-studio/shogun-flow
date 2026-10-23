@@ -46,13 +46,42 @@ export interface DispatchInput {
   lanes?: { lanes: Lane[]; held: LaneHold[] };
 }
 
+/** What holds an issue now. */
+export type WaitNow =
+  | { kind: "run" }
+  | { kind: "label"; label: string }
+  | { kind: "blockers"; ids: string[] }
+  | { kind: "children"; ids: string[] }
+  | { kind: "lane"; text: string }
+  | { kind: "limit"; text: string }
+  | { kind: "hold"; text: string }
+  | { kind: "cap"; cap: number }
+  | { kind: "machine-cap"; cap: number };
+
+/** Why a queued issue is not started: what it waits to do, what holds it now, and what will hold it afterwards. */
+export interface Wait {
+  /** `plan` for an issue queued to be planned, `build` for one ready to build. */
+  to: "plan" | "build";
+  now: WaitNow;
+  /** What will hold the build once planned: the open blockers (less those the owner skipped) and sub-issues. Empty for a build, whose `now` says it. */
+  then: { blockers: string[]; children: string[] };
+}
+
+export interface Waiting {
+  issue: Issue;
+  /** `wait` in words (`waitWords`). */
+  reason: string;
+  /** Always set by `planDispatch` and `shareCap`; a plan made by hand may carry the words alone. */
+  wait?: Wait;
+}
+
 export interface DispatchPlan {
   mode: Mode;
   /** In live mode these are started; in a dry run they are what would be. */
   start: Issue[];
   /** The issues in `start` and `waiting` that a planner takes, not a builder. */
   planning: string[];
-  waiting: Array<{ issue: Issue; reason: string }>;
+  waiting: Waiting[];
   free: number;
   /** Why nothing new starts while the machine is busy, or null. */
   held: string | null;
@@ -73,11 +102,67 @@ export function blockersOf(issue: Issue, skipped: string[] = []): string[] {
   return (issue.blockedBy ?? []).filter((id) => !skipped.includes(id));
 }
 
+/** The open sub-issues of `issue`. */
+export const childrenOf = (issue: Issue): string[] => issue.openChildren ?? [];
+
+const refs = (ids: string[]): string => ids.map(issueRef).join(", ");
+
+/** What holds a build of `issue`, or null: an open issue blocks it (but one the owner skips the wait on), else it has open sub-issues. */
+export function buildHold(issue: Issue, skipped: string[] = []): Extract<WaitNow, { kind: "blockers" | "children" }> | null {
+  const blockers = blockersOf(issue, skipped);
+  if (blockers.length) return { kind: "blockers", ids: blockers };
+  const children = childrenOf(issue);
+  return children.length ? { kind: "children", ids: children } : null;
+}
+
 /** Why a ready issue may not be built yet: an open issue blocks it (but one the owner skips the wait on), or it has open sub-issues. Null when nothing holds it. */
 export function waitsFor(issue: Issue, skipped: string[] = []): string | null {
-  const blockers = blockersOf(issue, skipped);
-  if (blockers.length) return `waits for ${blockers.map(issueRef).join(", ")}`;
-  if (issue.openChildren?.length) return `waits for its sub-issues (${issue.openChildren.map(issueRef).join(", ")})`;
+  const hold = buildHold(issue, skipped);
+  return hold ? nowWords(hold) : null;
+}
+
+/** What holds an issue now, in words. */
+function nowWords(now: WaitNow): string {
+  switch (now.kind) {
+    case "run": return "already has a run";
+    case "label": return `labelled ${now.label}`;
+    case "blockers": return `waits for ${refs(now.ids)}`;
+    case "children": return `waits for its sub-issues (${refs(now.ids)})`;
+    case "lane": case "limit": case "hold": return now.text;
+    case "cap": return `the cap of ${now.cap} is reached`;
+    case "machine-cap": return `the machine's cap of ${now.cap} is reached`;
+  }
+}
+
+/** What will hold the build once the plan is written, in words (`waits for #2, #3`), or null when nothing will. */
+export function thenWords(then: Wait["then"]): string | null {
+  const parts = [then.blockers.length ? refs(then.blockers) : "", then.children.length ? `its sub-issues (${refs(then.children)})` : ""].filter(Boolean);
+  return parts.length ? `waits for ${parts.join(" and ")}` : null;
+}
+
+/**
+ * A wait in words. A build is held by what holds it now (`waits for ENG-126`, `the cap of 3 is reached`). An
+ * issue to plan says what it waits to do and what will hold it afterwards: `to plan once a place is free (then
+ * waits for ENG-126, ENG-127)`; with nothing to follow, the plain reason.
+ */
+export function waitWords(wait: Wait): string {
+  const after = thenWords(wait.then);
+  if (wait.to === "build" || !after) return nowWords(wait.now);
+  const now = wait.now.kind === "cap" ? "to plan once a place is free" : wait.now.kind === "machine-cap" ? "to plan once the machine has a place" : nowWords(wait.now);
+  return `${now} (then ${after})`;
+}
+
+/** Whether only a place holds the reason: the project's cap or the machine's, in any wording `waitWords` gives. */
+export const forAPlace = (reason: string): boolean => /cap of \d+ is reached|once (a place is free|the machine has a place)/.test(reason);
+
+/** Whether only a place holds this waiting issue. */
+export const placeHeld = (w: Pick<Waiting, "reason" | "wait">): boolean => (w.wait ? w.wait.now.kind === "cap" || w.wait.now.kind === "machine-cap" : forAPlace(w.reason));
+
+/** The structured hold, with the older words-only plans still understood. */
+export function waitNowKind(w: Pick<Waiting, "reason" | "wait">): WaitNow["kind"] | null {
+  if (w.wait) return w.wait.now.kind;
+  if (w.reason === "already has a run") return "run";
+  if (w.reason.startsWith("labelled ")) return "label";
   return null;
 }
 
@@ -98,8 +183,8 @@ export interface Stuck {
  */
 export function stuckOn(plan: DispatchPlan, onTheWay: Set<string>, skipped: Record<string, string[]> = {}): Stuck[] {
   const out: Stuck[] = [];
-  for (const { issue, reason } of plan.waiting) {
-    if (plan.planning.includes(issue.id) || !reason.startsWith("waits for ") || reason.startsWith("waits for its sub-issues")) continue;
+  for (const { issue, wait } of plan.waiting) {
+    if (wait?.to !== "build" || wait.now.kind !== "blockers") continue;
     const blockers = blockersOf(issue, skipped[issue.id]).filter((id) => !onTheWay.has(id));
     if (blockers.length) out.push({ issue, blockers });
   }
@@ -118,9 +203,9 @@ export interface Parts {
  */
 export function partsOn(plan: DispatchPlan, onTheWay: Set<string>): Parts[] {
   const out: Parts[] = [];
-  for (const { issue, reason } of plan.waiting) {
-    if (plan.planning.includes(issue.id) || !reason.startsWith("waits for its sub-issues")) continue;
-    const parts = (issue.openChildren ?? []).filter((id) => !onTheWay.has(id));
+  for (const { issue, wait } of plan.waiting) {
+    if (wait?.to !== "build" || wait.now.kind !== "children") continue;
+    const parts = childrenOf(issue).filter((id) => !onTheWay.has(id));
     if (parts.length) out.push({ parent: issue, parts });
   }
   return out;
@@ -144,18 +229,24 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   // The lanes held now, and those the issues started on this pass take: two issues in one lane start one at a time.
   const holds = [...(input.lanes?.held ?? [])];
   for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
-    // Only building waits on other issues: a plan can be written in any order.
-    const waits = planning.has(issue.id) ? null : waitsFor(issue, input.unblock?.[issue.id]);
-    const lane = planning.has(issue.id) || !input.lanes ? null : laneWait(issue, input.lanes.lanes, holds);
+    const to = planning.has(issue.id) ? "plan" : "build";
+    // Only building waits on other issues: a plan can be written in any order. What will hold the build is still said.
+    const hold = buildHold(issue, input.unblock?.[issue.id]);
+    const then = to === "plan" ? { blockers: blockersOf(issue, input.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] };
+    const lane = to === "plan" || !input.lanes ? null : laneWait(issue, input.lanes.lanes, holds);
     const skipped = skipLabel(issue, input.skipLabels);
-    if (live.has(issue.id)) plan.waiting.push({ issue, reason: "already has a run" });
-    else if (skipped) plan.waiting.push({ issue, reason: `labelled ${skipped}` });
-    else if (waits) plan.waiting.push({ issue, reason: waits });
-    else if (lane) plan.waiting.push({ issue, reason: lane });
-    else if (input.limit) plan.waiting.push({ issue, reason: input.limit });
-    else if (held) plan.waiting.push({ issue, reason: held });
-    else if (free === 0) plan.waiting.push({ issue, reason: `the cap of ${input.cap} is reached` });
-    else {
+    const now: WaitNow | null = live.has(issue.id) ? { kind: "run" }
+      : skipped ? { kind: "label", label: skipped }
+      : to === "build" && hold ? hold
+      : lane ? { kind: "lane", text: lane }
+      : input.limit ? { kind: "limit", text: input.limit }
+      : held ? { kind: "hold", text: held }
+      : free === 0 ? { kind: "cap", cap: input.cap }
+      : null;
+    if (now) {
+      const wait: Wait = { to, now, then };
+      plan.waiting.push({ issue, reason: waitWords(wait), wait });
+    } else {
       plan.start.push(issue);
       free--;
       if (input.lanes && !planning.has(issue.id)) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
@@ -175,6 +266,8 @@ export interface ProjectPlan {
   live: number;
   /** Its own plan, under its own cap. */
   plan: DispatchPlan;
+  /** Blockers the owner chose not to wait for, also used when the machine cap holds a plan. */
+  unblock?: Record<string, string[]>;
 }
 
 /**
@@ -210,7 +303,12 @@ export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, Disp
   }
   for (const p of projects) {
     const plan = out.get(p.project)!;
-    for (const issue of queue.get(p.project)!) plan.waiting.push({ issue, reason: `the machine's cap of ${cap} is reached` });
+    for (const issue of queue.get(p.project)!) {
+      const to = p.plan.planning.includes(issue.id) ? "plan" : "build";
+      // A build held by the machine's cap has no blockers (they would have held it first); a plan says what follows it.
+      const wait: Wait = { to, now: { kind: "machine-cap", cap }, then: to === "plan" ? { blockers: blockersOf(issue, p.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] } };
+      plan.waiting.push({ issue, reason: waitWords(wait), wait });
+    }
     plan.waiting.sort((a, b) => issueOrder(a.issue.id, b.issue.id));
   }
   return out;
