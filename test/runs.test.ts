@@ -5881,6 +5881,7 @@ describe("a mixed pool: agent auto", () => {
       db.setSetting("account:main:usage", JSON.stringify(full));
       const run = await runs.start(ISSUE, "dispatcher");
       expect(db.getRun(run.id)).toMatchObject({ agent: "codex" });
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
       await runs.reply(run.id, "Write the message to $TMPDIR");
       expect(sessions.sent.at(-1)).toBe("text:Write the message to $TMPDIR");
       expect(sessions.typings.at(-1)).toBe(CODEX_TYPING);
@@ -5888,8 +5889,32 @@ describe("a mixed pool: agent auto", () => {
       db.setSetting("account:main:usage", JSON.stringify({ ...full, used: 0.1 }));
       const claude = await runs.start(OTHER, "dispatcher");
       expect(db.getRun(claude.id)).toMatchObject({ agent: "claude" });
+      await runs.onHook(claude.id, "SessionStart", { session_id: "def" });
       await runs.reply(claude.id, "Carry on");
       expect(sessions.typings.at(-1)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a reply to a Codex run still starting is held and typed once the session has its prompt, before its first turn ends", async () => {
+    try {
+      db.setSetting("account:main:usage", JSON.stringify(full));
+      const run = await runs.start(ISSUE, "dispatcher");
+      expect(db.getRun(run.id)).toMatchObject({ agent: "codex", status: "starting" });
+      const before = sessions.sent.length;
+      await runs.reply(run.id, "use the existing router");
+      expect(sessions.sent.length).toBe(before);
+      expect(db.runEvents(run.id).find((e) => e.type === "reply.held")).toMatchObject({ actor: "owner" });
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      expect(sessions.sent.length).toBe(before);
+      await runs.onHook(run.id, "UserPromptSubmit", { prompt: "the role's prompt" });
+      expect(sessions.sent.slice(before)).toEqual(["text:use the existing router"]);
+      expect(sessions.typings.at(-1)).toBe(CODEX_TYPING);
+      expect(db.runEvents(run.id).filter((e) => e.type === "reply")).toHaveLength(1);
+      expect(db.getRun(run.id)).toMatchObject({ status: "working" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+      expect(sessions.sent.slice(before)).toEqual(["text:use the existing router"]);
     } finally {
       vi.useRealTimers();
     }
