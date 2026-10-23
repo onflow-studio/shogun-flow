@@ -948,7 +948,7 @@ export function makeApi(d: ApiDeps): Hono {
     const cards = db.openCards(undefined, p.project).map((card) => ({ ...card, run: card.run_id ? (live.find((r) => r.id === card.run_id) ?? db.getRun(card.run_id)) : null }));
     const handed = db.followedRuns(p.project);
     const mode = d.mode(p.project);
-    return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), now }) };
+    return { live, cards, handed, mode, view: pipelineView({ config: here(p), mode, plan: p.plan, live, cards, handed, merged: db.mergedRuns(now - 7 * 86_400_000, p.project), autoMerged: db.autoMergedPrs(now - 7 * 86_400_000, p.project), line: p.runs.mergeLineView(), since: db.since(p.project), parks: p.runs.parks(now), now }) };
   };
   app.get("/api/p/:project/pipeline", (c) => c.json(pipelineOf(served(c), Date.now()).view));
 
@@ -1003,7 +1003,7 @@ export function makeApi(d: ApiDeps): Hono {
     if (!ISSUE_ID.test(issue)) throw new Error("an issue id is a number or a key like ENG-123");
     const { wait } = z.object({ wait: z.string().min(1).max(400) }).parse(await c.req.json());
     const probe = parseWait(wait);
-    if (!probe) throw new Error(`"${wait.slice(0, 80)}" is not a wait: wait until 2026-10-20, wait 3 days, wait for https://…, wait for pkg@1.2.3, wait for owner/repo#12 or wait for owner/repo PR 34`);
+    if (!probe) throw new Error(`"${wait.slice(0, 80)}" is not a wait: wait until 2026-10-20, wait 3 days, wait for #41, wait for PR #41, wait for https://…, wait for pkg@1.2.3, wait for owner/repo#12 or wait for owner/repo PR 34`);
     await p.runs.park(issue, probe, "owner");
     for (const r of db.liveRuns(p.project).filter((r) => r.issue === issue)) await p.runs.stop(r.id, "owner");
     auditCache.delete(p.project);

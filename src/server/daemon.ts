@@ -556,6 +556,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const canPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length > 0;
           const queueAs = (part: Issue) => (skipLabel(part, [...p.config.tracker.skipLabels, p.config.tracker.holdLabel]) ? null : canPlan && issueFlags(part).includes("no-done-when") ? "plan" : "ready");
           await p.runs.queueParts(partsOn(next, seen.onTheWay), queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "parts.error", (e as Error).message));
+          // What an issue shogun-flow parked waits for is queued too, the same way, when nobody did.
+          await p.runs.queueBlockers(seen.onTheWay, queueAs).catch((e) => db.addEvent(p.project, null, "dispatcher", "blockers.error", (e as Error).message));
         }
       }
     } catch (e) {

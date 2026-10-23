@@ -12,6 +12,8 @@ import { ConfigSchema } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
+import { endingOf } from "../src/core/outcome.ts";
+import { WORK_PROBE_MS } from "../src/core/park.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
@@ -5450,6 +5452,218 @@ describe("the parts of a queued issue", () => {
     tracker.issue = async (id) => ({ ...(id === "8" ? OTHER : ISSUE), closed: true });
     await runs.queueParts([{ parent: PARENT, parts: ["9"] }], () => "plan");
     expect(tracker.log).toEqual([]);
+  });
+});
+
+describe("a builder that only waits for other work of the project", () => {
+  /** A builder on the issue that ends on the line. */
+  const block = async (reason: string, issue = ISSUE) => {
+    const run = await runs.start(issue, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: `I read the code.\n\nBLOCKED: ${reason}` });
+    return run;
+  };
+  const types = (id: string) => db.runEvents(id).map((e) => e.type);
+  const labels = () => db.activity(["acme/widgets"], { kind: "labels", limit: 10 }).events.map((e) => [e.actor, e.type, e.summary]);
+  const asks = () => db.openCards(undefined, "acme/widgets").filter((c) => c.kind === "stuck");
+
+  it("parks the issue on it with no card, and starts it again on its own once it lands, on the same tier", async () => {
+    const told: number[] = [];
+    deps.notifiers.push({ kind: "fake", cardOpened: async (card) => void told.push(card.id) });
+    const run = await block("waits for #8: it adds the table this reads");
+    expect(db.openCards(run.id, undefined, true)).toEqual([]);
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for #8" });
+    expect(endingOf(db.getRun(run.id)!)).toBe("stopped");
+    expect(tracker.log).toEqual(["claim 7", "mark 7 waiting", "release 7"]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "park.wait").map((e) => [e.actor, e.summary])).toEqual([["shogun", "the builder waits for #8: parking #7 to start again once it lands"]]);
+    expect(labels()).toContainEqual(["shogun", "issues.park", "#7 parked: waits for #8"]);
+    expect(told).toEqual([]);
+    expect(runs.parks()).toMatchObject([{ issue: "7", what: "#8", line: expect.stringMatching(/^waiting for #8 since /), auto: true, title: ISSUE.title, url: ISSUE.url }]);
+    // Still open: it waits, read again on the next pass of the follow.
+    const now = Date.now();
+    await runs.probes(now);
+    expect(runs.parks()).toHaveLength(1);
+    tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "7" ? ISSUE : null);
+    await runs.probes(now + 60_000);
+    expect(runs.parks()).toHaveLength(1);
+    await runs.probes(now + WORK_PROBE_MS);
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log.at(-1)).toBe("mark 7 ready");
+    expect(labels()[0]).toEqual(["shogun", "issues.unpark", "#7 queued to build again: #8 landed"]);
+    // It waited, it did not fail: the next builder keeps its tier.
+    const next = await runs.start(ISSUE, "dispatcher");
+    expect(next.tier).toBe("medium");
+    expect(types(next.id)).not.toContain("run.tier");
+  });
+
+  it("clears once a run on the issue it waits for merged, without asking the tracker", async () => {
+    await block("after #8 merges");
+    const other = await runs.start(OTHER, "dispatcher");
+    db.updateRun(other.id, { status: "done", outcome: "ready", pr: 42, merged_at: Date.now(), ended_at: Date.now() });
+    let asked = 0;
+    tracker.issue = async () => (asked++, null);
+    await runs.probes(Date.now());
+    expect(asked).toBe(0);
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log.at(-1)).toBe("mark 7 ready");
+  });
+
+  it("waits for a pull request of the project until it merged", async () => {
+    const run = await block("blocked by PR #42: it moves the router this extends");
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for pull request #42" });
+    expect(runs.parks().map((p) => p.what)).toEqual(["pull request #42"]);
+    await runs.probes(Date.now());
+    expect(runs.parks()).toHaveLength(1);
+    tracker.mergedPrs.add(42);
+    await runs.probes(Date.now() + WORK_PROBE_MS);
+    expect(runs.parks()).toEqual([]);
+    expect(labels()[0]).toEqual(["shogun", "issues.unpark", "#7 queued to build again: pull request #42 landed"]);
+  });
+
+  it("treats a bare number returned by the tracker as a pull request, without queueing or clearing it on close", async () => {
+    const issue = tracker.issue;
+    tracker.issue = async (id) => id === "42"
+      ? { ...OTHER, id, url: "https://github.com/acme/widgets/pull/42" }
+      : issue(id);
+    const run = await block("waits for #42: it adds the helper");
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for pull request #42" });
+    expect(runs.parks()).toMatchObject([{ probe: { kind: "work-pr", pr: 42 } }]);
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log).not.toContain("mark 42 ready");
+
+    tracker.state = "closed";
+    const now = Date.now();
+    await runs.probes(now);
+    expect(runs.parks()).toHaveLength(1);
+    tracker.mergedPrs.add(42);
+    await runs.probes(now + WORK_PROBE_MS);
+    expect(runs.parks()).toEqual([]);
+
+    // A previously stored work park must not label a PR or clear when it merely closes.
+    tracker.mergedPrs.delete(42);
+    await runs.park("7", { kind: "work", issue: "42" }, "shogun", Date.now(), { auto: true });
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log).not.toContain("mark 42 ready");
+    await runs.probes(Date.now());
+    expect(runs.parks()).toHaveLength(1);
+  });
+
+  it("opens the ordinary card when a bare number is the run's own pull request", async () => {
+    const issue = tracker.issue;
+    tracker.issue = async (id) => id === "41"
+      ? { ...ISSUE, id, url: "https://github.com/acme/widgets/pull/41" }
+      : issue(id);
+    const run = await block("waits for #41: it adds the helper");
+    expect(db.openCards(run.id).map((c) => [c.kind, c.question])).toEqual([["blocked", "waits for #41: it adds the helper"]]);
+    expect(types(run.id)).not.toContain("park.wait");
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log).not.toContain("mark 7 waiting");
+  });
+
+  it("opens the ordinary blocked card when the line names a closed or unknown issue, its own issue or pull request, or two issues", async () => {
+    tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "7" ? ISSUE : null);
+    for (const reason of ["waits for #8: it adds the table", "waits for #99", "waits for #7 to merge first", "after PR #41 merges", "waits for #8 and #9"]) {
+      const run = await block(reason);
+      expect(db.openCards(run.id).map((c) => [c.kind, c.question])).toEqual([["blocked", reason]]);
+      expect(types(run.id)).not.toContain("park.wait");
+      expect(runs.parks()).toEqual([]);
+      await runs.stop(run.id);
+    }
+  });
+
+  it("opens the card as it would have when the tracker refuses the park", async () => {
+    tracker.mark = async () => {
+      throw new Error("gh: label not found");
+    };
+    const run = await block("waits for #8");
+    expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["blocked"]);
+    expect(db.runEvents(run.id).filter((e) => e.type === "tracker.warn").map((e) => e.summary)).toEqual(["#7 could not be parked on #8: gh: label not found"]);
+    expect(runs.parks()).toEqual([]);
+  });
+
+  it("parks a builder whose own pull request is open, rather than hand it over to be merged too early", async () => {
+    tracker.prForBranch = async () => 41;
+    const run = await block("waits for #8: it adds the table this reads");
+    expect(types(run.id)).not.toContain("blocked.pr");
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for #8" });
+    expect(tracker.log).not.toContain("handOver 7 41");
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("asks once after a day, with the same two choices", async () => {
+    await block("waits for #8");
+    const day = Date.now() + 86_400_000 + 1_000;
+    await runs.probes(day);
+    expect(asks()).toMatchObject([{ issue: "7", run_id: null, question: "#7 Add a health endpoint\nhas waited a day for #8, which has not landed. Unpark it now, or keep waiting?" }]);
+    expect(asks()[0]!.choices.map((c) => c.label)).toEqual(["unpark now", "keep waiting"]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 1 }).events.map((e) => [e.type, e.summary])).toEqual([["park.ask", "#7 has waited a day for #8: unpark it, or keep waiting?"]]);
+    await runs.probes(day + WORK_PROBE_MS);
+    expect(asks()).toHaveLength(1);
+    await runs.answer(asks()[0]!.id, { option: 0 });
+    expect(runs.parks()).toEqual([]);
+    expect(tracker.log.at(-1)).toBe("mark 7 ready");
+  });
+
+  it("parks on what the owner types: an issue or a pull request of the project", async () => {
+    tracker.mergeable = false;
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: the issue does not say which port" });
+    await runs.answer(db.openCards(run.id)[0]!.id, { text: "wait for PR #42" });
+    expect(runs.parks()).toMatchObject([{ issue: "7", probe: { kind: "work-pr", pr: 42 }, line: expect.stringMatching(/^waiting for pull request #42 since /) }]);
+    expect(runs.parks()[0]!.auto).toBeUndefined();
+    expect(db.getRun(run.id)!.status).toBe("stopped");
+  });
+
+  it("queues an unqueued blocker once, as queueAs says, with an event and no card", async () => {
+    await block("waits for #8");
+    await runs.queueBlockers(new Set(), () => "ready");
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log.filter((l) => l.startsWith("mark 8"))).toEqual(["mark 8 ready"]);
+    expect(labels()[0]).toEqual(["shogun", "issues.mark", "queued #8 to build: #7 waits for it"]);
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("does not queue a blocker again after a run here merged it while the tracker still says open", async () => {
+    await block("waits for #8: it adds the table this reads");
+    await runs.queueBlockers(new Set(["8"]), () => "ready");
+    expect(db.setting("acme/widgets:blocker:8")).toBeNull();
+
+    const other = await runs.start(OTHER, "dispatcher");
+    db.updateRun(other.id, { status: "done", outcome: "ready", pr: 42, merged_at: Date.now(), ended_at: Date.now() });
+    tracker.log.length = 0;
+    let queueAsCalls = 0;
+    await runs.queueBlockers(new Set(), () => { queueAsCalls++; return "ready"; });
+
+    expect(queueAsCalls).toBe(0);
+    expect(tracker.log).toEqual([]);
+    expect(db.issueRuns("acme/widgets", "8").map((run) => run.id)).toEqual([other.id]);
+    expect(db.setting("acme/widgets:blocker:8")).toBeNull();
+  });
+
+  it("queues it to plan when queueAs says so, and leaves one on its way, parked itself, closed or held", async () => {
+    await block("waits for #8");
+    await runs.queueBlockers(new Set(["8"]), () => "ready");
+    tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : ISSUE);
+    await runs.queueBlockers(new Set(), () => "ready");
+    tracker.issue = async (id) => [ISSUE, OTHER].find((i) => i.id === id) ?? null;
+    await runs.park("8", { kind: "date", until: Date.now() + 86_400_000 }, "owner");
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log.filter((l) => l.startsWith("mark 8"))).toEqual(["mark 8 waiting"]);
+    await runs.unpark("8");
+    await runs.queueBlockers(new Set(), () => "plan");
+    expect(tracker.log.filter((l) => l.startsWith("mark 8"))).toEqual(["mark 8 waiting", "mark 8 ready", "mark 8 plan"]);
+    expect(labels()[0]).toEqual(["shogun", "issues.mark", "queued #8 to plan: #7 waits for it"]);
+  });
+
+  it("leaves a blocker queueAs holds, for good, and never queues what the owner's own parks wait for", async () => {
+    await block("waits for #8");
+    await runs.queueBlockers(new Set(), () => null);
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log.filter((l) => l.startsWith("mark 8"))).toEqual([]);
+    db.deleteSetting("acme/widgets:blocker:8");
+    db.deleteSetting("acme/widgets:park:7");
+    await runs.park("7", { kind: "work", issue: "8" }, "owner");
+    await runs.queueBlockers(new Set(), () => "ready");
+    expect(tracker.log.filter((l) => l.startsWith("mark 8"))).toEqual([]);
   });
 });
 

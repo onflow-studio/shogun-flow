@@ -33,7 +33,7 @@ class FakeTracker implements Tracker, CodeHost {
   next = async () => [];
   markReady = async (n: string) => void this.log.push(`markReady ${n}`);
   open = async () => [ISSUE];
-  mark = async () => {};
+  mark: (n: string, as: string) => Promise<void> = async () => {};
   prForBranch = async () => null;
   pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: this.head, mergeable: this.mergeable, held: false, files: ["src/health.ts"] } : null);
   merge = async () => {};
@@ -149,6 +149,9 @@ describe("the verdict", () => {
     expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":12,"pattern":" main is red  on a check\\nthe branch did not touch "}')).toMatchObject({ precedent: 12, pattern: "main is red on a check the branch did not touch" });
     expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":"card 12"}')).toMatchObject({ precedent: 12 });
     expect(parseVerdict('{"verdict":"handled","line":"x","answer":"y","precedent":"none"}')).toMatchObject({ precedent: null });
+    // Waits names the work it waits for.
+    expect(parseVerdict('{"verdict":"waits","line":"#7 needs #41 first","on":" #41 ","why":"it adds the table"}')).toEqual({ verdict: "waits", line: "#7 needs #41 first", answer: null, choices: [], why: "it adds the table", precedent: null, pattern: "", on: "#41" });
+    expect(parseVerdict('{"verdict":"waits","line":"x"}')).not.toHaveProperty("on");
     expect(parseVerdict("no json here")).toBeNull();
     expect(parseVerdict('{"verdict":"merge","line":"x"}')).toBeNull();
     expect(parseVerdict("{not json}")).toBeNull();
@@ -198,6 +201,17 @@ describe("the verdict", () => {
     expect(checkVerdict({ ...handled, answer: "allow data.example.org" }, hostCard, true)).toMatch(/cannot allow/);
     expect(checkVerdict({ ...handled, answer: "allow data.example.org" }, blockedCard, true)).toMatch(/cannot allow/);
     expect(checkVerdict(ok, hostCard, true, ["data.example.org"])).toBeNull();
+    // Waits: on an ask or a blocked card, naming an issue, a pull request or the base.
+    const waits = { verdict: "waits" as const, line: "#7 needs #41 first", answer: null, choices: [], why: "", on: "#41" };
+    for (const on of ["#41", "ENG-12", "PR #41", "base"]) expect(checkVerdict({ ...waits, on }, blockedCard, true)).toBeNull();
+    expect(checkVerdict(waits, { kind: "ask", choices: [{ label: "a" }, { label: "b" }] }, true)).toBeNull();
+    expect(checkVerdict(waits, blockedCard, false)).toBeNull();
+    expect(checkVerdict(waits, { kind: "report", choices: [] }, false)).toMatch(/can only be rewritten, not waits/);
+    expect(checkVerdict(waits, { kind: "failed", choices: [{ label: "retry" }] }, false)).toMatch(/can only be rewritten, not waits/);
+    expect(checkVerdict(waits, { kind: "plan", choices: [{ label: "build it" }] }, false)).toMatch(/can only be rewritten, not waits/);
+    expect(checkVerdict({ ...waits, on: undefined }, blockedCard, true)).toBe("waits without the work it waits for");
+    expect(checkVerdict({ ...waits, on: "the schema change" }, blockedCard, true)).toBe("waits without the work it waits for");
+    expect(fitted(waits, blockedCard)).toEqual(waits);
   });
 
   it("rewrites the card: the line as its text, the agent's choices only where it had none", () => {
@@ -489,6 +503,78 @@ describe("triage on a card", () => {
     expect(phone.got).toEqual([]);
     expect(sessions.sent).toEqual([]);
     expect(events("triage.note")).toHaveLength(1);
+  });
+
+  describe("waits", () => {
+    const OTHER: Issue = { id: "8", title: "Add the events table", body: "", url: "https://github.com/acme/widgets/issues/8", labels: [] };
+    const marks: string[] = [];
+    beforeEach(() => {
+      marks.length = 0;
+      tracker.issue = async (id: string) => [ISSUE, OTHER].find((i) => i.id === id) ?? null;
+      tracker.mark = async (n: string, as: string) => void marks.push(`${n} ${as}`);
+    });
+    const because = "the endpoint reads the events table, which is not on main yet";
+
+    it("closes the pending card as dismissed, never open, and parks the issue on the work, with triage as the actor", async () => {
+      verdict = async () => json({ verdict: "waits", line: "#7 needs #8's events table first", on: "#8", why: "the table comes from #8" });
+      const { run, card } = await blocked(because);
+      await triaged(card.id);
+      await vi.waitFor(() => expect(db.getRun(run.id)!.status).toBe("stopped"));
+      expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", triage: "waits", answer: "parked: waits for #8", before: { question: because } });
+      expect(db.getRun(run.id)!.outcome).toBe("parked: waits for #8");
+      expect(phone.got).toEqual([]);
+      expect(db.openCards()).toEqual([]);
+      expect(marks).toEqual(["7 waiting"]);
+      expect(events("triage.waits").map((e) => [e.actor, e.summary])).toEqual([["triage", "blocked: waits for #8: #7 needs #8's events table first (the table comes from #8)"]]);
+      expect(events("issues.park").map((e) => [e.actor, e.summary])).toEqual([["triage", "#7 parked: waits for #8"]]);
+      expect(events("park.wait").map((e) => e.actor)).toEqual(["triage"]);
+      expect(runs.parks()).toMatchObject([{ issue: "7", auto: true }]);
+      expect(runs.parks()[0]!.back).toBeUndefined();
+    });
+
+    it("opens the card as written when what it waits on is not open work of the project", async () => {
+      tracker.issue = async (id: string) => (id === "8" ? { ...OTHER, closed: true } : id === ISSUE.id ? ISSUE : null);
+      verdict = async () => json({ verdict: "waits", line: "#7 needs #8 first", on: "#8" });
+      const { run, card } = await blocked(because);
+      await triaged(card.id);
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", question: because });
+      expect(events("triage.failed").map((e) => e.summary)).toEqual(["blocked: waits on #8, which is not open work of this project"]);
+      expect(phone.got).toEqual([{ kind: "blocked", question: because }]);
+      expect(runs.parks()).toEqual([]);
+      expect(db.getRun(run.id)!.status).toBe("idle");
+    });
+
+    it("opens a ci-fixer's card as written: its pull request is open, so its issue is never parked", async () => {
+      verdict = async () => json({ verdict: "waits", line: "#7's failing test is fixed by #8", on: "#8" });
+      const run = await runs.start(ISSUE, "dispatcher");
+      db.updateRun(run.id, { role: "ci-fixer", pr: 41 });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: `BLOCKED: ${because}` });
+      const card = db.openCards(run.id, undefined, true)[0]!;
+      await triaged(card.id);
+      expect(db.getCard(card.id)).toMatchObject({ status: "open", triage: "failed", question: because });
+      expect(events("triage.failed").map((e) => e.summary)).toEqual(["blocked: waits, but only a builder's or a planner's card parks its issue, not the ci-fixer's"]);
+      expect(events("triage.waits")).toEqual([]);
+      expect(events("park.wait")).toEqual([]);
+      expect(runs.parks()).toEqual([]);
+      expect(marks).toEqual([]);
+      expect(db.getRun(run.id)!.status).toBe("idle");
+    });
+
+    it("parks a planner's blocked card to go back to the plan queue", async () => {
+      deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}}", "built-in"), TRIAGE_ROLE];
+      runs = new RunManager(deps);
+      verdict = async () => json({ verdict: "waits", line: "#7 can be planned once #8 settles the schema", on: "#8" });
+      const run = await runs.plan(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "PLAN BLOCKED: the schema #8 settles decides the plan" });
+      const card = db.openCards(run.id, undefined, true)[0]!;
+      await triaged(card.id);
+      await vi.waitFor(() => expect(db.getRun(run.id)!.status).toBe("stopped"));
+      expect(runs.parks()).toMatchObject([{ issue: "7", back: "plan" }]);
+      tracker.issue = async (id: string) => (id === "8" ? { ...OTHER, closed: true } : ISSUE);
+      await runs.probes(Date.now());
+      expect(marks).toEqual(["7 waiting", "7 plan"]);
+      expect(events("issues.unpark").map((e) => e.summary)).toEqual(["#7 queued to plan again: #8 landed"]);
+    });
   });
 
   it("no answer in time: the card goes through as written, with a triage.failed event", async () => {

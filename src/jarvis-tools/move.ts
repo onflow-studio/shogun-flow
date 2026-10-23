@@ -9,7 +9,7 @@ const PROJECT = { type: "string", description: "The project as the brief names i
 const ISSUE = { type: "string", description: "The issue id as the brief writes it, without #: 42, or SKL-1185" } as const;
 
 /** The forms a park's words may take, said when they do not parse. */
-export const WAIT_FORMS = "until 2026-10-20, 3 days, 2 weeks, for a URL, for pkg@1.2.3, for owner/repo#12, or for owner/repo PR 34";
+export const WAIT_FORMS = "until 2026-10-20, 3 days, 2 weeks, for #41 or PR #41 (the project's own work), for a URL, for pkg@1.2.3, for owner/repo#12, or for owner/repo PR 34";
 
 const short = (project: string) => project.slice(project.indexOf("/") + 1);
 const api = (project: string, path: string) => `/api/p/${encodeURIComponent(project)}${path}`;
