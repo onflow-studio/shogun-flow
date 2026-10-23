@@ -40,7 +40,7 @@ describe("references in text", () => {
 });
 
 describe("where an issue stands on its card", () => {
-  const card = (over: Partial<IssueCardData>): IssueCardData => ({ project: "acme/widgets", issue: "12", title: "Sample issue 12", url: "https://github.com/acme/widgets/issues/12", state: "open", labels: [], summary: "", line: null, ...over });
+  const card = (over: Partial<IssueCardData>): IssueCardData => ({ project: "acme/widgets", issue: "12", title: "Sample issue 12", url: "https://github.com/acme/widgets/issues/12", state: "open", labels: [], summary: "", body: "", line: null, ...over });
   it("says Backlog for an open issue nobody queued, Closed for a closed one", () => {
     expect(hoverStatus(card({}), [])).toMatchObject({ name: "Backlog", extra: "nobody committed" });
     expect(hoverStatus(card({ state: "closed" }), [])).toMatchObject({ name: "Closed" });
