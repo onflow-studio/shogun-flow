@@ -279,13 +279,14 @@ export function PlanView({ project, projects, search, tick, onError }: BoardView
     { every: () => null, onValue: (v) => (setData(v), setFailed(null)), onError: (e) => setFailed(e.message) },
     [tick],
   );
-  // The chat is cheap to read (no tracker call), so it polls on its own while the session works.
-  const working = useRef(false);
+  // The chat is cheap to read (no tracker call), so it polls on its own while the session works; a sent
+  // message starts it working, which starts the polling again.
+  const working = chat.status === "working" || chat.status === "starting";
   usePoll(
     proj ?? "",
     (signal) => get<HrView>(scoped("/pm", proj ?? ""), signal),
-    { every: () => (working.current ? 3000 : null), onValue: (v) => ((working.current = v.status === "working" || v.status === "starting"), setChat(v)), onError: () => {} },
-    [tick],
+    { every: () => (working ? 3000 : null), onValue: setChat, onError: () => {} },
+    [tick, working],
   );
 
   const decidedIds = new Set(decided.map((d) => d.card.id));
