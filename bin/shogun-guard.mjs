@@ -3,7 +3,7 @@
 // the command and tells the agent why. It is a guard against known mistakes, not a sandbox.
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
  */
 export const REFUSED = {
   merge: "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
-  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C)",
+  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C, but a Codex session's lone push from a submodule of the worktree)",
   labels: "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
   gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, run watch and pr checks --watch (shogun-flow watches the checks), cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
@@ -23,7 +23,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand, a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand (but -C on a Codex session's lone commit or push in a submodule of the worktree), a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
@@ -938,7 +938,9 @@ export const LONE_VERBS = ["commit", "push"];
  * a variable but `$TMPDIR`, braces, wildcards). Null for any other line, which runs in the sandbox as
  * it would; `{ args, verb }`, git's arguments as bash would pass them, `$TMPDIR` put in; `{ why }` for a
  * lone one the guard cannot pass on as bash would (`$TMPDIR` beside single quotes, a `~`). What a push
- * may name is `refusal`'s, checked before.
+ * may name is `refusal`'s, checked before. One `-C <path>` before the verb is taken out of `args` and
+ * given as `dir`: a commit or push in a submodule of the worktree (`submoduleOf`), which the guard makes
+ * through a git folder of its own (`submoduleGit`).
  */
 export function loneGit(command, tmp = process.env.TMPDIR ?? "") {
   const line = command.trim();
@@ -949,7 +951,12 @@ export function loneGit(command, tmp = process.env.TMPDIR ?? "") {
   let words = tokens.map((t) => t.word);
   if (words[0] !== "git") return null;
   let i = 1;
-  while (COMMIT_LEADS.includes(words[i])) i++;
+  let at = -1;
+  for (; COMMIT_LEADS.includes(words[i]) || words[i] === "-C"; i++) {
+    if (words[i] !== "-C") continue;
+    if (at > 0 || !words[i + 1] || words[i + 1].startsWith("-")) return null;
+    at = i++;
+  }
   const verb = words[i];
   if (!LONE_VERBS.includes(verb)) return null;
   if (words.some((w) => /\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])/.test(w))) {
@@ -957,7 +964,8 @@ export function loneGit(command, tmp = process.env.TMPDIR ?? "") {
     words = words.map((w) => w.replace(/\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])/g, tmp));
   }
   if (words.some((w) => w.startsWith("~"))) return { why: `write the path out instead of ~ in this git ${verb}: shogun-flow runs it outside the sandbox, without a shell` };
-  return { args: words.slice(1), verb };
+  if (at < 0) return { args: words.slice(1), verb };
+  return { args: [...words.slice(1, at), ...words.slice(at + 2)], verb, dir: words[at + 1] };
 }
 
 /** How long a commit or push the guard runs may take, its hooks included (a pre-push hook may run the tests). The hook that runs it is given more (`COMMIT_HOOK_TIMEOUT_S` in codex.ts). */
@@ -979,11 +987,207 @@ export function runCommit(args, { cwd, pinned = {}, env = process.env, timeoutMs
   return { code: r.error ? 1 : (r.status ?? 1), output: output.length > COMMIT_OUTPUT_MAX ? `…${output.slice(-COMMIT_OUTPUT_MAX)}` : output };
 }
 
-/** What the session reads as the command's result: git's output and whether to run it again. */
-export function gitResult({ code, output }, verb = "commit") {
-  const done = verb === "push" ? "The push is done" : "The commit is made";
-  const after = code === 0 ? `${done}: this is the command's own result, do not run it again.` : `It exited with status ${code}: fix what it says, then run git ${verb} again, alone on its line.`;
+/**
+ * What the session reads as the command's result: git's output and whether to run it again. `rel`: the
+ * submodule it was made in (`submoduleGit`), whose hooks never run, and whose new commit the worktree
+ * records only once added by name: the pinned `diff.ignoreSubmodules=all` hides it from `git commit -a`.
+ */
+export function gitResult({ code, output }, verb = "commit", rel = "") {
+  const done = verb === "push" ? `The push is done${rel ? ` from ${rel}` : ""}` : `The commit is made${rel ? ` in ${rel}` : ""}`;
+  const sub = rel ? ` No hook ran: shogun-flow runs none of a submodule's.${verb === "commit" ? ` To record it in the worktree, run git add ${rel}, then git commit alone on its line; git commit -a leaves a submodule out here.` : ""}` : "";
+  const after = code === 0 ? `${done}: this is the command's own result, do not run it again.${sub}` : `It exited with status ${code}: fix what it says, then run git ${rel ? `-C ${rel} ` : ""}${verb} again, alone on its line.`;
   return `shogun-flow ran this ${verb} outside the sandbox: ${output || "(no output)"}\n${after}`;
+}
+
+/** A git folder with no `commondir` (a linked worktree's), and not in the middle of a merge, cherry-pick or revert. */
+const GIT_DIR_STATE = ["commondir", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+
+/** git as the guard reads a repository: no `GIT_*` variable, no file system monitor, nothing it could run. */
+function gitRead(args, cwd) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  try {
+    return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The submodule of the worktree a lone `git -C <dir> commit` or push names (`loneGit`), or `{ why }`:
+ * `dir`, from `cwd`, inside the worktree once links are followed; a gitlink there in the worktree's
+ * index (so a repository made inside the worktree is not one); its git folder under the worktree's own
+ * git folder's `modules/` or inside the worktree, never the main checkout's `.git/modules/` nor anywhere
+ * else, with no `commondir` and no merge, cherry-pick or revert under way. `{ dir, rel, gitDir, name }`:
+ * its real folder, its path in the worktree, its git folder, and its name in `.gitmodules` (null when
+ * none names it; only the push needs it).
+ */
+export function submoduleOf(dir, worktree, cwd = worktree) {
+  const why = { why: "git -C may name only a submodule of the worktree, from the worktree" };
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const top = real(worktree);
+  const at = real(resolve(cwd, dir));
+  if (!top || !at || !at.startsWith(`${top}${sep}`)) return why;
+  const rel = at.slice(top.length + 1).split(sep).join("/");
+  const staged = gitRead(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel], top)?.split("\0").filter(Boolean) ?? [];
+  if (staged.length !== 1 || !/^160000 [0-9a-f]+ 0\t/.test(staged[0]) || staged[0].slice(staged[0].indexOf("\t") + 1) !== rel) return why;
+  const own = real(gitRead(["rev-parse", "--absolute-git-dir"], top)?.trim() || "");
+  let gitDir = null;
+  try {
+    const dotGit = join(at, ".git");
+    if (lstatSync(dotGit).isDirectory()) gitDir = real(dotGit);
+    else {
+      const named = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+      gitDir = named ? real(resolve(at, named)) : null;
+    }
+  } catch {
+    return why;
+  }
+  const under = (root) => !!root && !!gitDir && gitDir.startsWith(`${root}${sep}`);
+  if (!gitDir || !(under(own && join(own, "modules")) || under(top))) return why;
+  try {
+    if (!lstatSync(gitDir).isDirectory()) return why;
+  } catch {
+    return why;
+  }
+  if (GIT_DIR_STATE.some((f) => existsSync(join(gitDir, f)))) return why;
+  const paths = gitRead(["config", "--file", join(top, ".gitmodules"), "--null", "--get-regexp", "^submodule\\..*\\.path$"], top) ?? "";
+  const entry = paths.split("\0").find((e) => e.slice(e.indexOf("\n") + 1) === rel);
+  const name = entry ? entry.slice("submodule.".length, entry.indexOf("\n") - ".path".length) : null;
+  return { dir: at, rel, gitDir, name };
+}
+
+/** The identity and signing a submodule's commit takes from what git resolves in the worktree, whose config files a session cannot write. */
+const SIGNING_KEYS = ["user.name", "user.email", "user.signingkey", "commit.gpgsign", "gpg.format", "gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand"];
+
+/** The pairs `GIT_CONFIG_COUNT` and its keys and values set (`hooksPinned`'s), read back. */
+function configPairs(pinned) {
+  return Array.from({ length: Number(pinned.GIT_CONFIG_COUNT) || 0 }, (_, i) => [pinned[`GIT_CONFIG_KEY_${i}`], pinned[`GIT_CONFIG_VALUE_${i}`]]).filter(([k, v]) => typeof k === "string" && typeof v === "string");
+}
+
+/** The variables that set config pairs for one git command, above every config file. */
+function configEnv(pairs) {
+  return { GIT_CONFIG_COUNT: String(pairs.length), ...Object.fromEntries(pairs.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) };
+}
+
+/** `SIGNING_KEYS` as git resolves them in the worktree, the last value read winning; a key with no value is a true one. */
+function signingPairs(worktree) {
+  const want = new Map(SIGNING_KEYS.map((k) => [k.toLowerCase(), k]));
+  const found = new Map();
+  for (const entry of (gitRead(["config", "--null", "--get-regexp", "^(user|commit|gpg)\\."], worktree) ?? "").split("\0").filter(Boolean)) {
+    const nl = entry.indexOf("\n");
+    const key = want.get((nl < 0 ? entry : entry.slice(0, nl)).toLowerCase());
+    if (key) found.set(key, nl < 0 ? "true" : entry.slice(nl + 1));
+  }
+  return [...found];
+}
+
+/** A branch a submodule's HEAD may be on, which the guard writes as a ref of its own: plain parts, none starting with a dot or ending in `.lock`. */
+const plainBranch = (b) => /^[A-Za-z0-9._/-]+$/.test(b) && b.split("/").every((p) => p && !p.startsWith(".") && !p.endsWith(".lock") && !p.includes(".."));
+
+/** A submodule's HEAD: `{ sha }` detached, `{ ref, sha }` on a branch, or null when it names no commit or names it oddly. */
+function headOf(gitDir) {
+  try {
+    if (!lstatSync(join(gitDir, "HEAD")).isFile()) return null;
+    const text = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+    if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(text)) return { sha: text };
+    const branch = /^ref: refs\/heads\/(.+)$/.exec(text)?.[1];
+    if (!branch || !plainBranch(branch)) return null;
+    const sha = gitRead(["--git-dir", gitDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], gitDir)?.trim();
+    return sha && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) ? { ref: `refs/heads/${branch}`, sha } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a lone push from a submodule goes: its HEAD to the run's own branch, as `[-u|--set-upstream]
+ * [origin] [HEAD | HEAD:<branch> | <branch>]` says (a bare `<branch>` the one HEAD is on; `-u` changes
+ * nothing), or `{ why }`. `args`: git's, from `push` on.
+ */
+export function submodulePush(args, { branch, head, rel }) {
+  const form = `push from a submodule with git -C ${rel} push [-u] [origin] [HEAD], which sends its HEAD to ${branch || "the run's own branch"}`;
+  if (!branch) return { why: `${form}: this run names no branch of its own` };
+  const words = args.slice(args.indexOf("push") + 1).filter((a) => a !== "-u" && a !== "--set-upstream");
+  if (words.some((a) => a.startsWith("-")) || words.length > 2 || (words.length && words[0] !== "origin")) return { why: form };
+  const spec = words[1] ?? "HEAD";
+  const onIt = head.ref === `refs/heads/${branch}`;
+  if (spec === "HEAD" || spec === `HEAD:${branch}` || spec === `HEAD:refs/heads/${branch}` || (onIt && (spec === branch || spec === `refs/heads/${branch}`))) return { to: `refs/heads/${branch}` };
+  return { why: form };
+}
+
+/**
+ * A lone `git commit` or `git push` in a submodule of the worktree (`submoduleOf`), made outside the
+ * sandbox through a git folder the guard makes under the run's folder (`runDir`, closed to every
+ * session) and removes after: a config of its own, the submodule's HEAD and shallow list, and an empty
+ * `hooks/`, over the submodule's index and objects. The submodule's own config and hooks, which are the
+ * session's to write, are never read: the pins are `pinned`'s (`GIT_SAFE`) with the hooks at that empty
+ * folder, and the identity and signing git resolves in the worktree (`signingPairs`). A commit moves the
+ * submodule's ref after (`update-ref`, so its reflog has it); a push sends its HEAD to the run's branch
+ * (`branch`) at the url the repository's own config names for the submodule, never its `remote.origin.url`
+ * nor `.gitmodules`. `{ code, output }` as `runCommit`'s, or `{ why }` when it is refused.
+ */
+export function submoduleGit(sub, lone, { runDir, pinned = {}, worktree, branch = "", env = process.env, timeoutMs = COMMIT_TIMEOUT_MS }) {
+  if (!runDir) return { why: `shogun-flow makes a ${lone.verb} in a submodule only for a run, and this session has no run folder` };
+  const head = headOf(sub.gitDir);
+  if (!head) return { why: `the submodule ${sub.rel} has no commit checked out that shogun-flow can read: check out a branch or a commit in it` };
+  let push = null;
+  if (lone.verb === "push") {
+    const where = submodulePush(lone.args, { branch, head, rel: sub.rel });
+    if (where.why) return where;
+    const url = sub.name ? gitRead(["config", "--get", `submodule.${sub.name}.url`], worktree)?.trim() : "";
+    if (!url) return { why: `the repository's config names no url for the submodule ${sub.rel}: run git submodule init in your own checkout` };
+    if (url.startsWith("-")) return { why: `the url the repository's config names for the submodule ${sub.rel} is not one git can push to` };
+    push = ["push", "--no-recurse-submodules", url, `${head.sha}:${where.to}`];
+  }
+  const format = gitRead(["config", "--file", join(sub.gitDir, "config"), "--get", "extensions.objectformat"], sub.gitDir)?.trim();
+  const folder = mkdtempSync(join(runDir, "submodule-git-"));
+  try {
+    const hooks = join(folder, "hooks");
+    mkdirSync(hooks);
+    mkdirSync(join(folder, "refs", "heads"), { recursive: true });
+    const sha256 = format === "sha256";
+    writeFileSync(join(folder, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = false\n${sha256 ? "[extensions]\n\tobjectformat = sha256\n" : ""}`);
+    writeFileSync(join(folder, "HEAD"), head.ref ? `ref: ${head.ref}\n` : `${head.sha}\n`);
+    if (head.ref) {
+      mkdirSync(dirname(join(folder, head.ref)), { recursive: true });
+      writeFileSync(join(folder, head.ref), `${head.sha}\n`);
+    }
+    if (existsSync(join(sub.gitDir, "shallow"))) copyFileSync(join(sub.gitDir, "shallow"), join(folder, "shallow"));
+    const pins = configEnv([...configPairs(pinned).filter(([k]) => k.toLowerCase() !== "core.hookspath"), ["core.hooksPath", hooks], ...signingPairs(worktree)]);
+    const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("GIT_")));
+    const ours = { GIT_DIR: folder, GIT_WORK_TREE: sub.dir, GIT_INDEX_FILE: join(sub.gitDir, "index"), GIT_OBJECT_DIRECTORY: join(sub.gitDir, "objects"), ...pins };
+    if (push) return runCommit(push, { cwd: sub.dir, pinned: ours, env: clean, timeoutMs });
+    const made = runCommit(lone.args, { cwd: sub.dir, pinned: ours, env: clean, timeoutMs });
+    if (made.code !== 0) return made;
+    const read = (args) => spawnSync("git", args, { cwd: sub.dir, env: { ...clean, ...ours }, encoding: "utf8", timeout: 10_000 }).stdout?.trim() ?? "";
+    const now = read(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (!now || now === head.sha) return made;
+    const subject = read(["log", "-1", "--format=%s", now]);
+    const moved = runCommit(["update-ref", ...(head.ref ? [] : ["--no-deref"]), "-m", `commit: ${subject}`, head.ref ?? "HEAD", now, head.sha], { cwd: sub.gitDir, pinned: { GIT_DIR: sub.gitDir, ...pins }, env: clean, timeoutMs });
+    return moved.code === 0 ? made : { code: moved.code, output: `${made.output}\nthe commit ${now.slice(0, 12)} is made, but ${sub.rel}'s ${head.ref ?? "HEAD"} could not be moved to it: ${moved.output || "(no output)"}` };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The submodule a line `cd <path> && git commit …` (or `git push`) names, as `submoduleOf` reads it, or
+ * null: the guard makes that commit only as `git -C <path> commit …`, the one form it can vet.
+ */
+function cdSubmodule(command, worktree, cwd) {
+  const lines = commands(command);
+  const first = program(lines[0] ?? []);
+  if (first.name !== "cd" || first.args.length !== 1 || lines.length < 2) return null;
+  const verb = lines.slice(1).map((words) => program(words)).find(({ name, args }) => name === "git" && LONE_VERBS.includes(args.find((a) => !COMMIT_LEADS.includes(a)) ?? ""));
+  if (!verb) return null;
+  const sub = submoduleOf(first.args[0], worktree, cwd);
+  return sub.why ? null : { rel: sub.rel, verb: verb.args.find((a) => !COMMIT_LEADS.includes(a)) };
 }
 
 /**
@@ -1442,16 +1646,24 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      why = toolRefusal(payload?.tool_name) ?? (env.SHOGUN_NO_COMMANDS === "1" ? noCommandRefusal() : env.SHOGUN_HR === "1" ? hrRefusal(text) : refusal(text, { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) }) ?? daemonRefusal(text, daemon) ?? named(read));
+      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) };
       // `--commit <json>`: a Codex session, whose sandbox closes the signing key, what a commit hook writes
       // outside the worktree, and git's login and `~/.ssh` for a push. A vetted git commit or push alone on its
       // line runs here, outside it, as Claude Code runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).
       const commitAt = process.argv.indexOf("--commit");
-      if (!why && commitAt > 0 && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1") {
-        const lone = loneGit(text, env.TMPDIR ?? "");
-        if (lone?.why) why = lone.why;
-        else if (lone && env.SHOGUN_READ_ONLY === "1") why = `this session only reads: ${lone.verb === "push" ? "pushing" : "committing"} is refused`;
-        else if (lone) commit = { args: lone.args, verb: lone.verb, cwd, pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
+      const writes = commitAt > 0 && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1";
+      const lone = writes ? loneGit(text, env.TMPDIR ?? "") : null;
+      // With `git -C <path>`, a submodule of the worktree: the line is vetted without the -C, as run in the submodule.
+      const sub = lone?.dir ? submoduleOf(lone.dir, worktree, cwd) : null;
+      const vetted = () => (sub ? refusal(["git", ...lone.args].map(quoted).join(" "), { ...options, cwd: sub.dir, remotes: ["origin"], ownRepo: undefined }) : refusal(text, options));
+      // `cd <submodule> && git commit` is answered with the one form the guard makes.
+      const cdSub = writes && !lone ? cdSubmodule(text, worktree, cwd) : null;
+      const cdWhy = cdSub ? `${cdSub.verb} in a submodule with git -C ${cdSub.rel} ${cdSub.verb} …, alone on its line: shogun-flow makes it outside the sandbox` : null;
+      why = toolRefusal(payload?.tool_name) ?? sub?.why ?? cdWhy ?? (env.SHOGUN_NO_COMMANDS === "1" ? noCommandRefusal() : env.SHOGUN_HR === "1" ? hrRefusal(text) : vetted()) ?? daemonRefusal(text, daemon) ?? named(read);
+      if (!why && lone) {
+        if (lone.why) why = lone.why;
+        else if (env.SHOGUN_READ_ONLY === "1") why = `this session only reads: ${lone.verb === "push" ? "pushing" : "committing"} is refused`;
+        else commit = { args: lone.args, verb: lone.verb, cwd, worktree, sub, pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
       }
     }
   } catch {
@@ -1465,16 +1677,20 @@ if (direct) {
     process.exit(2);
   }
   if (commit) {
-    const result = runCommit(commit.args, { cwd: commit.cwd, pinned: commit.pinned });
+    const result = commit.sub ? submoduleGit(commit.sub, commit, { runDir: process.env.SHOGUN_RUN_DIR, pinned: commit.pinned, worktree: commit.worktree, branch: process.env.SHOGUN_BRANCH }) : runCommit(commit.args, { cwd: commit.cwd, pinned: commit.pinned });
+    if (result.why) {
+      console.error(`shogun-flow refused this command: ${result.why}.`);
+      process.exit(2);
+    }
     // The daemon writes a guard.commit event from it, through the run's own hook forwarder.
     const line = result.output.split("\n").find((l) => l.trim()) ?? "";
     try {
-      spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "shogun-hook.mjs"), "GuardCommit"], { input: JSON.stringify({ hook_event_name: "GuardCommit", verb: commit.verb, exit: result.code, line: line.slice(0, 200) }), stdio: ["pipe", "ignore", "ignore"], timeout: 5_000 });
+      spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "shogun-hook.mjs"), "GuardCommit"], { input: JSON.stringify({ hook_event_name: "GuardCommit", verb: commit.verb, exit: result.code, line: line.slice(0, 200), ...(commit.sub ? { dir: commit.sub.rel } : {}) }), stdio: ["pipe", "ignore", "ignore"], timeout: 5_000 });
     } catch {
       /* the event is lost, not the commit */
     }
     // Codex reads a denied call's reason as the command's result: git is not run again in the sandbox.
-    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: gitResult(result, commit.verb) } }));
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: gitResult(result, commit.verb, commit.sub?.rel) } }));
     process.exit(0);
   }
   // The probe runs in the sandbox as the command it is put in front of: Claude Code takes the new line.
