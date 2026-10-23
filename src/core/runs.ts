@@ -30,7 +30,7 @@ import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
-import { LIVE, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -2940,7 +2940,7 @@ export class RunManager {
    * its pull request are folded (`Db.queueReports`, `card.queued`), out of every count; once the queued merge is
    * refused or dropped they are back as a question (`card.back`). A merged or closed one is closed by its follow.
    */
-  private syncQueued(): void {
+  private async syncQueued(): Promise<void> {
     const queued = this.ownerMerges();
     for (const [pr, group] of this.handedOver()) {
       const ids = group.map((r) => r.id);
@@ -2950,18 +2950,22 @@ export class RunManager {
           this.event(run, "shogun", "card.queued", `pull request #${pr} merges once it is up to date and green: its card waits under queued`);
           this.d.changed();
         }
-      } else if (this.d.db.queueReports(ids, false).length) {
-        this.event(run, "shogun", "card.back", `pull request #${pr}'s queued merge did not go through: its card is back`);
-        this.d.changed();
+      } else if (this.d.db.reportCards(ids).some((card) => card.snoozed_until === MERGE_QUEUED)) {
+        const state = await this.d.codeHost.pr(pr).catch(() => null);
+        if (state?.state === "open" && state.checks !== "pending") this.refreshReports(group, state);
+        if (this.d.db.queueReports(ids, false).length) {
+          this.event(run, "shogun", "card.back", `pull request #${pr}'s queued merge did not go through: its card is back`);
+          this.d.changed();
+        }
       }
     }
   }
 
   /** The owner's merge waits, without an update in flight, for green or for the run at work on it. */
-  private queueForOwner(run: Run, why: string): "queued" {
+  private async queueForOwner(run: Run, why: string): Promise<"queued"> {
     this.d.db.setSetting(`${this.d.project}:${OWNER_MERGE}${run.pr}`, "");
     this.event(run, "owner", "merge.queued", `pull request #${run.pr} waits to merge: ${why}; ${QUEUED}`);
-    this.syncQueued();
+    await this.syncQueued();
     this.d.changed();
     return "queued";
   }
@@ -2983,13 +2987,13 @@ export class RunManager {
       const reason = conflict ? CONFLICTS : (e as Error).message;
       this.d.db.deleteSetting(key);
       this.event(run, by, "merge.failed", `pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
-      this.syncQueued();
+      await this.syncQueued();
       this.d.changed();
       throw new Error(`pull request #${pr} was not merged: it is behind ${base}, and updating its branch failed: ${reason}`);
     }
     this.d.db.setSetting(key, state.head);
     this.event(run, by, "merge.update", `pull request #${pr} is behind ${base}: its branch is updated with ${base}, a merge, no force-push, and it merges once its checks pass on the update`);
-    this.syncQueued();
+    await this.syncQueued();
     this.d.changed();
     return "updating";
   }
@@ -3004,7 +3008,7 @@ export class RunManager {
     try {
       await this.ownerUpdatesPass();
     } finally {
-      this.syncQueued();
+      await this.syncQueued();
     }
   }
 
@@ -3202,13 +3206,17 @@ export class RunManager {
       if (!handed) return;
       this.noteChecks(run, pr);
       // A revert is the owner's: no ci-fixer pushes to it.
-      if (run.reverts) return;
+      if (run.reverts) {
+        this.refreshReports(group, pr);
+        return;
+      }
       // While its branch is brought up to date, read again or its checks run, the merge card is set aside: nothing to click yet.
       const busy = await this.keepUp(run, pr);
       if (this.d.db.holdReports(group.map((r) => r.id), busy || pr.checks === "pending")) {
         this.event(run, "shogun", busy || pr.checks === "pending" ? "card.held" : "card.back", busy || pr.checks === "pending" ? `pull request #${pr.number} is being checked: its card waits until it can be merged` : `pull request #${pr.number} can be merged again: its card is back`);
         this.d.changed();
       }
+      if (!busy && pr.checks !== "pending") this.refreshReports(group, pr);
       if (busy) return;
       return this.mend(run, pr);
     }
@@ -3225,6 +3233,36 @@ export class RunManager {
     }
     for (const r of group) this.closeReport(r, pr.state);
     this.d.changed();
+  }
+
+  /** Read a changed pull request into its existing card once for this head. */
+  private refreshReports(group: Run[], pr: PrState): void {
+    const role = roleOnCards(this.d.roles(), this.d.settings().off);
+    const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
+    for (const card of this.d.db.reportCards(group.map((r) => r.id))) {
+      if (!card.report_state) {
+        this.d.db.setReportState(card.id, { head: pr.head, checks: pr.checks, mergeable: pr.mergeable });
+        continue;
+      }
+      // The code host says `null` for a conflict state it has not worked out yet, often for a while after a push: that is no change, and no state to keep.
+      const known = card.report_state;
+      const state: ReportState = { head: pr.head, checks: pr.checks, mergeable: pr.mergeable ?? known.mergeable };
+      const changed = (["head", "checks", "mergeable"] as const).filter((key) => (key === "mergeable" && known.mergeable === null ? false : known[key] !== state[key]));
+      if (!changed.length) {
+        if (known.mergeable === null && state.mergeable !== null) this.d.db.setReportState(card.id, state);
+        continue;
+      }
+      if (card.status !== "open") continue;
+      if (triage && !card.reread_heads?.includes(state.head) && this.d.db.pendCard(card.id, true)) {
+        this.d.db.setReportState(card.id, state, true);
+        const run = this.d.db.getRun(card.run_id!) ?? group.at(-1)!;
+        this.event(run, "triage", "triage.again", `report: card ${card.id} read once more, pull request #${pr.number} ${changed.join(", ")} changed`);
+        this.d.changed();
+        void this.triage(this.d.db.getCard(card.id)!, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `report: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+      } else if (changed.includes("head") && this.d.db.noteStaleReport(card.id, state.head)) {
+        this.d.changed();
+      }
+    }
   }
 
   /**
@@ -3838,7 +3876,9 @@ export class RunManager {
   private async openCard(run: Run, kind: CardKind, question: string, extra: { detail?: string | null; choices?: Choice[]; recommended?: number | null } = {}): Promise<Card> {
     const role = TRIAGED.includes(kind) ? roleOnCards(this.d.roles(), this.d.settings().off) : null;
     const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
-    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open" });
+    const pr = kind === "report" && run.pr != null ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
+    const report_state: ReportState | null = pr ? { head: pr.head, checks: pr.checks, mergeable: pr.mergeable } : null;
+    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open", report_state });
     // A new hand-over of a pull request the owner already clicked merge on is no question: folded under queued at once.
     if (kind === "report" && !triage && run.pr != null && this.ownerMerges().has(run.pr)) this.d.db.queueReports([run.id], true);
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
