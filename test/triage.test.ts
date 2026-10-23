@@ -20,6 +20,7 @@ class FakeTracker implements Tracker, CodeHost {
   log: string[] = [];
   checks: PrState["checks"] = "green";
   head = "1f3a9c0";
+  mergeable: PrState["mergeable"] = true;
   repoInfo = async () => ({ slug: "acme/widgets", baseBranch: "main" });
   setup = async () => [];
   ready = async () => [ISSUE];
@@ -33,7 +34,7 @@ class FakeTracker implements Tracker, CodeHost {
   open = async () => [ISSUE];
   mark = async () => {};
   prForBranch = async () => null;
-  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: this.head, mergeable: true, held: false, files: ["src/health.ts"] } : null);
+  pr = async (number: number): Promise<PrState | null> => (number === 41 ? { number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: this.checks, branch: "shogun/7-add-a-health-endpoint", head: this.head, mergeable: this.mergeable, held: false, files: ["src/health.ts"] } : null);
   merge = async () => {};
   updateBranch = async () => {};
   behind = async () => false;
@@ -483,6 +484,26 @@ describe("triage on a card", () => {
     tracker.checks = "green";
     await runs.monitor();
     expect(events("triage.again").filter((e) => e.summary.includes(`card ${card.id} `))).toHaveLength(1);
+  });
+
+  it("does not count an unknown conflict state as a change, so the head's one read is kept", async () => {
+    let line = "The checks are green.";
+    verdict = async () => json({ verdict: "question", line });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
+    await triaged(card.id);
+    tracker.mergeable = null;
+    await runs.monitor();
+    expect(prompts).toHaveLength(1);
+    expect(events("triage.again")).toEqual([]);
+    expect(db.getCard(card.id)!.report_state).toEqual({ head: "1f3a9c0", checks: "green", mergeable: true });
+    tracker.checks = "red";
+    line = "The checks are red.";
+    await runs.monitor();
+    await vi.waitFor(() => expect(db.getCard(card.id)!.question).toBe(line));
+    expect(events("triage.again").map((e) => e.summary)).toContain(`report: card ${card.id} read once more, pull request #41 checks changed`);
+    expect(prompts).toHaveLength(2);
   });
 
   it("refreshes a queued merge card before bringing it back", async () => {

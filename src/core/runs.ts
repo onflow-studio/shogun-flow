@@ -2933,7 +2933,7 @@ export class RunManager {
         }
       } else if (this.d.db.reportCards(ids).some((card) => card.snoozed_until === MERGE_QUEUED)) {
         const state = await this.d.codeHost.pr(pr).catch(() => null);
-        if (state?.state === "open") this.refreshReports(group, state);
+        if (state?.state === "open" && state.checks !== "pending") this.refreshReports(group, state);
         if (this.d.db.queueReports(ids, false).length) {
           this.event(run, "shogun", "card.back", `pull request #${pr}'s queued merge did not go through: its card is back`);
           this.d.changed();
@@ -3218,16 +3218,22 @@ export class RunManager {
 
   /** Read a changed pull request into its existing card once for this head. */
   private refreshReports(group: Run[], pr: PrState): void {
-    const state: ReportState = { head: pr.head, checks: pr.checks, mergeable: pr.mergeable };
     const role = roleOnCards(this.d.roles(), this.d.settings().off);
     const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
     for (const card of this.d.db.reportCards(group.map((r) => r.id))) {
       if (!card.report_state) {
-        this.d.db.setReportState(card.id, state);
+        this.d.db.setReportState(card.id, { head: pr.head, checks: pr.checks, mergeable: pr.mergeable });
         continue;
       }
-      const changed = (["head", "checks", "mergeable"] as const).filter((key) => card.report_state![key] !== state[key]);
-      if (!changed.length || card.status !== "open") continue;
+      // The code host says `null` for a conflict state it has not worked out yet, often for a while after a push: that is no change, and no state to keep.
+      const known = card.report_state;
+      const state: ReportState = { head: pr.head, checks: pr.checks, mergeable: pr.mergeable ?? known.mergeable };
+      const changed = (["head", "checks", "mergeable"] as const).filter((key) => (key === "mergeable" && known.mergeable === null ? false : known[key] !== state[key]));
+      if (!changed.length) {
+        if (known.mergeable === null && state.mergeable !== null) this.d.db.setReportState(card.id, state);
+        continue;
+      }
+      if (card.status !== "open") continue;
       if (triage && !card.reread_heads?.includes(state.head) && this.d.db.pendCard(card.id, true)) {
         this.d.db.setReportState(card.id, state, true);
         const run = this.d.db.getRun(card.run_id!) ?? group.at(-1)!;
