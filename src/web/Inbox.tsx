@@ -26,6 +26,7 @@ export const VERB_HUES: Record<Verb, string> = {
   APPLY: "var(--color-info)",
   MERGE: stageHue("ready"),
   RETRY: "var(--color-danger)",
+  DO: "var(--color-warning)",
 };
 
 export function VerbChip({ verb, focusable }: { verb: Verb; focusable?: boolean }) {

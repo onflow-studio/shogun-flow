@@ -32,7 +32,7 @@ export interface DigestInput {
   now: number;
   /** Every served project's events in the window. */
   events: Array<Pick<EventRow, "project" | "ts" | "type" | "summary">>;
-  /** The open cards, across projects, oldest first. */
+  /** The open cards, across projects, oldest first. The owner's own tasks are left out: the digest goes to the phone, and they never do. */
   cards: Array<Pick<Card, "id" | "project" | "kind" | "question" | "ts">>;
   stalls: DigestStall[];
   accounts: Array<Pick<AccountView, "name" | "agent" | "headroom" | "exhausted" | "resetsAt"> & Partial<Pick<AccountView, "heardAt">>>;
@@ -90,7 +90,7 @@ export function digestView(input: DigestInput): Digest | null {
   const merged = inWindow.filter((e) => e.type === "pr.merged").flatMap((e) => (prOf(e.summary) ? [{ project: e.project, pr: prOf(e.summary)! }] : []));
   const live = inWindow.filter((e) => e.type === "deploy.live").flatMap((e) => (prOf(e.summary) ? [{ project: e.project, pr: prOf(e.summary)! }] : []));
   const failedDeploys = inWindow.filter((e) => e.type === "deploy.failed").length;
-  const cards = [...input.cards].sort((a, b) => a.ts - b.ts);
+  const cards = input.cards.filter((c) => c.kind !== "task").sort((a, b) => a.ts - b.ts);
   if (!merged.length && !live.length && !failedDeploys && !input.stalls.length && !cards.length) return null;
 
   const lines: DigestLine[] = [];

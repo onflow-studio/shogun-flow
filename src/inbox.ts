@@ -3,10 +3,10 @@ import { type Card, LIVE, type Run } from "./core/types.ts";
 import { SECOND_CHANGES } from "./trust.ts";
 
 /** What the owner is asked to do, as the inbox's chip says it. */
-export type Verb = "ANSWER" | "ALLOW" | "MERGE" | "DECIDE" | "APPLY" | "RETRY" | "UNBLOCK";
+export type Verb = "ANSWER" | "ALLOW" | "MERGE" | "DECIDE" | "APPLY" | "RETRY" | "UNBLOCK" | "DO";
 
-/** The inbox's groups, in the order they block: an agent paused on you first, a retry last. */
-export type Group = "waiting" | "permissions" | "decisions" | "merge" | "stopped";
+/** The inbox's groups, in the order they block: an agent paused on you first, a retry next, the owner's own tasks last (no agent waits on them). */
+export type Group = "waiting" | "permissions" | "decisions" | "merge" | "stopped" | "tasks";
 
 export const GROUPS: Array<{ key: Group; label: string }> = [
   { key: "waiting", label: "agents waiting on you" },
@@ -14,6 +14,7 @@ export const GROUPS: Array<{ key: Group; label: string }> = [
   { key: "decisions", label: "decisions" },
   { key: "merge", label: "to merge" },
   { key: "stopped", label: "stopped" },
+  { key: "tasks", label: "your tasks" },
 ];
 
 type InboxCard = Card & { run: Run | null };
@@ -64,6 +65,7 @@ const VERBS: Record<Card["kind"], Verb> = {
   failed: "RETRY",
   blocked: "UNBLOCK",
   stuck: "DECIDE",
+  task: "DO",
 };
 
 /** A text cut to about `max` characters at a word, never in the middle of one. */
@@ -137,7 +139,7 @@ export function prUrlOf(text: string | null): string | null {
 function messageOf(card: InboxCard): string | null {
   const text = card.detail?.trim();
   if (!text) return null;
-  const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck") ? text.split("\n").slice(1).join("\n").trim() : text;
+  const rest = /^https?:\/\/\S+$/.test(text.split("\n")[0]!) && (card.kind === "report" || card.kind === "plan" || card.kind === "blocked" || card.kind === "stuck" || card.kind === "task") ? text.split("\n").slice(1).join("\n").trim() : text;
   // A card keeps only the tail of the agent's message (`messageTail`, 1500 characters); the run still has the whole of it.
   // A screen or a command is no message of the agent's: those cards keep their own text.
   const whole = card.kind === "permission" || card.kind === "screen" ? null : card.run?.last_message?.trim();
@@ -186,6 +188,8 @@ function writtenItem(card: InboxCard): InboxItem {
       const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${about ? issueRef(about) : "it"} until you do.`;
       return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting", takesText: card.choices.some((c) => c.takesText) };
     }
+    case "task":
+      return { ...base, group: "tasks", what: "your own task", needs: "This one is yours: do it, then press Done. Not mine sends it back to the backlog.", dismiss: null, takesText: false };
     case "ask":
       return { ...base, group: "waiting", what: words(first), needs: `Answer the ${role}'s question${live ? "; its run is paused" : ""}.`, paused: live, dismiss: "dismiss: nothing to answer", takesText: true };
     case "screen":

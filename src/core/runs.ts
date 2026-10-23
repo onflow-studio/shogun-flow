@@ -31,6 +31,7 @@ import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLau
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { HUMAN_TASK, isHumanTask, taskChoices, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
 import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
@@ -69,6 +70,8 @@ export interface RunDeps {
   live?(): boolean;
   /** Whether nothing ready could start now (the dispatcher's plan starts nothing): a role `when idle` runs only then, and while no builder is at work. True without it. */
   idle?(): boolean;
+  /** Whether the project left its setup page (`isStarted`): before, the owner's tasks open no card. True without it. */
+  started?(): boolean;
   /** The attribution commits and pull requests carry (`agent.attribution`, else the base branch's committed settings); none, and the agent's default applies. */
   attribution?(): Promise<Attribution>;
   hookCommand(event: string): string;
@@ -2784,6 +2787,7 @@ export class RunManager {
     // A stuck card on a run is the one a run that moved too often opened; the dispatcher's are on no run.
     if (card.kind === "stuck" && card.run_id) return this.answerMoved(card, a, by);
     if (card.kind === "stuck") return this.answerStuck(card, a, by);
+    if (card.kind === "task") return this.answerTask(card, a, by);
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
@@ -3664,22 +3668,18 @@ export class RunManager {
    * once its pull request merged or closed (the run is over with it); any card once its issue is closed,
    * confirmed by the tracker (a live run held on it is stopped: nothing is wanted on a closed issue). A live
    * run with no pull request on an issue the tracker closed is stopped too, card or not; one with a pull
-   * request ends with it. The tracker not answering holds nothing.
+   * request ends with it. The tracker not answering holds nothing. `issues`: the follow's one read of the open issues.
    */
-  private async closeMovedOn(): Promise<void> {
+  private async closeMovedOn(issues: () => Promise<Issue[] | null>): Promise<void> {
     this.closeSettledReports();
     const cards = this.d.db.openCards(undefined, this.d.project);
     if (cards.length) await this.closeBaseGreen(cards);
     const working = this.d.db.liveRuns(this.d.project).filter((r) => !this.onProject(r) && r.pr == null);
     if (!cards.length && !working.length) return;
-    let open: Set<string> | null = null;
-    let ready: Set<string> | null = null;
-    try {
-      open = new Set((await this.d.tracker.open()).map((i) => i.id));
-      if (cards.some((c) => c.kind === "plan")) ready = new Set((await this.d.tracker.ready()).map((i) => i.id));
-    } catch {
-      // Unknown: nothing moved on.
-    }
+    // Null: unknown, nothing moved on.
+    const listed = await issues();
+    const open = listed && new Set(listed.map((i) => i.id));
+    const ready = listed && cards.some((c) => c.kind === "plan") ? await this.d.tracker.ready().then((r) => new Set(r.map((i) => i.id))).catch(() => null) : null;
     const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
     for (const card of cards) {
       const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
@@ -3701,6 +3701,47 @@ export class RunManager {
     for (const run of working) {
       if (!open || open.has(run.issue) || !LIVE.includes(this.d.db.getRun(run.id)?.status ?? run.status)) continue;
       if ((await this.d.tracker.issue(run.issue).catch(() => null))?.closed) await this.stopOnClosed(run);
+    }
+  }
+
+  /**
+   * The owner's own tasks kept in step with the open issues (`taskSync`): a `task` card for each open issue labelled
+   * human task, its words again when the issue was edited, and closed once the tracker confirms the issue closed or
+   * the label off. One past the list's end, or one the tracker cannot read, keeps its card. No notifier is told and
+   * no triage reads one: no agent waits on it.
+   */
+  private async syncTasks(issues: Issue[]): Promise<void> {
+    const { db, project, tracker } = this.d;
+    const sync = taskSync(issues, db.taskCards(project));
+    const can = { complete: !!tracker.complete, unlabel: !!tracker.unlabel };
+    let moved = false;
+    for (const issue of sync.open) {
+      const text = taskText(issue);
+      db.openCard({ project, run_id: null, issue: issue.id, kind: "task", ...text, choices: taskChoices(issue, can) });
+      db.addEvent(project, null, "shogun", "card", `task: ${firstLine(text.question)}`.slice(0, 300));
+      moved = true;
+    }
+    for (const u of sync.update) {
+      db.setCardText(u.card, u.question, u.detail);
+      moved = true;
+    }
+    for (const card of sync.gone) {
+      const issue = card.issue ? await tracker.issue(card.issue).catch(() => null) : null;
+      const why = !issue ? null : issue.closed ? "the issue is closed" : !isHumanTask(issue.labels) ? `the ${HUMAN_TASK} label is off` : null;
+      if (!why) continue;
+      db.closeCard(card.id, "dismissed", why);
+      db.addEvent(project, null, "shogun", "card.closed", `${issueRef(card.issue!)} is no longer your task: ${why}`);
+      moved = true;
+    }
+    if (moved) this.d.changed();
+  }
+
+  /** The tracker's open issues; null when it does not answer. */
+  private async openIssues(): Promise<Issue[] | null> {
+    try {
+      return await this.d.tracker.open();
+    } catch {
+      return null;
     }
   }
 
@@ -3903,7 +3944,14 @@ export class RunManager {
       const handed = this.handedOver();
       for (const group of handed.values()) await this.follow(group);
       for (const group of this.offBoard(handed).values()) await this.follow(group, false);
-      await this.closeMovedOn();
+      // One read of the open issues a follow, for the cards whose issue moved on and the owner's tasks; none when neither asks.
+      let read: Promise<Issue[] | null> | undefined;
+      const issues = () => (read ??= this.openIssues());
+      await this.closeMovedOn(issues);
+      if (this.d.started?.() !== false) {
+        const open = await issues();
+        if (open) await this.syncTasks(open);
+      }
       await this.probes(now);
       await this.followDeploys(now);
       await this.autoAcceptProposals(now);
@@ -4500,6 +4548,30 @@ export class RunManager {
     db.closeCard(card.id, "answered", choice.label);
     db.deleteSetting(key);
     db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    this.d.changed();
+  }
+
+  /**
+   * The owner's answer to their own task: Done closes the issue as done, Not mine takes the human task label off (in
+   * the spelling the issue carries it), back to the backlog. Words typed in do nothing. A tracker that refuses throws,
+   * and the card stays.
+   */
+  private async answerTask(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
+    const { db, project, tracker } = this.d;
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    const issue = card.issue;
+    if (!choice || !issue) return;
+    const ref = issueRef(issue);
+    if (choice.label === "Done" && tracker.complete) {
+      await tracker.complete(issue, "The owner did this task and marked it done from shogun-flow's inbox.");
+      db.addEvent(project, null, by, "issues.done", `${ref} done: the owner's own task, closed in the tracker`);
+    } else if (choice.label === "Not mine" && tracker.unlabel) {
+      const labels = ((await tracker.issue(issue))?.labels ?? [HUMAN_TASK]).filter((l) => isHumanTask([l]));
+      for (const label of labels) await tracker.unlabel(issue, label, `The owner took the ${HUMAN_TASK} label off from shogun-flow's inbox: the issue is back in the backlog.`);
+      if (labels.length) db.addEvent(project, null, by, "issues.unlabel", `took ${HUMAN_TASK} off ${ref}: back to the backlog`);
+    } else return;
+    db.closeCard(card.id, "answered", choice.label);
+    db.addEvent(project, null, by, "answer", `task: ${choice.label}`);
     this.d.changed();
   }
 

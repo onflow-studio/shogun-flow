@@ -42,7 +42,8 @@ export function phoneSetUp(secrets: Secrets): boolean {
  * (`STUCK_PHONE_MS`), and a card the role on cards read and made a question of. One triage never
  * read (the role is off, or its agent cannot run headless) or could not answer goes through as it
  * did before triage: the kinds a run waits on. Never an idle one (the daemon resumes or stops the
- * session itself), never a report of a finished pull request.
+ * session itself), never a report of a finished pull request. Never the owner's own task (`task`):
+ * no agent waits on it, so a woken snooze sends nothing either.
  */
 const BLOCKING: CardKind[] = ["ask", "permission", "screen", "blocked", "failed", "stuck"];
 /** The cards of a run that cannot go on at all. */

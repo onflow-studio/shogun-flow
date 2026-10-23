@@ -10,6 +10,7 @@ import { ConfigSchema } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
+import { taskChoices, taskText } from "../src/core/tasks.ts";
 import type { HrView, PmChat } from "../src/core/hr.ts";
 import type { CodeHost, HrMessage, Issue, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { digestEventText } from "../src/digest.ts";
@@ -173,7 +174,9 @@ export function fixtureApi(webDir?: string) {
   ago(db.openCard({ project: PROJECTS[0]!, run_id: run(PROJECTS[0]!, 51, { role: "reviewer" }).id, kind: "permission", question: "allow: pnpm db:migrate --env staging", detail: "Bash command\n\n  pnpm db:migrate --env staging\n  Apply the pending migrations to staging\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No", choices: [{ label: "Yes" }, { label: "No" }] }), 35);
   const held = run(PROJECTS[0]!, 103, {});
   ago(db.openCard({ project: PROJECTS[0]!, run_id: held.id, kind: "report", question: `PR #503 https://github.com/${PROJECTS[0]}/pull/503 is ready, reviewed, nothing must change; not merged on its own: it changes the agents' own setup: CLAUDE.md`, detail: `https://github.com/${PROJECTS[0]}/pull/503\n\nThe list keeps its order on a refresh now. I also added a line to \`CLAUDE.md\` about the sort key, so the next builder finds it.\n\n- \`src/widgets/list.ts\`: the sort is stable\n- \`test/list.test.ts\`: a refresh keeps the order\n\n\`\`\`\npnpm test -- list\n\`\`\`\n\nIt follows on from #90.` }), 180);
-  ago(db.openCard({ project: PROJECTS[0]!, run_id: null, issue: "120", kind: "ask", question: "#120 Rotate the staging keys after the move\nLabelled a task for a person, so no agent takes it. Mark it done when it is, or hand it to an agent if one can do it after all.", choices: [{ label: "Done" }, { label: "Give it to an agent" }, { label: "Later" }] }), 26 * 60);
+  // #120 is labelled human task: the owner's own, on no run, with its description in sections.
+  const task: Issue = { id: "120", title: "Rotate the staging keys after the move", body: "Owner-only (access). The keys live in the vault only the owner opens. Goal. New keys in staging and the old ones revoked, with the staging deploy still green. Done when. The staging deploy passes on the new keys.", url: `https://github.com/${PROJECTS[0]}/issues/120`, labels: ["human task", "area: infra"] };
+  ago(db.openCard({ project: PROJECTS[0]!, run_id: null, issue: task.id, kind: "task", ...taskText(task), choices: taskChoices(task, { complete: true, unlabel: true }) }), 26 * 60);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   // Done's filter of the dropped and failed: on gadgets, one issue whose builder failed and one the owner stopped this morning.
   db.insertRun(run(PROJECTS[1]!, 80, { title: "Sample issue 80: import the gadget catalogue", status: "failed", outcome: null, last_message: null, started_at: Date.now() - 300 * MIN, ended_at: Date.now() - 280 * MIN }));
@@ -202,9 +205,9 @@ export function fixtureApi(webDir?: string) {
       for (const [n, title, over] of more) open.push({ id: String(n), title, body: "", url: `https://github.com/${project}/issues/${n}`, labels: [], ...over });
       db.setSetting(`${project}:park:108`, JSON.stringify({ probe: { kind: "date", until: Date.now() + 6 * 86_400_000 }, since: Date.now() - 86_400_000 }));
       Object.assign(tracker, { open: async () => open, next: async () => open.filter((i) => i.labels.includes("next")), ready: async () => [], toPlan: async () => [] });
-      // The Inbox's issue cards: any issue by its id, and #120, a task for the owner with its description in sections.
-      const task = { id: "120", title: "Rotate the staging keys after the move", body: "Owner-only (access). The keys live in the vault only the owner opens. Goal. New keys in staging and the old ones revoked, with the staging deploy still green. Done when. The staging deploy passes on the new keys.", url: `https://github.com/${project}/issues/120`, labels: ["human task", "area: infra", "shogun:working"] };
-      Object.assign(tracker, { issue: async (id: string) => (id === "120" ? task : (open.find((i) => i.id === id) ?? { id, title: `Sample issue ${id}: tidy the widget list`, body: "What. The widget list keeps its order when the page refreshes, so a sorted list stays sorted.", url: `https://github.com/${project}/issues/${id}`, labels: ["ready"] })) });
+      // The Inbox's issue cards: any issue by its id, and #120, the owner's task, with one of shogun-flow's labels the board hides.
+      const own = { ...task, labels: [...task.labels, "shogun:working"] };
+      Object.assign(tracker, { issue: async (id: string) => (id === "120" ? own : (open.find((i) => i.id === id) ?? { id, title: `Sample issue ${id}: tidy the widget list`, body: "What. The widget list keeps its order when the page refreshes, so a sorted list stays sorted.", url: `https://github.com/${project}/issues/${id}`, labels: ["ready"] })) });
     }
     if (project === PROJECTS[1]) {
       const open = [["40", "[Docs] Document the gadget API"], ["41", "[Setup] Check the config on start"], ["42", "Rename the gadget export"]].map(([id, title]) => ({ id: id!, title: title!, body: "", url: `https://github.com/${project}/issues/${id}`, labels: [] as string[] }));

@@ -647,6 +647,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM cards WHERE kind = 'suggestion' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }
 
+  /** The owner's open tasks in a project, snoozed ones too, oldest first: what the sync with the tracker's open issues reads. */
+  taskCards(project: string): Card[] {
+    return (this.db.prepare("SELECT * FROM cards WHERE kind = 'task' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
+  }
+
   /** The open cards the owner snoozed and whose time has not come, soonest back first: of one project, or every one. */
   snoozedCards(project?: string, now = Date.now()): Card[] {
     const rows = this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND snoozed_until > ? AND (? IS NULL OR project = ?) ORDER BY snoozed_until, id").all(now, project ?? null, project ?? null);
@@ -770,6 +775,11 @@ export class Db {
   /** An open card's detail, written again. */
   updateCardDetail(id: number, detail: string): void {
     this.db.prepare("UPDATE cards SET detail = ? WHERE id = ? AND status = 'open'").run(detail, id);
+  }
+
+  /** An open card's question and detail, written again (an edited issue's task). */
+  setCardText(id: number, question: string, detail: string | null): void {
+    this.db.prepare("UPDATE cards SET question = ?, detail = ? WHERE id = ? AND status = 'open'").run(question, detail, id);
   }
 
   closeCard(id: number, status: "answered" | "dismissed", answer: string | null): void {
