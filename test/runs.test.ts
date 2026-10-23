@@ -1155,9 +1155,9 @@ describe("a pool of accounts", () => {
     expect(launchScript(first.id)).toContain("CLAUDE_CODE_USE_BEDROCK='1'");
     expect(launchScript(first.id)).toContain("AWS_PROFILE='sample'");
     expect(launchScript(first.id)).toContain("AWS_REGION='us-east-1'");
-    expect(launchScript(first.id)).toContain("--model 'global.anthropic.claude-sonnet-4-5-20250929-v1:0'");
+    expect(launchScript(first.id)).toContain("--model 'global.anthropic.claude-sonnet-5-5'");
     expect(db.runEvents(first.id).find((e) => e.type === "run.start")?.summary).toContain("spend: credit expires");
-    db.recordUsage(first.id, { source: "transcript", model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    db.recordUsage(first.id, { source: "transcript", model: "global.anthropic.claude-sonnet-5-5", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 });
     const second = await runs.start(OTHER, "dispatcher");
     expect(second.account).toBe("main");
     vi.useRealTimers();
@@ -1168,7 +1168,7 @@ describe("a pool of accounts", () => {
       const access = { name: "credits", agent: "claude", provider: "bedrock" as const, aws: { profile: "sample", region: "us-east-1" }, budget: { credit: 100, expires: "2030-12-31" } };
       deps.accounts = () => [{ ...accounts()[0]!, pinned: true }, access];
       vi.spyOn(deps.agent, "ready").mockResolvedValue(null);
-      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      const model = "global.anthropic.claude-sonnet-5-5";
       vi.spyOn(deps.agent, "usage").mockImplementation((p) => (typeof p.transcript_path === "string" ? { source: p.transcript_path, model, input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 } : null));
       runs = new RunManager(deps);
       const run = await runs.start(ISSUE, "dispatcher");
@@ -1237,7 +1237,7 @@ describe("a pool of accounts", () => {
       runs = new RunManager(deps);
       const run = await runs.start(ISSUE, "dispatcher");
       expect(run.account).toBe("credits");
-      const model = "global.anthropic.claude-sonnet-4-5-20250929-v1:0";
+      const model = "global.anthropic.claude-sonnet-5-5";
       expect(ready).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ name: "credits" }), expect.objectContaining({ model }));
       expect(launchScript(run.id)).toContain(`--model '${model}'`);
     } finally {

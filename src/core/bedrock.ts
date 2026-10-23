@@ -22,7 +22,9 @@ export function bedrockRate(model: string | null): { input: number; output: numb
   const m = model?.toLowerCase() ?? "";
   if (m.includes("haiku")) return { ...RATES.haiku, estimated: false };
   if (m.includes("sonnet")) return { ...RATES.sonnet, estimated: false };
-  if (m === "opus" || m.includes("opus-4-5")) return { ...RATES.opus, estimated: false };
+  if (m === "opus" || /opus-4-[5-7]/.test(m)) return { ...RATES.opus, estimated: false };
+  // Opus 5.x: Opus's rate until the table names it; flagged, so the board says the spend is estimated.
+  if (/opus-5/.test(m)) return { ...RATES.opus, estimated: true };
   if (/opus-4-1|opus-4-2025|opus-4-v|opus-4@/.test(m)) return { ...RATES.top, estimated: false };
   return { ...RATES.top, estimated: true };
 }

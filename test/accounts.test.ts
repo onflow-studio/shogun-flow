@@ -235,7 +235,7 @@ describe("the pool of accounts", () => {
   });
 
   it("prices recorded Bedrock tokens once, including cache reads and writes", () => {
-    const row = { model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, at: NOW - DAY };
+    const row = { model: "global.anthropic.claude-sonnet-5-5", input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000, at: NOW - DAY };
     expect(bedrockCost(row)).toBeCloseTo(22.05);
     expect(bedrockSpend([row], NOW)).toMatchObject({ spent: 22.05, burnPerDay: 22.05, unknown: false });
     expect(bedrockCost({ ...row, model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(0);

@@ -23,10 +23,10 @@ export type TierTable = Record<Tier, TierSpec>;
 
 /** The table as it ships (`tiers` in `shogun.config.json` changes any field of it). */
 export const DEFAULT_TIERS: TierTable = {
-  low: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", effort: "low" }, codex: { model: "gpt-5.1-codex-mini", effort: "low" }, burn: 6 },
-  medium: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-4-5-20250929-v1:0", effort: "medium" }, codex: { model: "gpt-5.1-codex-mini", effort: "medium" }, burn: 10 },
-  high: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-4-5-20251101-v1:0", effort: "high" }, codex: { model: "gpt-5.3-codex", effort: "high" }, burn: 18 },
-  xhigh: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-4-5-20251101-v1:0", effort: "xhigh" }, codex: { model: "gpt-5.3-codex", effort: "xhigh" }, burn: 25 },
+  low: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "low" }, codex: { model: "gpt-5.1-codex-mini", effort: "low" }, burn: 6 },
+  medium: { claude: { model: "sonnet", bedrockModel: "global.anthropic.claude-sonnet-5-5", effort: "medium" }, codex: { model: "gpt-5.1-codex-mini", effort: "medium" }, burn: 10 },
+  high: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "high" }, codex: { model: "gpt-5.3-codex", effort: "high" }, burn: 18 },
+  xhigh: { claude: { model: "opus", bedrockModel: "global.anthropic.claude-opus-5-5", effort: "xhigh" }, codex: { model: "gpt-5.3-codex", effort: "xhigh" }, burn: 25 },
 };
 
 /** Where a tier came from, for the run's event and the board. */

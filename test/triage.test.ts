@@ -271,7 +271,7 @@ describe("triage on a card", () => {
   it("reads the card on a Bedrock account that answers, with its profile and the Bedrock model", async () => {
     const o = await onBedrock(null);
     expect(o.env).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "sample", AWS_REGION: "us-east-1", SHOGUN_ACCOUNT: "credits" });
-    expect(o.model).toBe("global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+    expect(o.model).toBe("global.anthropic.claude-sonnet-5-5");
   });
 
   it("reads the card on the owner's own login when the Bedrock account does not answer", async () => {

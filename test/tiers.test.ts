@@ -107,7 +107,7 @@ describe("the tier table in shogun.config.json", () => {
     expect(tiers).toEqual({ ...DEFAULT_TIERS, high: { claude: { ...DEFAULT_TIERS.high.claude, effort: "max" }, codex: DEFAULT_TIERS.high.codex, burn: 20 } });
     expect(ConfigSchema.parse({ tiers: {} }).tiers).toEqual(DEFAULT_TIERS);
     expect(ConfigSchema.parse({ tiers: { low: { claude: { model: "claude-haiku-4-5" } } } }).tiers!.low.claude).toEqual({ ...DEFAULT_TIERS.low.claude, model: "claude-haiku-4-5" });
-    expect(tierLaunch(DEFAULT_TIERS, "claude", "high", true)?.model).toBe("global.anthropic.claude-opus-4-5-20251101-v1:0");
+    expect(tierLaunch(DEFAULT_TIERS, "claude", "high", true)?.model).toBe("global.anthropic.claude-opus-5-5");
   });
 
   it("refuses a bad model name, effort or tier, naming the key", () => {
