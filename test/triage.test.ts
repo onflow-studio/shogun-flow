@@ -7,6 +7,7 @@ import { CodexAgent } from "../src/adapters/codex.ts";
 import { ntfyMessage } from "../src/adapters/ntfy.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles, parseRole, parseTrigger, placeholderWarnings, roleOnCards, triggerText } from "../src/core/roles.ts";
+import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { RunManager, type RunDeps } from "../src/core/runs.ts";
 import { answersText, cardText, checksText, checkVerdict, feedText, fitted, parseVerdict, REPORT_RULES, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
 import type { Card, CodeHost, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
@@ -585,7 +586,7 @@ describe("triage on a card", () => {
     const card = db.openCards(run.id, undefined, true).find((c) => c.kind === "report")!;
     await triaged(card.id);
     const now = db.getCard(card.id)!;
-    expect(now).toMatchObject({ status: "open", triage: "question", question: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", choices: [] });
+    expect(now).toMatchObject({ status: "open", triage: "question", question: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", choices: REPORT_CHOICES });
     expect(now.before!.question).toMatch(/^#7 Add a health endpoint: pull request #41 is ready, /);
     const item = inboxItem({ ...now, run: db.getRun(run.id) });
     expect(item).toMatchObject({ verb: "MERGE", group: "merge", what: "The health endpoint is built, reviewed and green.", needs: "The health endpoint is built, reviewed and green.\nNothing is on you but the merge.", prUrl: "https://github.com/acme/widgets/pull/41" });
