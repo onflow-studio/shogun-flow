@@ -57,7 +57,7 @@ export interface RunDeps {
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -1896,8 +1896,8 @@ export class RunManager {
 
   /**
    * An after-build role's verdict; null when it ended without one. The pull request waits for every
-   * after-build run on it, then the last one decides. Changes go back to a builder once per pull
-   * request; the round after that is handed to the owner whatever it says, so agents never loop.
+   * after-build run on it, then the last one decides. A project's review.rounds limits how many
+   * requests for changes go back to a builder before the pull request is handed to the owner.
    */
   private async reviewed(run: Run, review: Review | null): Promise<void> {
     const pr = run.pr!;
@@ -1915,17 +1915,28 @@ export class RunManager {
       return v?.kind === "changes" ? v.reason : "";
     };
     const asks = round.filter((r) => r.id === run.id ? review?.kind === "changes" : r.outcome === "changes").map((r) => ({ role: r.role, reason: r.id === run.id && review?.kind === "changes" ? review.reason : reasonOf(r), message: r.last_message ?? "" }));
-    const sentBack = this.d.db.prRuns(run.project, pr).some((r) => !roundIds.has(r.id) && this.placeOfRun(r) === "after-build" && r.outcome === "changes");
-    if (asks.length && !sentBack) {
+    const prior = this.d.db.prRuns(run.project, pr).filter((r) => !roundIds.has(r.id));
+    const earlierFindings = prior.filter((r) => this.placeOfRun(r) === "after-build" && r.outcome === "changes");
+    let earlierRounds = 0;
+    let asked = false;
+    for (const earlier of prior) {
+      if (this.placeOfRun(earlier) !== "after-build") {
+        if (asked) earlierRounds++;
+        asked = false;
+      } else if (earlier.outcome === "changes") asked = true;
+    }
+    if (asked) earlierRounds++;
+    const maxRounds = this.d.settings().review?.rounds ?? 1;
+    if (asks.length && earlierRounds < maxRounds) {
       const note = [
-        ...asks.map((a) => `The ${a.role} role read pull request #${pr} and asks for changes: ${a.reason}\n\nIts findings:\n\n${a.message.trim()}`),
+        ...earlierFindings.map((r) => ({ role: r.role, reason: reasonOf(r), message: r.last_message ?? "" })).concat(asks).map((a) => `The ${a.role} role read pull request #${pr} and asks for changes: ${a.reason}\n\nIts findings:\n\n${a.message.trim()}`),
         `The pull request is already open on this branch, and the full review is on it (\`gh pr view ${pr} --comments\`). Fix what the review asks, push, wait for the checks, then end with READY PR ${pr}.`,
       ].join("\n\n");
       try {
         const builderRole = this.roleAt("build");
         if (!builderRole) throw new Error("no role builds");
         const builder = await this.launch(await this.issueOf(run), builderRole.name, "shogun", { branch: run.branch, pr, note });
-        this.event(run, "shogun", "review.changes", `pull request #${pr} goes back to a builder · run ${builder.id}`);
+        this.event(run, "shogun", "review.changes", `pull request #${pr} goes back to a builder · round ${earlierRounds + 1} of ${maxRounds} · run ${builder.id}`);
         this.setStatus(run, "done", { outcome: "changes" });
         this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
         return this.cleanup(run);
@@ -1935,7 +1946,11 @@ export class RunManager {
     }
     const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
-    if (asks.length) return this.finishReady(run, pr, url, asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; "));
+    if (asks.length) {
+      const findings = asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; ");
+      const usedUp = earlierRounds >= maxRounds ? `; review rounds used up (${Math.min(earlierRounds, maxRounds)} of ${maxRounds})` : "";
+      return this.finishReady(run, pr, url, `${findings}${usedUp}`);
+    }
     // Only a role that said REVIEW OK passes it: one that ended without a verdict did not review it, and merging stays the owner's.
     const passed = review?.kind === "ok" || round.some((r) => r.id !== run.id && r.outcome === "ok");
     if (!passed) return this.finishReady(run, pr, url, `no verdict from ${[...new Set(round.map((r) => r.role))].join(", ")}`);

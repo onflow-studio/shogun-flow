@@ -165,6 +165,7 @@ let runs: RunManager;
 /** Off for the tests of a single run; the review's own tests turn it on. */
 let review: boolean;
 let merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] };
+let reviewRounds: number;
 /** The project's serial lanes; none unless a test sets them. */
 let lanes: Array<{ name: string; paths: string[] }> = [];
 let ciFixer: boolean;
@@ -180,6 +181,7 @@ beforeEach(() => {
   sessions = new FakeSessions();
   workspace = new FakeWorkspace();
   review = false;
+  reviewRounds = 1;
   merge = { auto: false, method: "squash" };
   ciFixer = true;
   live = true;
@@ -205,7 +207,7 @@ beforeEach(() => {
       parseRole("ci-fixer.md", "---\nname: ci-fixer\n---\nFix pull request #{{pr}} for #{{number}} on {{branch}}", "built-in"),
       parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}} from {{base}}", "built-in"),
     ],
-    settings: () => ({ permissions: "auto", model: null, off: off(), merge, lanes }),
+    settings: () => ({ permissions: "auto", model: null, off: off(), merge, review: { rounds: reviewRounds }, lanes }),
     mayStart: () => live,
     hookCommand: (e) => `hook ${e}`,
     guardCommand: "guard",
@@ -1826,6 +1828,7 @@ describe("a review", () => {
     expect(prompt(builder!.id)).toContain("The endpoint has no test.");
     expect(tracker.log).toEqual(["claim 7"]);
     expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(first.next!.id).find((e) => e.type === "review.changes")!.summary).toContain("round 1 of 1");
 
     const second = await built(builder!.id);
     expect(second.next).toMatchObject({ role: "reviewer", pr: 41 });
@@ -1834,9 +1837,44 @@ describe("a review", () => {
     expect(db.liveRuns()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
     const [card] = db.openCards();
-    expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body");
+    expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body; review rounds used up (1 of 1)");
     expect(card!.detail).toContain("The test is there but asserts nothing.");
     expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+  });
+
+  it("hands the first request for changes to the owner when review.rounds is 0", async () => {
+    reviewRounds = 0;
+    const first = await built();
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()[0]!.question).toContain("review rounds used up (0 of 0)");
+    expect(db.runEvents(first.next!.id).some((e) => e.type === "review.changes")).toBe(false);
+  });
+
+  it("does not say review rounds are used up when no builder can start", async () => {
+    const first = await built();
+    const roles = deps.roles;
+    deps.roles = () => roles().filter((role) => role.name !== "builder");
+    await says(first.next!.id, "REVIEW CHANGES: add a test");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.runEvents(first.next!.id).find((e) => e.type === "review.warn")!.summary).toContain("no role builds");
+    expect(db.openCards()[0]!.question).toContain("the reviewer asks for changes: add a test");
+    expect(db.openCards()[0]!.question).not.toContain("review rounds used up");
+  });
+
+  it("sends three rounds back, carrying every earlier finding, then hands over", async () => {
+    reviewRounds = 3;
+    let { next } = await built();
+    for (let n = 1; n <= 3; n++) {
+      await says(next!.id, `Finding ${n}.\n\nREVIEW CHANGES: fix finding ${n}`);
+      expect(db.runEvents(next!.id).find((e) => e.type === "review.changes")!.summary).toContain(`round ${n} of 3`);
+      const builder = db.liveRuns()[0]!;
+      for (let previous = 1; previous <= n; previous++) expect(prompt(builder.id)).toContain(`Finding ${previous}.`);
+      ({ next } = await built(builder.id));
+    }
+    await says(next!.id, "Finding 4.\n\nREVIEW CHANGES: fix finding 4");
+    expect(db.liveRuns()).toEqual([]);
+    expect(db.openCards()[0]!.question).toContain("review rounds used up (3 of 3)");
   });
 
   it("hands over after a round of changes when the second review is happy", async () => {
