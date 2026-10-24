@@ -12,6 +12,7 @@ import { fetchHosts, LOOPBACK } from "../core/hosts.ts";
 export { LOOPBACK } from "../core/hosts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
+import { slotRange } from "../core/ports.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
 import { SECRET_FILE, SPOOL_FILES } from "../core/rundir.ts";
@@ -443,7 +444,10 @@ export function secretsGuard(req: LaunchRequest, closed: string[] = [], open: st
  * the worktree tracks (`secretRules`); no network but GitHub, the registries and
  * `hosts`, never this machine. Claude Code exits at start when the sandbox cannot run, rather than
  * running the shell unconfined, and the agent cannot ask to leave it. What is closed to the file
- * tools alone (`closed.tools`) stays open to the shell.
+ * tools alone (`closed.tools`) stays open to the shell. A run with the project's local stack
+ * (`req.localStack`) may bind and reach local ports directly (on macOS every one of them, the
+ * daemon's among them, which hands out nothing without a key); its proxy still refuses this
+ * machine, so `hosts` never names it.
  */
 export function sandboxSettings(req: LaunchRequest, closed: Pick<ClosedPaths, "read" | "write" | "open">, gitDir: string | null, ownGitDir: string | null = null, tracked: string[] = []) {
   const secrets = secretRules(req.workdir, tracked);
@@ -464,7 +468,7 @@ export function sandboxSettings(req: LaunchRequest, closed: Pick<ClosedPaths, "r
       allowedDomains: [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h)),
       deniedDomains: LOOPBACK,
       strictAllowlist: true,
-      allowLocalBinding: false,
+      allowLocalBinding: !!req.localStack,
     },
   };
 }
@@ -584,10 +588,11 @@ export function mcpConfig(servers: Record<string, McpServer> = {}): string {
 const mcpFlags = (runDir: string) => ["--strict-mcp-config", `--mcp-config=${shq(`${runDir}/${MCP_FILE}`)}`];
 
 /**
- * The sandbox a probe session gets, as a short hash: the settings for placeholder paths and `hosts`.
- * A change to its rules (the closed paths, the caches, the hosts) is a sandbox the probe has not proven.
+ * The sandbox a probe session gets, as a short hash: the settings for placeholder paths, `hosts`, and
+ * whether a project's local stack opens local ports here (`localStack`). A change to its rules (the
+ * closed paths, the caches, the hosts, the stack) is a sandbox the probe has not proven.
  */
-export function sandboxFingerprint(hosts: string[] = []): string {
+export function sandboxFingerprint(hosts: string[] = [], localStack = false): string {
   const req: LaunchRequest = {
     runId: "probe",
     name: "sandbox probe",
@@ -602,6 +607,7 @@ export function sandboxFingerprint(hosts: string[] = []): string {
     readOnly: true,
     closedDirs: ["/runs"],
     hosts: [...new Set(hosts)].sort(),
+    ...(localStack ? { localStack: { ports: slotRange(0) } } : {}),
   };
   const closed = closedPaths(req, ["settings.json", "launch.sh", ...SPOOL_FILES], "/git", null);
   return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);

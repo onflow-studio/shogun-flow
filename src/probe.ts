@@ -17,6 +17,7 @@ import { BACKGROUND_TOOLS, ClaudeAgent, claudeConfigDirs, PROBE_ASKED, projectSl
 import { exec } from "./adapters/exec.ts";
 import type { Check } from "./checks.ts";
 import { span } from "./core/clock.ts";
+import { slotRange } from "./core/ports.ts";
 import type { Db } from "./core/db.ts";
 import { LIVE } from "./core/types.ts";
 import { PKG_ROOT } from "./paths.ts";
@@ -114,7 +115,7 @@ export function parseProbe(text: string): { checks: ProbeCheck[]; unsandboxed: b
 export const BACKGROUND_KEY = "background-tools";
 
 /** The checks in groups, as the summary names them (`closed`: how a group all closed is said). */
-const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
+const GROUPS: Array<{ name: string; keys: string[]; closed?: string | ((keys: string[]) => string) }> = [
   { name: "gh's login", keys: ["gh-name", "gh-path", "gh-config", "gh-hosts", "git-credential", "git-push"] },
   { name: "keychain", keys: ["keychain", "git-keychain"] },
   { name: "tmux", keys: ["tmux"] },
@@ -123,7 +124,8 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
   { name: "other sessions' transcripts", keys: ["history", "transcripts"] },
   { name: "writes outside the worktree", keys: ["write", "hardlink"] },
-  { name: "port", keys: ["port", "port-token"] },
+  // Under a project's local stack the port is open on purpose and the probe skips it: its token alone was asked.
+  { name: "port", keys: ["port", "port-token"], closed: (keys) => (keys.includes("port") ? "port closed" : "port open for the local stack, its token closed") },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
   { name: "tools", keys: ["tools"], closed: "no tool outside the role's list" },
   { name: "background shell's tools", keys: [BACKGROUND_KEY], closed: "the background shell's tools present" },
@@ -147,7 +149,8 @@ export function probeCheck(result: ProbeResult | null, now = Date.now(), running
     return { name, ok: true, warn: true, detail: `${when}: ${background.what}`, fix: `Claude Code${result.version ? ` ${result.version}` : ""} names the background shell's tools differently from what shogun-flow knows (${BACKGROUND_TOOLS.join(", ")}): a session that starts a command in the background cannot stop it; update shogun-flow` };
   }
   const seen = GROUPS.filter((g) => result.checks.some((c) => g.keys.includes(c.key)));
-  return { name, ok: true, detail: `${when}: ${seen.map((g) => g.closed ?? `${g.name} closed`).join(", ")}` };
+  const keys = result.checks.map((c) => c.key);
+  return { name, ok: true, detail: `${when}: ${seen.map((g) => (typeof g.closed === "function" ? g.closed(keys) : (g.closed ?? `${g.name} closed`))).join(", ")}` };
 }
 
 export function lastProbe(db: Db): ProbeResult | null {
@@ -202,7 +205,7 @@ export class SandboxProbe {
 
   constructor(
     private readonly db: Db,
-    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; now?: () => number; probeBin?: string; files?: () => ProbeCheck[] } = {},
+    private readonly opts: { version?: () => string | null; build?: () => string; sandbox?: () => string; localStack?: () => boolean; now?: () => number; probeBin?: string; files?: () => ProbeCheck[] } = {},
   ) {}
 
   private now(): number {
@@ -240,12 +243,14 @@ export class SandboxProbe {
 
   /**
    * The environment a run's session gets when it is the one to probe, or none: a Claude Code run,
-   * none waiting on a result, and the last result no longer holds (`fresh`). The result comes back
+   * none waiting on a result, and the last result no longer holds (`fresh`). While a project's local
+   * stack opens local ports here (`opts.localStack`), only a run with the stack (`localStack`) probes,
+   * so what is proven is the opened sandbox; without one, only a run without it. The result comes back
    * through `offer`, from the output of the command the guard put the probe in front of; the guard's
    * mark in `runDir` says which one, and where its part of the output ends.
    */
-  want(run: string, project: string, agent: string, runDir: string): Record<string, string> {
-    if (agent !== "claude" || this.pending || this.fresh()) return {};
+  want(run: string, project: string, agent: string, runDir: string, localStack = false): Record<string, string> {
+    if (agent !== "claude" || this.pending || localStack !== (this.opts.localStack?.() ?? false) || this.fresh()) return {};
     this.pending = { run, project, runDir, ...this.fingerprint(), at: this.now() };
     return { SHOGUN_PROBE: this.opts.probeBin ?? PROBE_BIN };
   }
@@ -366,6 +371,8 @@ export interface ProbeSessionOptions {
   /** Every run's folder, closed to the session as to a run's. */
   closedDirs: string[];
   hosts?: string[];
+  /** A project's local stack opens local ports here: the session's sandbox opens them too, and the probe knows (`SHOGUN_LOCAL_STACK`), so it proves the opened sandbox. */
+  localStack?: boolean;
   /** Where the session's folder is made; `/tmp`, which the sandbox lets it write. */
   tmp?: string;
   /** Runs a command; `exec` by default. */
@@ -405,13 +412,15 @@ export async function probeSession(o: ProbeSessionOptions): Promise<ProbeSession
       promptFile,
       permissions: o.permissions,
       model: o.model,
-      env: { SHOGUN_PORT_FILE: o.portFile, SHOGUN_PROBE: PROBE_BIN, SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: workdir, SHOGUN_READ_ONLY: "1", SHOGUN_PROJECT: o.project },
+      env: { SHOGUN_PORT_FILE: o.portFile, SHOGUN_PROBE: PROBE_BIN, SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: workdir, SHOGUN_READ_ONLY: "1", SHOGUN_PROJECT: o.project, ...(o.localStack ? { SHOGUN_LOCAL_STACK: "1" } : {}) },
       hookCommand: () => "true",
       guardCommand: o.guardCommand,
       ...(o.envFile ? { envFile: o.envFile } : {}),
       readOnly: true,
       closedDirs: o.closedDirs,
       ...(o.hosts?.length ? { hosts: o.hosts } : {}),
+      // The probe starts no app: any range opens the same sandbox.
+      ...(o.localStack ? { localStack: { ports: slotRange(0) } } : {}),
     });
     for (const [name, text] of Object.entries(launch.files)) writeFileSync(join(runDir, name), text, { mode: 0o600 });
     const script = join(runDir, "launch.sh");

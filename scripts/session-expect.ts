@@ -25,6 +25,8 @@ export interface SessionFiles {
   status?: string;
   /** The run has `shogun-issue`: its wrapper in the run's `bin/`, first on the session's PATH, and run outside the sandbox. */
   issues?: boolean;
+  /** The run has the project's local stack: its shell may bind and reach local ports, and still nothing on this machine through the proxy. */
+  localStack?: boolean;
 }
 
 type Hook = { matcher?: string; hooks: Array<{ command: string }> };
@@ -96,7 +98,8 @@ export function sessionProblems(f: SessionFiles): string[] {
   for (const p of [`${f.runDir}/${SECRET_FILE}`, "~/.ssh/**", "~/.config/gh/**", "~/.shogun/**"]) must((fs.denyRead ?? []).includes(p), `settings.json leaves ${p} readable`);
   const net = sb.network ?? {};
   for (const h of LOOPBACK) must((net.deniedDomains ?? []).includes(h), `settings.json lets the shell reach ${h}`);
-  must(net.strictAllowlist === true && net.allowLocalBinding === false, "settings.json leaves the network open, or lets the shell listen");
+  must(net.strictAllowlist === true, "settings.json leaves the network open");
+  must(net.allowLocalBinding === !!f.localStack, f.localStack ? "settings.json keeps the local stack's ports closed" : "settings.json lets the shell listen without the local stack");
 
   // The hooks: every event to the forwarder, the guard on Bash and Monitor, the file guards.
   const hooks = s.hooks ?? {};

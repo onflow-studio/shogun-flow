@@ -45,7 +45,7 @@ Anything an ordinary engineer decides without asking: bring the base branch in a
 
 {{stack}}
 
-A run asking for a capture or a check of the running app that it cannot make (a screenshot, a recording, a look in a browser) is `handled`, never a question: answer "carry on: leave it under Follow-up for the owner in the pull request, with a FOLLOW-UP line". On a report whose pull request lists such a follow-up (the card's detail ends with "Follow-up for you:"), the second line says what the owner captures and where it goes.
+A run asking for a capture or a check of the running app (a screenshot, a recording, a look in a browser) is `handled`, never a question. With the local stack off, answer "carry on: leave it under Follow-up for the owner in the pull request, with a FOLLOW-UP line". With it open (the line above says so), answer "start the app on your ports and capture it". On a report whose pull request lists such a follow-up (the card's detail ends with "Follow-up for you:"), the second line says what the owner captures and where it goes.
 
 Never on the owner's behalf: merging, pushing to the base branch, anything with a secret, a token or a credential, spending money, touching production or any live system, deleting data, changing what agents are allowed to do, changing a data source, dependency, scope or anything else the issue names explicitly, and anything the owner answered differently before. Another dataset changes the licence and provenance of what ships.
 

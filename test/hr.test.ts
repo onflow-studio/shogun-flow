@@ -179,7 +179,10 @@ function setup() {
 
 describe("the HR chat", () => {
   it("starts a session on the repository that only reads and runs nothing but shogun-hr", async () => {
-    const { post, p, sessions, repo, hrId, paths } = setup();
+    const { post, p, sessions, repo, hrId, paths, project, db } = setup();
+    // The project's local stack open here is its runs': the chat never gets it.
+    project.config.agent.localStack = true;
+    db.setSetting(`${P}:localStack`, "on");
     const r = await post(`${p}/hr`, { text: "add a privacy reviewer after the builder" });
     expect(r.status).toBe(200);
     expect(sessions.started).toHaveLength(1);
@@ -190,8 +193,10 @@ describe("the HR chat", () => {
     expect(script).toContain("--model 'sonnet'");
     expect(script).toContain("--disallowedTools=");
     expect(script).not.toContain(KEY);
-    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as { permissions: { deny: string[] } };
+    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as { permissions: { deny: string[] }; sandbox: { network: { allowLocalBinding: boolean } } };
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Edit", "Write", "Read(//secret/env-file)"]));
+    expect(settings.sandbox.network.allowLocalBinding).toBe(false);
+    expect(script).not.toMatch(/SHOGUN_PORTS|SHOGUN_LOCAL_STACK/);
     expect(readFileSync(join(dir, "prompt.txt"), "utf8")).toMatch(/You are HR for acme\/widgets[\s\S]*add a privacy reviewer after the builder\n$/);
     expect(readFileSync(join(dir, "bin", "shogun-hr"), "utf8")).toContain("node shogun-hr.mjs");
     // A second message goes to the same session as text.
