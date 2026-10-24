@@ -261,7 +261,7 @@ describe("the pipeline", () => {
       [74, { state: "live", liveAt: NOW - 2 * HOUR }],
     ]);
 
-    it("keeps a merge waiting or deploying in merged and moves a live one on to live, at the time it went live", () => {
+    it("keeps a merge waiting or deploying in merged and moves a live one on to live, at the time it went live, keeping when it merged", () => {
       const v = pipelineView(input({ merged, shipped, autoMerged: [74] }));
       expect(v.stages.map((s) => s.key)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged", "live"]);
       // 72 has no row yet: it waits for a deploy like 71.
@@ -269,7 +269,7 @@ describe("the pipeline", () => {
       expect(stage(v, "merged")).toMatchObject({ count: 3, state: "moving", detail: "1 deploying · 2 waiting for a deploy" });
       expect(stage(v, "merged").items.map((x) => x.at)).toEqual([NOW - HOUR, NOW - 2 * HOUR, NOW - 3 * HOUR]);
       // Newest live first: 74 merged before 73 but went live after it.
-      expect(stage(v, "live").items.map((x) => [x.issue, x.at])).toEqual([["34", NOW - 2 * HOUR], ["33", NOW - 29 * HOUR]]);
+      expect(stage(v, "live").items.map((x) => [x.issue, x.at, x.mergedAt])).toEqual([["34", NOW - 2 * HOUR, NOW - 50 * HOUR], ["33", NOW - 29 * HOUR, NOW - 30 * HOUR]]);
       expect(stage(v, "live")).toMatchObject({ count: 2, state: "moving" });
     });
 

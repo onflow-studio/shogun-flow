@@ -460,16 +460,20 @@ describe("the live stage, while deploys are followed", () => {
   const pin = (over: Partial<PipelineInput> = {}): PipelineInput => ({ config: ConfigSchema.parse({}), mode: "live", plan: null, live: [], cards: [], handed: [], merged, shipped, now: NOW, ...over });
   const pulse = (over: Partial<PipelineInput> = {}): PulseInput => ({ project: "acme/widgets", started: true, mode: "live", needs: 0, stopped: [], stages: pipelineView(pin(over)).stages, next: { line: "nothing ready: label an issue `ready`", items: [] }, live: [], lastActivity: null });
 
-  it("counts a live pull request among the recent merges, linking to Done", () => {
+  it("lists a live pull request among the recent merges by when it merged, linking to Done", () => {
+    // 81 went live ten minutes ago, but it merged five hours ago: after 82, before 80.
     const v = view({ merged, shipped });
-    expect(v.recent.map((x) => [x.kind, x.pr, x.page])).toEqual([["merged", 81, "/done"], ["merged", 80, "/done"], ["merged", 82, "/done"]]);
+    expect(v.recent.map((x) => [x.kind, x.pr, x.at, x.page])).toEqual([["merged", 80, NOW - 2 * HOUR, "/done"], ["merged", 81, NOW - 5 * HOUR, "/done"], ["merged", 82, NOW - 30 * HOUR, "/done"]]);
   });
 
-  it("counts live's items in today's merges, shippedToday and the moving check, and neither merged nor live as work", () => {
-    // 80 merged two hours ago and is deploying; 81 went live ten minutes ago; 82 went live yesterday.
+  it("counts live's items in today's merges, shippedToday and the moving check by when they merged, and neither merged nor live as work", () => {
+    // 80 merged two hours ago and is deploying; 81 merged five hours ago and went live ten minutes ago; 82 went live yesterday.
     expect(projectPulse(pulse(), NOW).shippedToday).toBe(2);
-    expect(projectLine(pulse(), NOW)).toBe("Shipped today: issue 41 and 1 more");
-    expect(projectDoing(pulse(), NOW)).toBe("merged #41");
+    expect(projectLine(pulse(), NOW)).toBe("Shipped today: issue 40 and 1 more");
+    // Going live is no merge: nothing merged in the last half hour.
+    expect(projectDoing(pulse(), NOW)).toBe("nothing queued");
+    const lately = [run("43", { status: "done", outcome: "ready", pr: 83, ended_at: NOW - 30 * MIN, merged_at: NOW - 20 * MIN }), ...merged];
+    expect(projectDoing(pulse({ merged: lately, shipped: new Map([...shipped, [83, { state: "live", liveAt: NOW - 5 * MIN }]]) }), NOW)).toBe("merged #43");
     expect(projectLine(pulse({ merged: merged.slice(1) }), NOW)).toBe("Shipped today: issue 41");
     // Nothing but merges, live or not: quiet, not stalled.
     expect(workingSentence([pulse()], NOW)).toEqual({ kind: "moving", text: "Moving" });

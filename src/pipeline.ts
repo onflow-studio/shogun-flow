@@ -33,6 +33,8 @@ export interface PipelineItem {
   parked?: boolean;
   /** When it entered the stage as far as is known: the run's start, the hand-over, the merge, the deploy that took it live. Null for an issue not started. */
   at: number | null;
+  /** On live: when it merged, `at` being when its deploy went live. */
+  mergedAt?: number;
 }
 
 export interface PipelineStage {
@@ -198,7 +200,7 @@ export function pipelineView(i: PipelineInput): PipelineView {
   const live = i.shipped
     ? week
         .filter((x) => ship(x)?.state === "live")
-        .map((x) => ({ ...x, at: ship(x)!.liveAt ?? x.at }))
+        .map((x) => ({ ...x, at: ship(x)!.liveAt ?? x.at, mergedAt: x.at! }))
         .sort((a, b) => b.at! - a.at!)
     : [];
   const merged = i.shipped ? week.filter((x) => ship(x)?.state !== "live").map((x) => (ship(x)?.state === "failed" ? { ...x, held: "deploy failed" } : x)) : week;
