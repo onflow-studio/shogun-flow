@@ -34,9 +34,9 @@ export function matches(issue: Pick<AuditIssue, "id" | "title">, query: string):
   return issue.id.toLowerCase().includes(q.replace(/^#/, "")) || issueRef(issue.id).toLowerCase().includes(q) || issue.title.toLowerCase().includes(q);
 }
 
-/** The issues a project's pipeline holds (Now's cards), but the merged: the audit can still call one open while its pull request waits. */
+/** The issues a project's pipeline holds (Now's cards), but the merged and the live: the audit can still call one open while its pull request waits. */
 export function onNow(pipeline: PipelineView | undefined): Set<string> {
-  return new Set((pipeline?.stages ?? []).filter((s) => s.key !== "merged").flatMap((s) => s.items.map((i) => i.issue)));
+  return new Set((pipeline?.stages ?? []).filter((s) => s.key !== "merged" && s.key !== "live").flatMap((s) => s.items.map((i) => i.issue)));
 }
 
 /** A project's three lists from its audit and its parks, leaving out what is on Now. */

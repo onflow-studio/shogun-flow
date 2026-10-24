@@ -148,6 +148,7 @@ export const CHIPS: Record<ChipKind, ChipMeaning> = {
   "stage:reviewing": { means: sentence(STAGE_MEANS.reviewing), next: `${NOTHING}a passed one moves to ready to merge.`, help: "roles" },
   "stage:ready": { means: sentence(STAGE_MEANS.ready), next: `${YOURS}merge them on Merge, unless auto-merge takes them.`, help: "merging-from-the-board" },
   "stage:merged": { means: sentence(STAGE_MEANS.merged), next: "Nothing to do.", help: "the-board" },
+  "stage:live": { means: sentence(STAGE_MEANS.live), next: "Nothing to do.", help: "the-board" },
 
   // What's next's "now" block: where a live run is, in the pipeline's words.
   "now:planning": { means: "A planner is writing the issue up.", next: "Its plan waits for you in the inbox when it is ready.", help: "roles" },

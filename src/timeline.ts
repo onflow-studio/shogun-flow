@@ -115,7 +115,7 @@ export const LINE_STEPS = 4;
 const firstLine = (s: string) => s.split("\n")[0]!.slice(0, 120);
 const LIVE_OF: Record<string, TimelineStage> = { planner: "planning", reviewer: "reviewing", "ci-fixer": "reviewing" };
 const STARTS: Record<string, string> = { builder: "building", planner: "planning", reviewer: "in review", "ci-fixer": "fixing checks" };
-const PAGE: Record<TimelineStage, string> = { waiting: "/planning", planning: "/planning", building: "/development", reviewing: "/development", ready: "/merge", merged: "/done", stopped: "/history" };
+const PAGE: Record<TimelineStage, string> = { waiting: "/planning", planning: "/planning", building: "/development", reviewing: "/development", ready: "/merge", merged: "/done", live: "/done", stopped: "/history" };
 
 /** What a run's ending reads as a step: a builder `built`, a reviewer `review ok`, a planner `plan ready`. */
 function endingStep(r: Run, ending: Ending): string {
@@ -230,7 +230,8 @@ export function timelineView(i: TimelineInput): TimelineView {
     if (park) steps.push({ text: park.line, at: park.since, stage: "stopped" });
     if (!steps.length) continue;
     const pr = runs.find((r) => r.merged_at)?.pr ?? [...runs].reverse().find((r) => r.pr)?.pr ?? null;
-    const merged = stage === "merged";
+    // A live one is merged too: it keeps its place at the bottom of its day.
+    const merged = stage === "merged" || stage === "live";
     const times = [...steps.map((s) => s.at), ...cards.map((c) => c.ts), ...runs.filter((r) => r.ended_at === null).map((r) => r.last_event_at)].filter((t): t is number => t != null);
     const at = times.length ? Math.max(...times) : i.now;
     // Off the timeline: an issue nothing holds whose last movement is a week old.
