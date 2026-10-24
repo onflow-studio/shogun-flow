@@ -148,6 +148,12 @@ describe("the feed", () => {
     expect(FEED_TYPES).toContain("triage.waits");
   });
 
+  it("shows what a builder left to the owner", () => {
+    const items = feedItems([{ id: 1, ts: 1000, type: "run.followup", summary: "follow-up for the owner: capture the help article's screenshot against the running app" }]);
+    expect(items.map((i) => [i.kind, i.text])).toEqual([["note", "follow-up for the owner: capture the help article's screenshot against the running app"]]);
+    expect(FEED_TYPES).toContain("run.followup");
+  });
+
   it("sums tool calls up", () => {
     expect(sumTools(["Bash: pnpm typecheck", "Grep: feedView", "Read: a.ts", "Read: b.ts", "Read: a.ts"])).toBe("read 2 files, searched the code, ran the checks");
     expect(sumTools(["Bash: ls", "Bash: cat x", "WebFetch: https://example.com"])).toBe("looked on the web, ran 2 commands");

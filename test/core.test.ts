@@ -11,7 +11,8 @@ import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUps, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { stackText } from "../src/core/stack.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
@@ -184,6 +185,32 @@ describe("classifySetup", () => {
     expect(classifySetup("REVIEW OK\n**SETUP CHANGES: agents must run the linter first**")).toEqual({ kind: "changes", reason: "agents must run the linter first" });
     expect(classifySetup("REVIEW OK")).toBeNull();
     expect(classifyReview("REVIEW CHANGES: no test\nSETUP DOCS ONLY")).toEqual({ kind: "changes", reason: "no test" });
+  });
+});
+
+describe("followUps", () => {
+  it("reads the FOLLOW-UP lines of a message", () => {
+    expect(followUps("Done.\nREADY PR 3")).toEqual([]);
+    expect(followUps("Done.\nFOLLOW-UP: capture the screenshot\nREADY PR 3")).toEqual(["capture the screenshot"]);
+    expect(followUps("**FOLLOW-UP: capture the screenshot**\n- FOLLOW-UP:   record it  \nREADY PR 3")).toEqual(["capture the screenshot", "record it"]);
+    expect(followUps("FOLLOW-UP: a\nFOLLOW-UP: b\nFOLLOW-UP: a\nREADY PR 3")).toEqual(["a", "b"]);
+    expect(followUps("FOLLOW-UP: a\nFOLLOW-UP: b\nFOLLOW-UP: c\nFOLLOW-UP: d\nREADY PR 3")).toEqual(["a", "b", "c"]);
+    expect(followUps("see the FOLLOW-UP: section\nFOLLOW-UP:\nREADY PR 3")).toEqual([]);
+    expect(followUps(`FOLLOW-UP: ${"x".repeat(300)}\nREADY PR 3`)).toEqual(["x".repeat(240)]);
+  });
+
+  it("never decides the outcome", () => {
+    expect(classifyMessage("FOLLOW-UP: capture it\nREADY PR 3")).toEqual({ kind: "ready", pr: 3 });
+    expect(classifyMessage("READY PR 3\nFOLLOW-UP: capture it")).toEqual({ kind: "ready", pr: 3 });
+  });
+});
+
+describe("stackText", () => {
+  it("tells a session and a card that the local stack is off", () => {
+    const stack = { on: false, platform: "darwin" as const };
+    expect(stackText(stack, "session")).toContain("`FOLLOW-UP: <one sentence>`");
+    expect(stackText(stack, "session")).toContain("## Follow-up for the owner");
+    expect(stackText(stack, "card")).toBe("The project's local stack is off: a run cannot start the app or reach localhost, so a capture or a check against the running app is the owner's follow-up.");
   });
 });
 

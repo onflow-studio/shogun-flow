@@ -265,6 +265,7 @@ export const PLACEHOLDERS = [
   { name: "ask", holds: "how the role's agent asks the owner a question, one clause", filled: ALL },
   { name: "lane", holds: "for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise", filled: ON_BUILD },
   { name: "lanes", holds: "the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any", filled: ALL },
+  { name: "stack", holds: "whether the session can run the project's app. For a run: what its shell can reach on this machine, and what to do when the issue needs the running app. On a card: the same in one sentence, for triage", filled: ALL },
   { name: "reading", holds: "how the role reads its issue in the tracker: on GitHub with `gh issue view --comments`; on Linear from the description in the prompt and, for a planner, the issue's comments, which shogun-flow reads for it", filled: ON_AN_ISSUE },
   { name: "writing", holds: "how a planner writes the issue's new description: on GitHub with `gh issue edit --body-file`; on Linear in its last message, between a `PLAN DESCRIPTION` line and an `END PLAN DESCRIPTION` line, which shogun-flow writes into the issue", filled: ON_AN_ISSUE },
   { name: "splitting", holds: "how a planner splits work too big for one pull request: on GitHub, sub-issues and blocked-by links filed with `gh`; on Linear, a `## Parts` section for the owner to file", filled: ON_AN_ISSUE },

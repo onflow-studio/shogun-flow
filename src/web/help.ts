@@ -151,6 +151,7 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
 
 export const OUTCOMES: Array<{ line: string; means: string }> = [
   { line: "READY PR <n>", means: "a builder opened its pull request; the daemon waits for the checks, and a ci-fixer takes red ones" },
+  { line: "FOLLOW-UP: <sentence>", means: "before the last line: a builder leaves a capture or check of the running app to you; the report lists it and auto-merge leaves the pull request to you" },
   { line: "BLOCKED: <reason>", means: "a builder or ci-fixer cannot go on; a card says why" },
   { line: "REVIEW OK", means: "a reviewer passed the pull request" },
   { line: "REVIEW CHANGES: <reason>", means: "a reviewer sends it back to a builder, once" },
