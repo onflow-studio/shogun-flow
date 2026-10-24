@@ -1,15 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { grantLines as readStoreFor } from "../bin/shogun-grant.mjs";
-import { ClaudeAgent } from "../src/adapters/claude.ts";
+import { ClaudeAgent, ownerScript } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
+import { eventKind } from "../src/activity.ts";
 import { Db } from "../src/core/db.ts";
-import { GRANT, grantChoices, grantedNote, namesText, SCRUB_MIN, scrub, secretsAsked, SKIP_SECRET, skipText } from "../src/core/grants.ts";
+import { BY_HAND, byHandChoices, byHandPrompt, DONE_BY_HAND, doneText, GRANT, grantChoices, grantedNote, namesText, SCRUB_MIN, scrub, secretsAsked, SKIP_SECRET, skipText } from "../src/core/grants.ts";
+import { OWNER_MARKER } from "../src/core/orphans.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { RunManager } from "../src/core/runs.ts";
 import type { CodeHost, Issue, LaunchRequest, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
@@ -39,12 +41,15 @@ describe("what the agent asks for", () => {
     expect(secretsAsked("BLOCKED: needs a key")).toEqual([]);
   });
 
-  it("offers do it for me and skip, naming the secrets", () => {
+  it("offers do it for me, I'll do it and skip, naming the secrets", () => {
     expect(grantChoices(["STRIPE_API_KEY"])).toEqual([
       { label: GRANT, description: "grants STRIPE_API_KEY to this run only; its value is never shown", secretNames: ["STRIPE_API_KEY"] },
+      { label: BY_HAND, description: "opens a Claude Code session of your own in the run's worktree, with this card's context; the agent waits until you say you are done" },
       { label: SKIP_SECRET, description: "the agent goes on without it, or ends blocked" },
     ]);
-    expect(grantChoices(["STRIPE_API_KEY", "SENTRY_TOKEN"]).map((c) => c.description)).toEqual(["grants STRIPE_API_KEY and SENTRY_TOKEN to this run only; their values are never shown", "the agent goes on without them, or ends blocked"]);
+    expect(grantChoices(["STRIPE_API_KEY", "SENTRY_TOKEN"]).map((c) => c.description)).toEqual(["grants STRIPE_API_KEY and SENTRY_TOKEN to this run only; their values are never shown", expect.any(String), "the agent goes on without them, or ends blocked"]);
+    // Once the owner's session is open: done first, with how to reach it, the two others as they were.
+    expect(byHandChoices(["STRIPE_API_KEY"], "attach owner-r1").map((c) => [c.label, c.attach ?? null])).toEqual([[DONE_BY_HAND, "attach owner-r1"], [GRANT, null], [SKIP_SECRET, null]]);
     expect(namesText(["A", "B", "C"])).toBe("A, B and C");
   });
 
@@ -52,6 +57,8 @@ describe("what the agent asks for", () => {
     expect(grantedNote(["STRIPE_API_KEY"])).toBe("The owner granted STRIPE_API_KEY to this run: it is in your environment under that name now. Use it by name; never print its value or write it into a file, a commit, the pull request or a message. Go on from where you stopped.");
     expect(grantedNote(["A_KEY", "B_KEY"])).toMatch(/^The owner granted A_KEY and B_KEY to this run: they are in your environment under those names now\. Use them by name; never print their values/);
     expect(skipText(["STRIPE_API_KEY"])).toBe("The owner will not give STRIPE_API_KEY. Go on without it where the issue allows; if it cannot be done without it, end with BLOCKED: and say what is left.");
+    expect(doneText(["STRIPE_API_KEY"])).toBe("The owner did the step by hand. Try again from where you stopped; if STRIPE_API_KEY is still missing, end with NEEDS SECRET and BLOCKED again.");
+    expect(doneText(["A_KEY", "B_KEY"])).toContain("if A_KEY and B_KEY are still missing");
   });
 
   it("scrubs each value of eight characters or more, the longest first", () => {
@@ -219,7 +226,8 @@ class FakeSessions implements Sessions {
 const BUILDER = parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in");
 const REMOTE = "box.example.ts.net";
 
-function setup() {
+/** `claude`: whether Claude Code is on PATH for the owner's own session. */
+function setup(o: { claude?: boolean } = {}) {
   const home = tmp();
   const repo = tmp();
   const db = new Db(":memory:");
@@ -258,6 +266,7 @@ function setup() {
     cleanupDelayMs: 0,
     followEveryMs: 0,
     grants: projectGrants(store, P, () => null, "node"),
+    ownerSession: { installed: () => o.claude ?? true, script: ownerScript },
   });
   const project: Served = { project: P, repo, baseBranch: "main", config, tracker, codeHost: tracker, runs, roles: () => [BUILDER], rolesDir: join(dataDir, "roles"), phone: new Phone(() => config.notify.ntfy, store, (async () => new Response("")) as typeof fetch), plan: null };
   const app = makeApi({
@@ -309,7 +318,7 @@ describe("granting a secret from the card", () => {
     expect((await s.post(`${s.p}/cards/${ask.id}/answer`, { option: 0 })).status).toBe(200);
     expect(s.runs.askedOn(card)).toEqual(["STRIPE_API_KEY"]);
     expect(await (await s.post(`${s.p}/cards/${card.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
-    expect((await s.post(`${s.p}/cards/${card.id}/answer`, { option: 1 })).status).toBe(200);
+    expect((await s.post(`${s.p}/cards/${card.id}/answer`, { option: 2 })).status).toBe(200);
     expect(s.db.getCard(card.id)?.answer).toBe("(skipped STRIPE_API_KEY)");
     expect(s.db.getRun(run.id)?.status).toBe("working");
     expect(s.sessions.sent.at(-1)).toBe(`text:${skipText(["STRIPE_API_KEY"])}`);
@@ -334,7 +343,7 @@ describe("granting a secret from the card", () => {
       return { ...s, ...(await s.blocked()) };
     })();
     // The inbox's line: no reply field to paste a value into.
-    expect(inboxItem({ ...card, run: db.getRun(run.id) })).toMatchObject({ needs: "The builder needs a secret only you have: do it for me, or skip.", takesText: false, group: "waiting" });
+    expect(inboxItem({ ...card, run: db.getRun(run.id) })).toMatchObject({ needs: "The builder needs a secret only you have: do it for me, I'll do it, or skip.", takesText: false, group: "waiting" });
     expect(await (await post(`${p}/cards/${card.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
     // The keyboard and Jarvis answer by index: a value is typed on the card, in the inbox.
     const byIndex = await post(`${p}/cards/${card.id}/answer`, { option: 0 });
@@ -371,7 +380,7 @@ describe("granting a secret from the card", () => {
     // Skip, by index: the agent goes on without it.
     await s.runs.onHook(run.id, "Stop", { last_assistant_message: BLOCKED.replace("STRIPE_API_KEY", "MAPS_KEY") });
     const maps = s.db.openCards(run.id)[0]!;
-    expect((await s.post(`${s.p}/cards/${maps.id}/answer`, { option: 1 })).status).toBe(200);
+    expect((await s.post(`${s.p}/cards/${maps.id}/answer`, { option: 2 })).status).toBe(200);
     expect(s.sessions.sent.at(-1)).toBe(`text:${skipText(["MAPS_KEY"])}`);
     expect(s.db.getCard(maps.id)?.answer).toBe("(skipped MAPS_KEY)");
     // A kept one granted by index; the run's session starts with both now.
@@ -404,6 +413,135 @@ describe("granting a secret from the card", () => {
     const kept = [JSON.stringify(s.db.events(500, P)), JSON.stringify(cards), JSON.stringify(runRow), ...s.log, ...filesUnder(join(s.dataDir, "runs", run.id)).map((f) => f.text)];
     expect(kept.filter((text) => text.includes(VALUE))).toEqual([]);
     expect(s.log.some((line) => line.includes("[STRIPE_API_KEY]"))).toBe(true);
+  });
+});
+
+describe("doing the step by hand", () => {
+  it("writes a prompt naming the issue, the run, the reason and the secrets, and what the session must not do", () => {
+    const prompt = byHandPrompt({ issue: { ref: "#7", title: ISSUE.title, url: ISSUE.url }, run: { role: "builder", branch: "shogun/7-take-payments" }, reason: "the payment test needs Stripe's test key", names: ["STRIPE_API_KEY"], tail: "The checkout flow is built.\nNEEDS SECRET: STRIPE_API_KEY" });
+    expect(prompt).toContain(`A shogun-flow builder run is blocked on #7, "Take payments at checkout" (${ISSUE.url}), working on branch shogun/7-take-payments in this worktree.`);
+    expect(prompt).toContain("The agent ended blocked: the payment test needs Stripe's test key");
+    expect(prompt).toContain("It asked for: STRIPE_API_KEY. Only the owner has it.");
+    expect(prompt).toContain("> The checkout flow is built.\n> NEEDS SECRET: STRIPE_API_KEY");
+    expect(prompt).toMatch(/The owner is doing this step by hand, with your help/);
+    expect(prompt).toMatch(/Do not commit or push anything: the run goes on with the work/);
+    expect(prompt).toMatch(/Never print a secret's value/);
+    expect(prompt).toContain(`press "${DONE_BY_HAND}" on the card in the inbox`);
+  });
+
+  it("starts the owner's own Claude Code in the worktree: user settings, prompts on, the prompt from its file, nothing of the run's", () => {
+    const dir = tmp();
+    const workdir = join(dir, "issue-7");
+    const out = join(dir, "out");
+    const bin = join(dir, "bin");
+    for (const d of [workdir, out, bin]) mkdirSync(d);
+    const promptFile = join(dir, "owner-prompt.txt");
+    writeFileSync(promptFile, "Help the owner with Stripe's test key.\n");
+    const script = ownerScript({ runId: "r1", workdir, promptFile });
+    // No run settings, no MCP config, no hooks to the daemon, no environment file nor grant: no value can be in it.
+    for (const word of ["--settings", "--mcp-config", "--append-system-prompt", "--dangerously", "bypassPermissions", "hook", "__shogun_grant", "__shogun_env", VALUE]) expect(script).not.toContain(word);
+    expect(script).toContain(`exec claude --permission-mode default --setting-sources user --strict-mcp-config "$(cat '${promptFile}')"`);
+    // Run with a stand-in claude that says where it started, with what and in which environment.
+    writeFileSync(join(bin, "claude"), '#!/bin/bash\npwd -P > "$OUT/cwd"\nprintf "%s\\n" "${@:1:$#-1}" > "$OUT/flags"\nprintf "%s" "${@: -1}" > "$OUT/prompt"\nenv > "$OUT/env"\n', { mode: 0o755 });
+    const file = join(dir, "owner.sh");
+    writeFileSync(file, script, { mode: 0o600 });
+    const r = spawnSync("bash", [file], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, OUT: out, SHOGUN_RUN_ID: "r1", SHOGUN_HOOK_SECRET_FILE: "/x/secret", STRIPE_API_KEY_SOURCE: "kept", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", TMUX: "/tmp/tmux-501/shogun,1,0", TMUX_PANE: "%1" } });
+    expect(r.status).toBe(0);
+    expect(readFileSync(join(out, "cwd"), "utf8").trim()).toBe(realpathSync(workdir));
+    expect(readFileSync(join(out, "flags"), "utf8").trim().split("\n")).toEqual(["--permission-mode", "default", "--setting-sources", "user", "--strict-mcp-config"]);
+    expect(readFileSync(join(out, "prompt"), "utf8")).toBe("Help the owner with Stripe's test key.");
+    const env = readFileSync(join(out, "env"), "utf8").split("\n");
+    expect(env.filter((l) => /^(SHOGUN_|CLAUDECODE=|CLAUDE_CODE_ENTRYPOINT=|TMUX)/.test(l))).toEqual([`${OWNER_MARKER}=r1`]);
+    expect(env).toContain("STRIPE_API_KEY_SOURCE=kept");
+  });
+
+  it("starts one session for the owner, kept on a second click, and the card offers done, go on with how to attach", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    const attach = `attach owner-${run.id}`;
+    const first = await s.post(`${s.p}/cards/${card.id}/by-hand`);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ attach });
+    expect(await (await s.post(`${s.p}/cards/${card.id}/by-hand`)).json()).toEqual({ attach });
+    const runDir = join(s.dataDir, "runs", run.id);
+    expect(s.sessions.started).toEqual([join(runDir, "launch.sh"), join(runDir, "owner.sh")]);
+    expect(s.sessions.alive.has(`owner-${run.id}`)).toBe(true);
+    for (const f of ["owner.sh", "owner-prompt.txt"]) expect(statSync(join(runDir, f)).mode & 0o777).toBe(0o600);
+    const prompt = readFileSync(join(runDir, "owner-prompt.txt"), "utf8");
+    expect(prompt).toContain(`#7, "Take payments at checkout" (${ISSUE.url})`);
+    expect(prompt).toContain("The agent ended blocked: the payment test needs Stripe's test key, which only the owner has");
+    expect(prompt).toContain("It asked for: STRIPE_API_KEY.");
+    expect(readFileSync(join(runDir, "owner.sh"), "utf8")).toContain(`cd '${run.workdir}'`);
+    expect(s.db.runEvents(run.id).filter((e) => e.type === "owner.session").map((e) => [e.actor, e.summary])).toEqual([["owner", "started a session for the owner in issue-7"]]);
+    expect(eventKind("owner.session")).toBe("runs");
+    // The card waits on the owner, done first, with the command that attaches to the session.
+    const open = s.db.getCard(card.id)!;
+    expect(open.status).toBe("open");
+    expect(open.choices.map((c) => c.label)).toEqual([DONE_BY_HAND, GRANT, SKIP_SECRET]);
+    expect(open.choices[0]!.attach).toBe(attach);
+    expect(s.runs.askedOn(open)).toEqual(["STRIPE_API_KEY"]);
+    expect(inboxItem({ ...open, run: s.db.getRun(run.id) })).toMatchObject({ needs: "Do the step in your session in the builder's worktree, then: done, go on.", takesText: false });
+    // The owner left the session (its pane stays): a click starts it again, under the same name.
+    s.sessions.alive.set(`owner-${run.id}`, { dead: true, exitStatus: 0 });
+    expect(await (await s.post(`${s.p}/cards/${card.id}/by-hand`)).json()).toEqual({ attach });
+    expect(s.sessions.started).toHaveLength(3);
+    expect(s.sessions.alive.get(`owner-${run.id}`)?.dead).toBe(false);
+  });
+
+  it("done, go on types the text to the run, closes the card and leaves the owner's session open", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    await s.post(`${s.p}/cards/${card.id}/by-hand`);
+    expect((await s.post(`${s.p}/cards/${card.id}/answer`, { option: 0 })).status).toBe(200);
+    expect(s.db.getCard(card.id)).toMatchObject({ status: "answered", answer: "(done by hand)" });
+    expect(s.db.runEvents(run.id).find((e) => e.type === "answer")?.summary).toBe("blocked: (done by hand)");
+    expect(s.sessions.sent.at(-1)).toBe(`text:${doneText(["STRIPE_API_KEY"])}`);
+    expect(s.db.getRun(run.id)?.status).toBe("working");
+    expect(s.sessions.alive.has(`owner-${run.id}`)).toBe(true);
+  });
+
+  it("I'll do it by its index does the same; the run's end kills the owner's session before its worktree goes", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    expect(await (await s.post(`${s.p}/cards/${card.id}/answer`, { option: 1 })).json()).toEqual({ ok: true, attach: `attach owner-${run.id}` });
+    expect(s.sessions.alive.has(`owner-${run.id}`)).toBe(true);
+    // The builder finds nothing to change and ends: its cleanup ends the owner's session first.
+    await s.runs.onHook(run.id, "Stop", { last_assistant_message: "DONE: the payments already work in test mode" });
+    await vi.waitFor(() => expect(s.db.runEvents(run.id).some((e) => e.type === "cleanup")).toBe(true));
+    expect(s.sessions.alive.has(`owner-${run.id}`)).toBe(false);
+    const events = s.db.runEvents(run.id);
+    const ended = events.find((e) => e.type === "owner.session.end")!;
+    expect(ended.summary).toBe("ended the owner's session in issue-7: the run is over");
+    expect(ended.id).toBeLessThan(events.find((e) => e.type === "cleanup")!.id);
+  });
+
+  it("stopping the run kills the owner's session too", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    await s.post(`${s.p}/cards/${card.id}/by-hand`);
+    await s.runs.stop(run.id);
+    expect(s.sessions.alive.has(`owner-${run.id}`)).toBe(false);
+    expect(s.db.runEvents(run.id).some((e) => e.type === "owner.session.end")).toBe(true);
+  });
+
+  it("starts nothing from another machine, without Claude Code, or once the run has ended", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    const denied = await s.remote(`${s.p}/cards/${card.id}/by-hand`);
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toMatch(/on this machine/);
+    expect((await s.remote(`${s.p}/cards/${card.id}/answer`, { option: 1 })).status).toBe(403);
+    expect(s.sessions.started).toHaveLength(1);
+    expect(s.db.getCard(card.id)?.choices.map((c) => c.label)).toEqual([GRANT, BY_HAND, SKIP_SECRET]);
+    const none = setup({ claude: false });
+    const other = await none.blocked();
+    const refused = await none.post(`${none.p}/cards/${other.card.id}/by-hand`);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toMatch(/^Claude Code is not installed/);
+    expect(none.sessions.started).toHaveLength(1);
+    s.db.updateRun(run.id, { status: "failed", ended_at: Date.now() });
+    expect((await s.post(`${s.p}/cards/${card.id}/by-hand`)).status).toBe(400);
+    expect(s.sessions.started).toHaveLength(1);
   });
 });
 

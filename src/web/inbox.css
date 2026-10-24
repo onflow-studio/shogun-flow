@@ -397,6 +397,22 @@ button.ix-item[aria-current="true"]:hover {
   font-size: 14px;
 }
 
+/* The command that attaches a terminal to the owner's own session: one click selects it whole. */
+.ix-attach {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+.ix-attach .mono {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
 /* The grant's standing choice, under "Do it for me": a checkbox, off until the owner checks it. */
 .ix-always {
   display: flex;

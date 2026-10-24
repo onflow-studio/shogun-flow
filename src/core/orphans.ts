@@ -14,6 +14,8 @@ export interface Proc {
   cwd: string | null;
   /** The run that started it, from the `SHOGUN_RUN_ID` its session and children inherit; null when unread (a sandboxed command hides its environment) or absent. */
   run?: string | null;
+  /** The run whose owner's session it is part of (`OWNER_MARKER`, which that session and its children inherit); null when unread or absent. */
+  owner?: string | null;
   /** When it started; null when it could not be read. */
   started?: number | null;
 }
@@ -36,6 +38,9 @@ export interface Orphan {
   worktree: string;
   why: "the worktree is gone" | "its run ended";
 }
+
+/** What the owner's own session in a run's worktree (`RunManager.byHand`) carries in its environment: the run's id. */
+export const OWNER_MARKER = "SHOGUN_OWNER_OF";
 
 /** A process is reaped only once its run has been over this long: a finishing session may still write for a while. */
 export const ORPHAN_AFTER_MS = 3_600_000;
@@ -63,11 +68,11 @@ function worktreeOf(path: string, root: string): string {
   return relative(root, path).split(sep)[0]!;
 }
 
-/** The run a process belongs to: its own `SHOGUN_RUN_ID`, else the nearest ancestor's. */
-function runOf(p: Proc, byPid: Map<number, Proc>): string | null {
+/** The run a process belongs to (`key`: its `SHOGUN_RUN_ID`, or `owner`, the run whose owner's session it is in): its own, else the nearest ancestor's. */
+function runOf(p: Proc, byPid: Map<number, Proc>, key: "run" | "owner" = "run"): string | null {
   const seen = new Set<number>();
   for (let q: Proc | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
-    if (q.run) return q.run;
+    if (q[key]) return q[key];
     seen.add(q.pid);
   }
   return null;
@@ -76,9 +81,11 @@ function runOf(p: Proc, byPid: Map<number, Proc>): string | null {
 /**
  * A run's process: one carrying a run's marker or descending from one, or, as a sandboxed command
  * hides its environment, one that started while a run worked in that worktree. A process that
- * started after (the owner's own session that went into the folder) is never a run's.
+ * started after (the owner's own session that went into the folder) is never a run's, nor one of
+ * the session a run opened for the owner (`OWNER_MARKER`), which the run's cleanup ends with it.
  */
 function runs(p: Proc, byPid: Map<number, Proc>, w: WorktreeState | undefined): boolean {
+  if (runOf(p, byPid, "owner")) return false;
   if (runOf(p, byPid)) return true;
   if (!w || p.started == null) return false;
   const at = p.started;

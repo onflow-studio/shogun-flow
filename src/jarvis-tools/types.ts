@@ -92,8 +92,9 @@ export function noProject(arg: string, projects: string[]): string {
 /**
  * What no Jarvis tool may reach, whatever it asks: a tool's call carries the daemon's token and a local Host,
  * so it would pass the guards that keep these to the owner's own hands at this machine. Secrets and the
- * environment file's values, remote access, accounts, keys typed into a session, the sessions' own
- * endpoints and the event stream. Reading which secrets are set (names only) stays possible.
+ * environment file's values, remote access, accounts, keys typed into a session, the owner's own
+ * session on a run, the sessions' own endpoints and the event stream. Reading which secrets are set
+ * (names only) stays possible.
  */
 export function notByVoice(method: string, path: string): string | null {
   const p = decodeURIComponent(path.split("?")[0] ?? "");
@@ -102,6 +103,7 @@ export function notByVoice(method: string, path: string): string | null {
   if (/\/env$/.test(p) && write) return "The environment file is edited on the board only, never by voice.";
   if (/^\/api\/machine\/(remote|accounts)\b/.test(p) && write) return "Remote access and accounts change on the Machine page only.";
   if (/\/runs\/[^/]+\/keys$/.test(p)) return "Keys are never typed into a session by voice: answer its card instead.";
+  if (/\/cards\/[^/]+\/by-hand$/.test(p)) return "The owner's own session is started from the inbox on this machine, never by voice.";
   if (/^\/api\/(hooks|hr)\//.test(p) || /^\/api\/events\b/.test(p)) return "That is not for voice.";
   return null;
 }

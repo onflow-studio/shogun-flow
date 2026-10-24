@@ -80,6 +80,7 @@ describe("what reaches the voice", () => {
     expect(notByVoice("POST", "/api/machine/remote")).not.toBeNull();
     expect(notByVoice("DELETE", "/api/machine/accounts/spare")).not.toBeNull();
     expect(notByVoice("POST", "/api/p/acme%2Fwidgets/runs/r1/keys")).not.toBeNull();
+    expect(notByVoice("POST", "/api/p/acme%2Fwidgets/cards/12/by-hand")).toMatch(/never by voice/);
     expect(notByVoice("POST", "/api/hr/hr-1/role")).not.toBeNull();
     expect(notByVoice("GET", "/api/events")).not.toBeNull();
     expect(notByVoice("POST", "/api/p/acme%2Fwidgets/hr")).toBeNull();

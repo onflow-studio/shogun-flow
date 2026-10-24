@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 const pexec = promisify(execFile);
@@ -26,6 +28,21 @@ export async function exec(cmd: string, args: string[], cwd?: string, timeoutMs 
  * making, whose config git would read checking it for changes, an `ext::` remote that runs a command).
  */
 export const GIT_SAFE: Record<string, string> = { "core.fsmonitor": "false", "diff.ignoreSubmodules": "all", "fetch.recurseSubmodules": "false", "protocol.ext.allow": "never" };
+
+/** Whether `program` is an executable file in one of PATH's folders. */
+export function onPath(program: string, path = process.env.PATH ?? ""): boolean {
+  return path
+    .split(delimiter)
+    .filter((d) => isAbsolute(d))
+    .some((d) => {
+      try {
+        accessSync(join(d, program), constants.X_OK);
+        return statSync(join(d, program)).isFile();
+      } catch {
+        return false;
+      }
+    });
+}
 
 /** Single-quotes a string for a shell script. */
 export function shq(s: string): string {

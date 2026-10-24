@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
@@ -22,7 +22,7 @@ import { type Account, type AccountPick, type AccountState, type AccountUsage, a
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
-import { GRANT, grantChoices, grantedNote, namesOnCard, namesText, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
+import { BY_HAND, byHandChoices, byHandPrompt, DONE_BY_HAND, doneText, GRANT, grantChoices, grantedNote, namesOnCard, namesText, ownerSessionName, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -98,6 +98,11 @@ export interface RunDeps {
   envFile?(): { path: string; command: string; logins?: string[] } | null;
   /** The secrets the owner may grant to one blocked run (`src/grants.ts`); none, and a run that asks for one gets an ordinary blocked card. */
   grants?: Grants;
+  /**
+   * The owner's own session in a blocked run's worktree (`byHand`): whether its program is on PATH,
+   * and the script that starts it from the prompt's file. None, and the card's "I'll do it" is refused.
+   */
+  ownerSession?: { installed(): boolean; script(o: { runId: string; workdir: string; promptFile: string }): string };
   env(runId: string): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
@@ -1655,6 +1660,68 @@ export class RunManager {
   }
 
   /**
+   * "I'll do it": the owner does the step by hand, in a Claude Code session of their own in the run's
+   * worktree (`ownerSession`: their login and user settings, prompts on, outside the run's sandbox),
+   * started with the card's context, `owner-<run id>` in tmux, once: a session already running is kept.
+   * The card stays open with "done, go on" first. Returns the command that attaches to the session.
+   * Throws while the card is closed, its run has ended, or Claude Code is not installed.
+   */
+  async byHand(cardId: number, by = "owner"): Promise<string> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run) throw new Error("this card is no longer open");
+    const names = this.askedOn(card);
+    if (!names.length) throw new Error("this card asks for no secret");
+    if (!LIVE.includes(run.status)) throw new Error(`the ${run.role}'s run has ended: there is no worktree to do the step in`);
+    const owner = this.d.ownerSession;
+    if (!owner?.installed()) throw new Error("Claude Code is not installed: your session runs it");
+    const name = ownerSessionName(run.id);
+    const pane = (await this.d.sessions.list()).get(name);
+    if (!pane || pane.dead) {
+      // One the owner left (its pane stays after exit) is started again.
+      if (pane) await this.d.sessions.kill(name);
+      const runDir = join(this.d.dataDir, "runs", run.id);
+      makeRunDir(runDir);
+      const promptFile = join(runDir, "owner-prompt.txt");
+      const agentSaid = card.before ?? card;
+      writePrivate(promptFile, `${byHandPrompt({ issue: { ref: issueRef(run.issue), title: run.title, url: run.url }, run, reason: agentSaid.question, names, tail: agentSaid.detail ?? "" })}\n`);
+      const script = join(runDir, "owner.sh");
+      writePrivate(script, owner.script({ runId: run.id, workdir: run.workdir, promptFile }));
+      await this.d.sessions.start(name, run.workdir, script);
+      this.event(run, by, "owner.session", `started a session for the owner in ${basename(run.workdir)}`);
+    }
+    const attach = this.d.sessions.attachCommand(name);
+    this.d.db.setCardChoices(card.id, byHandChoices(names, attach));
+    this.d.changed();
+    return attach;
+  }
+
+  /** "Done, go on": the owner did the step by hand, and the agent tries again from where it stopped. The owner's session stays until they leave it. */
+  async doneByHand(cardId: number, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run) return;
+    const as = "(done by hand)";
+    this.d.db.closeCard(card.id, "answered", as);
+    this.event(run, by, "answer", `${card.kind}: ${as}`);
+    this.d.changed();
+    if (!LIVE.includes(run.status)) return;
+    await this.d.sessions.sendText(run.session, doneText(this.askedOn(card)), this.agentOf(run.agent).typing);
+    this.idleSince.delete(run.id);
+    this.setStatus(run, "working");
+  }
+
+  /** The run's end ends the owner's session in its worktree too, before the worktree goes. */
+  private async endOwnerSession(run: Run): Promise<void> {
+    if (!this.d.db.latestEvent(run.id, ["owner.session"])) return;
+    const name = ownerSessionName(run.id);
+    const listed = await this.d.sessions.list().catch(() => null);
+    if (listed && !listed.has(name)) return;
+    await this.d.sessions.kill(name);
+    this.event(run, "shogun", "owner.session.end", `ended the owner's session in ${basename(run.workdir)}: the run is over`);
+  }
+
+  /**
    * The run's own words without a value granted to it (`scrub`), before they are kept: an event's
    * summary, a card, its last message. The values are read once and kept in memory while it is live.
    */
@@ -3188,10 +3255,11 @@ export class RunManager {
     this.d.db.addEvent(this.d.project, null, "shogun", "runs.closed", `made ${plural(closed, "run file")} private${scripts ? `, took the secret out of ${plural(scripts, "old launch script")}` : ""}`);
   }
 
-  /** Kills a finished run's session and drops its workspace, unless a newer run on the issue works in it. */
+  /** Kills a finished run's session, and the owner's on it, and drops its workspace, unless a newer run on the issue works in it. */
   private async tidy(run: Run): Promise<void> {
     this.d.db.updateRun(run.id, { cleaned_at: Date.now() });
     await this.d.sessions.kill(run.session);
+    await this.endOwnerSession(run);
     const readOnly = this.readOnly(run.role);
     // Under the issue's lock, so a run being started on the issue is either live already or starts after.
     const note = await this.withIssue(run.issue, async () =>
@@ -3217,10 +3285,12 @@ export class RunManager {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
-    // A card asking for a secret: granted or skipped by its own answer, never one triage learns from.
+    // A card asking for a secret: granted, done by hand or skipped by its own answer, never one triage learns from.
     if (card.kind === "blocked" && card.choices.some((c) => c.label === GRANT)) {
       if (label === GRANT) return this.grant(card.id, by);
       if (label === SKIP_SECRET) return this.skipSecret(card.id, by);
+      if (label === BY_HAND && card.choices.some((c) => c.label === BY_HAND)) return void (await this.byHand(card.id, by));
+      if (label === DONE_BY_HAND && card.choices.some((c) => c.label === DONE_BY_HAND)) return this.doneByHand(card.id, by);
       // A secret card's choices must never be interpreted as the ordinary blocked choices.
       if (a.option !== undefined) throw new Error("this secret card has no such choice");
     }

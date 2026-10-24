@@ -1,4 +1,4 @@
-import { GRANT } from "./core/grants.ts";
+import { BY_HAND, DONE_BY_HAND, GRANT, SKIP_SECRET } from "./core/grants.ts";
 import { issueRef } from "./core/outcome.ts";
 import { type Card, LIVE, type Run } from "./core/types.ts";
 import { SECOND_CHANGES } from "./trust.ts";
@@ -220,8 +220,11 @@ function writtenItem(card: InboxCard): InboxItem {
     case "failed":
       return { ...base, group: "stopped", what: words(first), needs: `The ${role}'s run failed: retry it, or leave it.`, dismiss: null };
     case "blocked": {
-      // A secret only the owner has: granted or skipped from the card, never typed into a reply.
-      if (card.choices.some((c) => c.label === GRANT)) return { ...base, group: "waiting", what: words(first), needs: `The ${role} needs a secret only you have: do it for me, or skip.`, paused: live, dismiss: null, takesText: false };
+      // A secret only the owner has: granted, done by hand or skipped from the card, never typed into a reply.
+      if (card.choices.some((c) => c.label === GRANT)) {
+        const needs = card.choices.some((c) => c.label === DONE_BY_HAND) ? `Do the step in your session in the ${role}'s worktree, then: ${DONE_BY_HAND}.` : `The ${role} needs a secret only you have: ${GRANT}, ${BY_HAND}, or ${SKIP_SECRET}.`;
+        return { ...base, group: "waiting", what: words(first), needs, paused: live, dismiss: null, takesText: false };
+      }
       if (card.choices.length) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is stuck: ${card.choices.map((choice) => choice.label).join(", ")}.`, paused: live, dismiss: null, takesText: live };
       if (live) return { ...base, group: "waiting", what: words(first), needs: `The ${role} is blocked on something only you can give: reply with it, or dismiss.`, paused: true, dismiss: "dismiss: nothing to give", takesText: true };
       return { ...base, group: "stopped", what: words(first), needs: `The ${role} stopped on something only you can sort out; read why below.`, dismiss: "dismiss: nothing to do" };

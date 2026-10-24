@@ -1,11 +1,11 @@
 // The process table, read without a shell: on Linux from /proc, on macOS from `ps` and `lsof`
 // started as programs (`execFile`, no shell). Only what `orphans.ts` needs: pid, parent, command
-// line, working directory, when it started and the run that started it (`SHOGUN_RUN_ID` in its
-// environment, where the process shows it).
+// line, working directory, when it started, the run that started it (`SHOGUN_RUN_ID` in its
+// environment, where the process shows it) and the run whose owner's session it is in (`OWNER_MARKER`).
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { promisify } from "node:util";
-import type { Proc } from "../core/orphans.ts";
+import { OWNER_MARKER, type Proc } from "../core/orphans.ts";
 
 const run = promisify(execFile);
 
@@ -33,13 +33,13 @@ function fromProc(): Proc[] {
       } catch {
         /* another user's */
       }
-      let run: string | null = null;
+      let env: string[] = [];
       try {
-        run = runIn(readFileSync(`/proc/${name}/environ`, "utf8").split("\0"));
+        env = readFileSync(`/proc/${name}/environ`, "utf8").split("\0");
       } catch {
         /* another user's */
       }
-      out.push({ pid, ppid, command, cwd, run, started });
+      out.push({ pid, ppid, command, cwd, run: runIn(env), owner: markerIn(env, OWNER_MARKER), started });
     } catch {
       /* gone meanwhile */
     }
@@ -62,7 +62,10 @@ async function fromPs(): Promise<Proc[]> {
   for (const line of env.stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     const p = m && procs.get(Number(m[1]));
-    if (p) p.run = runIn(m[2]!.split(" "));
+    if (!p) continue;
+    const words = m[2]!.split(" ");
+    p.run = runIn(words);
+    p.owner = markerIn(words, OWNER_MARKER);
   }
   // `lsof -d cwd` for every process at once: one `p<pid>` line, then its `n<path>`.
   const lsof = await run("lsof", ["-a", "-d", "cwd", "-F", "pn", "-w"], { maxBuffer: 16 * 1024 * 1024 }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
@@ -79,8 +82,13 @@ async function fromPs(): Promise<Proc[]> {
 
 /** The run id among `NAME=value` words, or null. */
 export function runIn(words: string[]): string | null {
-  const w = words.findLast((x) => x.startsWith("SHOGUN_RUN_ID="));
-  return w ? w.slice("SHOGUN_RUN_ID=".length) || null : null;
+  return markerIn(words, "SHOGUN_RUN_ID");
+}
+
+/** The value of `name` among `NAME=value` words, the last one winning; null when absent or empty. */
+export function markerIn(words: string[], name: string): string | null {
+  const w = words.findLast((x) => x.startsWith(`${name}=`));
+  return w ? w.slice(name.length + 1) || null : null;
 }
 
 /** Ends a process: a term, then a kill five seconds later if it is still there. True when it is gone. */
