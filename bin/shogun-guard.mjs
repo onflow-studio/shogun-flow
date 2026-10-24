@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
  */
 export const REFUSED = {
   merge: "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",
-  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), or pushing from another checkout (git -C, but a Codex session's lone push from a submodule of the worktree)",
+  push: "pushing anywhere but the run's own branch: the base branch, another branch, deleting one, force-pushing, pushing tags (--tags, --follow-tags, refs/tags/…), pushing from another checkout (git -C, but a Codex session's lone push from a submodule of the worktree), and in a submodule a push that does not name the run's branch outright (git push origin HEAD:shogun/…)",
   labels: "adding or removing shogun-flow's own labels (ready, plan, working, review, hold) on an issue or a pull request, and editing or deleting labels",
   gh: "every gh command but what gh may do (below): issue delete or transfer, repo set-default, sync or fork, run cancel, run watch and pr checks --watch (shogun-flow watches the checks), cache delete, workflow run, pr edit of more than its title and body, pr close of another run's pull request, pr create in another repository among them; gh api writes but to the endpoints below, and graphql sent from a file",
   root: "sudo and doas",
@@ -23,7 +23,7 @@ export const REFUSED = {
   credentials: "reading credentials (~/.ssh, ~/.aws, gh's, Claude Code's and Codex's logins, the keychain, git's credential helpers), shogun-flow's secrets or the project's environment file",
   shogun: "reaching shogun-flow itself: its home, its daemon file, its port, its run folders, its tmux sessions, shogun-flow stop, uninstall or remove, its launchd or systemd service",
   download: "running a download: piped into a shell, or saved and then run with sh, bash, source or ./",
-  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository (a repository made inside the worktree among them), git's --upload-pack, --receive-pack, --exec and its options before the subcommand (but -C on a Codex session's lone commit or push in a submodule of the worktree), a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
+  outside: "gh and git commands that run outside the sandbox running a program or reading a file there: one run anywhere but the run's own repository or a submodule it declares (a repository made inside the worktree among them, and a submodule whose git config holds what git does not write there), gh in a submodule acting on another repository than the submodule's, or in a submodule not on GitHub, git's --upload-pack, --receive-pack, --exec and its options before the subcommand (but -C on a Codex session's lone commit or push in a submodule of the worktree), a remote that is not a named one, gh alias, extension, config, clones and downloads, a file flag outside the worktree and the run's own temp folder, a variable, backticks, braces or wildcards bash would expand, a variable set for the command",
   git: "git commands that destroy work outside the run or change how git runs: worktree remove, branch -D, update-ref, reset --hard origin/…, clean -x, remote add or set-url, aliases (-c alias.…, config alias.…), config --global",
   signing: "with commit signing on, a commit made inside the sandbox, where the key is closed: git merge, cherry-pick, revert, rebase or am that commits, and git commit on a line with others or $(…); each answered with how to commit through git commit instead",
 };
@@ -206,14 +206,17 @@ const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git comm
  * Why a `gh` command is refused, or null. gh goes by an allowlist (`GH_MAY_RUN`), and within it:
  * shogun-flow's own labels, a pull request's base, another run's pull request, another repository,
  * a workflow run on another branch. `runBranch`: the branch a workflow run ran on, by its id.
- * `live`: the line's expansions the shell fills in (`liveExpansions`).
+ * `live`: the line's expansions the shell fills in (`liveExpansions`). `submodule`: the path of the
+ * submodule the session is in, whose repository is then `project`; one not on GitHub has none, and
+ * gh does nothing there, since an empty project is any repository to `ownRepository`.
  */
 /** The pr and issue verbs that write to the repository. */
 const GH_WRITES = new Set(["create", "comment", "edit", "close", "reopen", "ready", "review"]);
 
-function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranch, live = {} } = {}) {
+function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranch, live = {}, submodule = "" } = {}) {
   const gh = ghArgs(words);
   if (!gh) return null;
+  if (submodule && !project) return "gh works in a submodule on GitHub only";
   // gh takes its global flags before the group too (`gh -R acme/widgets pr edit …`): skip them, keeping the repository.
   let j = 0;
   let globalRepo;
@@ -659,11 +662,17 @@ function longOption(word, name) {
 /** git push's options that take their value as the next word. */
 const PUSH_VALUED = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
 
+/** How a run pushes from a submodule: from inside it, its branch named outright. */
+const subPush = (branch) => `git push origin HEAD:${branch || "<branch>"}`;
+
 /**
  * Why a `git push` is refused, or null. With the run's own branch known, a push names that branch,
  * `HEAD` or nothing; it never names the base branch, deletes a branch, pushes several or pushes tags.
+ * In a submodule (`submodule`, its path), a push names a remote and the run's branch as its
+ * destination, outright: nothing there keeps HEAD off the submodule's main, as git's one branch per
+ * worktree does in the run's own repository.
  */
-function pushRefusal(words, baseBranch, branch) {
+function pushRefusal(words, baseBranch, branch, submodule = "") {
   let i = words.indexOf("git");
   if (i < 0) return null;
   let elsewhere = false;
@@ -672,7 +681,8 @@ function pushRefusal(words, baseBranch, branch) {
     if (GIT_VALUED.has(words[i])) i++;
   }
   if (words[i] !== "push") return null;
-  if (elsewhere) return "pushing from another checkout is refused; push from your worktree";
+  if (elsewhere) return `pushing from another checkout is refused; push from your worktree, or from a submodule: cd into it in a command of its own, then ${subPush(branch)} alone on its line`;
+  if (submodule && !branch) return `this run names no branch of its own, so nothing is pushed from the submodule ${submodule}`;
   const args = words.slice(i + 1);
   const positional = [];
   for (let k = 0; k < args.length; k++) {
@@ -682,6 +692,8 @@ function pushRefusal(words, baseBranch, branch) {
     if (PUSH_VALUED.has(a)) k++;
     else if (!a.startsWith("-")) positional.push(a);
   }
+  const named = `in a submodule, name the branch: ${subPush(branch)}`;
+  if (submodule && positional.length < 2) return named;
   for (const spec of positional.slice(1)) {
     if (spec === "tag" || spec.includes("refs/tags/")) return "pushing tags is refused: a tag can start a release; push your own branch only";
     if (spec.startsWith("+")) return "force-pushing is refused; use --force-with-lease on your own branch";
@@ -689,7 +701,10 @@ function pushRefusal(words, baseBranch, branch) {
     if (parts.length > 1 && parts[0] === "") return "deleting a branch by pushing is refused";
     const dst = parts.at(-1).replace(/^refs\/heads\//, "");
     if (baseBranch && dst === baseBranch) return `pushing to ${baseBranch} is refused; push your branch and open a pull request`;
-    if (dst === "HEAD" && parts.length === 1) continue;
+    if (dst === "HEAD" && parts.length === 1) {
+      if (submodule) return named;
+      continue;
+    }
     if (branch && dst !== branch) return `pushing to ${dst} is refused; this run pushes ${branch} only`;
   }
   return null;
@@ -814,7 +829,7 @@ function gitOutsideRefusal(args, { cwd, tmp, remotes }) {
   for (; i < args.length && args[i].startsWith("-"); i++) if (GIT_VALUED.has(args[i])) i++;
   const sub = args[i];
   if (!GIT_OUTSIDE.has(sub)) return null;
-  if (args.slice(0, i).some((a) => !["--no-pager", "-P", "--no-optional-locks"].includes(a))) return "git's options before the subcommand are refused on a git command that runs outside the sandbox";
+  if (args.slice(0, i).some((a) => !["--no-pager", "-P", "--no-optional-locks"].includes(a))) return "git's options before the subcommand are refused on a git command that runs outside the sandbox: to run one in a submodule, cd into it in a command of its own, then run the git command alone on its line";
   const rest = args.slice(i + 1);
   if (sub === "commit") {
     const files = optionValues(rest, ["--file", "--template", "--pathspec-from-file"], ["F", "t"], ["F", "t", "m", "c", "C"]);
@@ -846,8 +861,9 @@ function ghOutsideRefusal(args, { cwd, tmp }) {
  * Why a line with a command that runs outside the sandbox is refused, or null. A plain variable and
  * backticks are expanded outside it, with the owner's rights; `$TMPDIR` alone is let through. A
  * variable set for the command (`GIT_DIR=…`) would point it elsewhere, but `GH_REPO`, checked on its
- * own. `ownRepo`: false when the session's folder is not the run's own repository, such as one made
- * inside the worktree, whose config could name a program git runs (`gpg.program`, `core.sshCommand`, …).
+ * own. `ownRepo`: false when the session's folder is neither the run's own repository nor a submodule
+ * the daemon checked out, such as one made inside the worktree, whose config could name a program git
+ * runs (`gpg.program`, `core.sshCommand`, …); `otherRepo` then says why for a submodule refused (`submoduleAt`).
  */
 function outsideRefusal(command, options) {
   let outside = false;
@@ -861,7 +877,7 @@ function outsideRefusal(command, options) {
     outside ||= here;
   }
   if (!outside) return null;
-  if (options.ownRepo === false) return "gh and git commands that run outside the sandbox run in the run's own repository only, not in another one inside the worktree: cd back to the worktree";
+  if (options.ownRepo === false) return options.otherRepo || "gh and git commands that run outside the sandbox run only in the run's own repository or a submodule the base branch declares, not in another repository inside the worktree: cd back to the worktree";
   const live = liveExpansions(command);
   // A live command substitution makes Claude Code sandbox the whole line.
   if (live.substitution) return null;
@@ -1355,13 +1371,15 @@ function cdSubmodule(command, worktree, cwd) {
  * shogun-flow's own, which no command adds or takes off. `project`: the repository's `owner/name`.
  * `cwd`: where the command runs, `worktree`: the run's own (`cwd` when not named), and `tmp`: the run's own temp folder (`TMPDIR`), where a file read outside the
  * sandbox may be; `remotes`: the remotes a git command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
- * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
+ * repository than the run's own (`inRepository`) or a submodule the daemon checked out (`submoduleAt`), with `otherRepo` saying why for a
+ * submodule refused. `submodule`: the path of the submodule `cwd` is in, whose repository `project` and `remotes` are then, where a push
+ * names the run's branch outright (`pushRefusal`). `signing`: the repository signs its commits
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`). `issues`: a run's session,
  * which has `shogun-issue` (`SHOGUN_ISSUES`), held to `issueRefusal` with `issueNames`, the file names it reads no body from.
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch, issues = false, issueNames = [] } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, otherRepo = "", submodule = "", signing = false, runBranch, issues = false, issueNames = [] } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -1389,10 +1407,10 @@ export function refusal(line, options = {}, depth = 0) {
   // After a cd on the same line, a relative path no longer resolves against `cwd`.
   const moved = lines.some((words) => ["cd", "pushd"].includes(program(words).name));
   for (const words of lines) {
-    const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
+    const why = pushRefusal(words, baseBranch, branch, submodule) ?? ghRefusal(words, { labels, branch, project, runBranch, live, submodule }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
     if (why) return why;
   }
-  return outsideRefusal(command, { cwd, tmp, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null) ?? (issues ? issueRefusal(command, worktree, tmp, { cwd, names: issueNames }) : null);
+  return outsideRefusal(command, { cwd, tmp, remotes, ownRepo, otherRepo }) ?? (signing ? signingRefusal(command) : null) ?? (issues ? issueRefusal(command, worktree, tmp, { cwd, names: issueNames }) : null);
 }
 
 /**
@@ -1672,27 +1690,61 @@ export function signsCommits(cwd) {
  * would find it, with no `GIT_*` variable and nothing it could run; what it cannot answer is not the run's.
  */
 export function inRepository(cwd, worktree) {
-  const real = (p) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return null;
-    }
-  };
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
   // The top level alone is not enough: a nested repository's `core.worktree` (or a `.git` file to a
   // git folder of its own) can name the run's worktree while git reads that other folder's config.
-  const where = (dir) => {
-    try {
-      const out = execFileSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3_000 }).split("\n").filter(Boolean).map(real);
-      return out.length === 3 && out.every(Boolean) ? out : null;
-    } catch {
-      return null;
-    }
-  };
-  const here = where(cwd);
-  const own = where(worktree);
-  return here !== null && own !== null && real(worktree) === own[0] && here.every((p, i) => p === own[i]);
+  const here = gitPlace(cwd);
+  const own = gitPlace(worktree);
+  return here !== null && own !== null && realOrNull(worktree) === own[0] && here.every((p, i) => p === own[i]);
+}
+
+/** A path with its links resolved, or null when it cannot be. */
+function realOrNull(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/** Where git, run in `dir` as the guard reads a repository (`gitRead`), finds its top level, its git folder and its common dir, each resolved; null when it cannot say. */
+function gitPlace(dir) {
+  const out = (gitRead(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], dir) ?? "").split("\n").filter(Boolean).map(realOrNull);
+  return out.length === 3 && out.every(Boolean) ? out : null;
+}
+
+/** The `owner/name` of a GitHub url (https, `ssh://git@github.com/…`, `git@github.com:…`, with or without `.git`), or null. */
+export function githubProject(url) {
+  const m = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url);
+  return m && m[2] !== "." && m[2] !== ".." ? `${m[1]}/${m[2]}` : null;
+}
+
+/**
+ * The submodule of the worktree git finds in `cwd`, asked as `inRepository` asks: `{ name, path, url,
+ * project }` for one the daemon checked out, `{ why }` for one whose git config is refused, null for a
+ * folder that is none. One is a git folder that is its own common dir (no `commondir` sending git
+ * elsewhere) right under `modules/` in the worktree's own git folder (`name`: the rest of its path),
+ * whose top level is inside the worktree and not the worktree itself, `cwd` in it (`path`, relative to
+ * the worktree), named in the repository's shared config (`submodule.<name>.url`, closed to sessions:
+ * `url`), and whose own config, the session's to reach, passes `submoduleConfigRefusal`. `project`:
+ * the `owner/name` of a GitHub `url` (`githubProject`), else null.
+ */
+export function submoduleAt(cwd, worktree) {
+  const here = gitPlace(cwd);
+  const own = gitPlace(worktree);
+  const root = realOrNull(worktree);
+  const at = realOrNull(cwd);
+  if (!here || !own || !root || !at || own[0] !== root) return null;
+  const [top, gitDir, common] = here;
+  const modules = join(own[1], "modules");
+  if (gitDir !== common || !gitDir.startsWith(`${modules}${sep}`)) return null;
+  if (!top.startsWith(`${root}${sep}`) || !(at === top || at.startsWith(`${top}${sep}`))) return null;
+  const name = gitDir.slice(modules.length + 1).split(sep).join("/");
+  const path = top.slice(root.length + 1).split(sep).join("/");
+  const url = gitRead(["config", "--file", join(own[2], "config"), "--get", `submodule.${name}.url`], "/")?.trim();
+  if (!url) return null;
+  const why = submoduleConfigRefusal(gitDir, { url, top });
+  if (why) return { why: `the submodule ${path} ${why}, which git does not write there: gh and git commands that run outside the sandbox do not run in it` };
+  return { name, path, url, project: githubProject(url) };
 }
 
 /** The daemon's port from its `daemon.json`, or 0 when it cannot be read. */
@@ -1807,12 +1859,19 @@ if (direct) {
       const vcs = /\b(git|gh)\b/.test(read);
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
-      const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
+      // Anywhere else, the one other repository these commands run in is a submodule the daemon checked out.
+      const found = ownRepo === false ? submoduleAt(cwd, worktree) : null;
+      const declared = found && !found.why ? found : null;
+      const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(declared ? cwd : worktree);
+      // In a submodule, gh acts on the submodule's repository and git names its one remote; one not on GitHub has no project, and no gh.
+      const here = declared
+        ? { project: declared.project ?? "", remotes: ["origin"], ownRepo: true, submodule: declared.path, runBranch: runBranchOf(cwd, declared.project) }
+        : { project: env.SHOGUN_PROJECT, remotes, ownRepo, otherRepo: found?.why, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) };
       // A run's session has `shogun-issue` (`SHOGUN_ISSUES`); `--names <json>`: the file names it reads no body from.
       const namesAt = process.argv.indexOf("--names");
       const names = namesAt > 0 ? JSON.parse(process.argv[namesAt + 1] ?? "[]") : [];
       const issues = env.SHOGUN_ISSUES === "1" && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1";
-      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT), issues, issueNames: names };
+      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, cwd, worktree, signing, issues, issueNames: names, ...here };
       // `--commit <json>`: a Codex session, whose sandbox closes the signing key, what a commit hook writes
       // outside the worktree, and git's login and `~/.ssh` for a push. A vetted git commit or push alone on its
       // line runs here, outside it, as Claude Code runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).
@@ -1829,7 +1888,7 @@ if (direct) {
       if (!why && lone) {
         if (lone.why) why = lone.why;
         else if (env.SHOGUN_READ_ONLY === "1") why = `this session only reads: ${lone.verb === "push" ? "pushing" : "committing"} is refused`;
-        else commit = { args: lone.args, verb: lone.verb, cwd, worktree, sub, pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
+        else commit = { args: lone.args, verb: lone.verb, cwd, worktree, sub, dir: sub ? sub.rel : (declared?.path ?? ""), pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
       }
       // `--issues`: a Codex session, whose sandbox closes this machine and so the daemon: a vetted `shogun-issue` alone on its line runs here, outside it, as Claude Code runs one.
       const issueLine = issues && process.argv.includes("--issues") ? loneIssue(text, env.TMPDIR ?? "") : null;
@@ -1857,7 +1916,7 @@ if (direct) {
     // The daemon writes a guard.commit event from it, through the run's own hook forwarder.
     const line = result.output.split("\n").find((l) => l.trim()) ?? "";
     try {
-      spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "shogun-hook.mjs"), "GuardCommit"], { input: JSON.stringify({ hook_event_name: "GuardCommit", verb: commit.verb, exit: result.code, line: line.slice(0, 200), ...(commit.sub ? { dir: commit.sub.rel } : {}) }), stdio: ["pipe", "ignore", "ignore"], timeout: 5_000 });
+      spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "shogun-hook.mjs"), "GuardCommit"], { input: JSON.stringify({ hook_event_name: "GuardCommit", verb: commit.verb, exit: result.code, line: line.slice(0, 200), ...(commit.dir ? { dir: commit.dir } : {}) }), stdio: ["pipe", "ignore", "ignore"], timeout: 5_000 });
     } catch {
       /* the event is lost, not the commit */
     }

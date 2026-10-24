@@ -216,7 +216,7 @@ describe("the guard making a Codex session's commit (--commit)", () => {
   });
 });
 
-describe("the guard making a Codex session's commit in a submodule of its worktree (git -C)", () => {
+describe("the guard making a Codex session's commit in a submodule of its worktree (git -C)", { timeout: 30_000 }, () => {
   const BRANCH = "shogun/7-fix-the-plugin";
 
   /** A script that leaves a mark when it runs: what the submodule's own hooks and config would run if git read them. */
@@ -263,7 +263,7 @@ describe("the guard making a Codex session's commit in a submodule of its worktr
     const run = { SHOGUN_RUN_ID: "r1", SHOGUN_RUN_DIR: runDir, SHOGUN_PORT_FILE: join(runDir, "no-daemon.json"), SHOGUN_BRANCH: BRANCH, SHOGUN_BASE_BRANCH: "main" };
     const at = (command: string, extra: Record<string, string> = {}, o: { commit?: boolean } = {}) => guard(wt, command, { ...run, ...extra }, { gitDir: join(parent, ".git"), ...o });
     const heads = () => [git(wt, "rev-parse", "HEAD"), git(sub, "rev-parse", "HEAD")];
-    return { plugin, parent, wt, sub, subGit, runDir, at, heads, marks: [hook.mark, prePush.mark, signer.mark, filter.mark] };
+    return { plugin, parent, wt, sub, subGit, runDir, run, at, heads, marks: [hook.mark, prePush.mark, signer.mark, filter.mark] };
   };
 
   /** A change staged in the submodule, then a tracked file touched under a filter its own config names, so a commit reading that config would run it. */
@@ -372,6 +372,46 @@ describe("the guard making a Codex session's commit in a submodule of its worktr
     expect(at("git -C vendor/plugin push").err).toContain("the repository's config names no url for the submodule vendor/plugin: run git submodule init in your own checkout");
     for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
     expect(readdirSync(runDir)).toEqual(["spool.jsonl"]);
+  });
+
+  it("makes a lone commit and push from inside the submodule in the submodule itself, with the repository's hooks and none of the submodule's", () => {
+    const { plugin, parent, wt, sub, subGit, runDir, run, marks } = fixture();
+    const config = join(subGit, "config");
+    const odd = readFileSync(config, "utf8");
+    // As the daemon checks a submodule out (#448): nothing in its config but what git writes there.
+    for (const key of ["commit.gpgsign", "gpg.program", "filter.mark.clean"]) git(sub, "config", "--unset", key);
+    const clean = readFileSync(config, "utf8");
+    const identity = { GIT_AUTHOR_NAME: "Alex Rivera", GIT_AUTHOR_EMAIL: "alex@example.com", GIT_COMMITTER_NAME: "Alex Rivera", GIT_COMMITTER_EMAIL: "alex@example.com" };
+    const inSub = (command: string) => guard(sub, command, { ...run, ...identity, SHOGUN_WORKTREE: wt }, { gitDir: join(parent, ".git") });
+    // The repository's own pre-commit hook runs, as on every commit the guard makes; the submodule's never does.
+    const ours = join(tmp(), "ours-ran");
+    writeFileSync(join(parent, ".git", "hooks", "pre-commit"), `#!/bin/sh\ndate > "${ours}"\n`, { mode: 0o755 });
+    const before = git(sub, "rev-parse", "HEAD");
+    // As the builder does: the run's branch first, so its push can name it from HEAD.
+    git(sub, "switch", "--quiet", "-c", BRANCH);
+    writeFileSync(join(sub, "fix.js"), "export const fix = 1;\n");
+    git(sub, "add", "fix.js");
+    const r = inSub('git commit -m "Fix the plugin"');
+    expect(r).toMatchObject({ status: 0 });
+    expect(reason(r).permissionDecisionReason).toMatch(/^shogun-flow ran this commit outside the sandbox: [\s\S]*The commit is made: this is the command's own result/);
+    expect(git(sub, "log", "-1", "--format=%s %an")).toBe("Fix the plugin Alex Rivera");
+    expect(git(sub, "rev-parse", "HEAD^")).toBe(before);
+    expect(existsSync(ours)).toBe(true);
+    // The push names the run's branch outright, and goes to the submodule's origin.
+    for (const command of ["git push", "git push origin HEAD", `git push origin HEAD:main`]) expect(inSub(command), command).toMatchObject({ status: 2, out: "" });
+    const p = inSub(`git push origin HEAD:${BRANCH}`);
+    expect(p).toMatchObject({ status: 0 });
+    expect(reason(p).permissionDecisionReason).toContain("The push is done");
+    expect(git(plugin, "rev-parse", BRANCH)).toBe(git(sub, "rev-parse", "HEAD"));
+    expect(readFileSync(join(runDir, "spool.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).payload)).toEqual([expect.objectContaining({ verb: "commit", exit: 0, dir: "vendor/plugin" }), expect.objectContaining({ verb: "push", exit: 0, dir: "vendor/plugin" })]);
+    for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
+    // A config holding what git does not write there makes nothing.
+    writeFileSync(config, odd);
+    const head = git(sub, "rev-parse", "HEAD");
+    expect(inSub("git commit --allow-empty -m again")).toMatchObject({ status: 2, err: expect.stringContaining("the submodule vendor/plugin has commit.gpgsign in its git config") });
+    expect(git(sub, "rev-parse", "HEAD")).toBe(head);
+    writeFileSync(config, clean);
+    for (const mark of marks) expect(existsSync(mark), mark).toBe(false);
   });
 });
 

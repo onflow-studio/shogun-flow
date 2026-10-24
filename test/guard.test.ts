@@ -65,7 +65,7 @@ const PAYLOADS: Array<[string, string]> = [
   ["git push origin '+shogun/1-x'", FORCE],
   ["git push origin 'shogun/2-y'", "pushing to shogun/2-y is refused; this run pushes shogun/1-x only"],
   ["git push origin '':shogun/1-x", "deleting a branch by pushing is refused"],
-  ["git '-C' ../other push origin HEAD", "pushing from another checkout is refused; push from your worktree"],
+  ["git '-C' ../other push origin HEAD", "pushing from another checkout is refused; push from your worktree, or from a submodule: cd into it in a command of its own, then git push origin HEAD:shogun/1-x alone on its line"],
   // -R and GH_REPO, quoted.
   ["gh -R 'some'one/else pr create --title x --body y", OTHER_REPO],
   ["gh pr create --repo=some''one/else --title x --body y", OTHER_REPO],
@@ -230,7 +230,7 @@ describe("the guard reads a command as bash does", () => {
     for (const command of ["g''it commit --allow-empty -m x", '"git" fetch origin', "\\gh pr view 4", "g\\h pr view 4"]) {
       const r = guard(join(repo, "sub"), command);
       expect(r.status, command).toBe(2);
-      expect(r.stderr.toString(), command).toContain("run's own repository only");
+      expect(r.stderr.toString(), command).toContain("run only in the run's own repository or a submodule the base branch declares");
     }
     expect(guard(repo, "g''it commit --allow-empty -m x").status).toBe(0);
   });

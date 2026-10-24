@@ -137,7 +137,7 @@ export interface RunDeps {
 const SWEEP_EVERY_MS = 86_400_000;
 /** The setting the owner's notes to every agent are kept in, after the project's slug. */
 export const NOTES_SETTING = "notes";
-/** How long a pull request's files, read for the lanes, are kept before being read again. */
+/** How long a pull request's files, read for the lanes, are kept before being read again; the submodules the base declares too. */
 const LANE_FILES_MS = 60_000;
 /** An answer that names another issue to fix first (`fix #616 first`, `fix ENG-12 first`): that issue's id, or null. */
 export function fixFirst(answer: string): string | null {
@@ -397,8 +397,10 @@ export function agentSetupFiles(files: string[], allow: readonly string[] = []):
  * yet say merges cleanly is tried: the code host refuses the merge if it does not. `none`: why one
  * without checks is kept; `allow`, the setup the project lets merge on its own (`merge.allowSetup`);
  * `followUp`, what the builders left to the owner (`followUps`): a pull request with one is the owner's.
+ * `submodules`, the paths of the submodules the base declares: one that moves a gitlink there waits
+ * for the submodule's own pull request, which only the owner can see merged first.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = [], followUp: readonly string[] = []): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = [], followUp: readonly string[] = [], submodules: readonly string[] = []): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
@@ -411,6 +413,8 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
   if (files.length > docs.length) return `it changes the agents' own setup: ${names(files)}${changes ? `; ${changes}` : ""}`;
   if (changes) return changes;
   if (docs.length && setup?.kind !== "docs") return `it changes the agents' own setup: ${names(docs)}`;
+  const moved = submodules.filter((p) => pr.files!.includes(p));
+  if (moved.length) return moved.length === 1 ? `it moves the submodule ${moved[0]}: its own pull request merges first` : `it moves the submodules ${names(moved)}: their own pull requests merge first`;
   if (followUp.length) return `the builder left you a follow-up: ${followUp[0]}`;
   if (pr.checks !== "green") return pr.checks === "none" ? none : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
@@ -854,6 +858,22 @@ export class RunManager {
       out.push({ pr: run.pr!, issue: run.issue, files });
     }
     return out;
+  }
+
+  /** The submodules the base declares, last read, or null when they could not be (`submodulePaths`). */
+  private subPaths: { at: number; paths: string[] | null } | null = null;
+
+  /**
+   * The paths of the submodules the base declares (`Workspace.submodulePaths`), read once a minute at
+   * most: a pull request moving one's gitlink is the owner's to merge. [] for a workspace that has
+   * none; null when they cannot be read now, which is kept the same minute.
+   */
+  private async submodulePaths(): Promise<string[] | null> {
+    if (!this.d.workspace.submodulePaths) return [];
+    if (this.subPaths && Date.now() - this.subPaths.at < LANE_FILES_MS) return this.subPaths.paths;
+    const paths = await this.d.workspace.submodulePaths().catch(() => null);
+    this.subPaths = { at: Date.now(), paths };
+    return paths;
   }
 
   /** Who holds each lane now: a pull request touching its files, or a builder started on an issue in it (`lane.hold`). */
@@ -2498,16 +2518,19 @@ export class RunManager {
     if (state.checks === "pending" && state.head === run.head) return this.queue(run, WAITS.checks);
     // Red on the update: what broke is the meeting of the two, which is the ci-fixer's, not the owner's.
     if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) return this.resolve(run, state, "red");
+    // A gitlink it moves is the owner's to merge, so what the base declares is known first.
+    const submodules = await this.submodulePaths();
+    if (submodules === null) return this.queue(run, `the submodules ${base} declares could not be read`);
     const setup = this.setupSaid(pr);
     const changed = this.changedSince(run, state);
     let none: string | undefined;
     // No checks yet is not no checks: where pull requests get them, a runner may take a while to start them.
-    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup(), this.followUpsOf(pr))) {
+    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup(), this.followUpsOf(pr), submodules)) {
       if (!(await this.checksExpected())) none = NO_CHECKS_HERE;
       else if (this.waitedForChecks(run) < NO_CHECKS_MS) return this.queue(run, WAITS.started);
       else none = NO_CHECKS_LATE;
     }
-    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup(), this.followUpsOf(pr));
+    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup(), this.followUpsOf(pr), submodules);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -3492,6 +3515,8 @@ export class RunManager {
     const queued = this.ownerMerges();
     const doing = new Map(this.mergeLineView().map((x) => [x.pr, x.text]));
     const { merge } = this.d.settings();
+    // Only what auto-merge would say of them needs the submodules; unread, none is named.
+    const submodules = merge.auto && groups.size ? ((await this.submodulePaths()) ?? []) : [];
     return Promise.all(
       [...groups.values()].map(async (group) => {
         const run = group.at(-1)!;
@@ -3501,7 +3526,7 @@ export class RunManager {
         // The base merged in by an update that touched none of its files: the review holds on the new head.
         const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
         const review = { ...verdict, updated, changed };
-        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), this.followUpsOf(run.pr!)) : null;
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), this.followUpsOf(run.pr!), submodules) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const noChecks = pr ? await this.ownerNoChecks(pr) : null;
         const why = pr && mergeRefused(pr, noChecks);
