@@ -15,6 +15,7 @@ import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWord
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
+import { stackText, type Stack } from "./stack.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
@@ -22,7 +23,7 @@ import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./a
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
@@ -386,9 +387,10 @@ export function agentSetupFiles(files: string[], allow: readonly string[] = []):
  * `reviewed` is the commit the reviewer read, `changed` what changed since (`changedSince`);
  * `setup`, what the reviewers said of the instruction files it touches. One the code host cannot
  * yet say merges cleanly is tried: the code host refuses the merge if it does not. `none`: why one
- * without checks is kept; `allow`, the setup the project lets merge on its own (`merge.allowSetup`).
+ * without checks is kept; `allow`, the setup the project lets merge on its own (`merge.allowSetup`);
+ * `followUp`, what the builders left to the owner (`followUps`): a pull request with one is the owner's.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = []): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = [], followUp: readonly string[] = []): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
@@ -401,6 +403,7 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
   if (files.length > docs.length) return `it changes the agents' own setup: ${names(files)}${changes ? `; ${changes}` : ""}`;
   if (changes) return changes;
   if (docs.length && setup?.kind !== "docs") return `it changes the agents' own setup: ${names(docs)}`;
+  if (followUp.length) return `the builder left you a follow-up: ${followUp[0]}`;
   if (pr.checks !== "green") return pr.checks === "none" ? none : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;
@@ -986,7 +989,7 @@ export class RunManager {
 
     const { pick, kind } = picked;
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
     const withNote = (prompt: string) => (after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
     // The prompt for each other agent the role may take (`kindsFor`, with that agent's way to ask), should the run move there on its limit (`rehome`).
@@ -1473,6 +1476,7 @@ export class RunManager {
     } else if (plan) {
       await this.planned(run, plan, message);
     } else if (outcome.kind === "ready" && !this.readOnly(run.role)) {
+      if (place === "build") for (const f of followUps(message)) this.event(run, "agent", "run.followup", `follow-up for the owner: ${f}`);
       await this.verify(run, outcome.pr);
     } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.parkOnWait(run, outcome.reason))) {
       // A builder blocked only until another issue or pull request of the project lands: parked on it, no card. Before its own
@@ -2279,12 +2283,12 @@ export class RunManager {
     const changed = this.changedSince(run, state);
     let none: string | undefined;
     // No checks yet is not no checks: where pull requests get them, a runner may take a while to start them.
-    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup())) {
+    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup(), this.followUpsOf(pr))) {
       if (!(await this.checksExpected())) none = NO_CHECKS_HERE;
       else if (this.waitedForChecks(run) < NO_CHECKS_MS) return this.queue(run, WAITS.started);
       else none = NO_CHECKS_LATE;
     }
-    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup());
+    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup(), this.followUpsOf(pr));
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -2762,6 +2766,16 @@ export class RunManager {
     this.cleanup(run);
   }
 
+  /** What the project's local stack lets a run do: closed for every project until it can be opened. */
+  private stack(): Stack {
+    return { on: false, platform: process.platform };
+  }
+
+  /** What the builders on a pull request left to the owner (the `FOLLOW-UP:` lines of their last messages), each once. */
+  private followUpsOf(pr: number): string[] {
+    return [...new Set(this.d.db.prRuns(this.d.project, pr).filter((r) => this.placeOfRun(r) === "build").flatMap((r) => followUps(r.last_message ?? "")))];
+  }
+
   /** Whether a run on this pull request recorded its merge already: then the tracker was told, and the merge is not written again. */
   private mergeKnown(pr: number): boolean {
     return this.d.db.prRuns(this.d.project, pr).some((r) => r.merged_at != null);
@@ -2782,7 +2796,9 @@ export class RunManager {
       this.d.db.closeCard(card.id, "answered", "handed over again");
       this.event(run, "shogun", "card.closed", `report: pull request #${pr} handed over again`);
     }
-    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${url}\n\n${run.last_message?.trim() ?? ""}`.trim(), choices: REPORT_CHOICES });
+    const left = this.followUpsOf(pr);
+    const followUp = left.length ? `\n\nFollow-up for you:\n${left.map((f) => `- ${f}`).join("\n")}` : "";
+    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is ready, ${why}`, { detail: `${`${url}\n\n${run.last_message?.trim() ?? ""}`.trim()}${followUp}`, choices: REPORT_CHOICES });
     this.cleanup(run);
   }
 
@@ -3256,7 +3272,7 @@ export class RunManager {
         // The base merged in by an update that touched none of its files: the review holds on the new head.
         const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
         const review = { ...verdict, updated, changed };
-        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup()) : null;
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), this.followUpsOf(run.pr!)) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const noChecks = pr ? await this.ownerNoChecks(pr) : null;
         const why = pr && mergeRefused(pr, noChecks);
@@ -4493,6 +4509,7 @@ export class RunManager {
       ask: this.agentOf(role.agent ?? null).ask,
       lane: "",
       lanes: lanesText(this.lanes()),
+      stack: stackText(this.stack(), "card"),
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",

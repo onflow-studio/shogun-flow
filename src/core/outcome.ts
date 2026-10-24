@@ -22,6 +22,19 @@ export function classifyMessage(text: string): Outcome {
   return { kind: "ready", pr: Number(ready![1]) };
 }
 
+/** How many follow-ups a message names at most, and how long each is kept. */
+const FOLLOW_UPS_MAX = 3;
+const FOLLOW_UP_MAX = 240;
+
+/**
+ * What a builder leaves to the owner: the `FOLLOW-UP: <sentence>` lines of its message, trimmed, each
+ * once, at most three, each cut at 240 characters. They never decide the outcome (`classifyMessage`).
+ */
+export function followUps(text: string): string[] {
+  const lines = [...text.matchAll(/^\W*FOLLOW-UP:[ \t]*(.+)$/gm)].map((m) => m[1]!.replace(/[\s*_`]+$/, "").trim().slice(0, FOLLOW_UP_MAX).trim()).filter(Boolean);
+  return [...new Set(lines)].slice(0, FOLLOW_UPS_MAX);
+}
+
 export type Review = { kind: "ok" } | { kind: "changes"; reason: string };
 
 /** A reviewer ends on `REVIEW OK` or `REVIEW CHANGES: <reason>`; the last one in the message wins. */
