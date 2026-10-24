@@ -431,6 +431,41 @@ describe("GitHub Issues as the tracker", () => {
     await expect(tracker({ stdout: "" }).t.create("x", "")).rejects.toThrow(/no issue address/);
   });
 
+  it("comments on any issue, whether issue comments are on or off, and never on an id that is not a number", async () => {
+    const { t, calls } = tracker({});
+    await t.comment("12", "Filed #31 for the part this leaves out.");
+    expect(calls).toEqual([["issue", "comment", "12", "--body", "Filed #31 for the part this leaves out."]]);
+    await expect(t.comment("ENG-12", "x")).rejects.toThrow("an issue is a number");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("searches issues in any state, newest first, saying when a closed one closed", async () => {
+    const found = [
+      { number: 7, title: "Bump vite to 8.2", state: "CLOSED", closedAt: "2026-10-02T09:00:00Z", labels: [{ name: "dependencies" }], url: "https://github.com/acme/widgets/issues/7", body: "Done." },
+      { number: 31, title: "Bump vite to 8.3", state: "OPEN", closedAt: null, labels: [], url: "https://github.com/acme/widgets/issues/31", body: null },
+    ];
+    const { t, calls } = tracker({ stdout: JSON.stringify(found) });
+    expect(await t.search("bump vite", 20)).toEqual([
+      { id: "31", title: "Bump vite to 8.3", body: "", url: "https://github.com/acme/widgets/issues/31", labels: [], closed: false, closedAt: null },
+      { id: "7", title: "Bump vite to 8.2", body: "Done.", url: "https://github.com/acme/widgets/issues/7", labels: ["dependencies"], closed: true, closedAt: Date.parse("2026-10-02T09:00:00Z") },
+    ]);
+    expect(calls).toEqual([["issue", "list", "--search", "bump vite", "--state", "all", "--limit", "20", "--json", "number,title,state,closedAt,labels,url,body"]]);
+  });
+
+  it("reads an issue's comments, oldest first, cut as Linear's are", async () => {
+    const comments = [
+      { author: { login: "sam" }, body: "Second.", createdAt: "2026-10-03T10:00:00Z" },
+      { author: null, body: " First. ", createdAt: "2026-10-01T10:00:00Z" },
+    ];
+    const { t, calls } = tracker({ stdout: JSON.stringify({ comments }) });
+    expect(await t.comments("12")).toBe("someone, 2026-10-01:\nFirst.\n\nsam, 2026-10-03:\nSecond.");
+    expect(calls).toEqual([["issue", "view", "12", "--json", "comments"]]);
+    expect(await tracker({ stdout: JSON.stringify({ comments: [] }) }).t.comments("12")).toBe("(no comments)");
+    const many = Array.from({ length: 25 }, (_, i) => ({ author: { login: "sam" }, body: `note ${i}`, createdAt: `2026-10-${String(i + 1).padStart(2, "0")}T10:00:00Z` }));
+    const cut = await tracker({ stdout: JSON.stringify({ comments: many }) }).t.comments("12");
+    expect(cut.startsWith("(5 older comments left out)\n\nsam, 2026-10-06:\nnote 5")).toBe(true);
+  });
+
   it("lists the next list by its label, oldest first, and leaves the rank to the board", async () => {
     const calls: string[][] = [];
     const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {

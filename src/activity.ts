@@ -31,7 +31,7 @@ export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]
   prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr", "fix.first"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
   cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify.", "triage.", "park.", "proposal."] },
   settings: { types: ["settings", "host.allowed", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.team", "project.reserve", "account.add", "account.remove", "account.pin", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr.", "pm.", "owner.note", "remote."] },
-  labels: { types: ["tracker"], prefixes: ["tracker.", "issues."] },
+  labels: { types: ["tracker", "issue.opened", "issue.comment"], prefixes: ["tracker.", "issues."] },
   daemon: { types: [...PLUMBING.types, ...DAEMON_SHOWN], prefixes: PLUMBING.prefixes },
   merges: { types: ["pr.merged"], prefixes: [] },
 };

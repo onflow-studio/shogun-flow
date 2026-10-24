@@ -23,6 +23,7 @@ import { codexReport, type UsageReport } from "../core/accounts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
 import type { Agent, AgentSignal, LaunchRequest, McpServer, SessionUsage, Typing } from "../core/types.ts";
+import { SECRET_NAMES } from "../secretfiles.ts";
 import { CODEX_BOUNDARY } from "../trust.ts";
 import { listedServers, mcpValue } from "../../bin/shogun-codex-mcp.mjs";
 import { runCommit } from "../../bin/shogun-guard.mjs";
@@ -308,6 +309,8 @@ export function codexReady(workdir: string, home: string | undefined, o: { bin?:
 export const COMMIT_CHECK_TIMEOUT_MS = 90_000;
 /** How long Codex gives the guard's hook on a shell command, a commit the guard makes among them (`runCommit`'s own limit is under it). */
 export const COMMIT_HOOK_TIMEOUT_S = 330;
+/** How long it gives the guard's hook of a session that only reads, which runs a `shogun-issue` line itself (`runIssue`'s own limit is under it). */
+export const ISSUE_HOOK_TIMEOUT_S = 90;
 
 /** Runs a program and never throws: its exit code (1 when it could not start or timed out) and its output, stdout then stderr. */
 function run(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout: number }): Promise<{ code: number; out: string }> {
@@ -511,6 +514,8 @@ export class CodexAgent implements Agent {
     hideProjectCodex(req.workdir);
     const closed = closedPaths(req, ["hooks.toml", "permissions.toml", "mcp.json", NOTES_FILE, "launch.sh", "bin/**"], gitDir, ownGitDir, checkedOut(req.workdir));
     closed.write.push(`${req.workdir}/.codex/**`);
+    // A run's `shogun-issue` alone on its line the guard runs itself (`--issues`, with the names it reads no body from): Codex's sandbox closes this machine, where the daemon is.
+    const issues = req.env.SHOGUN_ISSUES === "1" ? ` --issues --names ${shq(JSON.stringify(SECRET_NAMES))}` : "";
     const hooks = {
       SessionStart: [forward("SessionStart")],
       UserPromptSubmit: [forward("UserPromptSubmit")],
@@ -521,8 +526,8 @@ export class CodexAgent implements Agent {
         // shell commands, the ones closed to changing for its file edits.
         // A git commit or push alone on its line the guard runs itself, outside the sandbox (`--commit`, with what git is set to for it), as Claude Code runs one: given the time a commit or pre-push hook takes.
         req.readOnly || !gitDir
-          ? { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}` }
-          : { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))} --commit ${shq(JSON.stringify(hooksPinned(gitDir)))}`, timeout: COMMIT_HOOK_TIMEOUT_S },
+          ? { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))}${issues}`, ...(issues ? { timeout: ISSUE_HOOK_TIMEOUT_S } : {}) }
+          : { matcher: "^Bash$", command: `${req.guardCommand} --closed ${shq(JSON.stringify([...closed.read, ...closed.tools]))} --commit ${shq(JSON.stringify(hooksPinned(gitDir)))}${issues}`, timeout: COMMIT_HOOK_TIMEOUT_S },
         req.readOnly
           ? { matcher: `^(${FILE_TOOLS})$`, command: `echo 'shogun-flow refused this: this session only reads, it changes no files.' >&2; exit 2` }
           : { matcher: `^(${FILE_TOOLS})$`, command: `${req.guardCommand} --files --closed ${shq(JSON.stringify(closed.write))}` },

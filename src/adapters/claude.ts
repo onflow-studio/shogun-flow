@@ -376,6 +376,12 @@ export const CACHES = ["~/.npm", "~/.cache", "~/Library/Caches", "~/Library/pnpm
  */
 export const UNSANDBOXED = ["gh *", "git push *", "git fetch *", "git pull *", "git ls-remote *", "git commit *"];
 
+/**
+ * A run session's `shogun-issue` (`SHOGUN_ISSUES`), outside the sandbox too: it reaches the daemon,
+ * on this machine, which the sandbox closes. Alone on its line only, as the guard holds it (`issueRefusal`).
+ */
+export const ISSUE_UNSANDBOXED = ["shogun-issue", "shogun-issue *"];
+
 /** The variables that pin git's hooks to the git folder's own, whatever `core.hooksPath` the repository sets, with `GIT_SAFE`. */
 export function hooksPinned(gitDir: string | null): Record<string, string> {
   if (!gitDir) return {};
@@ -446,8 +452,8 @@ export function sandboxSettings(req: LaunchRequest, closed: Pick<ClosedPaths, "r
     failIfUnavailable: true,
     autoAllowBashIfSandboxed: true,
     allowUnsandboxedCommands: false,
-    // HR's one command reaches the daemon; its guard lets nothing else through.
-    excludedCommands: [...UNSANDBOXED, ...(req.env.SHOGUN_HR === "1" ? ["shogun-hr", "shogun-hr *"] : [])],
+    // HR's one command reaches the daemon; its guard lets nothing else through. A run's `shogun-issue` reaches it too.
+    excludedCommands: [...UNSANDBOXED, ...(req.env.SHOGUN_HR === "1" ? ["shogun-hr", "shogun-hr *"] : []), ...(req.env.SHOGUN_ISSUES === "1" ? ISSUE_UNSANDBOXED : [])],
     filesystem: {
       allowWrite: [...gitWritable(gitDir, ownGitDir), "/tmp", "/private/tmp", ...CACHES],
       denyWrite: [...closed.write, ...(process.platform === "darwin" ? KEYCHAINS : [])],
@@ -545,7 +551,7 @@ export function insideWorktree(workdir: string, rel: string): string | null {
  */
 export const SESSION_NOTES = `# How this session reaches the network
 
-\`gh …\`, \`git push …\`, \`git fetch …\`, \`git pull …\`, \`git ls-remote …\` and \`git commit …\` run outside the sandbox, where gh's login and the commit signing key are, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, redirection or \`$(…)\`). Run each of them as a command of its own, from the worktree, and read its output in the next step. A line that combines one of them with anything else runs inside the sandbox, where a push is refused and gh cannot read its login: that is not the owner's to fix and not a reason to stop. Run the command again on its own.`;
+\`gh …\`, \`git push …\`, \`git fetch …\`, \`git pull …\`, \`git ls-remote …\`, \`git commit …\` and, in a run, \`shogun-issue …\` run outside the sandbox, where gh's login, the commit signing key and shogun-flow's daemon are, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, redirection or \`$(…)\`). Run each of them as a command of its own, from the worktree, and read its output in the next step. A line that combines one of them with anything else runs inside the sandbox, where a push is refused and gh cannot read its login: that is not the owner's to fix and not a reason to stop. Run the command again on its own.`;
 
 /** The owner's standing notes as the session reads them: under their own heading, after shogun-flow's notes; nothing without any. */
 export function ownerNotes(notes: string | undefined): string | null {
@@ -599,6 +605,11 @@ export function sandboxFingerprint(hosts: string[] = []): string {
   };
   const closed = closedPaths(req, ["settings.json", "launch.sh", ...SPOOL_FILES], "/git", null);
   return createHash("sha256").update(JSON.stringify(sandboxSettings(req, closed, "/git"))).digest("hex").slice(0, 16);
+}
+
+/** The guard on the shell; in a run with `shogun-issue` (`SHOGUN_ISSUES`), handed the file names it never lets a body come from (`issueRefusal`). */
+export function shellGuard(req: LaunchRequest): string {
+  return req.env.SHOGUN_ISSUES === "1" ? `${req.guardCommand} --names ${shq(JSON.stringify(SECRET_NAMES))}` : req.guardCommand;
 }
 
 /** The guard as a file tool's hook: it refuses a write outside `allow`, or to a `closed` path in it. */
@@ -789,7 +800,7 @@ export class ClaudeAgent implements Agent {
         // With prompts on, every tool is noted so a permission card can say what is being asked.
         PreToolUse: [
           hook("PreToolUse", req.permissions === "ask" ? undefined : "AskUserQuestion"),
-          { matcher: GUARDED, hooks: [{ type: "command", command: req.guardCommand, timeout: 5 }] },
+          { matcher: GUARDED, hooks: [{ type: "command", command: shellGuard(req), timeout: 5 }] },
           // The file tools that read: the files named like secrets, closed as the sandbox closes them to the shell, and the closed paths wherever a link leads to one.
           { matcher: READ_TOOLS.join("|"), hooks: [{ type: "command", command: secretsGuard(req, [...closed.read, ...closed.tools], closed.open), timeout: 5 }] },
           ...(req.readOnly ? [] : [{ matcher: FILE_TOOLS.join("|"), hooks: [{ type: "command", command: fileGuard(req.guardCommand, writable, fileClosed), timeout: 5 }] }]),

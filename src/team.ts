@@ -140,7 +140,7 @@ export function teamView({ roles, off, config, stats, rules = null }: { roles: R
 }
 
 /** The events the feed reads: what the agent does and says, the questions it asks and its pull requests. */
-export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "net.refused", "host.allowed", "triage.handled", "triage.question", "triage.note", "triage.waits", "triage.rule.withdrawn"];
+export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "issue.opened", "issue.comment", "net.refused", "host.allowed", "triage.handled", "triage.question", "triage.note", "triage.waits", "triage.rule.withdrawn"];
 
 /** How far back a run's events are read: enough for its tool calls to be summed up. */
 export const FEED_PER_RUN = 80;
@@ -280,6 +280,11 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
       return { ...at, kind: "opened", text: s };
     case "pr.merged":
       return { ...at, kind: "merged", text: s.replace(/^pull request (#\d+) merged.*$/, "pull request $1") };
+    // What the run wrote to the tracker through `shogun-issue`: an issue it filed, a comment it posted.
+    case "issue.opened":
+      return { ...at, kind: "opened", text: `issue ${s}` };
+    case "issue.comment":
+      return { ...at, kind: "note", text: s };
     // Triage's line on a card: what it answered for the owner, asked them, noted, or parked the issue on. The card's kind in front is dropped.
     case "triage.handled":
       return { ...at, kind: "triaged", text: `handled: ${s.replace(/^\w+: /, "")}` };
