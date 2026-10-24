@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -241,6 +241,73 @@ describe("a worktree's submodules", { timeout: 30_000 }, () => {
     expect(checkedOut(dir)).toEqual([]);
   });
 
+  /** A script that leaves a mark when git runs it as a filter, and the attributes and config that name it for every file. */
+  const filterTrap = (gitDir: string) => {
+    const mark = join(root, "ran");
+    const script = join(root, "filter.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch '${mark}'\ncat\n`);
+    chmodSync(script, 0o755);
+    mkdirSync(join(gitDir, "info"), { recursive: true });
+    writeFileSync(join(gitDir, "info", "attributes"), "* filter=trap\n");
+    for (const key of ["clean", "smudge"]) git(root, "config", "--file", join(gitDir, "config"), `filter.trap.${key}`, script);
+    return mark;
+  };
+
+  it("runs no git over a submodule's git folder that is there before the daemon clones it", async () => {
+    let dir = await workspace.prepare("7", BRANCH);
+    // A session's own clone where the daemon's would go, with a filter its checkout would run.
+    git(root, "clone", "--quiet", "--bare", plugin(), subGitDir());
+    git(root, "config", "--file", join(subGitDir(), "config"), "core.bare", "false");
+    const mark = filterTrap(subGitDir());
+    dir = await workspace.prepare("7", BRANCH);
+    expect(await workspace.submodules(dir)).toEqual(["vendor/plugin could not be checked out: its git folder is there already, and a session could have written it"]);
+    expect(existsSync(mark)).toBe(false);
+    expect(existsSync(join(sub(dir), "plugin.txt"))).toBe(false);
+    expect(cfg("submodule.vendor/plugin.url")).toBeNull();
+  });
+
+  it("runs no git over a link a session put on the way to a submodule's git folder", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    // modules/vendor, a link to an empty folder: the clone would go there.
+    mkdirSync(join(subGitDir(), "..", ".."), { recursive: true });
+    symlinkSync(elsewhere, join(subGitDir(), ".."));
+    expect(await workspace.submodules(dir)).toEqual(["vendor/plugin could not be checked out: its git folder is there already, and a session could have written it"]);
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it("keeps a worktree whose submodule's .git names another git folder, running none of git there", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+    // A copy of its git folder, index and all, whose config is never the one checked.
+    const other = join(root, "other.git");
+    cpSync(subGitDir(), other, { recursive: true });
+    git(root, "config", "--file", join(other, "config"), "core.worktree", sub(dir));
+    const mark = filterTrap(other);
+    writeFileSync(join(sub(dir), ".git"), `gitdir: ${other}\n`);
+    // As long as before: git hashes it, through the filter, to tell.
+    writeFileSync(join(sub(dir), "plugin.txt"), "TWO\n");
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: the submodule vendor/plugin has a .git that does not name its own git folder");
+    expect(existsSync(mark)).toBe(false);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("keeps a worktree whose submodule's git folder has a commondir, running none of git there", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    expect(await workspace.submodules(dir)).toEqual(["checked out vendor/plugin"]);
+    // git reads the config of the folder a commondir names, never the one checked.
+    const common = join(root, "common.git");
+    git(root, "clone", "--quiet", "--bare", plugin(), common);
+    git(root, "config", "--file", join(common, "config"), "core.bare", "false");
+    const mark = filterTrap(common);
+    writeFileSync(join(subGitDir(), "commondir"), `${common}\n`);
+    writeFileSync(join(sub(dir), "plugin.txt"), "TWO\n");
+    expect(await workspace.release("7")).toBe("kept .shogun/worktrees/issue-7: the submodule vendor/plugin has a commondir in its git folder");
+    expect(existsSync(mark)).toBe(false);
+    expect(existsSync(dir)).toBe(true);
+  });
+
   it("removes a worktree whose submodule is clean and pushed, and keeps one with work there", async () => {
     const made = async () => {
       const dir = await workspace.prepare("7", BRANCH);
@@ -314,6 +381,13 @@ describe("a worktree's submodules", { timeout: 30_000 }, () => {
       git(repo, "config", "--file", file, "--add", key, value);
       expect(refused(), key).toContain(`has ${said}`);
       writeFileSync(file, before);
+    }
+    expect(refused()).toBeNull();
+    // A git folder git would read another config from.
+    for (const name of ["commondir", "config.worktree"]) {
+      writeFileSync(join(subGitDir(), name), "x\n");
+      expect(refused(), name).toBe(`has a ${name} in its git folder`);
+      rmSync(join(subGitDir(), name));
     }
     expect(refused()).toBeNull();
   });

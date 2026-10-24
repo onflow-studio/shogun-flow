@@ -1,11 +1,11 @@
 // One git worktree per issue, under the repository's `.shogun/worktrees/`, on the run's branch
 // from the base branch's tip on origin.
-import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { submoduleConfigRefusal } from "../../bin/shogun-guard.mjs";
 import type { Workspace } from "../core/types.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
-import { checkedOut, configuredUrls, declaredAt, firstError, NO_REPLACE, submoduleUrl, withoutHooks } from "./submodules.ts";
+import { type CheckedOut, checkedOut, configuredUrls, declaredAt, firstError, gitDirThere, NO_REPLACE, submoduleUrl, withoutHooks } from "./submodules.ts";
 
 /** git, set safe for a worktree a session could change (`GIT_SAFE`): the daemon runs it outside any sandbox. */
 const git = (args: string[], cwd: string, timeoutMs?: number) => exec("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd, timeoutMs);
@@ -81,7 +81,9 @@ export class WorktreeWorkspace implements Workspace {
    * repository's config names no url for gets one first, its url in the base's `.gitmodules` resolved
    * against origin's (`submoduleUrl`), and one the owner set there is kept; a name only the branch's
    * `.gitmodules` declares is never written. One already checked out is left as it is, with the branch
-   * and the commits a session made there. One line per path checked out or not; a failure fails nothing.
+   * and the commits a session made there, and one whose git folder is there without it (`gitDirThere`)
+   * is not checked out: git would read that folder as it is. One line per path checked out or not; a
+   * failure fails nothing.
    */
   async submodules(dir: string): Promise<string[]> {
     const urls = configuredUrls(dir);
@@ -101,6 +103,10 @@ export class WorktreeWorkspace implements Workspace {
         const path = join(dir, sub.path);
         if (have.has(path)) continue;
         const failed = (why: string) => lines.push(`${sub.path} could not be checked out: ${why}`);
+        if (gitDirThere(dir, sub.name)) {
+          failed("its git folder is there already, and a session could have written it");
+          continue;
+        }
         if (!urls.has(sub.name)) {
           let url: string;
           try {
@@ -179,24 +185,40 @@ export class WorktreeWorkspace implements Workspace {
   }
 }
 
+/** Whether a submodule's `.git` is a file naming its own git folder, as git writes it, so git finds no other from there. */
+function namesOwn(sub: CheckedOut): boolean {
+  const file = join(sub.path, ".git");
+  try {
+    if (!lstatSync(file).isFile()) return false;
+    const text = readFileSync(file, "utf8").replace(/[\r\n]+$/, "");
+    if (!text.startsWith("gitdir: ") || /[\r\n]/.test(text)) return false;
+    return realpathSync(resolve(sub.path, text.slice("gitdir: ".length))) === realpathSync(sub.gitDir);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Why a checkout's submodules keep it, or null: a git config the guard refuses there
- * (`submoduleConfigRefusal`, read before any git runs in one), uncommitted changes, commits on no
- * remote, or a gitlink moved in the worktree, which `GIT_SAFE`'s `diff.ignoreSubmodules` hides from
- * a plain status; with replace refs off, so none makes a session's own commits read as pushed.
+ * Why a checkout's submodules keep it, or null: a `.git` naming another git folder than its own
+ * (`namesOwn`) or a git config the guard refuses there (`submoduleConfigRefusal`), both read before
+ * any git runs in one; then, with git told the git folder so it looks for none, uncommitted changes,
+ * commits on no remote, or a gitlink moved in the worktree, which `GIT_SAFE`'s
+ * `diff.ignoreSubmodules` hides from a plain status; with replace refs off, so none makes a session's
+ * own commits read as pushed.
  */
-async function keptFor(dir: string, subs: ReturnType<typeof checkedOut>): Promise<string | null> {
+async function keptFor(dir: string, subs: CheckedOut[]): Promise<string | null> {
   if (!subs.length) return null;
   for (const sub of subs) {
-    const why = submoduleConfigRefusal(sub.gitDir, { url: sub.url, top: sub.path });
+    const why = namesOwn(sub) ? submoduleConfigRefusal(sub.gitDir, { url: sub.url, top: sub.path }) : "has a .git that does not name its own git folder";
     if (why) return `the submodule ${relative(dir, sub.path)} ${why}`;
   }
   for (const sub of subs) {
     const rel = relative(dir, sub.path);
-    const status = await unreplaced(["status", "--porcelain"], sub.path);
+    const there = ["--git-dir", sub.gitDir, "--work-tree", sub.path];
+    const status = await unreplaced([...there, "status", "--porcelain"], sub.path);
     if (status.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(status.stderr)}`;
     if (status.stdout.trim()) return `uncommitted changes in the submodule ${rel}`;
-    const ahead = await unreplaced(["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"], sub.path);
+    const ahead = await unreplaced([...there, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"], sub.path);
     if (ahead.code !== 0) return `git cannot read the submodule ${rel}: ${firstError(ahead.stderr)}`;
     if (Number(ahead.stdout.trim()) > 0) return `commits on no remote in the submodule ${rel}`;
   }

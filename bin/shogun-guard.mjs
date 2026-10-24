@@ -1098,9 +1098,16 @@ const spelled = (key) => {
  * raw, its includes not followed, only the keys git writes there on a clone, a checkout and a
  * `git push -u` pass (`SUBMODULE_KEYS`, `branch.<b>.remote` as `origin` and `branch.<b>.merge` as
  * `refs/heads/…`), with `core.worktree` at `top` and `remote.origin.url` equal to `url`. Any other key
- * is refused by its name.
+ * is refused by its name, and so is a `commondir` or `config.worktree` beside it: git would read
+ * another config than this one.
  */
 export function submoduleConfigRefusal(gitDir, { url, top }) {
+  for (const name of ["commondir", "config.worktree"]) {
+    try {
+      lstatSync(join(gitDir, name));
+      return `has a ${name} in its git folder`;
+    } catch {}
+  }
   const file = join(gitDir, "config");
   try {
     if (!lstatSync(file).isFile()) return "has a git config that is not a file";

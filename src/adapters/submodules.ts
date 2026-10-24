@@ -3,7 +3,7 @@
 // is the daemon's, outside any sandbox: `GIT_SAFE`, no replace ref (`NO_REPLACE`), no hook
 // (`core.hooksPath` at a folder with none), and never `--recursive`.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { exec, type ExecResult, GIT_SAFE } from "./exec.ts";
@@ -163,6 +163,30 @@ export function configuredUrls(workdir: string): Map<string, string> {
   if (!dirs) return new Map();
   const out = read(["config", "--file", join(dirs.common, "config"), "--null", "--get-regexp", "^submodule\\..*\\.url$"], workdir) ?? "";
   return new Map(entries(out).flatMap(([name, key, url]) => (key === "url" && plainName(name) ? [[name, url] as [string, string]] : [])));
+}
+
+/**
+ * Whether a submodule's git folder in a worktree (`<worktree's git dir>/modules/<name>`) is there
+ * before the daemon clones it, or a link or a file stands on the way to it: that folder is the
+ * session's to write, so git run over it would read what a session put there. True when git cannot
+ * say where it is.
+ */
+export function gitDirThere(workdir: string, name: string): boolean {
+  const dirs = gitDirs(workdir);
+  if (!dirs) return true;
+  const parts = ["modules", ...name.split("/").filter(Boolean)];
+  let at = dirs.own;
+  for (const [i, part] of parts.entries()) {
+    at = join(at, part);
+    let found: ReturnType<typeof lstatSync>;
+    try {
+      found = lstatSync(at);
+    } catch {
+      return false;
+    }
+    if (i === parts.length - 1 || found.isSymbolicLink() || !found.isDirectory()) return true;
+  }
+  return true;
 }
 
 const real = (p: string) => {
