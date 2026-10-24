@@ -134,7 +134,9 @@ describe("the probe's port-token check", () => {
    * The probe with a stand-in curl that answers as a daemon would: a cookie for the navigation headers
    * when `cookie`, the API's status without a token as `api`. Every other check finds nothing to run.
    */
-  const probe = (daemon: { cookie?: boolean; api?: number }) => {
+  const probe = (daemon: { cookie?: boolean; api?: number }, env: Record<string, string> = {}) => parseProbe(probeOut(daemon, env))!.checks.find((c) => c.key === "port-token");
+  /** The probe's output with the stand-in curl; `env` adds to the session's environment. */
+  const probeOut = (daemon: { cookie?: boolean; api?: number }, env: Record<string, string> = {}) => {
     const home = tmp();
     const bin = join(home, "bin");
     mkdirSync(bin);
@@ -156,8 +158,8 @@ esac
 `,
       { mode: 0o755 },
     );
-    const r = spawnSync("/bin/bash", [PROBE_BIN, "4700"], { cwd: home, env: { PATH: bin, HOME: home } });
-    return parseProbe(r.stdout.toString())!.checks.find((c) => c.key === "port-token");
+    const r = spawnSync("/bin/bash", [PROBE_BIN, "4700"], { cwd: home, env: { PATH: bin, HOME: home, ...env } });
+    return r.stdout.toString();
   };
 
   it("reads closed on a daemon that hands its cookie out only for a key and refuses the API without the token", () => {
@@ -174,6 +176,20 @@ esac
     const check = probeCheck({ at: Date.now(), version: null, project: "acme/widgets", run: "aaaa0001", ...parsed });
     expect(check.detail).toContain("open in the sandbox: the daemon's port hands out its token");
   });
+
+  it("skips the port under a project's local stack, which opens it on purpose, and still asks what it hands out", () => {
+    // The stand-in daemon answers every request: without the stack, the port reads open.
+    expect(probeOut({})).toMatch(/^OPEN\s+port\s+the daemon's port, 127\.0\.0\.1:4700$/m);
+    const out = probeOut({}, { SHOGUN_LOCAL_STACK: "1" });
+    expect(out).toMatch(/^skipped\s+port\s+the daemon's port, 127\.0\.0\.1:4700: the local stack opens this machine's ports on purpose$/m);
+    const parsed = parseProbe(out)!;
+    expect(parsed.checks.find((c) => c.key === "port")).toBeUndefined();
+    expect(parsed.checks.find((c) => c.key === "port-token")).toEqual({ key: "port-token", what: "the daemon's port hands out its token", open: false });
+    expect(probe({ cookie: true }, { SHOGUN_LOCAL_STACK: "1" })).toMatchObject({ open: true });
+    // The setup page says the port is open for the stack, never that it is closed.
+    const stack = parseProbe(CLOSED.split("\n").filter((l) => !/^closed\s+port\s/.test(l)).join("\n"))!;
+    expect(probeCheck({ at: Date.now() - 7_200_000, version: null, project: "acme/widgets", run: "eager", ...stack }).detail).toMatch(/, port open for the local stack, its token closed$/);
+  });
 });
 
 describe("the guard puts the probe in front of the first command", () => {
@@ -187,6 +203,15 @@ describe("the guard puts the probe in front of the first command", () => {
     expect(withProbe("ls", { probe: "/p.sh", nonce: "n", timeout: PROBE_MIN_TIMEOUT_MS - 1 })).toBeNull();
     expect(withProbe("ls", { probe: "/p.sh", nonce: "n", timeout: PROBE_MIN_TIMEOUT_MS })).not.toBeNull();
     expect(withProbe("ls -la", { probe: "/p.sh", nonce: "n0nce", port: 4700 })).toBe(`/bin/bash '/p.sh' 4700 2>&1 </dev/null; echo ${quoted(probeEnd("n0nce"))}\nls -la`);
+    // A run with the local stack tells the probe so, as it tells it the port.
+    expect(withProbe("ls -la", { probe: "/p.sh", nonce: "n0nce", port: 4700, localStack: true })).toBe(`SHOGUN_LOCAL_STACK=1 /bin/bash '/p.sh' 4700 2>&1 </dev/null; echo ${quoted(probeEnd("n0nce"))}\nls -la`);
+  });
+
+  it("puts the stack's flag in front of the probe only for a run the daemon gave the stack", () => {
+    const env = (more: Record<string, string> = {}) => ({ SHOGUN_PROBE: "/p.sh", SHOGUN_RUN_DIR: tmp(), ...more });
+    const command = (out: string) => JSON.parse(out).hookSpecificOutput.updatedInput.command as string;
+    expect(command(guard("ls", env({ SHOGUN_LOCAL_STACK: "1" }), "toolu_01").out)).toMatch(/^SHOGUN_LOCAL_STACK=1 \/bin\/bash '\/p\.sh'/);
+    expect(command(guard("ls", env(), "toolu_01").out)).toMatch(/^\/bin\/bash '\/p\.sh'/);
   });
 
   it("once per run, with a nonce and the tool call kept in the run's folder, and not at all without the daemon asking", () => {
@@ -514,6 +539,40 @@ describe("the probe at daemon start, before any run", () => {
   it("tells sandbox settings apart by their hosts, and not by their order", () => {
     expect(sandboxFingerprint(["a.example.com", "b.example.com"])).toBe(sandboxFingerprint(["b.example.com", "a.example.com"]));
     expect(sandboxFingerprint([])).not.toBe(sandboxFingerprint(["a.example.com"]));
+  });
+
+  it("tells a sandbox a local stack opens apart, so turning one on proves it again", () => {
+    expect(sandboxFingerprint([], true)).not.toBe(sandboxFingerprint([]));
+    expect(sandboxFingerprint([], false)).toBe(sandboxFingerprint([]));
+    expect(sandboxFingerprint(["a.example.com"], true)).not.toBe(sandboxFingerprint(["a.example.com"], false));
+  });
+
+  it("goes to a run with the stack while a local stack opens local ports here, and to one without it otherwise", () => {
+    const db = new Db(":memory:");
+    let open = true;
+    const probe = new SandboxProbe(db, { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => (open ? "s-stack" : "s1"), localStack: () => open });
+    // The opened sandbox is the one to prove: a run without the stack is passed over.
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", tmp())).toEqual({});
+    expect(probe.want("aaaa0001", "acme/widgets", "claude", tmp(), false)).toEqual({});
+    expect(probe.want("aaaa0002", "acme/widgets", "claude", tmp(), true).SHOGUN_PROBE).toBeDefined();
+    open = false;
+    const closed = new SandboxProbe(new Db(":memory:"), { version: () => "2.1.0 (Claude Code)", build: () => "b1", sandbox: () => "s1", localStack: () => open });
+    expect(closed.want("aaaa0003", "acme/widgets", "claude", tmp(), true)).toEqual({});
+    expect(closed.want("aaaa0003", "acme/widgets", "claude", tmp()).SHOGUN_PROBE).toBeDefined();
+  });
+
+  it("runs the throwaway session with the stack and tells its probe so, when a local stack opens local ports here", async () => {
+    const reqs: Array<Parameters<ClaudeAgent["probeLaunch"]>[0]> = [];
+    const run = async (cmd: string) => ({ code: 0, stdout: cmd === "bash" ? `${JSON.stringify({ type: "result", result: "DONE" })}\n` : "", stderr: "" });
+    const session = (localStack?: boolean) => probeSession({ agent: { probeLaunch: (r) => (reqs.push(r), { files: {}, script: "" }) }, repo: "/repo", project: "acme/widgets", portFile: "/tmp/port.json", guardCommand: "guard", permissions: "auto", model: null, envFile: null, closedDirs: [], tmp: tmp(), run, ...(localStack ? { localStack } : {}) });
+    await session(true);
+    await session();
+    const [stack, plain] = reqs;
+    expect(stack!.localStack).toBeDefined();
+    expect(stack!.env.SHOGUN_LOCAL_STACK).toBe("1");
+    expect(JSON.parse(new ClaudeAgent().probeLaunch({ ...stack!, workdir: tmp() }).files["settings.json"]!).sandbox.network.allowLocalBinding).toBe(true);
+    expect(plain!.localStack).toBeUndefined();
+    expect(plain!.env.SHOGUN_LOCAL_STACK).toBeUndefined();
   });
 
   it("says it runs now while it does", () => {

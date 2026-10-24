@@ -55,7 +55,7 @@ You read the repository with your file tools. You change nothing with them: your
 
 Run each command on its own, never chained or piped: anything else is refused.
 
-Some changes are the owner's alone. You may propose them, never make them: `merge.auto`, `merge.method`, `agent.permissions`, `agent.mcpServers`, `agent.hosts`, `roles.review`, `tracker.holdLabel`, `tracker.skipLabels`, turning off a role that runs at `build`, `after-build` or `red`, and any change to a role at those places (the builder, the reviewer, the ci-fixer and any role you would put there). `shogun-hr` answers such a change with "that's the owner's": it becomes a card in the owner's inbox with the change, and nothing changes until the owner applies it. Tell the owner it waits for them there; do not try it another way.
+Some changes are the owner's alone. You may propose them, never make them: `merge.auto`, `merge.method`, `agent.permissions`, `agent.mcpServers`, `agent.hosts`, `agent.localStack`, `roles.review`, `tracker.holdLabel`, `tracker.skipLabels`, turning off a role that runs at `build`, `after-build` or `red`, and any change to a role at those places (the builder, the reviewer, the ci-fixer and any role you would put there). `shogun-hr` answers such a change with "that's the owner's": it becomes a card in the owner's inbox with the change, and nothing changes until the owner applies it. Tell the owner it waits for them there; do not try it another way.
 
 ## Rules
 

@@ -45,7 +45,7 @@ import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SECRET_NAMES } from "../secretfiles.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
-import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
+import { autoMergeHere, isStarted, localStackHere, permissionsHere } from "../setup.ts";
 import { BoardKeys, daemonToken, runSecret, TOKEN_HEADER } from "../token.ts";
 import { boardLink } from "../remote.ts";
 import { makeApi, type Served } from "./api.ts";
@@ -164,9 +164,15 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const node = shq(process.execPath);
   const gauge = await machineGauge();
   const startedAt = Date.now();
-  // Proven again only when what decides it changed: the sandbox settings with every Claude Code project's hosts among them.
+  /** The port the board listens on once it does, the configured one before: no run's range of ports may hold it (`portRange`). */
+  let boardPort: number | null = null;
+  // Proven again only when what decides it changed: the sandbox settings with every Claude Code project's hosts among them,
+  // and whether one of them opens its local stack here, which the probe then proves in the opened sandbox.
+  const claudeServed = () => [...served.values()].filter((s) => agentsInUse(s.config.agent.kind, s.roles()).includes("claude"));
+  const stackOpen = () => claudeServed().some((s) => localStackHere(db, s.project, s.config));
   const probe = new SandboxProbe(db, {
-    sandbox: () => sandboxFingerprint([...served.values()].filter((s) => agentsInUse(s.config.agent.kind, s.roles()).includes("claude")).flatMap((s) => s.config.agent.hosts ?? [])),
+    sandbox: () => sandboxFingerprint(claudeServed().flatMap((s) => s.config.agent.hosts ?? []), stackOpen()),
+    localStack: stackOpen,
     files: () => fileToolChecks(`${node} ${shq(GUARD_BIN)}`),
   });
 
@@ -327,7 +333,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         notifiers: [phone],
         roles,
         rolesDirs: { repo: paths.roles, builtIn: BUILT_IN_ROLES },
-        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, review: config.review, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers, agent: config.agent.kind }),
+        settings: () => ({ permissions: permissionsHere(db, project, config) ?? "ask", model: config.agent.model, off: rolesOff(config, roles()), merge: { ...config.merge, auto: autoMergeHere(db, project, config) }, review: config.review, hosts: config.agent.hosts, mcpServers: config.agent.mcpServers, lanes: config.dispatch.lanes, tiers: config.tiers, agent: config.agent.kind, localStack: localStackHere(db, project, config) }),
+        daemonPort: () => boardPort ?? opts.port ?? home().port,
         deploySource: () => deploySource(config),
         // A run the monitor starts (a ci-fixer, a role on a trigger or a schedule) is a new start like
         // the dispatcher's: same mode, same caps (the project's and the machine's), same machine
@@ -353,7 +360,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         env,
         hookSecret,
-        probe: (id, agent, runDir) => probe.want(id, project, agent, runDir),
+        probe: (id, agent, runDir, localStack) => probe.want(id, project, agent, runDir, localStack),
         probeOutput: (id, text, toolUseId) => {
           if (probe.offer(id, text, toolUseId)) changed();
         },
@@ -604,6 +611,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
             envFile: envFileLaunch(p.config.agent.envFile, p.repo, node),
             closedDirs: [join(data, "runs"), join(data, "hr"), join(data, "pm")],
             ...(p.config.agent.hosts?.length ? { hosts: p.config.agent.hosts } : {}),
+            ...(stackOpen() ? { localStack: true } : {}),
         }),
         force,
       )
@@ -792,6 +800,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
 
   // ---- serve ----
   const { server, port } = await listen(app, opts.port ?? home().port);
+  boardPort = port;
   writeFileSync(homeFiles.daemon, JSON.stringify({ port, pid: process.pid, token }), { mode: 0o600 });
   chmodSync(homeFiles.daemon, 0o600);
   writeFileSync(homeFiles.port, JSON.stringify({ port }));
