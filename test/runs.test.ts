@@ -4740,6 +4740,31 @@ describe("roles on a trigger", () => {
     expect(JSON.parse(db.setting("acme/widgets:pm.goal")!).text).toBe("Ship the export by May.");
   });
 
+  for (const [kind, id, ref] of [["linear", "SKL-970", "SKL-970"], ["github", "10", "#10"]] as const) {
+    it(`a product manager's PROPOSE build ${ref} on a ${kind} tracker becomes a suggestion on ${id}, and accepting marks it through the tracker`, async () => {
+      Object.assign(tracker, { kind });
+      extraRoles = [role("product-manager", "every 6h")];
+      await runs.monitor();
+      const [pm] = db.liveRuns();
+      await says(pm!.id, `Read it all.\n\nPROPOSE build ${ref}: written up and small`);
+      const [card] = db.suggestionCards("acme/widgets");
+      expect(card).toMatchObject({ issue: id });
+      expect(runs.proposals().map((x) => x.proposal.what)).toEqual([`queue ${ref} to build`]);
+      await runs.acceptProposal(card!.id);
+      expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual([`mark ${id} ready`]);
+    });
+  }
+
+  it("a gardener report ending QUEUE TO PLAN: SKL-12 queues SKL-12 to plan on a linear tracker", async () => {
+    Object.assign(tracker, { kind: "linear" });
+    extraRoles = [role("gardener", "every 1h when idle")];
+    deps.idle = () => true;
+    await runs.monitor();
+    const [g] = db.liveRuns();
+    await says(g!.id, "One cleanup is open and safe.\n\nQUEUE TO PLAN: SKL-12");
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark SKL-12 plan"]);
+  });
+
   it("keeps the product manager's suggestions out of every open card the inbox and the counts read", async () => {
     extraRoles = [role("product-manager", "every 6h")];
     await runs.monitor();

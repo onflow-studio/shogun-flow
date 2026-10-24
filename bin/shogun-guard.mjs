@@ -999,6 +999,95 @@ export function gitResult({ code, output }, verb = "commit", rel = "") {
   return `shogun-flow ran this ${verb} outside the sandbox: ${output || "(no output)"}\n${after}`;
 }
 
+/** What a run's `shogun-issue` does: list and view issues, file one, comment on one. */
+export const ISSUE_VERBS = ["list", "view", "create", "comment"];
+const ISSUE_ALONE = "shogun-issue runs alone on its line, its words plain or in single quotes: no ;, &&, |, redirection, $(…), backticks, ~ or variable but $TMPDIR";
+const ISSUE_USAGE = "shogun-issue takes list, view <id>, create --title '<title>' --body-file <file> or comment <id> --body-file <file>";
+/** A piece of a `shogun-issue` line: single-quoted text on one line, `$TMPDIR`, plain characters, which bash takes as they are; or the blanks between words. */
+const ISSUE_PIECE = /'([^'\n]*)'|(\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_]))|([A-Za-z0-9@%._/:=,+-]+)|([ \t]+)/y;
+
+/**
+ * A run's `shogun-issue` line when it is that command alone, as `loneGit` reads a lone git line:
+ * `shogun-issue` named plainly, then words made of plain characters, `$TMPDIR` and single-quoted text
+ * on one line, and nothing else (no `;`, `&&`, pipe, redirection, new line, `$(…)`, backtick, `~` or
+ * other variable). Null for any other line; `{ args }`, its words after `shogun-issue` as bash would
+ * pass them, `$TMPDIR` put in; `{ why }` for a lone one naming a `$TMPDIR` that is not known.
+ */
+export function loneIssue(command, tmp = process.env.TMPDIR ?? "") {
+  const line = command.trim();
+  if (!/^shogun-issue(?=[ \t]|$)/.test(line)) return null;
+  const words = [];
+  let word = null;
+  let unknown = false;
+  for (let i = 0; i < line.length; ) {
+    ISSUE_PIECE.lastIndex = i;
+    const m = ISSUE_PIECE.exec(line);
+    if (!m) return null;
+    i = ISSUE_PIECE.lastIndex;
+    if (m[4] !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else if (m[2] !== undefined) {
+      unknown ||= !tmp;
+      word = (word ?? "") + tmp;
+    } else word = (word ?? "") + (m[1] ?? m[3]);
+  }
+  if (word !== null) words.push(word);
+  if (unknown) return { why: "write $TMPDIR's path out in this shogun-issue line: shogun-flow cannot tell where it is" };
+  return { args: words.slice(1) };
+}
+
+/**
+ * Why a run's line naming `shogun-issue` is refused, or null: it runs outside the sandbox (it reaches
+ * the daemon), so it must be that command alone (`loneIssue`), with a verb it knows, and every
+ * `--body-file` a file in the worktree or the run's temp folder (`tmp`), wherever links lead, not named
+ * like a secret (`names`, `SECRET_NAMES`' globs): what it reads goes to the tracker, maybe a public one.
+ * `cwd`: where a relative path is read from. A line naming no `shogun-issue` is not its to judge.
+ */
+export function issueRefusal(command, worktree, tmp = process.env.TMPDIR ?? "", { cwd = worktree, names = [] } = {}) {
+  if (!commands(command).some((words) => program(words).name === "shogun-issue")) return null;
+  const lone = loneIssue(command, tmp);
+  if (!lone) return ISSUE_ALONE;
+  if (lone.why) return lone.why;
+  if (!ISSUE_VERBS.includes(lone.args[0])) return ISSUE_USAGE;
+  const roots = [worktree, tmp].filter(Boolean).flatMap((r) => [r, realOr(r)]);
+  const inside = (p) => roots.some((r) => p === r || p.startsWith(`${r}${sep}`));
+  const named = names.map((g) => new RegExp(`^${esc(g).replace(/\\\*/g, ".*")}$`, "i"));
+  for (const file of optionValues(lone.args, ["--body-file"], [])) {
+    const path = resolve(cwd || worktree, file);
+    const real = realOf(path) ?? "";
+    if (!file || !inside(path) || !inside(real)) return "shogun-issue reads --body-file only from a file in the worktree or in $TMPDIR, the run's own temp folder";
+    if ([path, real].some((p) => named.some((re) => re.test(basename(p))))) return "that file is named like a secret (.env, a key): shogun-issue never sends one to the tracker";
+  }
+  return null;
+}
+
+/** How long the guard waits for a `shogun-issue` it runs itself: the command gives the daemon a minute. Codex gives its hook more (`ISSUE_HOOK_TIMEOUT_S` in codex.ts). */
+export const ISSUE_TIMEOUT_MS = 75_000;
+/** The most of its output handed back to the session. */
+const ISSUE_OUTPUT_MAX = 16_000;
+
+/**
+ * Runs a Codex session's lone `shogun-issue` outside the sandbox, which closes this machine and so the
+ * daemon: the run's own wrapper (`bin/shogun-issue` in `runDir`, which the session cannot write) with
+ * `args`, in `cwd`. Its exit status and its output, stdout then stderr, cut to `ISSUE_OUTPUT_MAX`.
+ */
+export function runIssue(args, { runDir, cwd, env = process.env, timeoutMs = ISSUE_TIMEOUT_MS }) {
+  if (!runDir) return { code: 1, output: "this session has no shogun-issue" };
+  const r = spawnSync(join(runDir, "bin", "shogun-issue"), args, { cwd, env, encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+  const output = [r.stdout, r.stderr, r.error ? `shogun-issue did not finish: ${r.error.message}` : ""]
+    .map((t) => (t ?? "").trim())
+    .filter(Boolean)
+    .join("\n");
+  return { code: r.error ? 1 : (r.status ?? 1), output: output.length > ISSUE_OUTPUT_MAX ? `${output.slice(0, ISSUE_OUTPUT_MAX)}\n… (cut short: ${output.length - ISSUE_OUTPUT_MAX} more characters)` : output };
+}
+
+/** What the session reads as a `shogun-issue` line's result: its output, and that it is the command's own. */
+export function issueResult({ code, output }) {
+  const after = code === 0 ? "This is the command's own result: do not run it again." : `It exited with status ${code}. This is the command's own result: do not run it again as it is; fix what it says first.`;
+  return `shogun-flow ran this outside the sandbox: ${output || "(no output)"}\n${after}`;
+}
+
 /** A git folder with no `commondir` (a linked worktree's), and not in the middle of a merge, cherry-pick or revert. */
 const GIT_DIR_STATE = ["commondir", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
 
@@ -1200,10 +1289,11 @@ function cdSubmodule(command, worktree, cwd) {
  * sandbox may be; `remotes`: the remotes a git command outside it may name, when known; `ownRepo`: false when git run in `cwd` finds another
  * repository than the run's own (`inRepository`). `signing`: the repository signs its commits
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
- * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`).
+ * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`). `issues`: a run's session,
+ * which has `shogun-issue` (`SHOGUN_ISSUES`), held to `issueRefusal` with `issueNames`, the file names it reads no body from.
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, signing = false, runBranch, issues = false, issueNames = [] } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -1234,7 +1324,7 @@ export function refusal(line, options = {}, depth = 0) {
     const why = pushRefusal(words, baseBranch, branch) ?? ghRefusal(words, { labels, branch, project, runBranch, live }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
     if (why) return why;
   }
-  return outsideRefusal(command, { cwd, tmp, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null);
+  return outsideRefusal(command, { cwd, tmp, remotes, ownRepo }) ?? (signing ? signingRefusal(command) : null) ?? (issues ? issueRefusal(command, worktree, tmp, { cwd, names: issueNames }) : null);
 }
 
 /**
@@ -1551,13 +1641,13 @@ const quoted = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 /**
  * Whether the sandbox probe may go in front of this command: the daemon asked (`SHOGUN_PROBE`), and
- * it is a plain one. A line naming gh or git may be one Claude Code runs outside the sandbox, and
+ * it is a plain one. A line naming gh, git or shogun-issue may be one Claude Code runs outside the sandbox, and
  * with the probe in front it would run inside, so the probe waits for the next; one run in the
  * background prints to a file, not to its own output, where the probe's result travels.
  */
 export function probeable(command, { probe, background = false, timeout = null }) {
   if (typeof timeout === "number" && timeout < PROBE_MIN_TIMEOUT_MS) return false;
-  return !!probe && !background && typeof command === "string" && !!command.trim() && !/\b(gh|git)\b/.test(command);
+  return !!probe && !background && typeof command === "string" && !!command.trim() && !/\b(gh|git|shogun-issue)\b/.test(command);
 }
 
 /**
@@ -1607,6 +1697,8 @@ if (direct) {
   let payload = null;
   /** A lone git commit or push of a Codex session the guard runs itself (`--commit`). */
   let commit = null;
+  /** A lone `shogun-issue` of a Codex session the guard runs itself (`--issues`). */
+  let issue = null;
   try {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
@@ -1646,7 +1738,11 @@ if (direct) {
       const remotes = vcs ? remotesOf(worktree) : undefined;
       const ownRepo = vcs && env.SHOGUN_WORKTREE ? inRepository(cwd, worktree) : undefined;
       const signing = /\bgit\b[\s\S]*\b(merge|cherry-pick|revert|rebase|am|commit)\b/.test(read) && signsCommits(worktree);
-      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT) };
+      // A run's session has `shogun-issue` (`SHOGUN_ISSUES`); `--names <json>`: the file names it reads no body from.
+      const namesAt = process.argv.indexOf("--names");
+      const names = namesAt > 0 ? JSON.parse(process.argv[namesAt + 1] ?? "[]") : [];
+      const issues = env.SHOGUN_ISSUES === "1" && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1";
+      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, project: env.SHOGUN_PROJECT, cwd, worktree, remotes, ownRepo, signing, runBranch: runBranchOf(worktree, env.SHOGUN_PROJECT), issues, issueNames: names };
       // `--commit <json>`: a Codex session, whose sandbox closes the signing key, what a commit hook writes
       // outside the worktree, and git's login and `~/.ssh` for a push. A vetted git commit or push alone on its
       // line runs here, outside it, as Claude Code runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).
@@ -1664,6 +1760,12 @@ if (direct) {
         if (lone.why) why = lone.why;
         else if (env.SHOGUN_READ_ONLY === "1") why = `this session only reads: ${lone.verb === "push" ? "pushing" : "committing"} is refused`;
         else commit = { args: lone.args, verb: lone.verb, cwd, worktree, sub, pinned: JSON.parse(process.argv[commitAt + 1] ?? "{}") };
+      }
+      // `--issues`: a Codex session, whose sandbox closes this machine and so the daemon: a vetted `shogun-issue` alone on its line runs here, outside it, as Claude Code runs one.
+      const issueLine = issues && process.argv.includes("--issues") ? loneIssue(text, env.TMPDIR ?? "") : null;
+      if (!why && issueLine) {
+        if (issueLine.why) why = issueLine.why;
+        else issue = { args: issueLine.args, cwd };
       }
     }
   } catch {
@@ -1691,6 +1793,12 @@ if (direct) {
     }
     // Codex reads a denied call's reason as the command's result: git is not run again in the sandbox.
     console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: gitResult(result, commit.verb, commit.sub?.rel) } }));
+    process.exit(0);
+  }
+  if (issue) {
+    // The same for shogun-issue: the daemon writes its own events for what it changes.
+    const result = runIssue(issue.args, { runDir: process.env.SHOGUN_RUN_DIR, cwd: issue.cwd });
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: issueResult(result) } }));
     process.exit(0);
   }
   // The probe runs in the sandbox as the command it is put in front of: Claude Code takes the new line.

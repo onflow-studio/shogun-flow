@@ -3,7 +3,7 @@
 
 /** What the owner trusts, in one paragraph. */
 export const TRUST =
-  "agents' shells run in claude code's (or codex's) sandbox, where gh and git have no login and the board's port is closed. only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. everything else runs inside, where it can't act as you.";
+  "agents' shells run in claude code's (or codex's) sandbox, where gh and git have no login and the board's port is closed. only bare gh and git lines (gh …, git push/fetch/pull/ls-remote/commit) run outside it, with your login; the guard reads each such line as bash would and allows only what a run needs, in its own repository. a bare shogun-issue line runs outside it too, but reaches only the daemon, with the run's own secret; the daemon acts on the project's tracker. everything else runs inside, where it can't act as you.";
 
 /**
  * Codex's boundary, said plainly where Codex is chosen (the setup page's agent step, doctor) and with

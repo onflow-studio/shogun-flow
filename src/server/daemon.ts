@@ -40,8 +40,9 @@ import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.t
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
-import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
+import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, ISSUE_BIN, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
+import { SECRET_NAMES } from "../secretfiles.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
@@ -279,6 +280,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
     const statusCommand = `${node} ${shq(STATUS_BIN)}`;
+    // A run's `shogun-issue`, handed the file names it never reads a body from, as the guard is handed them.
+    const issueCommand = `${node} ${shq(ISSUE_BIN)} --names ${shq(JSON.stringify(SECRET_NAMES))}`;
     // A session gets the port alone, never the daemon's token; its run's own secret is a file in its folder, for the hook forwarder.
     const env = (id: string) => ({ SHOGUN_RUN_ID: id, SHOGUN_PORT_FILE: homeFiles.port, SHOGUN_BASE_BRANCH: baseBranch, SHOGUN_PROJECT: project, SHOGUN_LABELS: guardLabels(config.tracker) });
     const hookSecret = (id: string) => runSecret(token, id);
@@ -325,6 +328,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         attribution: async () => attributionOf(config.agent.attribution, await baseAttribution(repo, baseBranch)),
         hookCommand,
         guardCommand,
+        issueCommand,
+        issueLabels: () => config.tracker,
         statusCommand,
         // A turn ended on an account: its windows are read from the agent's CLI at once, when the agent has one to ask.
         afterTurn: (run) => {

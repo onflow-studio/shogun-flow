@@ -15,6 +15,8 @@ export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");
 export const SECRET_BIN = join(PKG_ROOT, "bin", "shogun-secret.mjs");
 export const ENV_BIN = join(PKG_ROOT, "bin", "shogun-env.mjs");
 export const HR_BIN = join(PKG_ROOT, "bin", "shogun-hr.mjs");
+/** A run session's command to the tracker (`shogun-issue`): list, view, file and comment, through the daemon. */
+export const ISSUE_BIN = join(PKG_ROOT, "bin", "shogun-issue.mjs");
 /** HR's prompt: it is not a role, so it is kept apart from them. */
 export const HR_PROMPT = join(PKG_ROOT, "prompts", "hr.md");
 /** The product manager's prompt for its chat on the Plan page; its scheduled role is `roles/product-manager.md`. */

@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, without types
-import { liveExpansions, readings, refusal } from "../bin/shogun-guard.mjs";
+import { issueRefusal, liveExpansions, loneIssue, readings, refusal } from "../bin/shogun-guard.mjs";
 
 const GUARD = join(import.meta.dirname, "..", "bin", "shogun-guard.mjs");
 const run = { baseBranch: "main", branch: "shogun/1-x", project: "acme/widgets", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700, remotes: ["origin"], ownRepo: true, tmp: "/tmp/shogun-run1" };
@@ -253,5 +253,104 @@ describe("hard links", () => {
     for (const cmd of ["ln src/a.ts src/b.ts", "ln -f src/a.ts", "ln -t docs README.md", "ln -ft docs README.md", "ln -fS .bak src/a.ts src/b.ts", `ln ${cwd}/src/a.ts c`, "ln -s ~/.gitconfig gc", "ln -sf ../other/.env .env", "ln --symbolic /etc/hosts h", "cp -r ../other here", "cp -L /etc/hosts .", "ln -L ./src/a.ts z"]) {
       expect(at(cmd), cmd).toBeNull();
     }
+  });
+});
+
+describe("a run's shogun-issue", () => {
+  const NAMES = [".env*", "*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*"];
+  /** A worktree and the run's temp folder, real ones: a body file is read where links lead. */
+  const dirs = () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "shogun-issue-guard-")));
+    const worktree = join(root, "widgets");
+    const tmp = join(root, "shogun-r1");
+    mkdirSync(join(worktree, "docs"), { recursive: true });
+    mkdirSync(tmp);
+    writeFileSync(join(root, "elsewhere.md"), "not the run's\n");
+    symlinkSync(join(root, "elsewhere.md"), join(worktree, "linked.md"));
+    return { root, worktree, tmp };
+  };
+  const at = (cmd: string, d = dirs(), cwd = d.worktree) => issueRefusal(cmd, d.worktree, d.tmp, { cwd, names: NAMES });
+
+  it("lets each verb through alone on its line, its words plain or single-quoted, a body file in the worktree or $TMPDIR", () => {
+    const d = dirs();
+    for (const cmd of [
+      "shogun-issue list",
+      "shogun-issue list --search 'bump vite' --limit 20 --json",
+      "shogun-issue list --search=vite",
+      "shogun-issue view SKL-12",
+      "shogun-issue view 12",
+      "shogun-issue create --title 'Bump vite to 8.3' --body-file $TMPDIR/body.md",
+      "shogun-issue create --title 'it''s a title' --body-file ${TMPDIR}/body.md",
+      `shogun-issue create --title 'Bump vite' --body-file ${d.tmp}/body.md`,
+      "shogun-issue comment SKL-12 --body-file docs/note.md",
+      "shogun-issue comment 12 --body-file=docs/note.md",
+      "  shogun-issue view 12  ",
+    ])
+      expect(at(cmd, d), cmd).toBeNull();
+    // A relative body file is read from where the command runs.
+    expect(at("shogun-issue comment 12 --body-file note.md", d, join(d.worktree, "docs"))).toBeNull();
+  });
+
+  it("refuses it on a line with anything else, or with what the shell would work out", () => {
+    for (const cmd of [
+      "shogun-issue list; ls",
+      "shogun-issue list && cat .env",
+      "shogun-issue list | head",
+      "shogun-issue list > out.txt",
+      "shogun-issue list\nls",
+      "cd docs && shogun-issue list",
+      "shogun-issue view $(cat id)",
+      "shogun-issue view `cat id`",
+      'shogun-issue create --title "$HOME" --body-file b.md',
+      "shogun-issue view $HOME",
+      "shogun-issue comment 12 --body-file ~/note.md",
+      "shogun-issue list --search vite*",
+      "FOO=1 shogun-issue list",
+      "env shogun-issue list",
+      "./shogun-issue list",
+      "exec shogun-issue list",
+      '"shogun-issue" list',
+    ])
+      expect(at(cmd), cmd).toMatch(/shogun-issue runs alone on its line/);
+  });
+
+  it("refuses a verb it does not know, and none at all", () => {
+    for (const cmd of ["shogun-issue close 12", "shogun-issue", "shogun-issue --json", "shogun-issue delete 12"]) expect(at(cmd), cmd).toMatch(/shogun-issue takes list, view <id>, create/);
+  });
+
+  it("refuses a body file outside the worktree and $TMPDIR, wherever a link leads, or named like a secret", () => {
+    const d = dirs();
+    for (const cmd of [
+      `shogun-issue comment 12 --body-file ${d.root}/elsewhere.md`,
+      "shogun-issue comment 12 --body-file ../elsewhere.md",
+      "shogun-issue comment 12 --body-file /etc/hosts",
+      "shogun-issue comment 12 --body-file linked.md",
+      "shogun-issue comment 12 --body-file docs/../../elsewhere.md",
+      "shogun-issue comment 12 --body-file ''",
+      "shogun-issue comment 12 --body-file",
+    ])
+      expect(at(cmd, d), cmd).toMatch(/reads --body-file only from a file in the worktree or in \$TMPDIR/);
+    for (const cmd of ["shogun-issue comment 12 --body-file .env", "shogun-issue create --title x --body-file $TMPDIR/.env.local", "shogun-issue comment 12 --body-file docs/deploy.KEY", "shogun-issue comment 12 --body-file id_ed25519"]) expect(at(cmd, d), cmd).toMatch(/named like a secret/);
+  });
+
+  it("is held by every run's guard and by nothing else's, and passes a line that only names it", () => {
+    const d = dirs();
+    const options = { ...run, cwd: d.worktree, worktree: d.worktree, tmp: d.tmp, issues: true, issueNames: NAMES };
+    expect(refusal("shogun-issue list | head", options)).toMatch(/shogun-issue runs alone/);
+    expect(refusal("shogun-issue comment 12 --body-file .env", options)).toMatch(/named like a secret/);
+    expect(refusal("shogun-issue view 12", options)).toBeNull();
+    // A session without it: the line is not its to vet (the command is not there to run).
+    expect(refusal("shogun-issue list | head", { ...options, issues: false })).toBeNull();
+    // Reading the command's own source names no shogun-issue program.
+    for (const cmd of ["cat bin/shogun-issue.mjs", "grep -n verb bin/shogun-issue.mjs | head", "pnpm vitest run test/shogun-issue.test.ts"]) expect(refusal(cmd, options), cmd).toBeNull();
+  });
+
+  it("reads the line's words as bash passes them, $TMPDIR put in only outside single quotes", () => {
+    expect(loneIssue("shogun-issue create --title 'Bump vite to 8.3' --body-file $TMPDIR/b.md", "/tmp/shogun-r1")).toEqual({ args: ["create", "--title", "Bump vite to 8.3", "--body-file", "/tmp/shogun-r1/b.md"] });
+    expect(loneIssue("shogun-issue create --title '$TMPDIR stays' --body-file b.md", "/tmp/shogun-r1")).toEqual({ args: ["create", "--title", "$TMPDIR stays", "--body-file", "b.md"] });
+    expect(loneIssue("shogun-issue create --title='a b'c --body-file=${TMPDIR}/b.md", "/tmp/shogun-r1")).toEqual({ args: ["create", "--title=a bc", "--body-file=/tmp/shogun-r1/b.md"] });
+    expect(loneIssue("shogun-issue list --search ''", "/tmp/shogun-r1")).toEqual({ args: ["list", "--search", ""] });
+    expect(loneIssue("shogun-issue view 12 --body-file $TMPDIR/b.md", "")).toMatchObject({ why: expect.stringContaining("$TMPDIR") });
+    for (const line of ["shogun-issues list", "gh issue list", "shogun-issue list; ls", "shogun-issue view $X"]) expect(loneIssue(line, "/tmp/x"), line).toBeNull();
   });
 });

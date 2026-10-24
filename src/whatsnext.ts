@@ -222,7 +222,8 @@ export function whatsNextView(input: WhatsNextInput): WhatsNextView {
   return { goal: input.goal, role: input.role, suggestions, now: nowView(input.pipeline, input.live ?? []), linedUp, error: input.error, chat: input.chat };
 }
 
-const STATE_WORDS: Record<AuditIssue["state"], string> = {
+/** Where an issue stands, in the words the product manager's brief and `shogun-issue list` say it. */
+export const STATE_WORDS: Record<AuditIssue["state"], string> = {
   ready: "queued to build",
   plan: "queued to plan",
   working: "being built now",

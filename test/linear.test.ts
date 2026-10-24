@@ -128,6 +128,16 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           const nodes = page.map(withLinks);
           return { issues: { nodes, pageInfo: { hasNextPage: from + 2 < found.length, endCursor: String(from + 2) } } };
         }
+        case "Search": {
+          const f = variables.filter as { team: { key: { eq: string } }; and: Array<{ title: { containsIgnoreCase: string } }> };
+          const found = issues.filter((i) => i.team === f.team.key.eq && f.and.every((w) => i.title.toLowerCase().includes(w.title.containsIgnoreCase.toLowerCase())));
+          const at = (i: FakeIssue, type: string) => (stateType(i.state) === type ? "2026-10-02T09:00:00.000Z" : null);
+          return { issues: { nodes: found.slice(0, Number(variables.first)).map((i) => ({ ...view(i), state: { type: stateType(i.state), name: i.state }, completedAt: at(i, "completed"), canceledAt: at(i, "canceled") })) } };
+        }
+        case "Parked": {
+          const f = variables.filter as { team: { key: { eq: string } }; state: { name: { in: string[] } } };
+          return { issues: { nodes: issues.filter((i) => i.team === f.team.key.eq && f.state.name.in.includes(i.state)).map((i) => ({ ...view(i), state: { type: stateType(i.state), name: i.state } })) } };
+        }
         case "Issue": {
           const found = issues.find((i) => i.identifier === variables.id || i.id === variables.id);
           if (!found) return null;
@@ -148,9 +158,10 @@ function fakeLinear(opts: { key?: string; down?: boolean; readyLabel?: string } 
           return { issueUpdate: { success: true } };
         }
         case "Create": {
-          const input = variables.input as { teamId: string; title: string; description: string };
+          const input = variables.input as { teamId: string; title: string; description: string; stateId?: string };
           const team = input.teamId === "t-wid" ? "WID" : "OPS";
-          const made = issue(Math.max(...issues.filter((i) => i.team === team).map((i) => i.number)) + 1, input.title, "Backlog", [], team);
+          // Without a state, the team's default one: here Todo, which can be the ready state.
+          const made = issue(Math.max(...issues.filter((i) => i.team === team).map((i) => i.number)) + 1, input.title, input.stateId ? states.find((s) => s.id === input.stateId)!.name : "Todo", [], team);
           made.description = input.description;
           issues.push(made);
           return { issueCreate: { success: true, issue: view(made) } };
@@ -235,12 +246,68 @@ describe("the Linear tracker", () => {
     for (const id of ["WID-8", "WID-11", "WID-13"]) expect((await t.issue(id))?.closed).toBe(true);
   });
 
-  it("files a new issue in the configured team, with no label", async () => {
+  it("files a new issue in the configured team, in its backlog, with no label", async () => {
     const { t, calls } = linear();
     const made = await t.create("Pause the exam timer when the tab is hidden", "Done when: it pauses.");
     expect(made).toEqual({ id: "WID-13", title: "Pause the exam timer when the tab is hidden", body: "Done when: it pauses.", url: "https://linear.example.com/acme/issue/WID-13", labels: [] });
-    expect(calls.find((c) => c.op === "Create")!.variables).toEqual({ input: { teamId: "t-wid", title: "Pause the exam timer when the tab is hidden", description: "Done when: it pauses." } });
-    expect(await t.issue("WID-13")).toMatchObject({ title: "Pause the exam timer when the tab is hidden" });
+    expect(calls.find((c) => c.op === "Create")!.variables).toEqual({ input: { teamId: "t-wid", title: "Pause the exam timer when the tab is hidden", description: "Done when: it pauses.", stateId: "s-backlog" } });
+    expect(await t.issue("WID-13")).toMatchObject({ title: "Pause the exam timer when the tab is hidden", state: "Backlog" });
+  });
+
+  it("files a new issue on no queue whatever the team's default state: never in the ready state or the plan state", async () => {
+    // Ready as a state: the backlog, never Todo, the team's default for a new issue.
+    const ready = linear({ ready: { state: "Todo" } });
+    await ready.t.create("Add a dark mode", "Done when: it follows the system.");
+    expect((ready.calls.find((c) => c.op === "Create")!.variables.input as { stateId: string }).stateId).toBe("s-backlog");
+    expect((await ready.t.ready()).map((i) => i.id)).not.toContain("WID-13");
+    // With no backlog state, a not started state other than ready and the plan state.
+    const fake = fakeLinear();
+    fake.states.splice(fake.states.findIndex((s) => s.type === "backlog"), 1);
+    const noBacklog = linear({ ready: { state: "Todo" }, planState: "To Plan" }, fake);
+    await noBacklog.t.create("Add a dark mode", "x");
+    expect((noBacklog.calls.find((c) => c.op === "Create")!.variables.input as { stateId: string }).stateId).toBe("s-input");
+    // Ready as a label: the backlog too, and no label.
+    const label = linear({ ready: { label: "ready" } });
+    const made = await label.t.create("Add a dark mode", "x");
+    expect((label.calls.find((c) => c.op === "Create")!.variables.input as { stateId: string }).stateId).toBe("s-backlog");
+    expect(made.labels).toEqual([]);
+  });
+
+  it("comments on any issue of the team, even with comments off, and on no other team's", async () => {
+    const { t, calls } = linear({ comments: false });
+    await t.comment("WID-5", "Filed WID-13 for the part this leaves out.");
+    expect(calls.filter((c) => c.op === "Comment").map((c) => c.variables)).toEqual([{ input: { issueId: "uuid-WID-5", body: "Filed WID-13 for the part this leaves out." } }]);
+    await expect(t.comment("OPS-7", "x")).rejects.toThrow("OPS-7 was not found in the team WID");
+  });
+
+  it("searches the team's titles in any state, word by word ignoring case, and says when a closed one closed", async () => {
+    const { t, calls, issues, issue } = linear();
+    issues.push(issue(8, "Bump vite to 8.3", "Done", []));
+    const found = await t.search("  bump   VITE ", 10);
+    const call = calls.find((c) => c.op === "Search")!;
+    expect(call.variables).toEqual({ filter: { team: { key: { eq: "WID" } }, and: [{ title: { containsIgnoreCase: "bump" } }, { title: { containsIgnoreCase: "VITE" } }] }, first: 10 });
+    expect(found).toEqual([{ id: "WID-8", title: "Bump vite to 8.3", body: "About bump vite to 8.3", url: "https://linear.example.com/acme/issue/WID-8", labels: [], state: "Done", closed: true, closedAt: Date.parse("2026-10-02T09:00:00.000Z") }]);
+    expect((await t.search("version", 10))[0]).toMatchObject({ id: "WID-12", state: "Todo", closed: false, closedAt: null });
+    // At most six words go to Linear; no word at all is refused before asking.
+    await t.search("a b c d e f g h", 5);
+    expect((calls.at(-1)!.variables.filter as { and: unknown[] }).and).toHaveLength(6);
+    await expect(t.search("   ", 5)).rejects.toThrow("a search needs at least one word");
+  });
+
+  it("reads the issues in the parking states the config names, whatever their type, and asks nothing with none", async () => {
+    const fake = fakeLinear();
+    fake.states.push({ id: "s-later", name: "Later", type: "backlog" }, { id: "s-wont", name: "Won't Do", type: "canceled" });
+    fake.issues.push(fake.issue(20, "Rewrite in Rust", "Won't Do", []), fake.issue(21, "Add themes", "Later", []), fake.issue(22, "Wait for the API", "Waiting", []));
+    const { t, calls } = linear({ later: { state: "later" }, wontDo: { state: "Won't Do" }, waiting: { label: "waiting" } }, fake);
+    const parked = await t.parked();
+    expect(calls.find((c) => c.op === "Parked")!.variables).toEqual({ filter: { team: { key: { eq: "WID" } }, state: { name: { in: ["Later", "Won't Do"] } } } });
+    expect(parked.map((i) => [i.id, i.state])).toEqual([
+      ["WID-20", "Won't Do"],
+      ["WID-21", "Later"],
+    ]);
+    const none = linear();
+    expect(await none.t.parked()).toEqual([]);
+    expect(none.calls).toEqual([]);
   });
 
   it("claims an issue: it moves to In Progress, loses the ready label and gets a comment", async () => {

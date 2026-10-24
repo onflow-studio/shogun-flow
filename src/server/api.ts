@@ -31,7 +31,7 @@ import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSett
 import type { RuleProposal } from "../core/learn.ts";
 import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
-import { BLOCKED_CHOICES, type MergeItem, type RunManager } from "../core/runs.ts";
+import { BLOCKED_CHOICES, ISSUE_LIST_MAX, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, MERGE_QUEUED, noAnswer, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
 import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
@@ -246,6 +246,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.onError((e, c) => {
     if (e instanceof NotFound) return c.json({ error: e.message }, 404);
+    if (e instanceof Forbidden) return c.json({ error: e.message }, 403);
     if (e instanceof FieldError) return c.json({ error: e.message, fields: { [e.field]: e.message } }, 400);
     return c.json({ error: e instanceof z.ZodError ? e.issues.map((i) => i.message).join("; ") : e.message }, 400);
   });
@@ -847,6 +848,55 @@ export function makeApi(d: ApiDeps): Hono {
       }
     }),
   );
+
+  // What a run's `shogun-issue` asks for, with the run's own secret (`allowed`): the run manager does the
+  // tracker's work, so the Linear key never enters a session and every change is an event. Registered
+  // before the hooks' route, so a POST to `…/issues` is never taken for a hook.
+
+  /** The run a `shogun-issue` call comes from: live, of a served project, never a chat's session. */
+  const issueRun = (c: Context): { p: Served; run: RunRow } => {
+    const id = c.req.param("runId") ?? "";
+    if (id.startsWith(HR_PREFIX) || id.startsWith(PM_PREFIX)) throw new Forbidden("shogun-issue works in a run's session only, not in a chat's");
+    const run = db.getRun(id);
+    const p = run ? d.projects().find((x) => x.project === run.project) : undefined;
+    if (!run || !p) throw new NotFound("no run of a served project has that id");
+    if (!LIVE.includes(run.status)) throw new Forbidden("this run has ended: shogun-issue works only while its run is live");
+    return { p, run };
+  };
+  const issueParam = (c: Context): string => {
+    const id = c.req.param("issue") ?? "";
+    if (!ISSUE_ID.test(id)) throw new Error("an issue id is a number or a key like ENG-123");
+    return id;
+  };
+  app.get("/api/hooks/:runId/issues", async (c) => {
+    const { p } = issueRun(c);
+    const search = c.req.query("search");
+    const limit = c.req.query("limit");
+    if (search !== undefined && search.length > 200) throw new Error("a search of at most 200 characters");
+    if (limit !== undefined && !(/^\d+$/.test(limit) && Number(limit) >= 1 && Number(limit) <= ISSUE_LIST_MAX)) throw new Error(`--limit takes a number from 1 to ${ISSUE_LIST_MAX}`);
+    return c.json({ issues: await p.runs.issueList({ ...(search ? { search } : {}), ...(limit ? { limit: Number(limit) } : {}) }) });
+  });
+  app.get("/api/hooks/:runId/issues/:issue", async (c) => {
+    const { p } = issueRun(c);
+    const id = issueParam(c);
+    const view = await p.runs.issueView(id);
+    if (!view) throw new NotFound(`there is no issue ${issueRef(id)} in the project's tracker`);
+    return c.json(view);
+  });
+  app.post("/api/hooks/:runId/issues", async (c) => {
+    const { p, run } = issueRun(c);
+    const body = z.object({ title: z.string().transform((s) => s.replace(/\s+/g, " ").trim()), body: z.string() }).parse(await c.req.json());
+    const issue = await p.runs.fileIssue(body.title, body.body, run.role, run.id, true);
+    auditCache.delete(p.project);
+    return c.json({ issue: { id: issue.id, ref: issueRef(issue.id), title: issue.title, url: issue.url } });
+  });
+  app.post("/api/hooks/:runId/issues/:issue/comment", async (c) => {
+    const { p, run } = issueRun(c);
+    const id = issueParam(c);
+    const { body } = z.object({ body: z.string() }).parse(await c.req.json());
+    await p.runs.commentIssue(id, body, run);
+    return c.json({ message: `commented on ${issueRef(id)}` });
+  });
 
   // A session knows its run, not its project: the run says which project's manager hears it.
   app.post("/api/hooks/:runId/:event", async (c) => {
@@ -2281,6 +2331,9 @@ export function loginHint(agent: "claude" | "codex", dir: string): string {
 }
 
 class NotFound extends Error {}
+
+/** A request the caller may not make at all (a chat's session, an ended run): 403. */
+class Forbidden extends Error {}
 
 /** A refusal that points at one field of the form. */
 class FieldError extends Error {

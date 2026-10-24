@@ -1,7 +1,7 @@
 // What a Claude Code session's files must say, as one list of problems: empty when every expectation
 // holds. The same list is asked of files made from code (test/session-loads.test.ts) and of the files
 // a real run writes (scripts/session-check.ts), so what the tests prove is proven of what runs.
-import { BUILD_TOOLS, GUARDED, IN_PROCESS_TOOLS, INSTRUCTIONS_FILE, LOADS_NOTHING, LOOPBACK, MCP_DENY, MCP_FILE, READ_ONLY_TOOLS, READ_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, UNSANDBOXED, WEB_TOOLS } from "../src/adapters/claude.ts";
+import { BUILD_TOOLS, GUARDED, IN_PROCESS_TOOLS, INSTRUCTIONS_FILE, ISSUE_UNSANDBOXED, LOADS_NOTHING, LOOPBACK, MCP_DENY, MCP_FILE, READ_ONLY_TOOLS, READ_TOOLS, RUN_OWNED, SESSION_MARKERS, TMUX_MARKERS, UNSANDBOXED, WEB_TOOLS } from "../src/adapters/claude.ts";
 import { SECRET_FILE } from "../src/core/rundir.ts";
 
 /** A run's files and what they were made for. */
@@ -23,6 +23,8 @@ export interface SessionFiles {
   hook?: string;
   /** A word the status line's command carries: the script that reports the account's windows. Without it, no status line is expected. */
   status?: string;
+  /** The run has `shogun-issue`: its wrapper in the run's `bin/`, first on the session's PATH, and run outside the sandbox. */
+  issues?: boolean;
 }
 
 type Hook = { matcher?: string; hooks: Array<{ command: string }> };
@@ -80,7 +82,9 @@ export function sessionProblems(f: SessionFiles): string[] {
 
   const sb = s.sandbox ?? {};
   must(sb.enabled === true && sb.failIfUnavailable === true && sb.allowUnsandboxedCommands === false, "settings.json does not keep the shell in the sandbox, or lets it leave");
-  must(JSON.stringify(sb.excludedCommands) === JSON.stringify(UNSANDBOXED), `settings.json runs something else outside the sandbox than ${UNSANDBOXED.join(", ")}`);
+  const outside = [...UNSANDBOXED, ...(f.issues ? ISSUE_UNSANDBOXED : [])];
+  must(JSON.stringify(sb.excludedCommands) === JSON.stringify(outside), `settings.json runs something else outside the sandbox than ${outside.join(", ")}`);
+  must(!f.issues || script.includes(`PATH='${f.runDir}/bin:`), "launch.sh does not put the run's own bin folder, where shogun-issue is, first on PATH");
   const fs = sb.filesystem ?? {};
   const allow = fs.allowWrite ?? [];
   must(!allow.includes(f.runDir), "settings.json allows writes in the run's folder, which its deny closes anyway");
