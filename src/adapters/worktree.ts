@@ -135,6 +135,11 @@ export class WorktreeWorkspace implements Workspace {
     });
   }
 
+  /** Where the base declares its submodules (`declaredAt`): a pull request moving a gitlink there is the owner's to merge. */
+  async submodulePaths(): Promise<string[]> {
+    return (await declaredAt(this.repo, this.baseBranch)).map((d) => d.path.replace(/\/+$/, ""));
+  }
+
   async head(dir: string): Promise<string | null> {
     const r = await git(["rev-parse", "HEAD"], dir);
     return r.code === 0 ? r.stdout.trim() || null : null;

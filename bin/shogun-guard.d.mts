@@ -8,6 +8,8 @@ export function gitResult(r: { code: number; output: string }, verb?: string, re
 export function submoduleOf(dir: string, worktree: string, cwd?: string): Submodule | { why: string };
 export function submodulePush(args: string[], o: { branch: string; head: { ref?: string; sha: string }; rel: string }): { to: string } | { why: string };
 export function submoduleConfigRefusal(gitDir: string, o: { url: string; top: string }): string | null;
+export function githubProject(url: string): string | null;
+export function submoduleAt(cwd: string, worktree: string): { name: string; path: string; url: string; project: string | null } | { why: string } | null;
 export function submoduleGit(sub: Submodule, lone: LoneGit, o: { runDir?: string; pinned?: Record<string, string>; worktree: string; branch?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }): { code: number; output: string } | { why: string };
 export const ISSUE_VERBS: string[];
 export const ISSUE_TIMEOUT_MS: number;

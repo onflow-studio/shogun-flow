@@ -155,6 +155,7 @@ class FakeWorkspace implements Workspace {
   head = async () => this.at;
   release = async (n: string, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
   submodules?: (dir: string) => Promise<string[]>;
+  submodulePaths?: () => Promise<string[]>;
 }
 
 class FakeSessions implements Sessions {
@@ -2547,6 +2548,51 @@ describe("auto-merge", () => {
     expect(keptForOwner(pr, "1f3a9c0")).toBe("it changes the agents' own setup: .gitmodules");
     expect(keptForOwner(pr, "1f3a9c0", { kind: "docs" }, null, undefined, ["**", "*", ".gitmodules"])).toBe("it changes the agents' own setup: .gitmodules");
     expect(agentSetupFiles(["vendor/.gitmodules", "docs/gitmodules.md"])).toEqual([]);
+  });
+
+  it("keeps a pull request that moves a declared submodule's gitlink for the owner: the submodule's own pull request merges first", async () => {
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: ["src/a.ts", "vendor/plugin"] };
+    const why = "it moves the submodule vendor/plugin: its own pull request merges first";
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [], ["vendor/plugin"])).toBe(why);
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, ["**", "*"], [], ["vendor/lib", "vendor/plugin"])).toBe(why);
+    expect(keptForOwner({ ...pr, files: ["vendor/lib", "vendor/plugin"] }, "1f3a9c0", null, null, undefined, [], [], ["vendor/lib", "vendor/plugin"])).toBe("it moves the submodules vendor/lib, vendor/plugin: their own pull requests merge first");
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [], ["vendor/lib"])).toBeNull();
+    expect(keptForOwner(pr, "1f3a9c0")).toBeNull();
+
+    // The paths are what the base declares, read through the workspace.
+    workspace.submodulePaths = async () => ["vendor/plugin"];
+    tracker.files = ["src/health.ts", "vendor/plugin"];
+    const run = await reviewed();
+    expect(merges()).toEqual([]);
+    expect(run.merged_at).toBeNull();
+    expect(db.runEvents(run.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    expect(db.openCards()[0]!.question).toContain(why);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, auto: `auto-merge leaves it to you: ${why}` }]);
+  });
+
+  it("waits to merge while the submodules the base declares cannot be read, and merges once they are", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let reads = 0;
+      workspace.submodulePaths = async () => {
+        reads++;
+        throw new Error("origin's main could not be read");
+      };
+      const run = await reviewed();
+      expect(merges()).toEqual([]);
+      expect(status(run.id)).toBe("checking");
+      expect(db.latestEvent(run.id, ["merge.wait"])!.summary).toBe("pull request #41 waits to merge: the submodules main declares could not be read");
+      // Kept a minute, as the lanes' files are: the next pass does not ask again.
+      await runs.monitor();
+      expect(reads).toBe(1);
+      expect(merges()).toEqual([]);
+      workspace.submodulePaths = async () => ["vendor/plugin"];
+      vi.setSystemTime(Date.now() + 61_000);
+      await runs.monitor();
+      expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("knows the agents' own setup by its paths", () => {
