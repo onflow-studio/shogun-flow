@@ -283,6 +283,11 @@ export interface LaunchRequest {
    * when the file cannot be read. They go first, so the run's own variables win over them.
    */
   envFile?: { path: string; command: string };
+  /**
+   * The secrets the owner granted to this run (`Grants`): `command` prints them as `export` lines,
+   * read at launch after the environment file's, so no value is written into the script.
+   */
+  grants?: { command: string };
   /** The run reads and reports only: the session gets no tool that changes files. */
   readOnly?: boolean;
   /**
@@ -318,6 +323,21 @@ export interface LaunchRequest {
    * or the last try to pick it up died at once.
    */
   resume?: { sessionId: string | null; note?: string };
+}
+
+/**
+ * The secrets a project's owner grants to one blocked run (`src/grants.ts` on the machine). Names
+ * cross it; values only for the scrub (`values`), which the run manager keeps in memory alone.
+ */
+export interface Grants {
+  /** Why a name is never granted (a GitHub login, shogun-flow's own, a session marker), or null. */
+  refusal(name: string): string | null;
+  /** Whether the project keeps a value for the name: its own entry in the store, or its environment file. */
+  kept(name: string): boolean;
+  /** The command a launch script reads the names' values from as `export` lines; null for none. */
+  command(names: string[]): string | null;
+  /** The values kept for the names, for the scrub. */
+  values(names: string[]): Array<{ name: string; value: string }>;
 }
 
 /** Who does the work and how it reports. */
@@ -568,6 +588,8 @@ export type ReportState = Pick<PrState, "head" | "checks" | "mergeable">;
 export interface Choice {
   label: string;
   description?: string;
+  /** Names requested by this secret card, independent of later answers on the same run. */
+  secretNames?: string[];
   /** The owner types the answer rather than clicking it: the inbox shows the text field with the choice's description as its hint. */
   takesText?: boolean;
   /** It starts a run or merges, so the inbox asks for a second press of its key or button before it acts (`pressChoice`). */

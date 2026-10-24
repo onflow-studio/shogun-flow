@@ -41,3 +41,5 @@ Your last message says briefly what was wrong and what you did, and ends with ex
 
 - `READY PR {{pr}}` when the pull request merges cleanly with `{{base}}` and you pushed the fix.
 - `BLOCKED: <one sentence>` when you cannot finish, saying what you need: something only the owner can give.
+
+When the work needs a secret you do not have (an API key, a service's token), write `NEEDS SECRET: <NAME>` on a line of its own just before `BLOCKED: …`: the environment variable it is read from, several names separated by commas. If the owner grants it, you are resumed with it in your environment under that name: use it by name, and never print its value or write it into a file, a commit, the pull request or a message.

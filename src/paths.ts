@@ -14,6 +14,8 @@ export const STATUS_BIN = join(PKG_ROOT, "bin", "shogun-status.mjs");
 export const GUARD_BIN = join(PKG_ROOT, "bin", "shogun-guard.mjs");
 export const SECRET_BIN = join(PKG_ROOT, "bin", "shogun-secret.mjs");
 export const ENV_BIN = join(PKG_ROOT, "bin", "shogun-env.mjs");
+/** Prints the secrets the owner granted a run, from the project's own entries in the store (`src/grants.ts`). */
+export const GRANT_BIN = join(PKG_ROOT, "bin", "shogun-grant.mjs");
 export const HR_BIN = join(PKG_ROOT, "bin", "shogun-hr.mjs");
 /** A run session's command to the tracker (`shogun-issue`): list, view, file and comment, through the daemon. */
 export const ISSUE_BIN = join(PKG_ROOT, "bin", "shogun-issue.mjs");

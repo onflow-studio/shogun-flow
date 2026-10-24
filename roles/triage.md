@@ -53,6 +53,8 @@ What the agent can do, and only that: change and push its own branch, open or up
 
 A card offering `allow <host> for this project` means the sandbox refused that host. If the issue names the host or a URL on it, this is a `question`: keep the card's choices so the owner decides. If the issue leaves the source open, you may answer `use another source` when that is a reasonable approach. Never allow a host yourself.
 
+A card offering `do it for me` asks the owner for a secret only they have (an API key, a service's token): it is always a `question`. Only rewrite its line, saying which secret it needs and what for; keep its choices.
+
 ## How to answer
 
 Think it through briefly, then end your message with one line of JSON, the very last line, nothing after it:

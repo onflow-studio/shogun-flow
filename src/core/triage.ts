@@ -8,6 +8,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exec } from "../adapters/exec.ts";
+import { GRANT } from "./grants.ts";
 import { hostOfChoice } from "./hosts.ts";
 import { issueRef } from "./outcome.ts";
 import { workRef } from "./park.ts";
@@ -134,6 +135,8 @@ export function checkVerdict(v: Verdict, card: Pick<Card, "kind" | "choices">, l
     }
     return null;
   }
+  // A card asking for a secret only the owner has: triage may rewrite its line, never answer it.
+  if (card.choices.some((c) => c.label === GRANT)) return "a secret is the owner's to give";
   if (REWRITE_ONLY.includes(card.kind)) return `a ${card.kind} card can only be rewritten, not ${v.verdict}`;
   if (v.verdict === "waits" && !workRef(v.on ?? "")) return "waits without the work it waits for";
   if (named.length) return `${v.verdict}, but the issue names ${named[0]} as its source: the owner decides`;

@@ -29,8 +29,8 @@ export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "imp
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
   prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr", "fix.first"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
-  cards: { types: ["card", "answer", "permission"], prefixes: ["card.", "notify.", "triage.", "park.", "proposal."] },
-  settings: { types: ["settings", "host.allowed", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.team", "project.reserve", "account.add", "account.remove", "account.pin", "board.linked", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr.", "pm.", "owner.note", "remote."] },
+  cards: { types: ["card", "answer", "permission", "secret.skipped"], prefixes: ["card.", "notify.", "triage.", "park.", "proposal."] },
+  settings: { types: ["settings", "host.allowed", "secret.granted", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.team", "project.reserve", "account.add", "account.remove", "account.pin", "board.linked", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr.", "pm.", "owner.note", "remote."] },
   labels: { types: ["tracker", "issue.opened", "issue.comment"], prefixes: ["tracker.", "issues."] },
   daemon: { types: [...PLUMBING.types, ...DAEMON_SHOWN], prefixes: PLUMBING.prefixes },
   merges: { types: ["pr.merged"], prefixes: [] },

@@ -29,7 +29,7 @@ import { listedServers, mcpValue } from "../../bin/shogun-codex-mcp.mjs";
 import { runCommit } from "../../bin/shogun-guard.mjs";
 import { PKG_ROOT } from "../paths.ts";
 import { CACHES, ClaudeAgent, type ClosedPaths, closedPaths, gitCommonDir, gitWritable, HOSTS, hooksPinned, LOOPBACK, TMUX_MARKERS, worktreeGitDir, ownerNotes } from "./claude.ts";
-import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
+import { envFileLines, GIT_SAFE, grantLines, shq, workdirLines } from "./exec.ts";
 import { checkedOut } from "./submodules.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
@@ -564,6 +564,7 @@ export class CodexAgent implements Agent {
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
       ...envFileLines(req),
+      ...grantLines(req),
       `export ${Object.entries(req.env)
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
