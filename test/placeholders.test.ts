@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -31,6 +31,21 @@ describe("role placeholders", () => {
 
   it("the built-in roles use only placeholders their trigger fills", () => {
     for (const name of ["builder", "reviewer", "ci-fixer", "planner", "triage", "gardener", "flaky-hunter", "dependency-updater"]) {
+      const role = parseRole(`${name}.md`, read(`../roles/${name}.md`), "built-in");
+      expect(placeholderWarnings(role.prompt, role.trigger), name).toEqual([]);
+    }
+  });
+
+  it("no built-in role names gh issue list, view, create or comment", () => {
+    for (const file of readdirSync("roles").filter((f) => f.endsWith(".md"))) {
+      expect(read(`../roles/${file}`), file).not.toMatch(/gh issue (list|view|create|comment)/);
+    }
+  });
+
+  it("the roles that read or file issues name shogun-issue and use only placeholders their trigger fills", () => {
+    for (const name of ["gardener", "flaky-hunter", "dependency-updater", "product-manager"]) expect(read(`../roles/${name}.md`), name).toContain("shogun-issue");
+    expect(read("../roles/builder.md")).toContain("shogun-issue comment {{number}}");
+    for (const name of ["builder", "gardener", "flaky-hunter", "dependency-updater", "product-manager"]) {
       const role = parseRole(`${name}.md`, read(`../roles/${name}.md`), "built-in");
       expect(placeholderWarnings(role.prompt, role.trigger), name).toEqual([]);
     }
