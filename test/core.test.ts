@@ -5,7 +5,7 @@ import { GH_MAY as HELP_GH_MAY, GUARD } from "../src/web/help.ts";
 import { agentsInUse } from "../src/adapters/agents.ts";
 import { ClaudeAgent, closedPaths, lastAssistantText, gitWritable, hooksPinned, sandboxSettings, toolSummary } from "../src/adapters/claude.ts";
 import { writeLaunch } from "../src/core/rundir.ts";
-import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, rolloutUsage } from "../src/adapters/codex.ts";
+import { CodexAgent, hooksConfig, hookTrust, lastAgentMessage, permissionsConfig, rolloutUsage } from "../src/adapters/codex.ts";
 import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
@@ -17,6 +17,7 @@ import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from 
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
 import type { Issue, LaunchRequest } from "../src/core/types.ts";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -958,6 +959,48 @@ describe("adapters and config", () => {
     expect(gitWritable("/r/.git", "/r/.git")).toEqual(expect.arrayContaining(["/r/.git/index", "/r/.git/HEAD"]));
     expect(gitWritable("/r/.git", "/r/.git")).not.toContain("/r/.git");
     expect(gitWritable(null, null)).toEqual([]);
+  });
+
+  it("closes each submodule's git setup as the worktree's own, and opens nothing new", () => {
+    const req = { runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e: string) => e, guardCommand: "guard" } as LaunchRequest;
+    const own = "/r/.git/worktrees/w";
+    const subs = [{ path: "/tmp/w/vendor/plugin", gitDir: `${own}/modules/vendor/plugin` }];
+    const shut = [...["config", "config.worktree", "commondir", "gitdir", "hooks/**", "info/**"].map((f) => `${own}/modules/vendor/plugin/${f}`), "/tmp/w/vendor/plugin/.git"];
+    const without = sandboxSettings(req, closedPaths(req, ["settings.json"], "/r/.git", own), "/r/.git", own);
+    const sandbox = sandboxSettings(req, closedPaths(req, ["settings.json"], "/r/.git", own, subs), "/r/.git", own);
+    for (const p of shut) expect(sandbox.filesystem.denyWrite, p).toContain(p);
+    expect(sandbox.filesystem.allowWrite).toEqual(without.filesystem.allowWrite);
+    expect(sandbox.filesystem.denyRead).toEqual(without.filesystem.denyRead);
+    expect(sandbox.filesystem.allowRead).toEqual(without.filesystem.allowRead);
+    // Codex: each one read only, under the worktree's own folder that stays writable.
+    const profile = permissionsConfig(req, closedPaths(req, ["hooks.toml"], "/r/.git", own, subs), "/r/.git", own);
+    for (const p of shut.map((f) => f.replace(/\/\*\*$/, ""))) expect(profile, p).toContain(`"${p}"="read"`);
+    const writes = (p: string) => p.match(/"[^"]+"="write"/g);
+    expect(writes(profile)).toEqual(writes(permissionsConfig(req, closedPaths(req, ["hooks.toml"], "/r/.git", own), "/r/.git", own)));
+    expect(profile).toContain(`"${own}"="write"`);
+  });
+
+  it("closes the git setup of the submodules checked out in the worktree at every launch", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-subs-")));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Alex", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git(root, "init", "--quiet", "-b", "main", "plugin");
+    git(join(root, "plugin"), "commit", "--quiet", "--allow-empty", "-m", "plugin");
+    const repo = join(root, "repo");
+    git(root, "init", "--quiet", "-b", "main", "repo");
+    git(repo, "submodule", "add", "--quiet", join(root, "plugin"), "vendor/plugin");
+    git(repo, "commit", "--quiet", "-m", "first");
+    const workdir = join(repo, ".shogun", "worktrees", "issue-1");
+    git(repo, "worktree", "add", "--quiet", "-b", "shogun/1-x", workdir);
+    git(workdir, "submodule", "update", "--quiet", "--", "vendor/plugin");
+    const gitDir = join(repo, ".git", "worktrees", "issue-1", "modules", "vendor", "plugin");
+    const req: LaunchRequest = { runId: "r1", name: "#1 x", runDir: join(root, "run"), workdir, promptFile: join(root, "run", "prompt.txt"), permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1" }, hookCommand: (e) => e, guardCommand: "guard" };
+    const claude = new ClaudeAgent();
+    for (const launch of [claude.launch(req), claude.oneShotLaunch(req, { maxTurns: 1, comment: "triage" })]) {
+      const denyWrite: string[] = JSON.parse(launch.files["settings.json"]!).sandbox.filesystem.denyWrite;
+      for (const p of [`${gitDir}/config`, `${gitDir}/hooks/**`, `${gitDir}/info/**`, `${workdir}/vendor/plugin/.git`]) expect(denyWrite, p).toContain(p);
+    }
+    const profile = new CodexAgent().launch(req).files["permissions.toml"]!;
+    for (const p of [`${gitDir}/config`, `${gitDir}/hooks`, `${workdir}/vendor/plugin/.git`]) expect(profile, p).toContain(`"${p}"="read"`);
   });
 
   it("pins git's hooks to the git folder's own, which the session cannot change", () => {

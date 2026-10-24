@@ -153,6 +153,7 @@ class FakeWorkspace implements Workspace {
   at: string | null = "1f3a9c0";
   head = async () => this.at;
   release = async (n: string, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
+  submodules?: (dir: string) => Promise<string[]>;
 }
 
 class FakeSessions implements Sessions {
@@ -1774,6 +1775,31 @@ describe("a start", () => {
     expect(db.runEvents(run.id).find((e) => e.type === "run.worktree")!.summary).toBe("made the worktree again from shogun/7-add-a-health-endpoint");
   });
 
+  it("checks the submodules out before the launch, and starts the run when one cannot be", async () => {
+    const order: string[] = [];
+    const start = sessions.start;
+    sessions.start = async (name) => (order.push("launch"), start(name));
+    workspace.submodules = async (dir) => (order.push(`submodules ${dir === workspace.dirOf("7") ? "in the worktree" : dir}`), ["checked out vendor/plugin", "vendor/lib could not be checked out: repository 'https://example.com/acme/lib.git/' not found"]);
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(order).toEqual(["submodules in the worktree", "launch"]);
+    expect(status(run.id)).toBe("starting");
+    expect(sessions.alive.has(run.session)).toBe(true);
+    const events = db.runEvents(run.id);
+    expect(events.filter((e) => e.type === "run.worktree").map((e) => e.summary)).toEqual(["checked out vendor/plugin"]);
+    expect(events.filter((e) => e.type === "run.warn").map((e) => e.summary)).toEqual(["vendor/lib could not be checked out: repository 'https://example.com/acme/lib.git/' not found"]);
+    expect(db.openCards()).toEqual([]);
+
+    // A worktree made again on a resume checks them out again.
+    rmSync(run.workdir, { recursive: true });
+    sessions.alive.delete(run.session);
+    workspace.submodules = async () => {
+      throw new Error("git is gone");
+    };
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 1 });
+    expect(db.runEvents(run.id).find((e) => e.type === "run.warn")!.summary).toBe("the submodules could not be checked out: git is gone");
+  });
+
   it("fails a resume whose worktree cannot be made again, and starts no agent", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     rmSync(run.workdir, { recursive: true });
@@ -2513,6 +2539,13 @@ describe("auto-merge", () => {
     const floor = ["shogun.config.json", ".shogun/roles/x.md", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/settings.local.json", ".claude/commands/do.md", ".claude/agents/r.md", ".claude/hooks/guard.sh", ".claude/rules/hooks/x.md", ".claude/scripts/pre-push-hook.sh", ".codex/config.toml"];
     expect(agentSetupFiles(floor, ["**", "*", ".claude/**", ".shogun/**", "shogun.config.json", ".github/**", ".codex/**"])).toEqual(floor);
     expect(agentSetupFiles(["CLAUDE.md", "docs/AGENTS.md", ".claude/rules/webhooks.md"], ["CLAUDE.md", ".claude/rules/**"])).toEqual(["docs/AGENTS.md"]);
+  });
+
+  it("keeps a pull request that changes .gitmodules for the owner: it says where runs may push", () => {
+    const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: ["src/a.ts", ".gitmodules"] };
+    expect(keptForOwner(pr, "1f3a9c0")).toBe("it changes the agents' own setup: .gitmodules");
+    expect(keptForOwner(pr, "1f3a9c0", { kind: "docs" }, null, undefined, ["**", "*", ".gitmodules"])).toBe("it changes the agents' own setup: .gitmodules");
+    expect(agentSetupFiles(["vendor/.gitmodules", "docs/gitmodules.md"])).toEqual([]);
   });
 
   it("knows the agents' own setup by its paths", () => {
