@@ -140,7 +140,7 @@ export function teamView({ roles, off, config, stats, rules = null }: { roles: R
 }
 
 /** The events the feed reads: what the agent does and says, the questions it asks and its pull requests. */
-export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "issue.opened", "issue.comment", "net.refused", "host.allowed", "secret.asked", "triage.handled", "triage.question", "triage.note", "triage.waits", "triage.rule.withdrawn"];
+export const FEED_TYPES = ["tool", "note", "turn.end", "card", "pr", "pr.merged", "issue.opened", "issue.comment", "net.refused", "host.allowed", "secret.asked", "run.followup", "triage.handled", "triage.question", "triage.note", "triage.waits", "triage.rule.withdrawn"];
 
 /** How far back a run's events are read: enough for its tool calls to be summed up. */
 export const FEED_PER_RUN = 80;
@@ -288,6 +288,9 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
     // A secret only the owner has, which its card asks for: the name, never a value.
     case "secret.asked":
       return { ...at, kind: "asked", text: s.replace(/^the \S+ asked for (\S+)$/, "for $1, a secret only you have") };
+    // What the builder left to the owner because the run cannot reach the app.
+    case "run.followup":
+      return { ...at, kind: "note", text: s };
     // Triage's line on a card: what it answered for the owner, asked them, noted, or parked the issue on. The card's kind in front is dropped.
     case "triage.handled":
       return { ...at, kind: "triaged", text: `handled: ${s.replace(/^\w+: /, "")}` };

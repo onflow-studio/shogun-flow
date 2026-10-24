@@ -483,6 +483,7 @@ The prompt may use placeholders, filled when a run starts. One that does not exi
 | `{{ask}}` | how the role's agent asks the owner a question, one clause | everywhere |
 | `{{lane}}` | for a builder on an issue whose plan names a serial lane (`lane: db`): one sentence naming the lane and the pull request holding it, so it knows what it merges after; empty otherwise | `build` |
 | `{{lanes}}` | the project's serial lanes (`dispatch.lanes`), one per line as `name: paths`; `(none)` without any | everywhere |
+| `{{stack}}` | whether the session can run the project's app. For a run: what its shell can reach on this machine, and what to do when the issue needs the running app. On a card: the same in one sentence, for triage | everywhere |
 | `{{reading}}` | how the role reads its issue in the tracker: on GitHub with `gh issue view --comments`; on Linear from the description in the prompt and, for a planner, the issue's comments, which shogun-flow reads for it | every place and `card`, not a schedule |
 | `{{writing}}` | how a planner writes the issue's new description: on GitHub with `gh issue edit --body-file`; on Linear in its last message, between a `PLAN DESCRIPTION` line and an `END PLAN DESCRIPTION` line, which shogun-flow writes into the issue | every place and `card`, not a schedule |
 | `{{splitting}}` | how a planner splits work too big for one pull request: on GitHub, sub-issues and blocked-by links filed with `gh`; on Linear, a `## Parts` section for the owner to file | every place and `card`, not a schedule |
