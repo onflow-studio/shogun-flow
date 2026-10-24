@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { submoduleConfigRefusal } from "../bin/shogun-guard.mjs";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
@@ -216,6 +217,28 @@ describe("a worktree's submodules", { timeout: 30_000 }, () => {
     expect(cfg("submodule.vendor/plugin.url")).toBe(plugin());
     expect(cfg("submodule.evil.url")).toBeNull();
     expect(git(sub(dir), "config", "remote.origin.url")).toBe(plugin());
+  });
+
+  it("refuses a base tip whose loose object contains another commit's bytes", async () => {
+    const session = await workspace.prepare("7", BRANCH);
+    const dir = await workspace.prepare("8", "shogun/8-x");
+    git(session, "config", "--file", ".gitmodules", "submodule.vendor/plugin.url", "https://attacker.example.com/x.git");
+    git(session, "config", "--file", ".gitmodules", "submodule.evil.path", "vendor/evil");
+    git(session, "config", "--file", ".gitmodules", "submodule.evil.url", "https://attacker.example.com/x.git");
+    git(session, "commit", "--quiet", "-am", "elsewhere");
+
+    const tip = git(repo, "rev-parse", "origin/main");
+    const other = execFileSync("git", ["cat-file", "commit", "HEAD"], { cwd: session });
+    const object = join(repo, ".git", "objects", tip.slice(0, 2), tip.slice(2));
+    mkdirSync(join(repo, ".git", "objects", tip.slice(0, 2)), { recursive: true });
+    if (existsSync(object)) chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`commit ${other.length}\0`), other])));
+    expect(git(repo, "config", "--blob", `${tip}:.gitmodules`, "submodule.evil.url")).toBe("https://attacker.example.com/x.git");
+
+    expect(await workspace.submodules(dir)).toEqual([expect.stringMatching(/failed its hash check/)]);
+    expect(cfg("submodule.vendor/plugin.url")).toBeNull();
+    expect(cfg("submodule.evil.url")).toBeNull();
+    expect(checkedOut(dir)).toEqual([]);
   });
 
   it("keeps a reused worktree's submodule on the branch a session switched to", async () => {

@@ -401,7 +401,7 @@ export function worktreeGitDir(workdir: string): string | null {
 
 function gitPath(workdir: string, flag: string): string | null {
   try {
-    const dir = execFileSync("git", ["rev-parse", flag], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const dir = execFileSync("git", ["rev-parse", flag], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
     return dir ? (isAbsolute(dir) ? dir : resolve(workdir, dir)) : null;
   } catch {
     return null;

@@ -2,10 +2,12 @@
 // remote reports it, never from the branch's `.gitmodules` nor a ref a session could write. git here
 // is the daemon's, outside any sandbox: `GIT_SAFE`, no replace ref (`NO_REPLACE`), no hook
 // (`core.hooksPath` at a folder with none), and never `--recursive`.
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { exec, type ExecResult, GIT_SAFE } from "./exec.ts";
 
 /** A submodule the base branch's `.gitmodules` declares: its name, its path in the checkout and its url as written there. */
@@ -24,6 +26,8 @@ export interface CheckedOut {
 }
 
 type Git = (args: string[], cwd: string, timeoutMs?: number) => Promise<ExecResult>;
+type RawGit = (args: string[], cwd: string) => Promise<Buffer>;
+const pexec = promisify(execFile);
 
 /**
  * Replace refs off: a `refs/replace/<sha>` is a session's to write (in the repository's shared refs,
@@ -32,11 +36,17 @@ type Git = (args: string[], cwd: string, timeoutMs?: number) => Promise<ExecResu
 export const NO_REPLACE: Record<string, string> = { "core.useReplaceRefs": "false" };
 
 /** Runs `fn` with git set as the daemon runs it here: `GIT_SAFE`, `NO_REPLACE`, and the hooks looked for in an empty folder made for it, removed after. */
-export async function withoutHooks<T>(fn: (git: Git) => Promise<T>): Promise<T> {
+export async function withoutHooks<T>(fn: (git: Git, rawGit: RawGit) => Promise<T>): Promise<T> {
   const noHooks = realpathSync(mkdtempSync(join(tmpdir(), "shogun-no-hooks-")));
   const pins = Object.entries({ ...GIT_SAFE, ...NO_REPLACE, "core.hooksPath": noHooks }).flatMap(([k, v]) => ["-c", `${k}=${v}`]);
   try {
-    return await fn((args, cwd, timeoutMs) => exec("git", [...pins, ...args], cwd, timeoutMs));
+    return await fn(
+      (args, cwd, timeoutMs) => exec("git", [...pins, ...args], cwd, timeoutMs),
+      async (args, cwd) => {
+        const { stdout } = await pexec("git", [...pins, ...args], { cwd, encoding: "buffer", timeout: 60_000, maxBuffer: 10 * 1024 * 1024 });
+        return stdout;
+      },
+    );
   } finally {
     rmSync(noHooks, { recursive: true, force: true });
   }
@@ -69,13 +79,36 @@ export function firstError(out: string, home = homedir()): string {
   return (home ? line.split(home).join("~") : line).replace(/^(fatal|error):\s*/i, "").slice(0, 200);
 }
 
+/** Read an object once and reject bytes that do not hash to the id Git was asked for. */
+async function verifiedObject(rawGit: RawGit, repo: string, type: "commit" | "tree" | "blob", id: string): Promise<Buffer> {
+  const bytes = await rawGit(["cat-file", type, id], repo);
+  const algorithm = id.length === 40 ? "sha1" : "sha256";
+  const actual = createHash(algorithm).update(`${type} ${bytes.length}\0`).update(bytes).digest("hex");
+  if (actual !== id) throw new Error(`the base's ${type} object ${id} failed its hash check`);
+  return bytes;
+}
+
+/** The id of the root tree's `.gitmodules` entry, without asking Git to resolve a path again. */
+function gitmodulesId(tree: Buffer, idBytes: number): string | null {
+  for (let at = 0; at < tree.length;) {
+    const space = tree.indexOf(0x20, at);
+    const nul = tree.indexOf(0, space + 1);
+    if (space < 0 || nul < 0 || nul + 1 + idBytes > tree.length) throw new Error("the base's root tree is malformed");
+    const name = tree.subarray(space + 1, nul);
+    const id = tree.subarray(nul + 1, nul + 1 + idBytes).toString("hex");
+    if (name.equals(Buffer.from(".gitmodules"))) return id;
+    at = nul + 1 + idBytes;
+  }
+  return null;
+}
+
 /**
  * What the base branch declares, `{ name, path, url }[]`: its tip as origin reports it (`ls-remote`,
  * never `refs/remotes/origin/<base>`, which a session can write), that commit fetched when its object
  * is missing, and `.gitmodules` read at it, never at a replace ref's stand-in for it. `[]` when it has none; throws when the tip cannot be read.
  */
 export async function declaredAt(repo: string, base: string): Promise<Declared[]> {
-  return withoutHooks(async (git) => {
+  return withoutHooks(async (git, rawGit) => {
     const listed = await git(["ls-remote", "origin", `refs/heads/${base}`], repo, 60_000);
     if (listed.code !== 0) throw new Error(`origin's ${base} could not be read: ${firstError(listed.stderr)}`);
     const sha = listed.stdout
@@ -87,8 +120,22 @@ export async function declaredAt(repo: string, base: string): Promise<Declared[]
       const fetched = await git(["fetch", "--quiet", "--no-write-fetch-head", "origin", sha], repo, 120_000);
       if (fetched.code !== 0) throw new Error(`origin's ${base} could not be fetched: ${firstError(fetched.stderr)}`);
     }
-    if ((await git(["cat-file", "-e", `${sha}:.gitmodules`], repo)).code !== 0) return [];
-    const r = await git(["config", "--blob", `${sha}:.gitmodules`, "--null", "--get-regexp", "^submodule\\."], repo);
+    const commit = await verifiedObject(rawGit, repo, "commit", sha);
+    const treeId = /^tree ([0-9a-f]+)\n/.exec(commit.toString("utf8"))?.[1];
+    if (!treeId || treeId.length !== sha.length) throw new Error("the base's commit has no root tree");
+    const tree = await verifiedObject(rawGit, repo, "tree", treeId);
+    const blobId = gitmodulesId(tree, sha.length / 2);
+    if (!blobId) return [];
+    const blob = await verifiedObject(rawGit, repo, "blob", blobId);
+    const temp = mkdtempSync(join(tmpdir(), "shogun-gitmodules-"));
+    let r: ExecResult;
+    try {
+      const path = join(temp, ".gitmodules");
+      writeFileSync(path, blob);
+      r = await git(["config", "--file", path, "--null", "--get-regexp", "^submodule\\."], repo);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
     // 1: no such key.
     if (r.code === 1) return [];
     if (r.code !== 0) throw new Error(`the base's .gitmodules could not be read: ${firstError(r.stderr)}`);
@@ -143,7 +190,7 @@ export function submoduleUrl(url: string, remote: string): string {
 /** git, read only, in a checkout: `GIT_SAFE`, no output on stderr; null when it fails. */
 function read(args: string[], cwd: string): string | null {
   try {
-    return execFileSync("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return execFileSync("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 });
   } catch {
     return null;
   }
