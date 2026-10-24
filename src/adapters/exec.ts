@@ -42,6 +42,16 @@ export function envFileLines(req: { envFile?: { command: string } }): string[] {
 }
 
 /**
+ * The lines that export the secrets the owner granted the run, read at launch after the environment
+ * file's (so a granted value wins): the script holds the command, never a value, and stops when the
+ * store cannot be read.
+ */
+export function grantLines(req: { grants?: { command: string } }): string[] {
+  if (!req.grants) return [];
+  return [`__shogun_grant="$(${req.grants.command})" || exit 1`, 'eval "$__shogun_grant"', "unset __shogun_grant"];
+}
+
+/**
  * The lines that take a launch script into its worktree: from here on any failure ends the script,
  * and a worktree that is gone ends it before the agent starts, never in the directory it was left in.
  */

@@ -9,8 +9,9 @@ import { Db } from "../src/core/db.ts";
 import { loadRoles, parseRole, parseTrigger, placeholderWarnings, roleOnCards, triggerText } from "../src/core/roles.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { RunManager, type RunDeps } from "../src/core/runs.ts";
+import { grantChoices, grantedNote, skipText } from "../src/core/grants.ts";
 import { answersText, cardText, checksText, checkVerdict, feedText, fitted, parseVerdict, REPORT_RULES, resultText, rewritten, TRIAGED, type TriageSessionOptions, type TriageSessionResult } from "../src/core/triage.ts";
-import type { Card, CodeHost, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
+import type { Card, CodeHost, Grants, Issue, Notifier, PrState, Run, Sessions, Tracker, Workspace } from "../src/core/types.ts";
 import { inboxItem, inboxView, words } from "../src/inbox.ts";
 import { groupOf, whenText } from "../src/team.ts";
 
@@ -841,5 +842,127 @@ describe("the role on cards", () => {
     const roles = loadRoles(dir, repo);
     expect(roles.find((r) => r.name === "triage")!.error).toBeNull();
     expect(roles.find((r) => r.name === "gate")!.error).toBe("on: card is triage's: one role at most reads the cards. replace triage.md, or pick a place");
+  });
+});
+
+describe("a card asking for a secret", () => {
+  const VALUE = "sk_test_sample_4f9a2c71e";
+  const ASKS = "The checkout is built; its payment test talks to Stripe.\n\nNEEDS SECRET: STRIPE_API_KEY\nBLOCKED: the payment test needs Stripe's test key";
+  /** What the project keeps, by name, as its grants would read the store. */
+  let kept: Record<string, string>;
+  const grants: Grants = {
+    refusal: (name) => (name === "GH_TOKEN" ? "GH_TOKEN would give agents your GitHub login inside the sandbox: it is never granted" : null),
+    kept: (name) => !!kept[name],
+    command: (names) => (names.length ? `grant-reader ${names.join(" ")}` : null),
+    values: (names) => names.flatMap((name) => (kept[name] ? [{ name, value: kept[name]! }] : [])),
+  };
+  const asking = async (message = ASKS) => {
+    runs = new RunManager({ ...deps, grants });
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onSignal(run, { kind: "started", sessionId: "session-1" });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: message });
+    return { run, card: db.openCards(run.id, undefined, true)[0]! };
+  };
+
+  beforeEach(() => {
+    kept = {};
+    off = ["triage"];
+  });
+
+  it("offers do it for me and skip, whether the builder's pull request is open or not", async () => {
+    const { run, card } = await asking();
+    expect(card).toMatchObject({ kind: "blocked", status: "open", question: "the payment test needs Stripe's test key", choices: grantChoices(["STRIPE_API_KEY"]) });
+    expect(events("secret.asked").map((e) => [e.actor, e.summary])).toEqual([["agent", "the builder asked for STRIPE_API_KEY"]]);
+    expect(runs.askedOn(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(db.getRun(run.id)?.status).toBe("idle");
+    // Its pull request open and green: still the owner's card, not the checks' to read.
+    Object.assign(tracker, { prForBranch: async () => 41 });
+    tracker.pr = async (number) => ({ number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: "green", branch: run.branch, head: "1f3a9c0", mergeable: true, held: false, files: ["src/pay.ts"] });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: ASKS });
+    expect(db.openCards(run.id)[0]).toMatchObject({ choices: grantChoices(["STRIPE_API_KEY"]) });
+    expect(events("blocked.pr")).toEqual([]);
+    // A restart's first pass leaves it too.
+    await runs.monitor();
+    expect(db.openCards(run.id)[0]).toMatchObject({ choices: grantChoices(["STRIPE_API_KEY"]) });
+  });
+
+  it("never offers a name that is never granted: an ordinary blocked card", async () => {
+    const { card } = await asking(ASKS.replace("STRIPE_API_KEY", "GH_TOKEN"));
+    expect(card.choices).toEqual([]);
+    expect(events("secret.asked")).toEqual([]);
+  });
+
+  it("is granted in one click once the value is kept: the run resumes with it, a resume that does not count, told the names only", async () => {
+    const { run, card } = await asking();
+    await expect(runs.grant(card.id)).rejects.toThrow("type STRIPE_API_KEY's value first");
+    expect(runs.missingSecrets(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(db.getCard(card.id)?.status).toBe("open");
+    kept.STRIPE_API_KEY = VALUE;
+    expect(runs.missingSecrets(run)).toEqual([]);
+    await runs.answer(card.id, { option: 0 });
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "(granted STRIPE_API_KEY)" });
+    expect(events("answer").map((e) => [e.actor, e.summary])).toEqual([["owner", "blocked: (granted STRIPE_API_KEY)"]]);
+    expect(events("secret.granted").map((e) => e.summary)).toEqual([`granted STRIPE_API_KEY to run ${run.id}`]);
+    expect(runs.grantedTo(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 0 });
+    expect(events("run.resume")[0]?.summary).toBe("the owner granted STRIPE_API_KEY · conversation session-1");
+    const script = readFileSync(sessions.started[1]!, "utf8");
+    expect(script).toContain('__shogun_grant="$(grant-reader STRIPE_API_KEY)" || exit 1');
+    expect(script).toContain(grantedNote(["STRIPE_API_KEY"]));
+    const resume = readFileSync(join(deps.dataDir, "runs", run.id, "resume.txt"), "utf8");
+    expect(resume).toContain(grantedNote(["STRIPE_API_KEY"]));
+    for (const text of [script, resume]) expect(text).not.toContain(VALUE);
+    // The answer in parentheses: no precedent for triage.
+    expect(db.pastAnswers("acme/widgets", "blocked")).toEqual([]);
+    // Asked again once granted: the value was wrong, so it is the owner's to type again.
+    await runs.onHook(run.id, "Stop", { last_assistant_message: ASKS });
+    expect(runs.missingSecrets(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(runs.missingSecrets(run, ["STRIPE_API_KEY"])).toEqual([]);
+  });
+
+  it("is skipped: the agent goes on without it, and it is not offered again on the run", async () => {
+    const { run, card } = await asking();
+    await runs.answer(card.id, { option: 1 });
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "(skipped STRIPE_API_KEY)" });
+    expect(events("secret.skipped").map((e) => [e.actor, e.summary])).toEqual([["owner", `skipped STRIPE_API_KEY on run ${run.id}: the builder goes on without it`]]);
+    expect(sessions.sent).toEqual([`text:${skipText(["STRIPE_API_KEY"])}`]);
+    expect(db.getRun(run.id)?.status).toBe("working");
+    await runs.onHook(run.id, "Stop", { last_assistant_message: ASKS });
+    expect(db.openCards(run.id)[0]).toMatchObject({ kind: "blocked", choices: [] });
+    expect(runs.askedOn(run)).toEqual([]);
+    expect(db.pastAnswers("acme/widgets", "blocked")).toEqual([]);
+  });
+
+  it("is triage's to rewrite, never to answer, and triage learns nothing from the grant", async () => {
+    off = [];
+    verdict = async () => json({ verdict: "handled", line: "Use the test key in .env", answer: "Read the key from .env.example and carry on.", pattern: "a missing API key" });
+    const first = await asking();
+    await triaged(first.card.id);
+    expect(db.getCard(first.card.id)).toMatchObject({ status: "open", triage: "failed", choices: grantChoices(["STRIPE_API_KEY"]) });
+    expect(events("triage.failed")[0]?.summary).toBe("blocked: a secret is the owner's to give");
+    expect(sessions.sent).toEqual([]);
+    expect(checkVerdict({ verdict: "note", line: "nothing to do", answer: null, choices: [], why: "" }, { kind: "blocked", choices: grantChoices(["STRIPE_API_KEY"]) }, true)).toBe("a secret is the owner's to give");
+    // A question keeps the card's choices, with triage's line.
+    await runs.stop(first.run.id);
+    verdict = async () => json({ verdict: "question", line: "#7: the checkout is built; its payment test needs Stripe's test key. Give it, or skip?", pattern: "a missing API key" });
+    const second = await asking();
+    await triaged(second.card.id);
+    expect(db.getCard(second.card.id)).toMatchObject({ status: "open", triage: "question", question: "#7: the checkout is built; its payment test needs Stripe's test key. Give it, or skip?", choices: grantChoices(["STRIPE_API_KEY"]) });
+    kept.STRIPE_API_KEY = VALUE;
+    await runs.answer(second.card.id, { option: 0 });
+    expect(db.getCard(second.card.id)?.answer).toBe("(granted STRIPE_API_KEY)");
+    expect(db.triageRules("acme/widgets")).toEqual([]);
+    expect(db.pastAnswers("acme/widgets", "blocked")).toEqual([]);
+  });
+
+  it("keeps the granted value out of what the run's words are kept as", async () => {
+    kept.STRIPE_API_KEY = VALUE;
+    const { run, card } = await asking();
+    await runs.grant(card.id);
+    await runs.onSignal(run, { kind: "tool", summary: `Bash: echo ${VALUE}` });
+    await runs.onHook(run.id, "Stop", { last_assistant_message: `The key ${VALUE} works.\n\nREADY PR 41` });
+    expect(db.getRun(run.id)?.last_message).toBe("The key [STRIPE_API_KEY] works.\n\nREADY PR 41");
+    expect(events("tool")[0]?.summary).toBe("Bash: echo [STRIPE_API_KEY]");
+    expect(JSON.stringify(db.events(200))).not.toContain(VALUE);
   });
 });

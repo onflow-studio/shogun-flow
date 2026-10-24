@@ -16,6 +16,7 @@ import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
+import { GRANT, namesText, SKIP_SECRET } from "../core/grants.ts";
 import { allowable, allowLabel, closedHost, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
@@ -1106,10 +1107,60 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
+  /**
+   * The owner grants the secrets a blocked card asks for to its run (`RunManager.grant`). `values`
+   * are typed on the card for those the project keeps none of, from this machine only (a remote
+   * request may grant what is kept, never type a value): each goes into the store under the project,
+   * with a `secret` event. What is still missing is answered (`missing`) and nothing is granted.
+   * Errors name a secret, never its value.
+   */
+  const grantSecrets = async (c: Context, p: Served, card: Card, values: Record<string, string>): Promise<{ ok: true } | { ok: false; missing: string[] }> => {
+    const run = card.run_id ? db.getRun(card.run_id) : null;
+    if (card.status !== "open") throw new Error("this card is no longer open");
+    const asked = run && card.kind === "blocked" && card.choices.some((choice) => choice.label === GRANT) ? p.runs.askedOn(run) : [];
+    if (!run || !asked.length) throw new Error("this card asks for no secret");
+    if (!LIVE.includes(run.status)) throw new Error(`the ${run.role}'s run has ended: there is no session to grant a secret to`);
+    const typed = Object.entries(values).map(([name, value]) => [name, value.trim()] as const).filter(([, value]) => value);
+    if (typed.length && !LOCAL_HOST.test(c.req.header("host") ?? "")) throw new Forbidden(NOT_ALLOWED);
+    for (const [name, value] of typed) {
+      if (!asked.includes(name)) throw new Error(`${JSON.stringify(name.slice(0, 40))} is not a secret this card asks for`);
+      const problem = envValueProblem(value);
+      if (problem) throw new Error(`${name}: ${problem}`);
+    }
+    for (const [name, value] of typed) {
+      d.secrets.setFor(p.project, name, value);
+      db.addEvent(p.project, null, "owner", "secret", `${name} set for ${p.project} on the board`);
+    }
+    const missing = p.runs.missingSecrets(run, typed.map(([name]) => name));
+    if (missing.length) return { ok: false, missing };
+    await p.runs.grant(card.id);
+    return { ok: true };
+  };
+
+  /** "Do it for me" on a card asking for a secret, with the values typed on it when the project keeps none. */
+  app.post("/api/p/:project/cards/:id/grant", async (c) => {
+    const p = served(c);
+    const card = cardOf(p, c.req.param("id"));
+    const { values } = z.object({ values: z.record(z.string(), z.string().max(20_000)).optional() }).parse(await c.req.json().catch(() => ({})));
+    return c.json(await grantSecrets(c, p, card, values ?? {}));
+  });
+
   app.post("/api/p/:project/cards/:id/answer", async (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
     const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
+    // A card asking for a secret, answered by its choice (the keyboard, Jarvis): a grant takes only what is kept; a value is typed on the card in the inbox.
+    const choice = body.option !== undefined ? card.choices[body.option]?.label : body.text?.trim();
+    const grantRun = card.kind === "blocked" && (choice === GRANT || choice === SKIP_SECRET) && card.choices.some((x) => x.label === GRANT) && card.run_id ? db.getRun(card.run_id) : null;
+    if (grantRun && p.runs.askedOn(grantRun).length) {
+      if (choice === SKIP_SECRET) {
+        await p.runs.skipSecret(card.id);
+        return c.json({ ok: true });
+      }
+      const granted = await grantSecrets(c, p, card, {});
+      if (!granted.ok) return c.json({ error: `type ${granted.missing.length === 1 ? `${granted.missing[0]}'s value` : `the values of ${namesText(granted.missing)}`} on the card in the inbox, on this machine: it is kept there for ${p.project}`, missing: granted.missing }, 400);
+      return c.json({ ok: true });
+    }
     if (card.kind === "suggestion") {
       await answerSuggestion(p, card, body.option === 0);
       return c.json({ ok: true });

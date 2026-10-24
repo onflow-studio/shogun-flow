@@ -21,6 +21,7 @@ import { type Account, type AccountPick, type AccountState, type AccountUsage, a
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
+import { GRANT, grantChoices, grantedNote, namesText, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -36,7 +37,7 @@ import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, parseBriefing, 
 import { HUMAN_TASK, isHumanTask, taskChoices, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
-import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -90,6 +91,8 @@ export interface RunDeps {
   secretCommand?(name: string): string;
   /** The project's environment file, read at each launch; throws, with what to do, when it cannot be used. Null when there is none. */
   envFile?(): { path: string; command: string; logins?: string[] } | null;
+  /** The secrets the owner may grant to one blocked run (`src/grants.ts`); none, and a run that asks for one gets an ordinary blocked card. */
+  grants?: Grants;
   env(runId: string): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
@@ -495,6 +498,11 @@ export class RunManager {
   private nudges = new Map<string, number>();
   /** The owner's replies to a run still `starting`, typed once its session has taken the role's prompt (`reply`, `typeHeldReplies`). */
   private heldReplies = new Map<string, { text: string; by: string }[]>();
+  /**
+   * The values granted to each live run, for the scrub (`clean`): read the first time they are needed
+   * and at a grant, dropped at the run's end, never written anywhere.
+   */
+  private grantValues = new Map<string, Array<{ name: string; value: string }>>();
   /** Runs whose new session is being started, so two passes of the monitor never resume one twice. */
   private resuming = new Set<string>();
 
@@ -1074,6 +1082,9 @@ export class RunManager {
       launchModel = agent.kind === "claude" ? claudeLaunchModel({}) : null;
     }
     if (agent.kind === "claude") writePrivate(join(runDir, "launch-model"), launchModel!);
+    // The secrets the owner granted this run, read from the store when the script runs: names here, never a value.
+    const granted = this.grantedTo(run);
+    const grantCommand = granted.length ? (this.d.grants?.command(granted) ?? null) : null;
     const attribution = await this.d.attribution?.().catch((): Attribution => ({}));
     const launch = agent.launch({
       runId: run.id,
@@ -1092,6 +1103,7 @@ export class RunManager {
       ...(this.d.statusCommand ? { statusCommand: this.d.statusCommand } : {}),
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
+      ...(grantCommand ? { grants: { command: grantCommand } } : {}),
       readOnly,
       ...(this.notes() ? { notes: this.notes() } : {}),
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
@@ -1268,7 +1280,7 @@ export class RunManager {
       return;
     }
     const message = (path && agent.lastMessage?.(path)) || "";
-    if (!message.trim() || message.slice(-LAST_MESSAGE_MAX) === run.last_message) return;
+    if (!message.trim() || this.clean(run, message.slice(-LAST_MESSAGE_MAX)) === run.last_message) return;
     const place = this.placeOfRun(run);
     const outcome = place === "after-build" ? classifyReview(message) : place === "plan" ? classifyPlan(message) : classifyMessage(message).kind === "none" ? null : classifyMessage(message);
     if (!outcome) return;
@@ -1294,8 +1306,8 @@ export class RunManager {
       const message = (path && this.agentOf(run.agent).lastMessage?.(path)) || "";
       const detail = `${run.url}\n\n${message}`.trim();
       if (classifyPlan(message)?.kind !== "ready" || detail.length <= (card.detail ?? "").length) continue;
-      this.d.db.updateCardDetail(card.id, detail);
-      this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
+      this.d.db.updateCardDetail(card.id, this.clean(run, detail));
+      this.d.db.updateRun(run.id, { last_message: this.clean(run, message.slice(-LAST_MESSAGE_MAX)) });
       this.event(run, "shogun", "plan.reread", "the plan on its card is read again from the transcript, whole");
     }
   }
@@ -1364,7 +1376,7 @@ export class RunManager {
       }
 
       case "progress":
-        db.updateRun(run.id, { stage: s.stage.slice(0, 200) });
+        db.updateRun(run.id, { stage: this.clean(run, s.stage).slice(0, 200) });
         this.event(run, "agent", "note", s.stage);
         this.d.changed();
         break;
@@ -1438,6 +1450,107 @@ export class RunManager {
     if (LIVE.includes(run.status)) await this.resume(run, `the owner allowed ${host}`, { note: allowedNote(host), counts: false });
   }
 
+  // ---- a secret only the owner has, granted to one blocked run ----
+
+  /** The secrets a blocked message names (`NEEDS SECRET:`) that the card may offer: none that is never granted, none the owner skipped on this run. */
+  private secretsWanted(run: Run, message: string): string[] {
+    const grants = this.d.grants;
+    if (!grants) return [];
+    const skipped = new Set(this.namesIn(run, "secret.skipped", /^skipped ([A-Z_][A-Z0-9_]*) /));
+    return secretsAsked(message).filter((name) => !skipped.has(name) && grants.refusal(name) === null);
+  }
+
+  /** The names in the run's events of a type, oldest first, each once; read back from their summaries. */
+  private namesIn(run: Pick<Run, "id">, type: string, pattern: RegExp, since?: string): string[] {
+    const found: string[] = [];
+    for (const event of this.d.db.runEventsOf(run.id, since ? [type, since] : [type], 1000)) {
+      if (event.type === since) break;
+      const name = pattern.exec(event.summary)?.[1];
+      if (name) found.push(name);
+    }
+    return [...new Set(found.reverse())];
+  }
+
+  /** The secrets the run's open card asks for: its `secret.asked` events since its last answer. */
+  askedOn(run: Pick<Run, "id">): string[] {
+    return this.namesIn(run, "secret.asked", / asked for ([A-Z_][A-Z0-9_]*)$/, "answer");
+  }
+
+  /** The secrets the owner granted to this run: its session starts with them (`launchScript`). */
+  grantedTo(run: Pick<Run, "id">): string[] {
+    return this.namesIn(run, "secret.granted", /^granted ([A-Z_][A-Z0-9_]*) to run /);
+  }
+
+  /**
+   * The secrets the run's card asks for that the owner must type first: those the project keeps no
+   * value for, and those granted to this run before that the agent asks for again (the value was
+   * wrong). `typed`: the ones the owner just typed, which are never missing.
+   */
+  missingSecrets(run: Pick<Run, "id">, typed: string[] = []): string[] {
+    const granted = this.grantedTo(run);
+    return this.askedOn(run).filter((name) => !typed.includes(name) && (!this.d.grants?.kept(name) || granted.includes(name)));
+  }
+
+  /**
+   * The owner grants the secrets a blocked card asks for to its run, and to it alone: the card closes
+   * (its answer in parentheses, so triage never learns from it), each name is a `secret.granted`
+   * event, and the session starts again with them in its environment, a resume that does not count.
+   * Throws while the card is closed, its run has ended, or a value is not kept yet.
+   */
+  async grant(cardId: number, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run) throw new Error("this card is no longer open");
+    if (!LIVE.includes(run.status)) throw new Error(`the ${run.role}'s run has ended: there is no session to grant a secret to`);
+    const names = this.askedOn(run);
+    if (!names.length) throw new Error("this card asks for no secret");
+    const missing = names.filter((name) => !this.d.grants?.kept(name));
+    if (missing.length) throw new Error(missing.length === 1 ? `type ${missing[0]}'s value first` : `type the values of ${namesText(missing)} first`);
+    const as = `(granted ${namesText(names)})`;
+    this.d.db.closeCard(card.id, "answered", as);
+    this.event(run, by, "answer", `${card.kind}: ${as}`);
+    for (const name of names) this.event(run, by, "secret.granted", `granted ${name} to run ${run.id}`);
+    // The values to scrub: those granted before stay, so an older one the agent still knows is kept out too.
+    const values = [...(this.grantValues.get(run.id) ?? []), ...(this.d.grants?.values(this.grantedTo(run)) ?? [])];
+    this.grantValues.set(run.id, values.filter((v, i) => values.findIndex((w) => w.value === v.value) === i));
+    this.idleSince.delete(run.id);
+    this.d.changed();
+    await this.resume(run, `the owner granted ${namesText(names)}`, { note: grantedNote(names), counts: false });
+  }
+
+  /** The owner will not give the secrets the card asks for: the agent is told to go on without them, and they are not offered again on this run. */
+  async skipSecret(cardId: number, by = "owner"): Promise<void> {
+    const card = this.d.db.getCard(cardId);
+    const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!card || card.status !== "open" || !run) return;
+    const names = this.askedOn(run);
+    const as = `(skipped ${namesText(names)})`;
+    this.d.db.closeCard(card.id, "answered", as);
+    this.event(run, by, "answer", `${card.kind}: ${as}`);
+    for (const name of names) this.event(run, by, "secret.skipped", `skipped ${name} on run ${run.id}: the ${run.role} goes on without it`);
+    this.d.changed();
+    if (!LIVE.includes(run.status)) return;
+    await this.d.sessions.sendText(run.session, skipText(names), this.agentOf(run.agent).typing);
+    this.idleSince.delete(run.id);
+    this.setStatus(run, "working");
+  }
+
+  /**
+   * The run's own words without a value granted to it (`scrub`), before they are kept: an event's
+   * summary, a card, its last message. The values are read once and kept in memory while it is live.
+   */
+  private clean(run: Pick<Run, "id" | "status">, text: string): string {
+    const grants = this.d.grants;
+    if (!grants || !text) return text;
+    let values = this.grantValues.get(run.id);
+    if (!values) {
+      const names = this.grantedTo(run);
+      values = names.length ? grants.values(names) : [];
+      if (LIVE.includes(run.status)) this.grantValues.set(run.id, values);
+    }
+    return values.length ? scrub(text, values) : text;
+  }
+
   /** The agent asks the owner: an ask card, its choices when it is one question that takes one answer. */
   private async asked(run: Run, questions: AskQuestion[]): Promise<void> {
     const q = questions.length === 1 && !questions[0]!.multiSelect ? questions[0]! : null;
@@ -1452,6 +1565,8 @@ export class RunManager {
   }
 
   private async onTurnEnd(run: Run, message: string): Promise<void> {
+    // What the agent wrote is kept without a value granted to it, whatever it echoed.
+    message = this.clean(run, message);
     this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
     run.last_message = message.slice(-LAST_MESSAGE_MAX);
     const place = this.placeOfRun(run);
@@ -1468,12 +1583,18 @@ export class RunManager {
     this.event(run, "agent", "turn.end", review ? (review.kind === "ok" ? "REVIEW OK" : `REVIEW CHANGES: ${review.reason}`) : plan ? (plan.kind === "ready" ? "PLAN READY" : `PLAN BLOCKED: ${plan.reason}`) : outcome.kind === "none" ? firstLine(message) : outcome.kind === "ready" ? `READY PR ${outcome.pr}` : outcome.kind === "done" ? `DONE: ${outcome.note}` : `BLOCKED: ${outcome.reason}`);
     // A role that writes is done on a pull request; the planner on a plan; any other role's last message is its report.
     const reports = place !== "plan" && !(place && ["build", "red"].includes(place));
+    const secrets = !review && !plan && outcome.kind === "blocked" ? this.secretsWanted(run, message) : [];
     if (review) {
       await this.reviewed(run, review);
     } else if (plan) {
       await this.planned(run, plan, message);
     } else if (outcome.kind === "ready" && !this.readOnly(run.role)) {
       await this.verify(run, outcome.pr);
+    } else if (outcome.kind === "blocked" && secrets.length) {
+      // Blocked on a secret only the owner has: the card asks for it, whether its pull request is open or not, in place of the refused hosts' choices.
+      this.setStatus(run, "idle");
+      for (const name of secrets) this.event(run, "agent", "secret.asked", `the ${run.role} asked for ${name}`);
+      await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message), choices: grantChoices(secrets) });
     } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.parkOnWait(run, outcome.reason))) {
       // A builder blocked only until another issue or pull request of the project lands: parked on it, no card. Before its own
       // pull request is read, since that one must not be handed over for a merge while it waits.
@@ -1606,7 +1727,8 @@ export class RunManager {
         continue;
       }
       if (!LIVE.includes(run.status)) continue;
-      if ((card.kind === "blocked" || card.kind === "idle") && this.placeOfRun(run) === "build") {
+      // A card asking for a secret stays, its pull request open or not: what blocks the run is the owner's to give.
+      if ((card.kind === "blocked" || card.kind === "idle") && this.placeOfRun(run) === "build" && !card.choices.some((c) => c.label === GRANT)) {
         const pr = await this.ownPr(run);
         if (pr !== null) {
           this.d.db.closeCard(card.id, "dismissed", `pull request #${pr} is open: shogun-flow reads it itself`);
@@ -2570,6 +2692,9 @@ export class RunManager {
    * create`), which `ISSUE_WRITES_A_RUN` holds.
    */
   async fileIssue(title: string, body: string, by: string, runId: string | null, session = false): Promise<Issue> {
+    // A run's words go to the tracker, and into the events, without a value granted to it.
+    const filer = runId ? this.d.db.getRun(runId) : null;
+    if (filer) [title, body] = [this.clean(filer, title), this.clean(filer, body)];
     const refused = fileRefusal({ move: "file", title, body });
     if (refused) throw new Error(refused);
     const t = this.d.tracker;
@@ -2588,7 +2713,7 @@ export class RunManager {
   async commentIssue(issue: string, body: string, run: Run): Promise<void> {
     const t = this.d.tracker;
     if (!t.comment) throw new Error(`the ${t.kind} tracker cannot comment on an issue from here`);
-    const text = body.trim();
+    const text = this.clean(run, body.trim());
     if (!text) throw new Error("the comment is empty");
     if (text.length > BODY_MAX) throw new Error(`a comment of at most ${BODY_MAX} characters (this one has ${text.length})`);
     this.issueWritesLeft(run.id, `comment on ${issueRef(issue)}`);
@@ -2956,6 +3081,8 @@ export class RunManager {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
+    // A card asking for a secret: granted or skipped by its own answer, never one triage learns from.
+    if (card.kind === "blocked" && (label === GRANT || label === SKIP_SECRET) && card.choices.some((c) => c.label === GRANT) && this.askedOn(run).length) return label === GRANT ? this.grant(card.id, by) : this.skipSecret(card.id, by);
     const allowedHost = hostOfChoice(label);
     const cardHosts = card.choices.flatMap((choice) => {
       const host = hostOfChoice(choice.label);
@@ -4328,11 +4455,12 @@ export class RunManager {
     this.d.db.updateRun(run.id, { status, ...ended, ...patch });
     if (current !== status) this.d.db.addEvent(run.project, run.id, "shogun", "status", `${current} → ${status}`);
     Object.assign(run, { status, ...ended, ...patch });
+    if (!LIVE.includes(status)) this.grantValues.delete(run.id);
     this.d.changed();
   }
 
   private event(run: Run, actor: string, type: string, summary: string): void {
-    this.d.db.addEvent(run.project, run.id, actor, type, summary);
+    this.d.db.addEvent(run.project, run.id, actor, type, this.clean(run, summary));
   }
 
   /**
@@ -4360,6 +4488,10 @@ export class RunManager {
     const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
     const pr = kind === "report" && run.pr != null ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     const report_state: ReportState | null = pr ? { head: pr.head, checks: pr.checks, mergeable: pr.mergeable } : null;
+    // The agent's words on the card, without a value granted to the run.
+    question = this.clean(run, question);
+    if (extra.detail) extra = { ...extra, detail: this.clean(run, extra.detail) };
+    if (extra.choices) extra = { ...extra, choices: extra.choices.map((c) => ({ ...c, label: this.clean(run, c.label), ...(c.description ? { description: this.clean(run, c.description) } : {}) })) };
     const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open", report_state });
     // A new hand-over of a pull request the owner already clicked merge on is no question: folded under queued at once.
     if (kind === "report" && !triage && run.pr != null && this.ownerMerges().has(run.pr)) this.d.db.queueReports([run.id], true);
@@ -4429,7 +4561,8 @@ export class RunManager {
     }
     if (db.getCard(card.id)?.status !== "pending") return;
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
-    const parsed = "text" in result ? parseVerdict(result.text) : null;
+    // Triage read the agent's words: what it writes on the card is kept without a value granted to the run too.
+    const parsed = "text" in result ? parseVerdict(this.clean(run, result.text)) : null;
     const verdict = parsed ? fitted(parsed, card) : null;
     let refused = "error" in result ? result.error : !verdict ? "no verdict on the session's last line" : (checkVerdict(verdict, card, live, named) ?? this.learn.refusal(verdict, card.kind));
     // Waits: only on a builder's or a planner's card (a ci-fixer's, a reviewer's or an after-merge role's issue has its pull

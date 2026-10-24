@@ -3,6 +3,8 @@
 // repository or in `shogun.config.json`. What uses a secret asks `get`: an exported variable
 // first, so nothing changes for whoever exports it, then the store. Values never leave this
 // module but through `get`: the board sees where a secret comes from and its last 4 characters.
+// A project's own secrets, the ones its owner grants to a blocked run (`src/grants.ts`), are in the
+// same file under `<project>:<NAME>`; `getFor` reads them alone, never the environment.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { homeDir, homePaths } from "./home.ts";
@@ -55,6 +57,11 @@ function readStore(file: string): Record<string, string> {
   return out;
 }
 
+/** A project's own secret's name: an environment variable's. */
+const PROJECT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Where a project's own secret is kept in the store: `acme/widgets:STRIPE_API_KEY`. */
+const projectKey = (project: string, name: string) => `${project}:${name}`;
+
 export class SecretStore implements Secrets {
   constructor(
     readonly file: string,
@@ -70,9 +77,29 @@ export class SecretStore implements Secrets {
 
   /** Sets a secret in the store, or clears it with null. The file is written with mode 600, then renamed into place. */
   set(name: SecretName, value: string | null): void {
+    this.write(name, value);
+  }
+
+  /** A project's own secret (`<project>:<NAME>`): its entry in the store, never the environment nor a machine-wide one. A store that is refused throws. */
+  getFor(project: string, name: string): string | undefined {
+    return readStore(this.file)[projectKey(project, name)];
+  }
+
+  /** Sets a project's own secret, or clears it with null. */
+  setFor(project: string, name: string, value: string | null): void {
+    this.write(projectKey(project, name), value);
+  }
+
+  /** The names a project keeps its own secrets under, in the store's order. A store that is refused throws. */
+  keptFor(project: string): string[] {
+    const prefix = `${project}:`;
+    return Object.keys(readStore(this.file)).flatMap((key) => (key.startsWith(prefix) && PROJECT_NAME.test(key.slice(prefix.length)) ? [key.slice(prefix.length)] : []));
+  }
+
+  private write(key: string, value: string | null): void {
     const store = readStore(this.file);
-    if (value === null) delete store[name];
-    else store[name] = value;
+    if (value === null) delete store[key];
+    else store[key] = value;
     const dir = dirname(this.file);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;

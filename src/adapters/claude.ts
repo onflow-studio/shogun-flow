@@ -16,7 +16,7 @@ import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, Session
 import { PKG_ROOT } from "../paths.ts";
 import { SECRET_FILE, SPOOL_FILES } from "../core/rundir.ts";
 import { INSTALLED, SECRET_NAMES, TOOLCHAINS, trackedSecrets } from "../secretfiles.ts";
-import { envFileLines, GIT_SAFE, shq, workdirLines } from "./exec.ts";
+import { envFileLines, GIT_SAFE, grantLines, shq, workdirLines } from "./exec.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -822,6 +822,7 @@ export class ClaudeAgent implements Agent {
       "#!/bin/bash",
       `# shogun-flow run ${req.runId}`,
       ...envFileLines(req),
+      ...grantLines(req),
       `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
