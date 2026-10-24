@@ -81,15 +81,21 @@ for _ in $(seq 1 60); do
 done
 cat "$tmp/daemon.txt"
 grep -qi '<div id="root">' "$tmp/board.html" || fail "the board did not answer on port $port"
-# The API answers the board only: the token in the cookie its page sets, never in the page's text.
+# The API answers the board only: the token in the cookie a one-time key sets, never in the page's text.
 token=$(sed -n 's/.*"token":"\([0-9a-f]*\)".*/\1/p' "$SHOGUN_HOME/daemon.json")
 [ -n "$token" ] || fail "the daemon file holds no token"
 ! grep -q "$token" "$tmp/board.html" || fail "the board's page carries the token"
 [ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/projects")" = 403 ] || fail "the API answered without the token"
-# A plain fetch of the page gets no cookie; a browser's navigation does.
+# Neither a plain fetch of the page nor a browser's navigation headers alone get the cookie.
 ! curl -fsS -D - -o /dev/null "http://127.0.0.1:$port/" | grep -qi '^set-cookie' || fail "a plain fetch of the page got the token's cookie"
-curl -fsS -c "$tmp/jar" -o /dev/null -H "sec-fetch-dest: document" -H "sec-fetch-mode: navigate" "http://127.0.0.1:$port/" || fail "the board did not answer"
+! curl -fsS -D - -o /dev/null -H "sec-fetch-dest: document" -H "sec-fetch-mode: navigate" "http://127.0.0.1:$port/" | grep -qi '^set-cookie' || fail "the navigation headers alone got the token's cookie"
+# A link from shogun-flow open --print does, once, and sends the browser on to the board without the key.
+link=$("$bin" open --print) || fail "shogun-flow open --print made no link"
+case "$link" in "http://127.0.0.1:$port/?key="*) ;; *) fail "shogun-flow open --print printed no link to the board" ;; esac
+[ "$(curl -sS -c "$tmp/jar" -o /dev/null -w '%{http_code} %{redirect_url}' "$link")" = "303 http://127.0.0.1:$port/" ] || fail "the key did not swap for the cookie"
+grep -q "shogun_token_$port" "$tmp/jar" || fail "the key set no cookie"
 curl -fsS -b "$tmp/jar" "http://127.0.0.1:$port/api/projects" >/dev/null || fail "the API did not answer the board's cookie"
+! curl -fsS -D - -o /dev/null "$link" | grep -qi '^set-cookie' || fail "a used key got the cookie again"
 curl -fsS -H "x-shogun-token: $token" "http://127.0.0.1:$port/api/projects" >/dev/null || fail "the API did not answer"
 echo "the board answers on http://127.0.0.1:$port"
 

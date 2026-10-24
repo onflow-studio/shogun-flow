@@ -10,6 +10,7 @@ import type { Role as CoreRole } from "../core/roles.ts";
 import type { LineItem, MergeItem } from "../core/runs.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { slugHash } from "../hues.ts";
+import { NOT_ALLOWED } from "../remote.ts";
 import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
@@ -216,6 +217,13 @@ export interface RemoteView {
   last: { identity: string; at: number } | null;
   line: string;
   instructions: Array<{ kind: "mesh" | "ssh"; title: string; command: string; lines: string[] }>;
+}
+
+/** A one-time key that lets one more browser in (`POST /api/board/key`): the links it goes in, and when it stops being good. */
+export interface BoardKeyView {
+  key: string;
+  expires: number;
+  links: Array<{ where: string; url: string }>;
 }
 
 
@@ -504,11 +512,13 @@ export async function post<T = unknown>(path: string, body: unknown = {}): Promi
  * `reload` asks again now, for an action whose answer the page should not wait on the stream for.
  * `outdated` turns on when the daemon serves another build of the board than the one running here.
  */
-export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void>; reorder(order: string[]): Promise<void>; setTeam(project: string, team: string | null): Promise<void> } {
+export function useBoard(wanted: string | null): { state: State | null; overview: Overview | null; projects: string[]; offline: boolean; locked: boolean; empty: boolean; outdated: boolean; tick: number; reload(): Promise<void>; reorder(order: string[]): Promise<void>; setTeam(project: string, team: string | null): Promise<void> } {
   const [state, setState] = useState<State | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
+  // The guard refused this browser: it was never let in (no cookie), which no retry mends.
+  const [locked, setLocked] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [tick, setTick] = useState(0);
   const [outdated, setOutdated] = useState(false);
@@ -534,6 +544,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
         names = served;
         if (!alive) return;
+        setLocked(false);
         setEmpty(!current);
         setOffline(false);
         setProjects(served);
@@ -543,8 +554,10 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         setState(s);
         setOverview(o && moving.current ? { ...o, projects: inOrder(o.projects, moving.current, (r) => r.project) } : o);
         setTick((t) => t + 1);
-      } catch {
-        if (alive) setOffline(true);
+      } catch (e) {
+        if (!alive) return;
+        if ((e as Error).message === NOT_ALLOWED) setLocked(true);
+        else setOffline(true);
       }
     };
     // A burst of changes reads the board once more after the read in flight, never once per change.
@@ -576,7 +589,12 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     const listen = () => {
       source = new EventSource("/api/events");
       source.addEventListener("changed", () => void load());
-      source.onerror = () => setOffline(true);
+      // A stream the browser gave up on was refused, not dropped: one read says why (this browser not let in, or the daemon gone).
+      // Let in meanwhile, the stream opens and its first change reads the board.
+      source.onerror = () => {
+        setOffline(true);
+        if (source.readyState === EventSource.CLOSED) void load();
+      };
       source.onopen = () => setOffline(false);
     };
     listen();
@@ -616,7 +634,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       await reload.current();
     }
   }).current;
-  return { state, overview, projects, offline, empty, outdated, tick, reload: again, reorder, setTeam };
+  return { state, overview, projects, offline, locked, empty, outdated, tick, reload: again, reorder, setTeam };
 }
 
 export function ago(ts: number, now = Date.now()): string {
