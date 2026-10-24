@@ -1125,7 +1125,8 @@ export class RunManager {
     }
     if (agent.kind === "claude") writePrivate(join(runDir, "launch-model"), launchModel!);
     // The secrets the owner granted this run, read from the store when the script runs: names here, never a value.
-    const granted = this.grantedTo(run);
+    const granted = this.grantedAll(run);
+    this.holdGranted(run, granted);
     const grantCommand = granted.length ? (this.d.grants?.command(granted) ?? null) : null;
     const attribution = await this.d.attribution?.().catch((): Attribution => ({}));
     const launch = agent.launch({
@@ -1538,15 +1539,64 @@ export class RunManager {
     return this.namesIn(run, "secret.granted", /^granted ([A-Z_][A-Z0-9_]*) to run /);
   }
 
+  /** The secrets every run of the project starts with: the owner's standing grants, a setting on this machine (`<project>:grants`). */
+  standing(): string[] {
+    try {
+      const names = JSON.parse(this.d.db.setting(`${this.d.project}:grants`) ?? "[]") as unknown;
+      return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private setStanding(names: string[]): void {
+    this.d.db.setSetting(`${this.d.project}:grants`, JSON.stringify([...new Set(names)]));
+  }
+
+  /** What a session of the run starts with: the secrets granted to it and the standing ones. */
+  grantedAll(run: Pick<Run, "id">): string[] {
+    return [...new Set([...this.grantedTo(run), ...this.standing()])];
+  }
+
+  /** Keeps the values of the names in memory for the scrub while the run is live, besides those held before: a revoked secret stays scrubbed from a session that still has it. */
+  private holdGranted(run: Pick<Run, "id" | "status">, names: string[]): void {
+    if (!LIVE.includes(run.status) || !names.length) return;
+    const values = [...(this.grantValues.get(run.id) ?? []), ...(this.d.grants?.values(names) ?? [])];
+    this.grantValues.set(run.id, values.filter((v, i) => values.findIndex((w) => w.value === v.value) === i));
+  }
+
+  /** The project's kept names and standing grants, for Settings: names only. `kept`: a value is kept, in the store or the environment file. */
+  grantList(keptNames: string[]): Array<{ name: string; always: boolean; kept: boolean }> {
+    const always = this.standing();
+    return [...new Set([...keptNames, ...always])].map((name) => ({ name, always: always.includes(name), kept: !!this.d.grants?.kept(name) }));
+  }
+
+  /** Takes a name off the standing grants: later sessions start without it, a live one keeps what it has. Whether it was standing. */
+  revoke(name: string, by = "owner"): boolean {
+    const standing = this.standing();
+    if (!standing.includes(name)) return false;
+    this.setStanding(standing.filter((x) => x !== name));
+    this.d.db.addEvent(this.d.project, null, by, "secret.revoked", `revoked ${name} for ${this.d.project}: later sessions start without it`);
+    this.d.changed();
+    return true;
+  }
+
+  /** The value is gone: a name that was standing is not any more. */
+  forget(name: string, by = "owner"): void {
+    this.setStanding(this.standing().filter((x) => x !== name));
+    this.d.db.addEvent(this.d.project, null, by, "secret", `${name} cleared for ${this.d.project} on the board`);
+    this.d.changed();
+  }
+
   /**
    * The secrets the run's card asks for that the owner must type first: those the project keeps no
-   * value for, and those granted to this run before that the agent asks for again (the value was
-   * wrong). `typed`: the ones the owner just typed, which are never missing.
+   * value for, and those the run started with (granted to it, or standing) that the agent asks for
+   * again (the value was wrong). `typed`: the ones the owner just typed, which are never missing.
    */
   missingSecrets(card: Card, typed: string[] = []): string[] {
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!run) return [];
-    const granted = this.grantedTo(run);
+    const granted = this.grantedAll(run);
     return this.askedOn(card).filter((name) => !typed.includes(name) && (!this.d.grants?.kept(name) || granted.includes(name)));
   }
 
@@ -1554,9 +1604,11 @@ export class RunManager {
    * The owner grants the secrets a blocked card asks for to its run, and to it alone: the card closes
    * (its answer in parentheses, so triage never learns from it), each name is a `secret.granted`
    * event, and the session starts again with them in its environment, a resume that does not count.
-   * Throws while the card is closed, its run has ended, or a value is not kept yet.
+   * With `always` the names are standing too: every later run of the project starts with them, one
+   * `secret.granted` event each. Throws while the card is closed, its run has ended, or a value is
+   * not kept yet.
    */
-  async grant(cardId: number, by = "owner"): Promise<void> {
+  async grant(cardId: number, by = "owner", options: { always?: boolean } = {}): Promise<void> {
     const card = this.d.db.getCard(cardId);
     const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!card || card.status !== "open" || !run) throw new Error("this card is no longer open");
@@ -1569,9 +1621,12 @@ export class RunManager {
     this.d.db.closeCard(card.id, "answered", as);
     this.event(run, by, "answer", `${card.kind}: ${as}`);
     for (const name of names) this.event(run, by, "secret.granted", `granted ${name} to run ${run.id}`);
+    if (options.always) {
+      this.setStanding([...this.standing(), ...names]);
+      for (const name of names) this.event(run, by, "secret.granted", `granted ${name} to every run of ${this.d.project}`);
+    }
     // The values to scrub: those granted before stay, so an older one the agent still knows is kept out too.
-    const values = [...(this.grantValues.get(run.id) ?? []), ...(this.d.grants?.values(this.grantedTo(run)) ?? [])];
-    this.grantValues.set(run.id, values.filter((v, i) => values.findIndex((w) => w.value === v.value) === i));
+    this.holdGranted(run, this.grantedAll(run));
     this.idleSince.delete(run.id);
     this.d.changed();
     await this.resume(run, `the owner granted ${namesText(names)}`, { note: grantedNote(names), counts: false });
@@ -1608,7 +1663,7 @@ export class RunManager {
     if (!grants || !text) return text;
     let values = this.grantValues.get(run.id);
     if (!values) {
-      const names = this.grantedTo(run);
+      const names = this.grantedAll(run);
       values = names.length ? grants.values(names) : [];
       if (LIVE.includes(run.status)) this.grantValues.set(run.id, values);
     }

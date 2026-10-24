@@ -220,7 +220,7 @@ function GrantForm({ names, project, busy, onGrant }: { names: string[]; project
 const sectioned = (text: string) => (text.includes("\n") ? text : inSections(text));
 
 /** The open item: where it comes from, what it is for, the ask, its own choices, and what the agent wrote. */
-function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, onGrant }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; onGrant(values?: Record<string, string>): Promise<unknown> }) {
+function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, always, setAlways, onGrant }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; always: boolean; setAlways(on: boolean): void; onGrant(values?: Record<string, string>): Promise<unknown> }) {
   const { card } = item;
   const run = card.run;
   const project = card.project;
@@ -398,6 +398,12 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
               Snooze 4 h
             </button>
           </div>
+          {card.choices.some((c) => c.label === GRANT) && (
+            <label className="ix-always" data-always>
+              <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+              Always allow for this project
+            </label>
+          )}
           {missing && missing.length > 0 && <GrantForm names={missing} project={project} busy={busy} onGrant={(values) => new Promise<void>((done) => act(onGrant(values).finally(done)))} />}
           {isMerge && merge && <p className="ix-explain">{mergeLine(merge)}</p>}
           {refused && merge && <p className="ix-explain ix-warn">Cannot merge: {refused}</p>}
@@ -482,13 +488,16 @@ export function InboxView({ project, projects, overview, state, id, search, tick
   const [choiceArmed, setChoiceArmed] = useState<number | null>(null);
   // The secrets a grant still needs typed, for the card that asked; never their values.
   const [needs, setNeeds] = useState<{ card: number; names: string[] } | null>(null);
+  // "Always allow for this project": off by default, never remembered from one card to the next.
+  const [always, setAlways] = useState(false);
   const grant = (card: BoardCard, values?: Record<string, string>) =>
-    post<{ ok: boolean; missing?: string[] }>(scoped(`/cards/${card.id}/grant`, card.project), values ? { values } : {}).then((r) => setNeeds(r.ok ? null : { card: card.id, names: r.missing ?? [] }));
+    post<{ ok: boolean; missing?: string[] }>(scoped(`/cards/${card.id}/grant`, card.project), { ...(values ? { values } : {}), ...(always ? { always } : {}) }).then((r) => setNeeds(r.ok ? null : { card: card.id, names: r.missing ?? [] }));
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
   const item = items[at];
   useEffect(() => {
     setMergeArmed(false);
     setChoiceArmed(null);
+    setAlways(false);
   }, [item?.card.id]);
   const select = (i: number) => {
     const next = items[Math.max(0, Math.min(items.length - 1, i))];
@@ -579,7 +588,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       </section>
       <section className="ix-detail" data-inbox-detail>
         {item ? (
-          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} onGrant={(values) => grant(item.card, values)} />
+          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} always={always} setAlways={setAlways} onGrant={(values) => grant(item.card, values)} />
         ) : (
           <p className="ix-empty ix-empty-detail">{empty}</p>
         )}

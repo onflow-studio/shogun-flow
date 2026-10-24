@@ -397,6 +397,16 @@ button.ix-item[aria-current="true"]:hover {
   font-size: 14px;
 }
 
+/* The grant's standing choice, under "Do it for me": a checkbox, off until the owner checks it. */
+.ix-always {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
 /* What the agent wrote, open; the issue's description on the owner's own task. */
 .ix-note h3,
 .ix-issue h3 {
