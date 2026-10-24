@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CODEX_TYPING, CodexAgent } from "../src/adapters/codex.ts";
-import { ConfigSchema } from "../src/config.ts";
+import { ConfigSchema, deploySource } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
@@ -19,6 +19,7 @@ import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
+import { pipelineView } from "../src/pipeline.ts";
 
 /** A second issue, whose pull request is #42. */
 const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
@@ -5255,6 +5256,23 @@ describe("the deploys", () => {
       };
       tracker.deployStatuses = async (context, base, since) => (asked.push([context, base, since]), deploys);
       runs = new RunManager({ ...deps, deploySource: () => ({ kind: "status", name: "deploy/production" }) });
+    });
+
+    it("moves the pull request from merged to live on the strip once the status is success", async () => {
+      const config = ConfigSchema.parse({ codeHost: { deployStatus: "deploy/production" } });
+      // The pipeline as the API builds it: `shipped` from the table, given while deploys are followed.
+      const strip = () => {
+        const shipped = deploySource(config) ? new Map(db.shipped("acme/widgets").map((s) => [s.pr, { state: s.state, liveAt: s.live_at }])) : undefined;
+        const v = pipelineView({ config, mode: "live", plan: null, live: db.liveRuns("acme/widgets"), cards: [], handed: [], merged: db.mergedRuns(Date.now() - 7 * 86_400_000, "acme/widgets"), shipped, now: Date.now() });
+        return Object.fromEntries(v.stages.filter((s) => s.key === "merged" || s.key === "live").map((s) => [s.key, s.items.map((x) => x.pr)]));
+      };
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production", status: "in_progress", conclusion: null, finishedAt: null })];
+      await runs.monitor();
+      expect(strip()).toEqual({ merged: [41], live: [] });
+      deploys = [{ ...deploys[0]!, status: "completed", conclusion: "success", finishedAt: Date.now() - 8 * MIN }];
+      await runs.monitor();
+      expect(strip()).toEqual({ merged: [], live: [41] });
     });
 
     it("is deploying while the status is pending, then live once it is success, telling each once", async () => {

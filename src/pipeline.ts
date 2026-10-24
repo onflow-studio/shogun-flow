@@ -2,6 +2,7 @@
 // latest dispatch plan, the live runs, the open cards, the handed-over and merged pull requests).
 // Nothing is kept for it and the tracker carries no stage. Pure: the API gathers the inputs.
 import type { Config } from "./config.ts";
+import type { ShipState } from "./core/deploys.ts";
 import { waitsFor, waitNowKind, type DispatchPlan, type Mode } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
@@ -9,7 +10,7 @@ import type { LineItem } from "./core/runs.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 import { ageText, coversAll } from "./windows.ts";
 
-export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged";
+export type StageKey = "waiting" | "planning" | "building" | "reviewing" | "ready" | "merged" | "live";
 
 /** One piece of work in a stage: an issue not started yet, a run, or a pull request. */
 export interface PipelineItem {
@@ -30,18 +31,20 @@ export interface PipelineItem {
   line?: string;
   /** Parked by shogun-flow or triage on the project's own work (`held` says what): it starts again on its own once that lands. */
   parked?: boolean;
-  /** When it entered the stage as far as is known: the run's start, the hand-over, the merge. Null for an issue not started. */
+  /** When it entered the stage as far as is known: the run's start, the hand-over, the merge, the deploy that took it live. Null for an issue not started. */
   at: number | null;
+  /** On live: when it merged, `at` being when its deploy went live. */
+  mergedAt?: number;
 }
 
 export interface PipelineStage {
   key: StageKey;
   count: number;
-  /** One line: what is in it and, when it is held, why; merged's names each figure with its window. */
+  /** One line: what is in it and, when it is held, why; the last stage's names each figure with its window. */
   detail: string;
-  /** Merged only: the window its count covers, named once in its head (`this week`, `since the project started, 4 days`). */
+  /** The last stage only (live while deploys are followed, else merged): the window its count covers, named once in its head (`this week`, `since the project started, 4 days`). */
   window?: string;
-  /** Merged only: today's count (null when today is the whole window) and how many merged on their own in the window, for the overview to add up. */
+  /** The last stage only: today's count (null when today is the whole window) and how many merged on their own in the window, for the overview to add up. */
   figures?: { day: number | null; auto: number };
   /** `held`: nothing in it moves. */
   state: "empty" | "moving" | "held";
@@ -50,9 +53,9 @@ export interface PipelineStage {
 
 /** `GET /api/p/:project/pipeline`, as the board's `Pipeline`. */
 export interface PipelineView {
-  /** In this order: waiting, planning (only while the planner is on), building, reviewing, ready, merged. */
+  /** In this order: waiting, planning (only while the planner is on), building, reviewing, ready, merged, live (only while deploys are followed). */
   stages: PipelineStage[];
-  /** Merged pull requests in the last 24 hours and the last 7 days, and how many of the week's auto-merge merged on its own. */
+  /** Merged pull requests in the last 24 hours and the last 7 days, live or not, and how many of the week's auto-merge merged on its own. */
   merged: { day: number; week: number; auto: number };
 }
 
@@ -76,6 +79,8 @@ export interface PipelineInput {
   since?: number | null;
   /** The parked issues (`RunManager.parks`): those shogun-flow or triage parked wait where they would start. */
   parks?: ParkView[];
+  /** Where each merged pull request's deploy stands, by pull request, given only while deploys are followed (`deploySource`): a live one moves on to the live stage. */
+  shipped?: Map<number, { state: ShipState; liveAt: number | null }>;
   now: number;
 }
 
@@ -85,11 +90,11 @@ const PLANNER = "planner";
 /** Cards that hold a run until the owner answers; a report or a plan only tells. */
 const BLOCKING: Card["kind"][] = ["ask", "permission", "screen", "idle", "blocked", "failed"];
 
-/** The window merged's count covers: this week, or on a project younger than a week its whole life. */
+/** The window the last stage's count covers: this week, or on a project younger than a week its whole life. */
 const mergedWindow = (since: number | null, now: number): string => (coversAll(7, since, now) ? `since the project started, ${ageText(since!, now)}` : "this week");
 
 /**
- * Merged's line under its count, each figure with its window so none reads as a part of another: today's (null when
+ * The last stage's line under its count (merged's, or live's while deploys are followed), each figure with its window so none reads as a part of another: today's (null when
  * today is the whole window) and how many merged on their own in the window: `58 today · 90 on their own this week`.
  */
 export function mergedLine(day: number | null, auto: number, window: string): string {
@@ -185,15 +190,34 @@ export function pipelineView(i: PipelineInput): PipelineView {
   // A pull request with a live run on it (a ci-fixer on red checks) is still being worked on.
   const working = new Set(i.live.map((r) => r.pr).filter((pr) => pr != null));
   const ready = [...inLine.sort((a, b) => lined.get(a.run!)!.place! - lined.get(b.run!)!.place!), ...byPr(i.handed).filter((r) => !working.has(r.pr!)).map((r) => ({ ...runItem(r, r.ended_at ?? r.started_at), held: null }))];
-  const merged = byPr(i.merged)
+  const week = byPr(i.merged)
     .filter((r) => r.merged_at != null && r.merged_at >= i.now - 7 * DAY)
     .sort((a, b) => b.merged_at! - a.merged_at!)
-    .map((r) => ({ ...runItem(r, r.merged_at!), held: null }));
-  const day = merged.filter((m) => m.at! >= i.now - DAY).length;
+    .map((r): PipelineItem => ({ ...runItem(r, r.merged_at!), held: null }));
+  // While deploys are followed a merge whose deploy went live moves on to live, at the time it went live; the others
+  // wait in merged for their deploy, and one whose deploy failed is held there (its card asks the owner).
+  const ship = (x: PipelineItem) => (x.pr != null ? i.shipped?.get(x.pr) : undefined);
+  const live = i.shipped
+    ? week
+        .filter((x) => ship(x)?.state === "live")
+        .map((x) => ({ ...x, at: ship(x)!.liveAt ?? x.at, mergedAt: x.at! }))
+        .sort((a, b) => b.at! - a.at!)
+    : [];
+  const merged = i.shipped ? week.filter((x) => ship(x)?.state !== "live").map((x) => (ship(x)?.state === "failed" ? { ...x, held: "deploy failed" } : x)) : week;
   const own = new Set(i.autoMerged ?? []);
-  const auto = merged.filter((m) => m.pr != null && own.has(m.pr)).length;
+  const autoOf = (items: PipelineItem[]) => items.filter((m) => m.pr != null && own.has(m.pr)).length;
+  const dayOf = (items: PipelineItem[]) => items.filter((m) => m.at! >= i.now - DAY).length;
+  // The week's figures are the last stage's: live's while deploys are followed, counted over its own items.
+  const last = i.shipped ? live : merged;
+  const auto = autoOf(last);
   const window = mergedWindow(i.since ?? null, i.now);
-  const today = coversAll(1, i.since ?? null, i.now) ? null : day;
+  const today = coversAll(1, i.since ?? null, i.now) ? null : dayOf(last);
+  // What merged's merges wait for while deploys are followed, in the deploy's words: `1 deploying · 2 waiting for a deploy`.
+  const toShip = () => {
+    const deploying = merged.filter((x) => ship(x)?.state === "deploying").length;
+    const waiting = merged.filter((x) => !x.held).length - deploying;
+    return [deploying ? `${deploying} deploying` : "", waiting ? `${waiting} waiting for a deploy` : ""].filter(Boolean).join(" · ");
+  };
 
   // An issue that waits for issues on no stage is stuck: nothing moves it until the owner queues them.
   const onTheWay = new Set([...waiting, ...planning, ...building, ...reviewing, ...ready].map((x) => x.issue));
@@ -204,14 +228,14 @@ export function pipelineView(i: PipelineInput): PipelineView {
     x.held = stuckReason(still, x.waitsOn!.sub);
   }
 
-  const stage = (key: StageKey, items: PipelineItem[], moving: (n: number) => string): PipelineStage => {
+  const stage = (key: StageKey, items: PipelineItem[], moving: (n: number) => string, empty = EMPTY[key]): PipelineStage => {
     const held = items.filter((x) => x.held);
     const state = !items.length ? "empty" : held.length === items.length ? "held" : "moving";
     // The reason most of them share says why the stage is held.
     const reasons = new Map<string, number>();
     for (const x of held) reasons.set(x.held!, (reasons.get(x.held!) ?? 0) + 1);
     const top = [...reasons.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const detail = !items.length ? EMPTY[key] : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held${reasons.size === 1 ? `: ${top}` : ""}` : ""}`;
+    const detail = !items.length ? empty : state === "held" ? (reasons.size === 1 ? top! : `${held.length} held, mostly: ${top}`) : `${moving(items.length - held.length)}${held.length ? ` · ${held.length} held${reasons.size === 1 ? `: ${top}` : ""}` : ""}`;
     return { key, count: items.length, detail, state, items };
   };
   const stages = [
@@ -220,10 +244,13 @@ export function pipelineView(i: PipelineInput): PipelineView {
     stage("building", building, (n) => `${count(n, "builder")} at work`),
     stage("reviewing", reviewing, (n) => `${n} in review or checks`),
     stage("ready", ready, (n) => [inLine.length ? `${inLine.length} in line` : "", n > inLine.length ? `${n - inLine.length} ${i.config.merge.auto ? "kept for you" : "for you to merge"}` : ""].filter(Boolean).join(" · ")),
-    stage("merged", merged, () => mergedLine(today, auto, window)),
+    ...(i.shipped
+      ? [stage("merged", merged, toShip, "nothing waiting to go live"), stage("live", live, () => mergedLine(today, auto, window))]
+      : [stage("merged", merged, () => mergedLine(today, auto, window))]),
   ];
   Object.assign(stages.at(-1)!, { window, figures: { day: today, auto } });
-  return { stages, merged: { day, week: merged.length, auto } };
+  // Every merge of the week, live or not, by when it merged.
+  return { stages, merged: { day: dayOf(week), week: week.length, auto: autoOf(week) } };
 }
 
 const EMPTY: Record<StageKey, string> = {
@@ -233,4 +260,5 @@ const EMPTY: Record<StageKey, string> = {
   reviewing: "nothing under review",
   ready: "nothing to merge",
   merged: "nothing merged",
+  live: "nothing live this week",
 };

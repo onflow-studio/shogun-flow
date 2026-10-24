@@ -8,6 +8,7 @@ export const STAGE_HUES: Record<StageKey, string> = {
   reviewing: "#8C9EFF",
   ready: "#EDE95C",
   merged: "#39FF9E",
+  live: "#A6E22E",
 };
 
 /** A stage's hue, as the CSS token a page puts in `color`, `background` or `--hue`. */

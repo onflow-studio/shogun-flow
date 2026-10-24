@@ -183,16 +183,25 @@ export function NextRow({ next, project }: { next: NextView; project?: string })
   );
 }
 
-/** The window merged's count covers, for the head of the section its strip is in: `merged this week`. */
+/**
+ * The window the last stage's count covers, for the head of the section its strip is in: `merged this week`, or `live
+ * this week` while deploys are followed. Over projects that do and projects that do not, both carry one: `merged and
+ * live this week`, or each with its own when they differ.
+ */
 export function MergedWindow({ stages }: { stages: StageSummary[] }) {
-  const window = stages.find((s) => s.key === "merged")?.window;
-  return window ? <span className="text-11 text-muted" data-merged-window>merged {window}</span> : null;
+  const named = stages.filter((s) => s.window);
+  if (!named.length) return null;
+  const text = named.every((s) => s.window === named[0]!.window) ? `${named.map((s) => s.key).join(" and ")} ${named[0]!.window}` : named.map((s) => `${s.key} ${s.window}`).join(" · ");
+  return <span className="text-11 text-muted" data-merged-window>{text}</span>;
 }
 
-/** The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. */
+/**
+ * The stage strip: each stage's count, coloured by its state; `href` names the page a stage opens, if any. On a phone
+ * two across, the last of an odd count (live after merged, or planning off) across both.
+ */
 export function Strip({ stages, href }: { stages: StageSummary[]; href?: (key: StageSummary["key"]) => string | undefined }) {
   return (
-    <nav className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-px border-b border-border bg-border" aria-label="stages">
+    <nav className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-px border-b border-border bg-border max-md:grid-cols-2 max-md:[&>*:last-child:nth-child(odd)]:col-span-2" aria-label="stages">
       {stages.map((s) => (
         <StagePane key={s.key} s={s} href={href?.(s.key)} />
       ))}
@@ -208,7 +217,7 @@ export function stageFacts(s: StageSummary | undefined): string[] {
 
 /**
  * One stage: a hue edge on top (moving while the stage moves), the count in its hue, and, on a stage agents work in,
- * their orb beside it while it moves. Merged glows green for a moment when its count goes up.
+ * their orb beside it while it moves. Merged, and live, glow green for a moment when the count goes up.
  */
 export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
   const moving = s.state === "moving";
@@ -216,7 +225,7 @@ export function StagePane({ s, href }: { s: StageSummary; href?: string }) {
   const previous = useRef(s.count);
   const [glow, setGlow] = useState(false);
   useEffect(() => {
-    if (s.key === "merged" && s.count > previous.current) setGlow(true);
+    if ((s.key === "merged" || s.key === "live") && s.count > previous.current) setGlow(true);
     previous.current = s.count;
   }, [s.key, s.count]);
 

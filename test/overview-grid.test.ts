@@ -8,6 +8,7 @@ import type { ProjectRow } from "../src/web/api.ts";
 // The board names a project in its links once it serves more than one; here it always does.
 vi.mock("../src/web/api.ts", async (original) => ({ ...(await original<typeof import("../src/web/api.ts")>()), link: (path: string, project?: string) => (project ? `#/p/${project}${path}` : `#${path}`) }));
 const { DigestFold, MachineBar, Overview, StageGrid, Status } = await import("../src/web/Overview.tsx");
+const { MergedWindow } = await import("../src/web/Home.tsx");
 
 const stage = (key: StageSummary["key"], count: number, state: StageSummary["state"] = count ? "moving" : "empty", detail = ""): StageSummary => ({ key, count, state, detail });
 const stages = (over: Partial<Record<StageSummary["key"], StageSummary>>): StageSummary[] =>
@@ -106,6 +107,35 @@ describe("the overview's projects × stages grid", () => {
     const d = new DOMParser().parseFromString(renderToStaticMarkup(h(StageGrid, { stages: stages({}), projects: touched, inInbox: () => 0, needs: 0, stopped: 0 })), "text/html");
     expect(d.querySelector("[data-figure='per pr']")!.children[1]!.textContent).toBe("1");
     expect([...d.querySelectorAll("[data-col='per-pr']")].map((x) => x.textContent)).toEqual(["0.5", "2"]);
+  });
+});
+
+describe("the live stage on the grid, while a project follows deploys", () => {
+  const live = { ...stage("live", 4, "moving", "1 today"), window: "this week", figures: { day: 1, auto: 0 } };
+  const mergedWith = { ...stage("merged", 3, "moving", "3 today"), window: "this week", figures: { day: 3, auto: 0 } };
+  const shipping = [
+    row("acme/widgets", [...stages({ merged: stage("merged", 1, "moving", "1 deploying") }), live]),
+    row("acme/gadgets", stages({ merged: mergedWith })),
+  ];
+  const all = combinePipelines(shipping.map((r) => r.pipeline)).stages;
+  const grid = new DOMParser().parseFromString(renderToStaticMarkup(h(StageGrid, { stages: all, projects: shipping, inInbox: () => 0, needs: 0, stopped: 0 })), "text/html");
+  const at = (project: string, key: string) => grid.querySelector(`[data-grid-row="${project}"] [data-cell="${key}"]`) as HTMLAnchorElement;
+
+  it("adds a live column after merged, its cells opening Done, empty for a project that does not follow deploys", () => {
+    expect([...grid.querySelectorAll("[data-head] [data-stage]")].map((x) => x.getAttribute("data-stage"))).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged", "live"]);
+    expect(at("acme/widgets", "live").getAttribute("href")).toBe("#/p/acme/widgets/done");
+    expect(at("acme/widgets", "live").getAttribute("data-explain")).toBe("stage:live");
+    expect(at("acme/gadgets", "live").getAttribute("data-state")).toBe("empty");
+    expect(grid.querySelector('[data-head] [data-stage="live"]')!.getAttribute("href")).toBe("#/done");
+  });
+
+  it("names the window of the stage that carries it: live's, or both over projects that do and do not follow deploys", () => {
+    const head = (s: StageSummary[]) => renderToStaticMarkup(h(MergedWindow, { stages: s })).replace(/<[^>]+>/g, "");
+    expect(head(stages({ merged: mergedWith }))).toBe("merged this week");
+    expect(head([...stages({ merged: stage("merged", 1) }), live])).toBe("live this week");
+    expect(head(all)).toBe("merged and live this week");
+    expect(head([...stages({ merged: { ...mergedWith, window: "since the project started, 3 days" } }), live])).toBe("merged since the project started, 3 days · live this week");
+    expect(head(stages({}))).toBe("");
   });
 });
 
