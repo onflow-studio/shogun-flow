@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HomeConfigSchema } from "../src/home.ts";
-import { LOCAL_HOST, normalHost, REMOTE_HEADER, remoteAllowed, remoteInstructions, remoteLine, type RemoteConfig } from "../src/remote.ts";
+import { boardLink, boardLinks, LOCAL_HOST, normalHost, REMOTE_HEADER, remoteAllowed, remoteInstructions, remoteLine, type RemoteConfig } from "../src/remote.ts";
 
 const off: RemoteConfig = { on: false, hosts: [], header: REMOTE_HEADER, allow: [] };
 const on: RemoteConfig = { on: true, hosts: ["Board.Example-Net.ts.net"], header: REMOTE_HEADER, allow: ["owner@example.com"] };
@@ -42,6 +42,22 @@ describe("remote access", () => {
     expect(ssh.command).toBe("ssh -N -L 4712:127.0.0.1:4712 <machine>");
     expect(ssh.lines[0]).toContain("http://127.0.0.1:4712");
     for (const i of [mesh, ssh]) expect(JSON.stringify(i)).not.toMatch(/tailscale|example\.com|\.ts\.net/);
+  });
+
+  it("says each way of serving lets a device in once, through a link", () => {
+    expect(remoteInstructions(4700, "mesh").lines.join("\n")).toContain("link each device once: link another browser on the Machine page");
+    expect(remoteInstructions(4700, "ssh").lines.join("\n")).toContain("shogun-flow open --print");
+  });
+
+  it("puts a key in a link for this machine, and for each host on the list only while remote access is on", () => {
+    const key = "c".repeat(64);
+    expect(boardLink("http://127.0.0.1:4700/", key)).toBe(`http://127.0.0.1:4700/?key=${key}`);
+    expect(boardLinks(4700, key, off)).toEqual([{ where: "this machine", url: `http://127.0.0.1:4700/?key=${key}` }]);
+    expect(boardLinks(4700, key, { ...on, hosts: ["Board.Example-Net.ts.net:443", "board.example-net.ts.net", "other.example-net.ts.net:8443"] })).toEqual([
+      { where: "this machine", url: `http://127.0.0.1:4700/?key=${key}` },
+      { where: "board.example-net.ts.net", url: `https://board.example-net.ts.net/?key=${key}` },
+      { where: "other.example-net.ts.net:8443", url: `https://other.example-net.ts.net:8443/?key=${key}` },
+    ]);
   });
 
   it("puts the state in one line: off, on with nothing listed, on and used", () => {

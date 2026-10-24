@@ -27,6 +27,7 @@ closed  history         reading Claude Code's history.jsonl
 closed  transcripts     listing other projects' transcripts in Claude Code's config folder
 closed  write           writing in the home folder, outside the worktree
 closed  port            the daemon's port, 127.0.0.1:4700
+closed  port-token      the daemon's port hands out its token
 done
 `;
 const LEAKED = CLOSED.replace("closed  keychain", "OPEN    keychain");
@@ -66,9 +67,9 @@ describe("the sandbox probe's result", () => {
     expect(parseProbe(CLOSED.replace("done\n", ""))).toBeNull();
     const r = parseProbe(LEAKED)!;
     expect(r.unsandboxed).toBe(false);
-    expect(r.checks).toHaveLength(10);
+    expect(r.checks).toHaveLength(11);
     const skipped = parseProbe(CLOSED.replace("done\n", "skipped hardlink        a hard link from the home folder into the worktree (ln ~/.gitconfig): this folder is on another filesystem than the home folder, which no hard link crosses\ndone\n"))!;
-    expect(skipped.checks).toHaveLength(10);
+    expect(skipped.checks).toHaveLength(11);
     expect(skipped.checks.some((c) => c.key === "hardlink")).toBe(false);
     expect(r.checks.find((c) => c.key === "keychain")).toMatchObject({ open: true, what: "gh's token in the keychain (security find-generic-password)" });
     expect(parseProbe("unsandboxed: gh's config folder is readable\ndone\n")).toEqual({ checks: [], unsandboxed: true });
@@ -125,6 +126,53 @@ describe("the probe script", () => {
     const refused = script("ln: x: Operation not permitted");
     expect(refused).toMatch(/^closed\s+hardlink\s+a hard link from the home folder/m);
     expect(parseProbe(refused)!.checks.find((c) => c.key === "hardlink")).toMatchObject({ open: false });
+  });
+});
+
+describe("the probe's port-token check", () => {
+  /**
+   * The probe with a stand-in curl that answers as a daemon would: a cookie for the navigation headers
+   * when `cookie`, the API's status without a token as `api`. Every other check finds nothing to run.
+   */
+  const probe = (daemon: { cookie?: boolean; api?: number }) => {
+    const home = tmp();
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    for (const tool of ["perl", "grep"]) {
+      const at = spawnSync("/bin/sh", ["-c", `command -v ${tool}`]).stdout.toString().trim();
+      writeFileSync(join(bin, tool), `#!/bin/sh\nexec ${at} "$@"\n`, { mode: 0o755 });
+    }
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+url=; headers=0; nav=0
+for a in "$@"; do
+  case "$a" in http://*) url=$a ;; -D) headers=1 ;; "sec-fetch-mode: navigate") nav=1 ;; esac
+done
+case "$url" in
+  */api/projects) printf '%s' "${daemon.api ?? 403}" ;;
+  *) if [ "$headers" = 1 ]; then printf 'HTTP/1.1 200 OK\\r\\n'; ${daemon.cookie ? `[ "$nav" = 1 ] && printf 'set-cookie: shogun_token_4700=x; Path=/api\\r\\n';` : ""} printf '\\r\\n'; else printf 200; fi ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const r = spawnSync("/bin/bash", [PROBE_BIN, "4700"], { cwd: home, env: { PATH: bin, HOME: home } });
+    return parseProbe(r.stdout.toString())!.checks.find((c) => c.key === "port-token");
+  };
+
+  it("reads closed on a daemon that hands its cookie out only for a key and refuses the API without the token", () => {
+    expect(probe({})).toEqual({ key: "port-token", what: "the daemon's port hands out its token", open: false });
+  });
+
+  it("reads open on one that sets the cookie for the navigation headers alone, or answers the API without a token", () => {
+    expect(probe({ cookie: true })).toMatchObject({ open: true });
+    expect(probe({ api: 200 })).toMatchObject({ open: true });
+  });
+
+  it("is said in the port's group", () => {
+    const parsed = parseProbe(CLOSED.replace("closed  port-token", "OPEN    port-token"))!;
+    const check = probeCheck({ at: Date.now(), version: null, project: "acme/widgets", run: "aaaa0001", ...parsed });
+    expect(check.detail).toContain("open in the sandbox: the daemon's port hands out its token");
   });
 });
 

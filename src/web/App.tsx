@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isKind, KIND_NAMES } from "../activity.ts";
+import { NOT_LET_IN } from "../remote.ts";
 import { Activity } from "./Activity.tsx";
 import { AddRepo } from "./AddRepo.tsx";
 import { Development } from "./Development.tsx";
@@ -73,7 +74,7 @@ const KEYS: Array<{ key: string; view: View }> = [
 export function App() {
   const route = useRoute();
   const picked = route.project ?? route.filter ?? null;
-  const { state, overview, projects, offline, empty, outdated, tick, reload, setTeam } = useBoard(picked);
+  const { state, overview, projects, offline, locked, empty, outdated, tick, reload, setTeam } = useBoard(picked);
   // "later" hides the reload banner until the page loads again.
   const [later, setLater] = useState(false);
   const many = projects.length > 1;
@@ -248,6 +249,13 @@ export function App() {
   );
   const nav = <Nav view={view} id={id} project={across ? (route.filter ?? null) : picked} projects={projects} overview={overview} folded={folded} onFold={fold} foot={helpButton} />;
 
+  // A browser the guard refuses was never let in: one line says how, in place of the board and its errors.
+  if (locked)
+    return (
+      <div className="grid h-full place-items-center" data-locked>
+        <Empty title={NOT_LET_IN.replace("shogun-flow open", "`shogun-flow open`")} />
+      </div>
+    );
   // After a switch, the old project's state stays until the new one arrives: show loading instead.
   const stale = !!state && !!route.project && projects.includes(route.project) && state.project !== route.project;
   // No repository served at all: the board opens on adding one, as a project being set up.
