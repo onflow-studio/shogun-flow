@@ -12,6 +12,7 @@ The first release: a local control plane for coding agents. Issues marked ready 
 - `shogun-flow install` keeps the daemon running with a launchd agent (macOS) or a systemd user unit (Linux).
 - The daemon's log, `~/.shogun/daemon.log`, says what each pass decided: what started and why nothing did, each run's start and end, reviews, merges, ci-fixers and hand-overs, every error with its stack, the sweep and the machine sleeping. `shogun-flow status` shows its last lines.
 - Agent sessions live in tmux, so stopping or restarting the daemon never stops a run.
+- The board's port gives nothing away: the daemon's token reaches a browser only through a link good once, for ten minutes, which `shogun-flow start` and `shogun-flow open` open (`open --print` prints it, for a browser elsewhere) and the Machine page makes for another device; the browser swaps it for a cookie that lasts a year and is renewed as it is used. A request that only looks like a browser's navigation gets no cookie, locally or through the proxy, and the sandbox probe checks it (`port-token`). After upgrading, open the board once with `shogun-flow open`.
 - macOS and Linux (WSL on Windows); `doctor` on Windows says it is not supported and to use WSL. The README says how to upgrade and how to remove it, with what stays behind.
 
 ### The work

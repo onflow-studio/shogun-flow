@@ -46,7 +46,8 @@ import { SECRET_NAMES } from "../secretfiles.ts";
 import { SecretStore } from "../secrets.ts";
 import { serviceEnv, serviceFile } from "../service.ts";
 import { autoMergeHere, isStarted, permissionsHere } from "../setup.ts";
-import { daemonToken, runSecret, TOKEN_HEADER } from "../token.ts";
+import { BoardKeys, daemonToken, runSecret, TOKEN_HEADER } from "../token.ts";
+import { boardLink } from "../remote.ts";
 import { makeApi, type Served } from "./api.ts";
 import { holdMusic } from "../music.ts";
 
@@ -62,6 +63,8 @@ const TMUX_SOCKET = process.env.SHOGUN_TMUX_SOCKET || "shogun";
 
 export interface Daemon {
   url: string;
+  /** The board's address with a one-time key that lets the browser opening it in (`BoardKeys`). */
+  link(): string;
   /** The projects served, with their dispatch mode and whether they were started; a new one is set up on the board first. */
   projects: Array<{ project: string; repo: string; mode: Mode; started: boolean }>;
   /** Repositories on the list that could not be served, and why. */
@@ -96,6 +99,14 @@ export async function reloadDaemon(daemon: { port: number; token?: string }): Pr
   } catch {
     return false;
   }
+}
+
+/** The board's address with a one-time key the running daemon mints (`POST /api/board/key`) for the token in its file. */
+export async function linkFromDaemon(daemon: { port: number; token?: string }): Promise<string> {
+  const r = await fetch(`http://127.0.0.1:${daemon.port}/api/board/key`, { method: "POST", headers: { "content-type": "application/json", [TOKEN_HEADER]: daemon.token ?? "" }, body: "{}", signal: AbortSignal.timeout(30_000) });
+  const body = (await r.json().catch(() => ({}))) as { key?: string; error?: string };
+  if (!r.ok || !body.key) throw new Error(body.error ?? `the daemon answered ${r.status}`);
+  return boardLink(`http://127.0.0.1:${daemon.port}`, body.key);
 }
 
 /** Sets (or clears, with null) the owner's note to every agent of the repository at `repo`, through the running daemon; the line it answers. */
@@ -146,6 +157,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   };
   const secrets = new SecretStore(homeFiles.secrets);
   const token = daemonToken(homeFiles.token);
+  // The one-time keys that let a browser in: the API swaps one for the cookie, and `link` mints one in process.
+  const keys = new BoardKeys();
   const sessions = new Tmux(TMUX_SOCKET);
   const agents = makeAgents();
   const node = shq(process.execPath);
@@ -739,6 +752,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   // ---- API ----
   const app = makeApi({
     db,
+    keys,
+    port: () => port,
     music: (hold) =>
       holdMusic(hold).catch((e: Error) => {
         log.error(`Radio Flow ${hold ? "hold" : "release"}`, e);
@@ -789,6 +804,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
 
   return {
     url: `http://127.0.0.1:${port}`,
+    link: () => boardLink(`http://127.0.0.1:${port}`, keys.mint().key),
     projects: ordered().map((p) => ({ project: p.project, repo: p.repo, mode: mode(p.project), started: isStarted(db, p.project) })),
     problems,
     stop: async () => {

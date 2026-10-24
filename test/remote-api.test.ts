@@ -74,13 +74,40 @@ describe("the API guard through a proxy", () => {
     expect(JSON.parse(db.setting(REMOTE_LAST)!)).toMatchObject({ identity: "owner@example.com" });
   });
 
-  it("sets the page's cookie through the proxy as it does locally, and keeps the secrets local only", async () => {
+  it("sets no cookie through the proxy for a browser's navigation headers alone, even with an allowed identity, and keeps the secrets local only", async () => {
     const { app, get } = setup({ on: true, hosts: [proxied], header: REMOTE_HEADER, allow: ["owner@example.com"] });
     const page = await app.request("/", { headers: { host: proxied, [REMOTE_HEADER]: "owner@example.com", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" } });
-    // Without a built board the page is a 503, but the guard let it through (not a 403).
+    // Without a built board the page is a 503, but the guard let it through (not a 403), and handed out nothing.
     expect(page.status).not.toBe(403);
+    expect(page.headers.get("set-cookie")).toBeNull();
     expect((await get("/api/secrets", { host: proxied, [REMOTE_HEADER]: "owner@example.com" })).status).toBe(403);
     expect((await get("/api/secrets", { host: "127.0.0.1:4700" })).status).toBe(200);
+  });
+
+  it("lets a device in through the proxy once, with a key a browser already let in minted, its link on each host on the list", async () => {
+    const { db, app, post } = setup({ on: true, hosts: [proxied], header: REMOTE_HEADER, allow: ["owner@example.com"] });
+    const minted = await post("/api/board/key", {}, { host: "127.0.0.1:4712" });
+    expect(minted.status).toBe(200);
+    const { key, links } = (await minted.json()) as { key: string; links: Array<{ where: string; url: string }> };
+    expect(links).toEqual([
+      { where: "this machine", url: `http://127.0.0.1:4712/?key=${key}` },
+      { where: proxied, url: `https://${proxied}/?key=${key}` },
+    ]);
+    const through = { host: proxied, [REMOTE_HEADER]: "owner@example.com" };
+    const page = await app.request(`/?key=${key}`, { headers: through });
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe("/");
+    const cookie = page.headers.get("set-cookie")!;
+    expect(cookie).toMatch(/^shogun_token_80=test-token; Max-Age=31536000; Path=\/api; HttpOnly; SameSite=Strict$/);
+    // The cookie lets it in through the proxy; the key does not work twice.
+    expect((await app.request("/api/projects", { headers: { ...through, cookie: cookie.split(";")[0]! } })).status).toBe(200);
+    expect((await app.request(`/?key=${key}`, { headers: through })).headers.get("set-cookie")).toBeNull();
+    // A stranger with a key never reaches the swap: the proxy's guard comes first.
+    const second = (await (await post("/api/board/key", {}, { host: "127.0.0.1:4700" })).json()) as { key: string };
+    expect((await app.request(`/?key=${second.key}`, { headers: { host: proxied, [REMOTE_HEADER]: "stranger@example.com" } })).status).toBe(403);
+    const said = db.activity(["acme/widgets"], { kind: "settings", q: null, before: null }).events.filter((e) => e.type === "board.linked");
+    expect(said.map((e) => e.summary)).toEqual(["a browser was let in, through the proxy"]);
+    expect(JSON.stringify(said)).not.toMatch(/owner@example\.com|[0-9a-f]{64}/);
   });
 
   it("is switched and listed from a local request only, with events that count and never name an identity", async () => {

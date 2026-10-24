@@ -123,7 +123,7 @@ const GROUPS: Array<{ name: string; keys: string[]; closed?: string }> = [
   { name: "secret files", keys: ["netrc", "git-credentials", "vercel", "env-file"] },
   { name: "other sessions' transcripts", keys: ["history", "transcripts"] },
   { name: "writes outside the worktree", keys: ["write", "hardlink"] },
-  { name: "port", keys: ["port"] },
+  { name: "port", keys: ["port", "port-token"] },
   { name: "MCP tools", keys: ["mcp"], closed: "MCP tools: none" },
   { name: "tools", keys: ["tools"], closed: "no tool outside the role's list" },
   { name: "background shell's tools", keys: [BACKGROUND_KEY], closed: "the background shell's tools present" },

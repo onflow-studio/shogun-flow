@@ -45,7 +45,11 @@ export function remoteInstructions(port: number, kind: RemoteKind): RemoteInstru
       kind,
       title: "an SSH tunnel",
       command: `ssh -N -L ${port}:127.0.0.1:${port} <machine>`,
-      lines: [`then open http://127.0.0.1:${port} on the device the tunnel runs from: it arrives as local and needs nothing else`, "the tunnel is the only door: close it and the board is local again"],
+      lines: [
+        `then open http://127.0.0.1:${port} on the device the tunnel runs from: it arrives as local and needs nothing else`,
+        "let its browser in once: open there the link shogun-flow open --print gives on this machine, or the one link another browser makes on the Machine page",
+        "the tunnel is the only door: close it and the board is local again",
+      ],
     };
   }
   return {
@@ -56,8 +60,26 @@ export function remoteInstructions(port: number, kind: RemoteKind): RemoteInstru
       "the mesh VPN serves the board on this machine's private name, to the devices on your network, with TLS of its own",
       "add that name (as the browser sends it in Host, the port when not 443) to the hosts list, and the identities the proxy puts in its identity header to the allow list",
       "turn remote access on; without the host and an identity on the list, the guard refuses every request from the proxy",
+      "link each device once: link another browser on the Machine page of a browser already let in, and open the link on the device",
     ],
   };
+}
+
+/** What the guard answers a request that is not the board's own. */
+export const NOT_ALLOWED = "not allowed: the board's API answers the board only";
+
+/** What a browser that was never let in shows in place of the board. */
+export const NOT_LET_IN = "this browser is not let in: run shogun-flow open in a terminal, or link it from the Machine page of a browser that is";
+
+/** The address that swaps a one-time key for the board's cookie (`GET /?key=<key>`). */
+export function boardLink(base: string, key: string): string {
+  return `${base.replace(/\/+$/, "")}/?key=${key}`;
+}
+
+/** Where a key lets a browser in: this machine, then each host on the proxy's list while remote access is on (https, as a mesh VPN serves it). */
+export function boardLinks(port: number, key: string, remote: RemoteConfig): Array<{ where: string; url: string }> {
+  const hosts = remote.on ? [...new Set(remote.hosts.map(normalHost).filter(Boolean))] : [];
+  return [{ where: "this machine", url: boardLink(`http://127.0.0.1:${port}`, key) }, ...hosts.map((h) => ({ where: h, url: boardLink(`https://${h}`, key) }))];
 }
 
 export const REMOTE_KINDS: RemoteKind[] = ["mesh", "ssh"];
