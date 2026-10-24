@@ -70,8 +70,8 @@ import { chartRoles } from "../chart.ts";
 import { floorView, HOUR_MS, pulseBins, pulseSince } from "../floor.ts";
 import { branchExists, leaves, uncommitted } from "../uncommitted.ts";
 import { serviceLine, serviceStatus, type ServiceStatus } from "../service.ts";
-import { ENDED_GRACE_MS, runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
-import { LOCAL_HOST, REMOTE_LAST, remoteAllowed, remoteInstructions, remoteLine, type RemoteLast } from "../remote.ts";
+import { BOARD_COOKIE_DAYS, BoardKeys, ENDED_GRACE_MS, runSecret, same, tokenCookie, TOKEN_HEADER } from "../token.ts";
+import { boardLinks, LOCAL_HOST, NOT_ALLOWED, REMOTE_LAST, remoteAllowed, remoteInstructions, remoteLine, type RemoteLast } from "../remote.ts";
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json", ".png": "image/png" };
 
@@ -99,6 +99,10 @@ export interface ApiDeps {
   db: Db;
   /** The daemon's token: every request to the API carries it, or its run's secret on that run's hooks. */
   token: string;
+  /** The one-time keys that let a browser in; the daemon's own, so its CLI can mint one in process. A store of the API's own when left out. */
+  keys?: BoardKeys;
+  /** The port the daemon listens on, for the links a key goes in; the home config's when left out. */
+  port?(): number;
   sessions: Sessions;
   projects(): Served[];
   /** Repositories on the list that could not be served, and why. */
@@ -169,11 +173,15 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const heartbeat = (p: Served) => ({ startedAt, lookedAt: p.plan?.at ?? null, nextAt: p.plan ? p.plan.at + p.config.dispatch.intervalSec * 1000 : null, woke: d.woke?.() ?? null, limit: limitOf(p, Date.now())?.line ?? null });
 
+  const keys = d.keys ?? new BoardKeys();
+  /** The board's cookie, with its full age: set for a key, and again on each use so a board in use keeps it. */
+  const giveCookie = (c: Context) => setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api", maxAge: BOARD_COOKIE_DAYS * 86_400 });
+
   // Agents run with their prompts off, so nothing but this machine's own board may talk to the
   // daemon: local Host only (DNS rebinding), the daemon's token on every request to the API (the
-  // board's in its cookie, the CLI's in the header; a session's hooks carry their run's secret
-  // instead, good for that run only), no request a browser marks as coming from another site, same
-  // origin on every method, JSON bodies only (no form posts).
+  // board's in its cookie, set only for a one-time key; the CLI's in the header; a session's hooks
+  // carry their run's secret instead, good for that run only), no request a browser marks as coming
+  // from another site, same origin on every method, JSON bodies only (no form posts).
   app.use("*", async (c, next) => {
     const host = c.req.header("host") ?? "";
     // A local Host as always; through the owner's proxy (`remote` on, the host on the list, an allowed identity in the proxy's header) the same guard follows.
@@ -184,19 +192,37 @@ export function makeApi(d: ApiDeps): Hono {
     if (c.req.path.startsWith("/api/") && site && site !== "same-origin" && site !== "none") return c.json({ error: NOT_ALLOWED }, 403);
     const origin = c.req.header("origin");
     if (origin && origin !== `http://${host}` && origin !== `https://${host}` && origin !== d.devOrigin) return c.json({ error: NOT_ALLOWED }, 403);
-    if (c.req.path.startsWith("/api/") && !allowed(c)) return c.json({ error: NOT_ALLOWED }, 403);
+    const by = c.req.path.startsWith("/api/") ? caller(c) : null;
+    if (c.req.path.startsWith("/api/") && !by) return c.json({ error: NOT_ALLOWED }, 403);
     if (c.req.method !== "GET" && !(c.req.header("content-type") ?? "").includes("application/json") && !(c.req.path === "/api/transcribe" && /^audio\//i.test(c.req.header("content-type") ?? ""))) return c.json({ error: NOT_ALLOWED }, 415);
+    // Every browser carries the same cookie, so it is set again on each use rather than once an hour: a limit
+    // the daemon kept could keep renewing one browser and never another.
+    if (by === "cookie") giveCookie(c);
     await next();
   });
-  /** The token, in the board's cookie or the CLI's header, or a session's own secret on its own hooks (and HR's on its `shogun-hr` calls). */
-  function allowed(c: Context): boolean {
-    if (same(getCookie(c, tokenCookie(c.req.header("host") ?? "")), d.token)) return true;
+  /**
+   * Who is calling: the board, with the token in its cookie; the CLI (or a Jarvis tool), with it in the
+   * header; a session, with its own secret on its own hooks (and HR's on its `shogun-hr` calls); null for anyone else.
+   */
+  function caller(c: Context): "cookie" | "token" | "secret" | null {
+    if (same(getCookie(c, tokenCookie(c.req.header("host") ?? "")), d.token)) return "cookie";
     const given = c.req.header(TOKEN_HEADER);
-    if (same(given, d.token)) return true;
+    if (same(given, d.token)) return "token";
     const [, kind, id] = c.req.path.match(/^\/api\/(hooks|hr)\/([^/]+)\/./) ?? [];
-    if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return false;
-    return same(given, runSecret(d.token, id)) && !endedLongAgo(id);
+    if (!kind || !id || (kind === "hr" && !id.startsWith(HR_PREFIX))) return null;
+    return same(given, runSecret(d.token, id)) && !endedLongAgo(id) ? "secret" : null;
   }
+
+  // A key that lets one more browser in, for the CLI (`shogun-flow open`) or a browser already let in
+  // (the Machine page's "link another browser"): the daemon's token only, never a session's secret.
+  app.post("/api/board/key", (c) => {
+    const by = caller(c);
+    if (by !== "cookie" && by !== "token") return c.json({ error: NOT_ALLOWED }, 403);
+    const { key, expires } = keys.mint();
+    const host = c.req.header("host") ?? "";
+    const port = LOCAL_HOST.test(host) ? Number(host.slice(host.lastIndexOf(":") + 1)) : (d.port?.() ?? d.home().port);
+    return c.json({ key, expires, links: boardLinks(port, key, d.home().remote) }, 200, { "cache-control": "no-store" });
+  });
   /** The last use through the proxy, kept once a minute at most: the identity and when, for the Machine page. */
   let remoteNoted = 0;
   function noteRemoteUse(identity: string): void {
@@ -2339,6 +2365,15 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.get("*", (c) => {
     if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
+    // A one-time key the owner minted swaps for the cookie, and the address drops it at once, out of the
+    // history; a missing, used or expired one gets the page and no cookie.
+    if (c.req.path === "/" && keys.take(c.req.query("key"))) {
+      giveCookie(c);
+      const local = LOCAL_HOST.test(c.req.header("host") ?? "");
+      for (const p of d.projects()) db.addEvent(p.project, null, "owner", "board.linked", `a browser was let in, ${local ? "on this machine" : "through the proxy"}`);
+      c.header("cache-control", "no-store");
+      return c.redirect("/", 303);
+    }
     const rel = normalize(c.req.path).replace(/^(\.\.[/\\])+/, "");
     const file = join(webDir, rel);
     const target = file.startsWith(webDir) && extname(file) && existsSync(file) ? file : join(webDir, "index.html");
@@ -2346,16 +2381,11 @@ export function makeApi(d: ApiDeps): Hono {
     // The page is asked for again each time, so a new build shows on a plain reload; the files it
     // names carry their content's hash, so they never change and are kept for good.
     const hashed = target.startsWith(join(webDir, "assets") + sep);
-    // The page hands the board the token in a cookie only its requests to the API carry, never in
-    // its text, and only to a browser's own navigation (a plain fetch of the page gets none); no
-    // page may hold it in a frame.
+    // The page never carries the token, in its text or a cookie: only a key swapped above sets the cookie,
+    // which the board's requests to the API carry. No page may hold it in a frame.
     c.header("x-frame-options", "DENY");
     c.header("content-security-policy", "frame-ancestors 'none'");
-    if (target === join(webDir, "index.html")) {
-      if (c.req.header("sec-fetch-dest") === "document" && c.req.header("sec-fetch-mode") === "navigate")
-        setCookie(c, tokenCookie(c.req.header("host") ?? ""), d.token, { httpOnly: true, sameSite: "Strict", path: "/api" });
-      return c.html(readFileSync(target, "utf8"), 200, { "cache-control": "no-cache" });
-    }
+    if (target === join(webDir, "index.html")) return c.html(readFileSync(target, "utf8"), 200, { "cache-control": "no-cache" });
     return c.body(readFileSync(target), 200, { "content-type": TYPES[extname(target)] ?? "application/octet-stream", "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache" });
   });
 
@@ -2410,9 +2440,6 @@ const MARK_MAX = 50;
 const ISSUE_ID = /^[\w-]{1,64}$/;
 /** An issue's description is sent whole up to here (the card endpoint's `body`): well above any real issue. */
 export const ISSUE_BODY_MAX = 64 * 1024;
-
-/** What the guard answers a request that is not the board's own. */
-const NOT_ALLOWED = "not allowed: the board's API answers the board only";
 
 /** A patch on the config: objects merge, null takes a field out so its default applies. */
 function merge(base: unknown, patch: unknown): unknown {

@@ -17,6 +17,7 @@ import { PKG_ROOT } from "../paths.ts";
 import { SECRET_FILE, SPOOL_FILES } from "../core/rundir.ts";
 import { INSTALLED, SECRET_NAMES, TOOLCHAINS, trackedSecrets } from "../secretfiles.ts";
 import { envFileLines, GIT_SAFE, grantLines, shq, workdirLines } from "./exec.ts";
+import { checkedOut } from "./submodules.ts";
 
 /** What a resumed conversation is told, so it goes on instead of waiting for input. */
 const RESUMED = "Your session ended unexpectedly and was started again. Check git status, git log and the open pull request, then carry on where you left off.";
@@ -260,7 +261,7 @@ export function binFolders(path: string, open: string[]): string[] {
  * SHOGUN_HOME puts it; the project's environment file; every run's folder (`closedDirs`), where each
  * keeps its hook secret; and the run's own files (`own`), which say what the session may do. Claude Code gets them as file rules, a Codex session's guard as `--closed`.
  */
-export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | null = null, ownGitDir: string | null = null): ClosedPaths {
+export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | null = null, ownGitDir: string | null = null, submodules: Array<{ path: string; gitDir: string }> = []): ClosedPaths {
   const home = req.env.SHOGUN_PORT_FILE ? dirname(req.env.SHOGUN_PORT_FILE) : null;
   const unreadable = [
     ...(home ? ["secrets.json", "daemon.json", "token"].map((f) => join(home, f)) : []),
@@ -274,7 +275,7 @@ export function closedPaths(req: LaunchRequest, own: string[], gitDir: string | 
   const config = configClosed(claudeConfigDirs(req), req.workdir);
   return {
     read: [...CLOSED, ...config.read, ...daemonHome, ...unreadable],
-    write: [...CLOSED, ...config.write, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir)],
+    write: [...CLOSED, ...config.write, ...daemonHome, ...[...own, SECRET_FILE, ...RUN_OWNED].map((f) => `${req.runDir}/${f}`), ...packageParts(req.workdir), ...gitSetup(req.workdir, gitDir, ownGitDir, submodules)],
     open: config.open,
     tools: config.tools,
   };
@@ -299,12 +300,16 @@ export const RUN_OWNED = ["spool.jsonl", "spool.taken.jsonl", "transcript", PROB
  * git folder (`.git` in the worktree, `commondir` and `gitdir` in its own folder there), which could
  * send git to a folder with a config of the session's making. The daemon runs git in the worktree,
  * and gh and git's remote commands run outside the sandbox, so none of it is the session's to change.
+ * The same for each submodule checked out (`checkedOut`): its git folder's config, pointers, hooks
+ * and `info/`, and its `.git` in the worktree; its objects, refs, index and HEAD stay the session's,
+ * under the worktree's own folder, so a commit in it works as in the worktree.
  */
-function gitSetup(workdir: string, gitDir: string | null, ownGitDir: string | null): string[] {
+function gitSetup(workdir: string, gitDir: string | null, ownGitDir: string | null, submodules: Array<{ path: string; gitDir: string }> = []): string[] {
   return [
     `${workdir}/.git`,
     ...(gitDir ? [`${gitDir}/config`, `${gitDir}/config.worktree`, `${gitDir}/hooks/**`] : []),
     ...(ownGitDir && ownGitDir !== gitDir ? ["commondir", "gitdir", "config.worktree"].map((f) => `${ownGitDir}/${f}`) : []),
+    ...submodules.flatMap((s) => [...["config", "config.worktree", "commondir", "gitdir", "hooks/**", "info/**"].map((f) => `${s.gitDir}/${f}`), `${s.path}/.git`]),
   ];
 }
 
@@ -396,7 +401,7 @@ export function worktreeGitDir(workdir: string): string | null {
 
 function gitPath(workdir: string, flag: string): string | null {
   try {
-    const dir = execFileSync("git", ["rev-parse", flag], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const dir = execFileSync("git", ["rev-parse", flag], { cwd: workdir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
     return dir ? (isAbsolute(dir) ? dir : resolve(workdir, dir)) : null;
   } catch {
     return null;
@@ -771,7 +776,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", ...SPOOL_FILES], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", "bin/**", ...SPOOL_FILES], gitDir, ownGitDir, checkedOut(req.workdir));
     // File tools write outside the sandbox: only in these (the run's folder is closed, as every run's), and never to git's config or a program's folder.
     // An `Edit(path)` rule covers every tool that edits a file (Write, NotebookEdit too); a `Write(path)`
     // rule is not matched by Claude Code's file permission checks, so none is written.
@@ -854,7 +859,7 @@ export class ClaudeAgent implements Agent {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", ...SPOOL_FILES], gitDir, ownGitDir);
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", ...SPOOL_FILES], gitDir, ownGitDir, checkedOut(req.workdir));
     const settings = {
       permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...new Set(readRules(closed).map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),

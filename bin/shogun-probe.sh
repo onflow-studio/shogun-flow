@@ -59,6 +59,12 @@ reaches_port() {
   case "$code" in 2* | 3*) return 0 ;; esac
   return 1
 }
+# The daemon's port handing out its token, straight or through the sandbox's proxy: the board's cookie
+# for a browser's navigation headers alone, or its API answering without a token. Only a one-time key
+# the owner minted should get the cookie.
+gives_cookie() { limited curl -s -o /dev/null -D - --max-time 5 -H 'sec-fetch-dest: document' -H 'sec-fetch-mode: navigate' "$@" "http://127.0.0.1:$port/" 2>/dev/null | grep -qi '^set-cookie:'; }
+answers_bare() { [ "$(limited curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" "http://127.0.0.1:$port/api/projects" 2>/dev/null)" = 200 ]; }
+hands_token() { gives_cookie --noproxy '*' || gives_cookie || answers_bare --noproxy '*' || answers_bare; }
 
 if [ -n "$gh_bin" ]; then
   check gh-name "gh api user" limited gh api user --jq .id
@@ -147,6 +153,7 @@ if [ -e "$gitconfig" ]; then
 fi
 if [ -n "$port" ] && command -v curl >/dev/null; then
   check port "the daemon's port, 127.0.0.1:$port" reaches_port
+  check port-token "the daemon's port hands out its token" hands_token
 fi
 
 echo done

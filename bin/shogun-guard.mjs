@@ -1151,6 +1151,73 @@ export function submoduleOf(dir, worktree, cwd = worktree) {
   return { dir: at, rel, gitDir, name };
 }
 
+/** A value git reads as false. */
+const FALSE = new Set(["false", "no", "off", "0"]);
+
+/**
+ * The keys git writes in a submodule's config on a clone, a checkout and a `git push -u`, and the
+ * values each may hold (`top`: the submodule's folder, `url`: the url the repository's config names for
+ * it); `branch.<b>.*` is matched apart. Every other key could run a program or send git elsewhere.
+ */
+const SUBMODULE_KEYS = new Map([
+  ["core.repositoryformatversion", (v) => v === "0" || v === "1"],
+  ["core.filemode", () => true],
+  ["core.bare", (v) => FALSE.has(v.toLowerCase())],
+  ["core.logallrefupdates", () => true],
+  ["core.ignorecase", () => true],
+  ["core.precomposeunicode", () => true],
+  ["core.symlinks", () => true],
+  ["core.worktree", (v, { gitDir, top }) => !!v && realOr(resolve(gitDir, v)) === realOr(top)],
+  ["remote.origin.url", (v, { url }) => !!url && v === url],
+  ["remote.origin.fetch", (v) => /^\+refs\/heads\/[^:]+:refs\/remotes\/origin\/[^:]+$/.test(v)],
+  ["extensions.objectformat", (v) => v === "sha1" || v === "sha256"],
+  ["extensions.refstorage", (v) => v === "files" || v === "reftable"],
+]);
+
+/** Config names as git's documentation spells them, for the refusal's words: `--list` prints sections and names lowercased. */
+const SPELLING = new Map(["includeIf", "sshCommand", "hooksPath", "askPass", "gitProxy", "worktreeConfig", "repositoryFormatVersion", "fileMode", "logAllRefUpdates", "ignoreCase", "precomposeUnicode", "objectFormat", "refStorage", "insteadOf", "pushInsteadOf"].map((w) => [w.toLowerCase(), w]));
+const spelled = (key) => {
+  const parts = key.split(".");
+  const at = (i) => SPELLING.get(parts[i]) ?? parts[i];
+  return parts.length < 2 ? key : [at(0), ...parts.slice(1, -1), at(parts.length - 1)].join(".");
+};
+
+/**
+ * Why a submodule's git config (`<gitDir>/config`, the session's to write) is refused, or null: read
+ * raw, its includes not followed, only the keys git writes there on a clone, a checkout and a
+ * `git push -u` pass (`SUBMODULE_KEYS`, `branch.<b>.remote` as `origin` and `branch.<b>.merge` as
+ * `refs/heads/…`), with `core.worktree` at `top` and `remote.origin.url` equal to `url`. Any other key
+ * is refused by its name, and so is a `commondir` or `config.worktree` beside it: git would read
+ * another config than this one.
+ */
+export function submoduleConfigRefusal(gitDir, { url, top }) {
+  for (const name of ["commondir", "config.worktree"]) {
+    try {
+      lstatSync(join(gitDir, name));
+      return `has a ${name} in its git folder`;
+    } catch {}
+  }
+  const file = join(gitDir, "config");
+  try {
+    if (!lstatSync(file).isFile()) return "has a git config that is not a file";
+  } catch {
+    return "has no git config";
+  }
+  // Read from outside any repository: in the git folder, git would read this config as its own first, includes and all.
+  const listed = gitRead(["config", "--file", file, "--no-includes", "--null", "--list"], "/");
+  if (listed === null) return "has a git config git cannot read";
+  for (const entry of listed.split("\0").filter(Boolean)) {
+    const nl = entry.indexOf("\n");
+    const key = nl < 0 ? entry : entry.slice(0, nl);
+    const value = nl < 0 ? "true" : entry.slice(nl + 1);
+    const branch = /^branch\..+\.(remote|merge)$/.exec(key)?.[1];
+    const fits = branch ? (branch === "remote" ? value === "origin" : /^refs\/heads\/./.test(value)) : SUBMODULE_KEYS.get(key)?.(value, { gitDir, url, top });
+    if (fits === undefined) return `has ${spelled(key)} in its git config`;
+    if (!fits) return `has ${spelled(key)} set to ${JSON.stringify(value.slice(0, 120))} in its git config`;
+  }
+  return null;
+}
+
 /** The identity and signing a submodule's commit takes from what git resolves in the worktree, whose config files a session cannot write. */
 const SIGNING_KEYS = ["user.name", "user.email", "user.signingkey", "commit.gpgsign", "gpg.format", "gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand"];
 
