@@ -63,7 +63,7 @@ const RULES = [
   [/(~|\$\{?HOME\}?|\/Users\/[^/\s]+|\/home\/[^/\s]+)\/\.(ssh|aws|gnupg|netrc|npmrc|config\/gh)\b/, "reading credentials is refused", "credentials"],
   [/\bsecurity\b[^|;&]*\s(find-(generic|internet)-password|dump-keychain|export|unlock-keychain)\b|\bgit\b(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=\S+|\s+\S+)|-\S+))*\s+credential\b|\bgit-credential-|\bsecret-tool\s+lookup\b|\bLibrary\/Keychains\b/, "reading credentials is refused", "credentials"],
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
-  [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env)\b/, "reading shogun-flow's secrets is refused", "credentials"],
+  [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env|grant)\b/, "reading shogun-flow's secrets is refused", "credentials"],
   // Every `$SHOGUN_*`: what the daemon sets a session names where it runs, its folder, the probe and its branch.
   // But the run's own ports under the project's local stack (`$SHOGUN_PORTS`, `42010-42019`), which name nothing of shogun-flow's.
   [/\$\{?SHOGUN_(?!PORTS\b)\w*/, "reaching shogun-flow itself is refused", "shogun"],

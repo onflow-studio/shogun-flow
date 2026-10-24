@@ -371,6 +371,32 @@ button.ix-item[aria-current="true"]:hover {
   font-size: 14px;
 }
 
+/* The values a grant needs, typed once on this machine: one hidden field per secret. */
+.ix-grant {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+.ix-grant label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 480px;
+}
+.ix-grant .mono {
+  font-size: 13px;
+  color: var(--color-text);
+}
+.ix-grant .field {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--color-surface);
+  font-size: 14px;
+}
+
 /* What the agent wrote, open; the issue's description on the owner's own task. */
 .ix-note h3,
 .ix-issue h3 {

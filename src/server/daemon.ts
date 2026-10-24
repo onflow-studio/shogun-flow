@@ -39,6 +39,7 @@ import { RunManager } from "../core/runs.ts";
 import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
+import { projectGrants } from "../grants.ts";
 import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, ISSUE_BIN, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
@@ -358,6 +359,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         },
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
+        // The secrets the owner grants to one blocked run: the project's own entries in the store, or its environment file.
+        grants: projectGrants(secrets, project, () => (config.agent.envFile ? envFilePath(config.agent.envFile, repo) : null), node),
         env,
         hookSecret,
         probe: (id, agent, runDir, localStack) => probe.want(id, project, agent, runDir, localStack),
