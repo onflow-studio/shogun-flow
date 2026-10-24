@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, get, type MachineView, type Overview as OverviewData, post, type ProjectRow, type RemoteView, type SecretView, type ServiceView, useNow } from "./api.ts";
+import { ApiError, type BoardKeyView, get, type MachineView, type Overview as OverviewData, post, type ProjectRow, type RemoteView, type SecretView, type ServiceView, useNow } from "./api.ts";
 import { teamName, teamNames, teamsOf } from "../teams.ts";
 import { railNames } from "./rail.ts";
 import { RoleSquare } from "./ui.tsx";
@@ -355,9 +355,55 @@ function ListField({ label, value, placeholder, onSave }: { label: string; value
 }
 
 /**
+ * Lets one more browser in: a key the daemon mints for this browser, already let in, as a link for
+ * this machine and one for each host on the proxy's list, to copy (or scan, on a phone). Good once.
+ */
+function LinkBrowser({ onError }: { onError(e: string): void }) {
+  const [made, setMade] = useState<BoardKeyView | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const now = useNow();
+  const live = made && made.expires > now ? made : null;
+  const make = () =>
+    post<BoardKeyView>("/api/board/key")
+      .then((k) => {
+        setMade(k);
+        setCopied(null);
+      })
+      .catch((e: Error) => onError(e.message));
+  const copy = (url: string) => void navigator.clipboard?.writeText(url).then(() => setCopied(url), () => setCopied(null));
+  return (
+    <Line label="another browser" hint="a link that lets one more browser in, once, within ten minutes: your phone over the private network, or another browser on this machine. it is good for one browser only">
+      <div className="grid w-full gap-3" data-link-browser>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={make}>{live ? "make a new link" : "link another browser"}</Button>
+          {live && (
+            <span className="text-12 text-muted">
+              good once, until <span className="mono">{new Date(live.expires).toLocaleTimeString([], { timeStyle: "short" })}</span>
+            </span>
+          )}
+          {made && !live && <span className="text-12 text-muted">the link expired: make a new one</span>}
+        </div>
+        {live?.links.map((l) => (
+          <div key={l.url} className="flex min-w-0 items-center gap-3" data-board-link={l.where}>
+            {l.where !== "this machine" && <Qr text={l.url} size={112} />}
+            <div className="grid min-w-0 gap-1">
+              <span className="text-12 text-muted">{l.where === "this machine" ? "on this machine, or a device with an SSH tunnel to it" : `through the proxy, on ${l.where}`}</span>
+              <button type="button" onClick={() => copy(l.url)} className="verbatim min-w-0 break-all text-left text-12 text-text hover:text-accent">
+                {l.url} <span className="text-muted">{copied === l.url ? "· copied" : "· copy"}</span>
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Line>
+  );
+}
+
+/**
  * Remote access over a private network: on or off, the proxy's hosts, its identity header and the
  * allow list, the last use, and the owner's own command for each way of serving. The daemon never
- * listens anywhere but 127.0.0.1: the instructions are for a proxy the owner runs.
+ * listens anywhere but 127.0.0.1: the instructions are for a proxy the owner runs. A browser elsewhere
+ * is let in once, through a link a browser already let in makes here.
  */
 export function RemotePanel({ remote, onChanged, onError }: { remote: RemoteView; onChanged(next: MachineView): void; onError(e: string): void }) {
   const [header, setHeader] = useState(remote.header);
@@ -388,6 +434,7 @@ export function RemotePanel({ remote, onChanged, onError }: { remote: RemoteView
       <Line label="identity header" hint={<>the header the proxy sets with who is on the other side <Def value="x-forwarded-user" /></>}>
         <input className="field w-72 max-md:w-full" aria-label="identity header" value={header} onChange={(e) => setHeader(e.target.value)} onBlur={() => header.trim() !== remote.header && void save({ header })} />
       </Line>
+      <LinkBrowser onError={onError} />
       <div className="grid gap-3 border-t border-border px-6 py-4 max-md:px-4" data-remote-instructions>
         <div className="text-12 text-muted">what you run, one or the other; shogun-flow runs neither:</div>
         {remote.instructions.map((i) => (

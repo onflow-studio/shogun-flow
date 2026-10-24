@@ -8,18 +8,19 @@ import { Db } from "../src/core/db.ts";
 import type { Run, Sessions } from "../src/core/types.ts";
 import { SecretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
-import { daemonToken, ENDED_GRACE_MS, runSecret, tokenCookie, TOKEN_HEADER } from "../src/token.ts";
+import { BOARD_COOKIE_DAYS, BOARD_KEY_MS, BoardKeys, daemonToken, ENDED_GRACE_MS, runSecret, tokenCookie, TOKEN_HEADER } from "../src/token.ts";
 
 const TOKEN = "a".repeat(64);
 const HOST = "127.0.0.1:4700";
 
-function api(db?: Db, projects: () => Served[] = () => []) {
+function api(db?: Db, projects: () => Served[] = () => [], keys?: BoardKeys) {
   const dir = mkdtempSync(join(tmpdir(), "sf-token-"));
   const web = join(dir, "web");
   mkdirSync(web, { recursive: true });
   writeFileSync(join(web, "index.html"), `<html><head><title>x</title></head><body></body></html>`);
   const app = makeApi({
     token: TOKEN,
+    keys,
     db: db ?? new Db(join(dir, "shogun.db")),
     sessions: {} as Sessions,
     projects,
@@ -68,29 +69,94 @@ describe("the daemon's token", () => {
     expect((await call("POST", "/api/projects/reload", { [TOKEN_HEADER]: TOKEN })).status).toBe(200);
   });
 
-  it("is handed to the board in a cookie, never in the page's text, and only the page is open without it", async () => {
+  it("is never handed out for a browser's navigation headers alone, nor in the page's text: only the page is open without it", async () => {
     const { call } = api();
+    const asked: Record<string, string>[] = [{}, NAVIGATE, { "sec-fetch-dest": "document" }, { "sec-fetch-mode": "navigate" }, { "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" }];
     for (const path of ["/", "/index.html", "/some/route"]) {
-      const page = await call("GET", path, NAVIGATE);
-      expect(page.status).toBe(200);
-      expect(await page.text()).not.toContain(TOKEN);
-      expect(page.headers.get("set-cookie")).toBe(`shogun_token_4700=${TOKEN}; Path=/api; HttpOnly; SameSite=Strict`);
+      for (const headers of asked) {
+        const page = await call("GET", path, headers);
+        expect(page.status).toBe(200);
+        expect(await page.text()).not.toContain(TOKEN);
+        expect(page.headers.get("set-cookie"), `${path} ${JSON.stringify(headers)}`).toBeNull();
+      }
     }
   });
 
-  it("is set only on a browser's navigation: a plain fetch of the page, as curl makes, gets the page and no cookie", async () => {
+  it("is handed to a browser for a one-time key, with a year's Max-Age, and the address loses the key", async () => {
+    const db = new Db(":memory:");
+    const { call } = api(db, () => [{ project: "acme/widgets" } as Served]);
+    const minted = await call("POST", "/api/board/key", { [TOKEN_HEADER]: TOKEN });
+    expect(minted.status).toBe(200);
+    expect(minted.headers.get("cache-control")).toBe("no-store");
+    const { key, links } = (await minted.json()) as { key: string; links: Array<{ where: string; url: string }> };
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(links).toEqual([{ where: "this machine", url: `http://127.0.0.1:4700/?key=${key}` }]);
+    const page = await call("GET", `/?key=${key}`, NAVIGATE);
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe("/");
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(page.headers.get("set-cookie")).toBe(`shogun_token_4700=${TOKEN}; Max-Age=${BOARD_COOKIE_DAYS * 86_400}; Path=/api; HttpOnly; SameSite=Strict`);
+    // A browser was let in: said once per project, with no key and no identity.
+    const events = db.activity(["acme/widgets"], { kind: "settings", q: null, before: null }).events;
+    expect(events.map((e) => [e.type, e.summary])).toEqual([["board.linked", "a browser was let in, on this machine"]]);
+    expect(JSON.stringify(events)).not.toContain(key);
+    // Used once, it is no good again: the page, and no cookie.
+    const again = await call("GET", `/?key=${key}`, NAVIGATE);
+    expect(again.status).toBe(200);
+    expect(again.headers.get("set-cookie")).toBeNull();
+    // Nor is a key the daemon never minted, or one that is not a key at all.
+    for (const wrong of ["b".repeat(64), "", "x"]) expect((await call("GET", `/?key=${wrong}`)).headers.get("set-cookie"), wrong).toBeNull();
+  });
+
+  it("takes a key only within BOARD_KEY_MS, and forgets them all on a restart", async () => {
+    let now = 1_000_000;
+    const keys = new BoardKeys(() => now);
+    const { call } = api(undefined, undefined, keys);
+    const mint = async () => ((await (await call("POST", "/api/board/key", { [TOKEN_HEADER]: TOKEN })).json()) as { key: string; expires: number });
+    const late = await mint();
+    expect(late.expires).toBe(now + BOARD_KEY_MS);
+    const fresh = await mint();
+    now += BOARD_KEY_MS - 1;
+    expect((await call("GET", `/?key=${fresh.key}`)).status).toBe(303);
+    now += 1;
+    const expired = await call("GET", `/?key=${late.key}`);
+    expect(expired.status).toBe(200);
+    expect(expired.headers.get("set-cookie")).toBeNull();
+    // Another daemon (a restart) has keys of its own: this one's mean nothing there.
+    const other = await mint();
+    expect((await api().call("GET", `/?key=${other.key}`)).headers.get("set-cookie")).toBeNull();
+  });
+
+  it("is minted only for the daemon's token, in the CLI's header or the board's cookie, never for a session's secret", async () => {
     const { call } = api();
-    const asked: Record<string, string>[] = [{}, { "sec-fetch-dest": "document" }, { "sec-fetch-mode": "navigate" }, { "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" }, { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" }];
-    for (const headers of asked) {
-      const page = await call("GET", "/", headers);
-      expect(page.status).toBe(200);
-      expect(page.headers.get("set-cookie"), JSON.stringify(headers)).toBeNull();
+    expect((await call("POST", "/api/board/key", { [TOKEN_HEADER]: TOKEN })).status).toBe(200);
+    expect((await call("POST", "/api/board/key", { cookie: `shogun_token_4700=${TOKEN}` })).status).toBe(200);
+    for (const headers of <Array<Record<string, string>>>[{}, { [TOKEN_HEADER]: runSecret(TOKEN, "r1") }, { [TOKEN_HEADER]: runSecret(TOKEN, "hr-abc") }, { [TOKEN_HEADER]: "b".repeat(64) }, { cookie: `shogun_token_4700=${runSecret(TOKEN, "r1")}` }]) {
+      const r = await call("POST", "/api/board/key", headers);
+      expect(r.status, JSON.stringify(headers)).toBe(403);
+      expect(await r.text()).not.toMatch(/[0-9a-f]{64}/);
     }
+  });
+
+  it("renews the board's cookie on each request that carries it, with the full Max-Age, and only then", async () => {
+    const { call } = api();
+    const renewed = await call("GET", "/api/projects", { cookie: `shogun_token_4700=${TOKEN}` });
+    expect(renewed.status).toBe(200);
+    expect(renewed.headers.get("set-cookie")).toBe(`shogun_token_4700=${TOKEN}; Max-Age=${BOARD_COOKIE_DAYS * 86_400}; Path=/api; HttpOnly; SameSite=Strict`);
+    const events = await call("GET", "/api/events", { cookie: `shogun_token_4700=${TOKEN}` });
+    expect(events.headers.get("set-cookie")).toContain(`Max-Age=${BOARD_COOKIE_DAYS * 86_400}`);
+    await events.body?.cancel();
+    // The CLI's header is not a browser: nothing to renew. A wrong cookie is refused, and set nothing.
+    expect((await call("GET", "/api/projects", { [TOKEN_HEADER]: TOKEN })).headers.get("set-cookie")).toBeNull();
+    const wrong = await call("GET", "/api/projects", { cookie: `shogun_token_4700=${"b".repeat(64)}` });
+    expect(wrong.status).toBe(403);
+    expect(wrong.headers.get("set-cookie")).toBeNull();
   });
 
   it("lets the board in with its cookie, and refuses a fetch of the page then the API without a cookie jar", async () => {
     const { call } = api();
-    const cookie = (await call("GET", "/", NAVIGATE)).headers.get("set-cookie")!.split(";")[0]!;
+    const { key } = (await (await call("POST", "/api/board/key", { [TOKEN_HEADER]: TOKEN })).json()) as { key: string };
+    const cookie = (await call("GET", `/?key=${key}`, NAVIGATE)).headers.get("set-cookie")!.split(";")[0]!;
     expect((await call("GET", "/api/projects", { cookie })).status).toBe(200);
     expect((await call("POST", "/api/projects/reload", { cookie })).status).toBe(200);
     const events = await call("GET", "/api/events", { cookie });

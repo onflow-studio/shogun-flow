@@ -1,5 +1,5 @@
 // The commands: `shogun-flow` (set up on first use, add the repository to the list, then serve the
-// board), `init`, `add`, `remove`, `list`, `start`, `stop`, `status`, `install`, `uninstall`, `doctor`. One daemon serves every repository on the list.
+// board), `init`, `add`, `remove`, `list`, `start`, `open`, `stop`, `status`, `install`, `uninstall`, `doctor`. One daemon serves every repository on the list.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -18,9 +18,9 @@ import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
-import { moveHint, noteToDaemon, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
+import { linkFromDaemon, moveHint, noteToDaemon, oldDaemon, reloadDaemon, runningDaemon, startDaemon } from "./server/daemon.ts";
 import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteLine } from "./remote.ts";
-import { TOKEN_HEADER } from "./token.ts";
+import { BOARD_KEY_MS, TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
 import { bedrockReady } from "./core/bedrock-ready.ts";
@@ -44,6 +44,8 @@ usage
   shogun-flow remote on|off  serve the board through a proxy you run (a mesh VPN's serve, an SSH tunnel); the daemon stays on 127.0.0.1
   shogun-flow remote status [--check <url>]  whether it is on, who may, and whether the board answers at that address
   shogun-flow start          start the board for every repository on the list
+  shogun-flow open           open the board in your browser, let in with a link good once (a new browser, or after an upgrade)
+  shogun-flow open --print   print that link and open nothing, for a browser elsewhere (over ssh: open it through your tunnel)
   shogun-flow stop           stop the daemon; agent sessions go on in tmux
   shogun-flow status         whether the daemon runs, where, what it serves, and whether it is kept running
   shogun-flow install        keep the daemon running: start it at login and again after a crash
@@ -143,14 +145,19 @@ async function setup(repo: string, args: string[]): Promise<Config> {
   return config;
 }
 
-/** Serves every repository on the list: asks a running daemon to read the list again, or starts one. */
+/** The board's address with a one-time key from the running daemon; its plain address when it mints none (a daemon older than the keys hands its cookie out as before). */
+async function boardLinkOf(running: { port: number; token?: string }): Promise<string> {
+  return linkFromDaemon(running).catch(() => `http://127.0.0.1:${running.port}`);
+}
+
+/** Serves every repository on the list: asks a running daemon to read the list again, or starts one. The board opens let in. */
 async function serve(port: number | undefined, open: boolean): Promise<void> {
   const running = runningDaemon();
   if (running) {
     const url = `http://127.0.0.1:${running.port}`;
     await reloadDaemon(running);
     console.log(`\nshogun-flow is already running: ${url}`);
-    if (open) openBrowser(url);
+    if (open) openBrowser(await boardLinkOf(running));
     return;
   }
   const daemon = await startDaemon({ port });
@@ -162,6 +169,7 @@ async function serve(port: number | undefined, open: boolean): Promise<void> {
   if (!process.env[SERVICE_ENV]) {
     console.log(`
 the board is at ${daemon.url}
+a browser that is not let in yet (another one, or after an upgrade): shogun-flow open
 
 ${lines.length ? lines.join("\n") : "  no repository on the list yet: add one on the board"}
 ${problems.length ? `\nnot served:\n${problems.join("\n")}\n` : ""}
@@ -171,7 +179,7 @@ agent sessions live in tmux, so stopping this (ctrl-c, or shogun-flow stop) neve
 what each pass decides is in ${homePaths().log} (shogun-flow status shows its last lines).
 `);
   }
-  if (open) openBrowser(daemon.url);
+  if (open) openBrowser(daemon.link());
   // Agent sessions live in tmux, outside this process: exiting never stops them. A stop that hangs still exits.
   const stop = () => {
     setTimeout(() => process.exit(0), 3_000).unref();
@@ -400,6 +408,22 @@ export async function main(args: string[]): Promise<void> {
   if (command === "list") {
     const home = loadHome();
     console.log(home.projects.length ? home.projects.join("\n") : "no repository on the list: run shogun-flow inside one");
+    return;
+  }
+  if (command === "open") {
+    const running = runningDaemon();
+    if (!running) throw new Error("the daemon is not running: start it with shogun-flow start");
+    const link = await linkFromDaemon(running).catch((e: Error) => {
+      throw new Error(`the daemon made no link (${e.message}). one running an older shogun-flow makes none: restart it with shogun-flow stop, then shogun-flow start`);
+    });
+    if (args.includes("--print")) {
+      // The link alone on stdout, for a script or a device of your own; what it is on stderr.
+      console.log(link);
+      console.error(`it lets one browser in, once, within ${BOARD_KEY_MS / 60_000} minutes`);
+      return;
+    }
+    openBrowser(link);
+    console.log(`opened the board in your browser, let in: http://127.0.0.1:${running.port}`);
     return;
   }
   if (command === "stop") {
