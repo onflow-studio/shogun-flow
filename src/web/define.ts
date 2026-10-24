@@ -22,5 +22,6 @@ export const STAGE_MEANS: Record<StageKey, string> = {
   building: "runs at work on an issue",
   reviewing: "runs reviewing a pull request or fixing its checks",
   ready: "pull requests handed over to you to merge",
-  merged: "pull requests merged in the last 7 days",
+  merged: "pull requests merged in the last 7 days, and while deploys are followed only those not live yet",
+  live: "merged pull requests whose deploy went live in the last 7 days",
 };

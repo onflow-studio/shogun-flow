@@ -205,6 +205,7 @@ describe("the fixture", () => {
     expect(inbox.cards.filter((c) => c.kind === "task")).toHaveLength(1);
     expect(Object.fromEntries(o.projects.map((p) => [p.project, p.pulse.sentence.kind]))).toEqual({ "acme/widgets": "questions", "acme/gadgets": "moving", "acme/tools": "stalled" });
     expect(o.projects.map((p) => p.pulse.sentence.text)).toEqual(["5 questions for you", "Moving", "Stalled: no issues ready"]);
+    // gadgets follows its deploys: #100 merged and is deploying; #101 went live within the half hour, but merged 40 minutes ago.
     expect(o.projects.map((p) => p.pulse.doing)).toEqual(["5 questions for you", "merged #100", "nothing queued"]);
   });
 

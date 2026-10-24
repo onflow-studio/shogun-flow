@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgent, transcriptUsage } from "../src/adapters/claude.ts";
 import { CODEX_TYPING, CodexAgent } from "../src/adapters/codex.ts";
-import { ConfigSchema } from "../src/config.ts";
+import { ConfigSchema, deploySource } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
@@ -19,6 +19,7 @@ import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
+import { pipelineView } from "../src/pipeline.ts";
 
 /** A second issue, whose pull request is #42. */
 const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
@@ -4739,6 +4740,31 @@ describe("roles on a trigger", () => {
     expect(JSON.parse(db.setting("acme/widgets:pm.goal")!).text).toBe("Ship the export by May.");
   });
 
+  for (const [kind, id, ref] of [["linear", "SKL-970", "SKL-970"], ["github", "10", "#10"]] as const) {
+    it(`a product manager's PROPOSE build ${ref} on a ${kind} tracker becomes a suggestion on ${id}, and accepting marks it through the tracker`, async () => {
+      Object.assign(tracker, { kind });
+      extraRoles = [role("product-manager", "every 6h")];
+      await runs.monitor();
+      const [pm] = db.liveRuns();
+      await says(pm!.id, `Read it all.\n\nPROPOSE build ${ref}: written up and small`);
+      const [card] = db.suggestionCards("acme/widgets");
+      expect(card).toMatchObject({ issue: id });
+      expect(runs.proposals().map((x) => x.proposal.what)).toEqual([`queue ${ref} to build`]);
+      await runs.acceptProposal(card!.id);
+      expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual([`mark ${id} ready`]);
+    });
+  }
+
+  it("a gardener report ending QUEUE TO PLAN: SKL-12 queues SKL-12 to plan on a linear tracker", async () => {
+    Object.assign(tracker, { kind: "linear" });
+    extraRoles = [role("gardener", "every 1h when idle")];
+    deps.idle = () => true;
+    await runs.monitor();
+    const [g] = db.liveRuns();
+    await says(g!.id, "One cleanup is open and safe.\n\nQUEUE TO PLAN: SKL-12");
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark SKL-12 plan"]);
+  });
+
   it("keeps the product manager's suggestions out of every open card the inbox and the counts read", async () => {
     extraRoles = [role("product-manager", "every 6h")];
     await runs.monitor();
@@ -5197,6 +5223,23 @@ describe("the deploys", () => {
       };
       tracker.deployStatuses = async (context, base, since) => (asked.push([context, base, since]), deploys);
       runs = new RunManager({ ...deps, deploySource: () => ({ kind: "status", name: "deploy/production" }) });
+    });
+
+    it("moves the pull request from merged to live on the strip once the status is success", async () => {
+      const config = ConfigSchema.parse({ codeHost: { deployStatus: "deploy/production" } });
+      // The pipeline as the API builds it: `shipped` from the table, given while deploys are followed.
+      const strip = () => {
+        const shipped = deploySource(config) ? new Map(db.shipped("acme/widgets").map((s) => [s.pr, { state: s.state, liveAt: s.live_at }])) : undefined;
+        const v = pipelineView({ config, mode: "live", plan: null, live: db.liveRuns("acme/widgets"), cards: [], handed: [], merged: db.mergedRuns(Date.now() - 7 * 86_400_000, "acme/widgets"), shipped, now: Date.now() });
+        return Object.fromEntries(v.stages.filter((s) => s.key === "merged" || s.key === "live").map((s) => [s.key, s.items.map((x) => x.pr)]));
+      };
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { name: "deploy/production", status: "in_progress", conclusion: null, finishedAt: null })];
+      await runs.monitor();
+      expect(strip()).toEqual({ merged: [41], live: [] });
+      deploys = [{ ...deploys[0]!, status: "completed", conclusion: "success", finishedAt: Date.now() - 8 * MIN }];
+      await runs.monitor();
+      expect(strip()).toEqual({ merged: [], live: [41] });
     });
 
     it("is deploying while the status is pending, then live once it is success, telling each once", async () => {

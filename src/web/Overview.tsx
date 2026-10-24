@@ -23,8 +23,8 @@ export function byTeam(projects: ProjectRow[]): { name: string | null; rows: Pro
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const status = (row: ProjectRow) => (!row.started ? "setting up" : row.mode === "live" ? "live" : "off");
-/** The page a project's stage opens: merged its merges on Activity, the others the stage's own page. */
-const stageLink = (key: StageSummary["key"], project: string | null) => (key === "merged" ? activityLink(project, "merges") : project ? link(STAGES[key].page, project) : undefined);
+/** The page a project's stage opens: merged its merges on Activity, live Done (every project's, or the one's), the others the stage's own page. */
+const stageLink = (key: StageSummary["key"], project: string | null) => (key === "merged" ? activityLink(project, "merges") : key === "live" ? link(STAGES.live.page, project) : project ? link(STAGES[key].page, project) : undefined);
 
 /** A part of the machine bar: its number on one line, the bar under it (cyan turning to warning as it nears the limit), the limit on hover. */
 function Gauge({ label, value, hint, means, warn, ratio }: { label: string; value: string; hint: string; means: string; warn?: boolean; ratio?: number }) {

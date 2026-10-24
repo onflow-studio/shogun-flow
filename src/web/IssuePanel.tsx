@@ -39,7 +39,7 @@ async function readPanel(project: string, issue: string, signal: AbortSignal): P
   const item = stage?.items.find((x) => x.issue === issue) ?? null;
   const line = timeline?.days.flatMap((d) => d.items).find((x) => x.issue === issue) ?? null;
   const key = (stage?.key ?? null) as ColumnKey | null;
-  const state = item ? stateOf(project, item, key === ("merged" as string) ? null : key, st?.runs ?? [], st?.cards ?? []) : null;
+  const state = item ? stateOf(project, item, key === ("merged" as string) || key === ("live" as string) ? null : key, st?.runs ?? [], st?.cards ?? []) : null;
   return { card, item, stage: stage?.key ?? line?.stage ?? card?.line?.stage ?? null, state, timeline: line };
 }
 
@@ -80,7 +80,7 @@ export function IssuePanel({ project, issue, onClose, tick }: { project: string;
   const title = data?.card?.title ?? data?.item?.title ?? data?.timeline?.title ?? "";
   const { area, title: words } = splitArea(title);
   const labels = shownLabels([...(area ? [area] : []), ...(data?.card?.labels ?? [])]);
-  const at = data?.stage === "merged" ? COLUMNS.length : trackAt(data?.stage);
+  const at = data?.stage === "merged" || data?.stage === "live" ? COLUMNS.length : trackAt(data?.stage);
   const st = data?.state;
   const pr = data?.item?.pr ?? data?.timeline?.pr ?? data?.card?.line?.pr ?? null;
   const url = data?.card?.url || data?.item?.url || data?.timeline?.url || "";

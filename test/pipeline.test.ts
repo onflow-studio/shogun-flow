@@ -245,6 +245,63 @@ describe("the pipeline", () => {
     expect(stage(pipelineView(input({ since: NOW - 3 * 24 * HOUR })), "merged")).toMatchObject({ window: "since the project started, 3 days", detail: "nothing merged" });
     expect(stage(pipelineView(input({ merged, since: NOW - 30 * 24 * HOUR })), "merged")).toMatchObject({ window: "this week", detail: "1 today" });
   });
+
+  describe("while deploys are followed", () => {
+    const merged = [
+      run("30", { status: "done", outcome: "ready", pr: 70, merged_at: NOW - 1 * HOUR }),
+      run("31", { status: "done", outcome: "ready", pr: 71, merged_at: NOW - 2 * HOUR }),
+      run("32", { status: "done", outcome: "ready", pr: 72, merged_at: NOW - 3 * HOUR }),
+      run("33", { status: "done", outcome: "ready", pr: 73, merged_at: NOW - 30 * HOUR }),
+      run("34", { status: "done", outcome: "ready", pr: 74, merged_at: NOW - 50 * HOUR }),
+    ];
+    const shipped = new Map<number, { state: "live" | "deploying" | "failed" | "waiting"; liveAt: number | null }>([
+      [70, { state: "deploying", liveAt: null }],
+      [71, { state: "waiting", liveAt: null }],
+      [73, { state: "live", liveAt: NOW - 29 * HOUR }],
+      [74, { state: "live", liveAt: NOW - 2 * HOUR }],
+    ]);
+
+    it("keeps a merge waiting or deploying in merged and moves a live one on to live, at the time it went live, keeping when it merged", () => {
+      const v = pipelineView(input({ merged, shipped, autoMerged: [74] }));
+      expect(v.stages.map((s) => s.key)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged", "live"]);
+      // 72 has no row yet: it waits for a deploy like 71.
+      expect(ids(v, "merged")).toEqual(["30", "31", "32"]);
+      expect(stage(v, "merged")).toMatchObject({ count: 3, state: "moving", detail: "1 deploying · 2 waiting for a deploy" });
+      expect(stage(v, "merged").items.map((x) => x.at)).toEqual([NOW - HOUR, NOW - 2 * HOUR, NOW - 3 * HOUR]);
+      // Newest live first: 74 merged before 73 but went live after it.
+      expect(stage(v, "live").items.map((x) => [x.issue, x.at, x.mergedAt])).toEqual([["34", NOW - 2 * HOUR, NOW - 50 * HOUR], ["33", NOW - 29 * HOUR, NOW - 30 * HOUR]]);
+      expect(stage(v, "live")).toMatchObject({ count: 2, state: "moving" });
+    });
+
+    it("puts the week's window and figures on live, counted over its items, and says merged's own line", () => {
+      const v = pipelineView(input({ merged, shipped, autoMerged: [74, 70] }));
+      expect(stage(v, "merged")).not.toHaveProperty("window");
+      expect(stage(v, "merged")).not.toHaveProperty("figures");
+      expect(stage(v, "live")).toMatchObject({ window: "this week", figures: { day: 1, auto: 1 }, detail: "1 today · 1 on their own this week" });
+      // The view's own counts are every merge's, live or not.
+      expect(v.merged).toEqual({ day: 3, week: 5, auto: 2 });
+      const empty = pipelineView(input({ shipped: new Map() }));
+      expect(stage(empty, "merged")).toMatchObject({ state: "empty", detail: "nothing waiting to go live" });
+      expect(stage(empty, "live")).toMatchObject({ state: "empty", detail: "nothing live this week", window: "this week" });
+    });
+
+    it("holds a merge whose deploy failed, so a merged stage of only failed deploys reads held", () => {
+      const failed = new Map([...shipped, [70, { state: "failed" as const, liveAt: null }]]);
+      const v = pipelineView(input({ merged, shipped: failed }));
+      expect(stage(v, "merged")).toMatchObject({ count: 3, state: "moving", detail: "2 waiting for a deploy · 1 held: deploy failed" });
+      expect(stage(v, "merged").items.find((x) => x.pr === 70)!.held).toBe("deploy failed");
+      const only = pipelineView(input({ merged: merged.slice(0, 1), shipped: failed }));
+      expect(stage(only, "merged")).toMatchObject({ count: 1, state: "held", detail: "deploy failed" });
+    });
+
+    it("is as before without shipped: no live stage, the figures on merged", () => {
+      const v = pipelineView(input({ merged, autoMerged: [74] }));
+      expect(v.stages.map((s) => s.key)).toEqual(["waiting", "planning", "building", "reviewing", "ready", "merged"]);
+      expect(ids(v, "merged")).toEqual(["30", "31", "32", "33", "34"]);
+      expect(stage(v, "merged")).toMatchObject({ count: 5, window: "this week", figures: { day: 3, auto: 1 }, detail: "3 today · 1 on their own this week" });
+      expect(v.merged).toEqual({ day: 3, week: 5, auto: 1 });
+    });
+  });
 });
 
 describe("GET /api/p/:project/pipeline", () => {

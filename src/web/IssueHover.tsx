@@ -191,7 +191,7 @@ export function IssueRef({ project, issue, pr = false, label, className = "" }: 
 // ---- the card ----
 
 /** Each stage's name on the card, as the board's columns say it. */
-export const STAGE_WORDS: Record<StageKey | "stopped", string> = { planning: "Planning", waiting: "Ready", building: "Building", reviewing: "Review", ready: "To merge", merged: "Merged", stopped: "Stopped" };
+export const STAGE_WORDS: Record<StageKey | "stopped", string> = { planning: "Planning", waiting: "Ready", building: "Building", reviewing: "Review", ready: "To merge", merged: "Merged", live: "Live", stopped: "Stopped" };
 
 /** Runs at work, so the card says which agent is on an issue. */
 let liveRuns: Run[] = [];
@@ -202,12 +202,13 @@ export function setHoverRuns(runs: Run[]): void {
 /** Where an issue stands, in the card's words: its stage and hue, and the agent on it or what it is doing. */
 export function hoverStatus(card: IssueCardData, runs: Run[] = liveRuns): { name: string; hue: string; extra: string | null } {
   const run = runs.find((r) => r.project === card.project && r.issue === card.issue && r.status !== "idle");
-  if (card.line && card.line.stage !== "merged" && card.state !== "closed") {
+  const done = card.line?.stage === "merged" || card.line?.stage === "live";
+  if (card.line && !done && card.state !== "closed") {
     const stage = card.line.stage;
     const hue = stage === "stopped" ? "var(--color-warning)" : `var(--color-stage-${stage})`;
     return { name: STAGE_WORDS[stage], hue, extra: run ? `${run.role.replace(/-/g, " ")} on it` : card.line.now || null };
   }
-  if (card.line?.stage === "merged") return { name: "Merged", hue: "var(--color-stage-merged)", extra: null };
+  if (done) return { name: STAGE_WORDS[card.line!.stage], hue: `var(--color-stage-${card.line!.stage})`, extra: null };
   if (card.state === "closed") return { name: "Closed", hue: "var(--color-dim)", extra: null };
   return { name: "Backlog", hue: "var(--color-dim)", extra: card.state && card.state !== "open" ? card.state : "nobody committed" };
 }
