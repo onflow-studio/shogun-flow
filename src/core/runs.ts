@@ -341,7 +341,7 @@ const REVERT_AUTO = "a revert: auto-merge never takes it, it waits for your clic
 
 /** The paths always kept for the owner, whatever a reviewer says: an instruction file among them too. */
 function alwaysHeld(f: string): boolean {
-  return /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json";
+  return /^(\.shogun|\.claude|\.codex|\.github\/workflows)\//.test(f) || f === "shogun.config.json" || f === ".gitmodules";
 }
 
 /** The instruction files outside the always-held paths: a reviewer says whether a change to one only describes the code (`SETUP DOCS ONLY`). */
@@ -352,11 +352,12 @@ function instructionFile(f: string): boolean {
 /**
  * The setup no `merge.allowSetup` pattern lets merge on its own: the daemon's own config and roles,
  * the workflows that run the checks, the agents' settings, commands, subagents and hooks, Codex's
- * config, and any hook script.
+ * config, any hook script, and `.gitmodules`, which says where runs may push.
  */
 function neverAllowed(f: string): boolean {
   return (
     f === "shogun.config.json" ||
+    f === ".gitmodules" ||
     /^(\.shogun|\.github\/workflows|\.claude\/(commands|agents|hooks))\//.test(f) ||
     /^\.claude\/settings[^/]*\.json$/.test(f) ||
     /^\.codex\/[^/]*\.toml$/.test(f) ||
@@ -371,11 +372,11 @@ function allowedSetup(f: string, allow: readonly string[]): boolean {
 }
 
 /**
- * The paths that make up the agents' own setup: their roles and settings, their instructions, and
- * the workflows that run the checks. A pull request that changes one is never merged on its own,
- * but for instruction files a reviewer said only describe the code, and for those the project
- * allows (`allow`, `merge.allowSetup`: patterns as `matchPath` reads them), outside the floor
- * `neverAllowed` keeps.
+ * The paths that make up the agents' own setup: their roles and settings, their instructions, the
+ * workflows that run the checks, and the submodules runs check out. A pull request that changes one
+ * is never merged on its own, but for instruction files a reviewer said only describe the code, and
+ * for those the project allows (`allow`, `merge.allowSetup`: patterns as `matchPath` reads them),
+ * outside the floor `neverAllowed` keeps.
  */
 export function agentSetupFiles(files: string[], allow: readonly string[] = []): string[] {
   return files.filter((f) => (alwaysHeld(f) || instructionFile(f)) && !allowedSetup(f, allow));
@@ -899,8 +900,9 @@ export class RunManager {
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    const { run, pick, warn } = await this.withIssue(issue.id, async () => {
+    const { run, pick, warn, subs } = await this.withIssue(issue.id, async () => {
       let workdir: string;
+      let subs: string[];
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
@@ -914,13 +916,15 @@ export class RunManager {
         // A planner whose session cannot reach the tracker (the daemon writes its plan, `describe`) is handed the issue's comments.
         if (placeOf(role) === "plan" && this.d.tracker.describe && this.d.tracker.comments) comments = await this.d.tracker.comments(issue.id).catch((e: Error) => `(the comments could not be read: ${e.message})`);
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly, id);
+        // Before the launch, which closes the git setup of what is checked out by then.
+        subs = await this.submodules(workdir);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
         // The agent and its account, once the checkout exists: an agent that cannot load its config there is passed over.
         picked = await this.pickFor(role, tier?.tier ?? null, workdir);
       } finally {
         this.preparing--;
       }
-      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments), pick: tier, warn: picked.warn };
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments), pick: tier, warn: picked.warn, subs };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
@@ -932,6 +936,7 @@ export class RunManager {
     this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${onAgent}${pick ? ` · tier ${pick.why}` : ""}`);
     // Under `auto` the picked agent could not start in this checkout: the base agent took the run, and the warning says why.
     if (warn) this.event(run, "shogun", "run.warn", warn);
+    this.noteSubmodules(run, subs);
     // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
     if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
@@ -1112,13 +1117,27 @@ export class RunManager {
     const readOnly = this.readOnly(run.role);
     if (readOnly && existsSync(run.workdir)) return run;
     const gone = !existsSync(run.workdir);
-    const workdir = await this.withIssue(run.issue, () => this.d.workspace.prepare(run.issue, run.branch, readOnly, this.reviewCheckout(run))).catch((e: Error) => {
+    const { workdir, subs } = await this.withIssue(run.issue, async () => {
+      const dir = await this.d.workspace.prepare(run.issue, run.branch, readOnly, this.reviewCheckout(run));
+      return { workdir: dir, subs: await this.submodules(dir) };
+    }).catch((e: Error) => {
       throw new Error(`${WORKTREE_MISSING}: ${e.message}`);
     });
     if (gone) this.event(run, "shogun", "run.worktree", `made the worktree again from ${run.branch}`);
+    this.noteSubmodules(run, subs);
     if (workdir === run.workdir) return run;
     this.d.db.updateRun(run.id, { workdir });
     return { ...run, workdir };
+  }
+
+  /** The submodules a checkout's repository declares, checked out under it (`Workspace.submodules`): what fails there never fails the run. */
+  private async submodules(workdir: string): Promise<string[]> {
+    return (await this.d.workspace.submodules?.(workdir).catch((e: Error) => [`the submodules could not be checked out: ${e.message}`])) ?? [];
+  }
+
+  /** Each submodule checked out is a `run.worktree` event, each one that could not be a `run.warn`. */
+  private noteSubmodules(run: Run, lines: string[]): void {
+    for (const line of lines) this.event(run, "shogun", line.startsWith("checked out ") ? "run.worktree" : "run.warn", line);
   }
 
   /** Older read-only runs used one checkout per issue; keep their saved path on resume and cleanup. */

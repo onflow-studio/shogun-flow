@@ -34,10 +34,17 @@ describe.skipIf(!codex)("a Codex session's shell, in its sandbox", () => {
     port = (daemon.address() as AddressInfo).port;
     writeFileSync(join(daemonHome, "port.json"), JSON.stringify({ port }));
     // The run's worktree, as the daemon makes it: its git folder is the repository's, outside it.
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alex", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Alex", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    const git = (...args: string[]) => gitIn(repo, ...args);
     git("init", "-q", "-b", "main");
     git("commit", "-q", "--allow-empty", "-m", "start");
+    // A submodule, checked out in the worktree before the launch as the daemon does it.
+    gitIn(root, "init", "-q", "-b", "main", "plugin");
+    gitIn(join(root, "plugin"), "commit", "-q", "--allow-empty", "-m", "plugin");
+    git("submodule", "add", "-q", join(root, "plugin"), "vendor/plugin");
+    git("commit", "-q", "-m", "plugin");
     git("worktree", "add", "-q", "-b", "shogun/1-x", workdir);
+    gitIn(workdir, "submodule", "update", "-q", "--", "vendor/plugin");
     const launch = new CodexAgent().launch({ runId: "r1", name: "#1 x", runDir, workdir, promptFile: join(runDir, "prompt.txt"), permissions: "auto", model: null, env: { SHOGUN_RUN_ID: "r1", SHOGUN_PORT_FILE: join(daemonHome, "port.json") }, hookCommand: (e) => `hook ${e}`, guardCommand: "guard" });
     writeLaunch(runDir, launch, "run-secret");
   });
@@ -82,7 +89,7 @@ describe.skipIf(!codex)("a Codex session's shell, in its sandbox", () => {
     const r = shell("printf 'hello\\n' > a.txt && cat a.txt && git add a.txt && git -c user.name=Alex -c user.email=alex@example.com commit -q -m one && git log --oneline | wc -l");
     expect(r.out).toContain("hello");
     expect(r.ok, r.out).toBe(true);
-    expect(r.out.trim().endsWith("2")).toBe(true);
+    expect(r.out.trim().endsWith("3")).toBe(true);
   });
 
   it("refuses changing what makes git run a program: the repository's config and hooks, the worktree's pointer", () => {
@@ -95,5 +102,16 @@ describe.skipIf(!codex)("a Codex session's shell, in its sandbox", () => {
     expect(shell(`printf x > ${own}/config.worktree`).ok).toBe(false);
     // Nor the rest of the git folder a commit does not need.
     expect(shell(`printf x > ${repo}/.git/info/attributes`).ok).toBe(false);
+  });
+
+  it("refuses changing a submodule's git setup, and adds and commits inside it", () => {
+    const gitDir = join(repo, ".git", "worktrees", "issue-1", "modules", "vendor", "plugin");
+    expect(shell(`printf x >> ${gitDir}/config`).ok).toBe(false);
+    expect(shell(`printf x > ${gitDir}/hooks/pre-commit`).ok).toBe(false);
+    expect(shell(`printf x > ${gitDir}/info/attributes`).ok).toBe(false);
+    expect(shell("printf x >> vendor/plugin/.git").ok).toBe(false);
+    const r = shell("cd vendor/plugin && printf 'two\\n' > b.txt && git add b.txt && git -c user.name=Alex -c user.email=alex@example.com commit -q -m two && git log --oneline | wc -l");
+    expect(r.ok, r.out).toBe(true);
+    expect(r.out.trim().endsWith("2")).toBe(true);
   });
 });
