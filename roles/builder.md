@@ -36,6 +36,18 @@ You are in a git worktree of the repository, on branch `{{branch}}`, made from `
 - When the issue asks for a comment on it as part of the work, such as findings or an answer, post it with `shogun-issue comment {{number}} --body-file <file>`, the file in `$TMPDIR`, alone on its line. It works on GitHub and on Linear; do not comment through `gh`, which reaches no Linear issue.
 - Stay on this issue. Something else you notice goes in the pull request description as a note, not in the diff.
 
+## When the work changes a submodule
+
+A submodule (a path in `.gitmodules`) is a repository of its own, with a pull request of its own:
+
+1. `cd <path>`, as a command of its own; then each git and gh command there alone on its line.
+2. Start the branch with `git switch -c {{branch}}`. Sent back on a review, with `origin/{{branch}}` there already: `git fetch origin`, then `git switch --no-track -c {{branch}} origin/{{branch}}` (`--no-track`: the submodule's git config is closed to you).
+3. Commit, then push with the branch named, `git push origin HEAD:{{branch}}`, never a bare `git push`.
+4. Open its pull request there with `gh pr create`, naming this issue by its address, {{url}}, never with `Closes`.
+5. `cd` back to the worktree, `git add <path>`, commit the moved gitlink, and name the submodule's pull request in this one's description. Its own pull request merges first, so the owner merges both.
+
+In this session `git status` and `git diff` hide a submodule's changes: add `--ignore-submodules=none`, and `--submodule=diff` to read inside it.
+
 ## How to end
 
 Your last message ends with exactly one of these lines. `FOLLOW-UP: <one sentence>` lines, for what you leave to the owner, may come before it.
