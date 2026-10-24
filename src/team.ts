@@ -285,6 +285,9 @@ function feedItem(e: Pick<EventRow, "id" | "ts" | "type" | "summary">): FeedItem
       return { ...at, kind: "opened", text: `issue ${s}` };
     case "issue.comment":
       return { ...at, kind: "note", text: s };
+    // What the builder left to the owner because the run cannot reach the app.
+    case "run.followup":
+      return { ...at, kind: "note", text: s };
     // Triage's line on a card: what it answered for the owner, asked them, noted, or parked the issue on. The card's kind in front is dropped.
     case "triage.handled":
       return { ...at, kind: "triaged", text: `handled: ${s.replace(/^\w+: /, "")}` };
