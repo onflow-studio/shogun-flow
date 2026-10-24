@@ -13,6 +13,7 @@ import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUps, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { stackText } from "../src/core/stack.ts";
+import { portRange, rangePorts, slotRange, STACK_PORT_BASE, STACK_PORTS, STACK_SLOTS, stackEnv } from "../src/core/ports.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
@@ -211,6 +212,38 @@ describe("stackText", () => {
     expect(stackText(stack, "session")).toContain("`FOLLOW-UP: <one sentence>`");
     expect(stackText(stack, "session")).toContain("## Follow-up for the owner");
     expect(stackText(stack, "card")).toBe("The project's local stack is off: a run cannot start the app or reach localhost, so a capture or a check against the running app is the owner's follow-up.");
+  });
+
+  it("tells a session with the stack open its ports, that Docker is the owner's, and on Linux to start and capture in one command", () => {
+    const mac = stackText({ on: true, platform: "darwin", ports: "42010-42019" }, "session");
+    expect(mac).toBe("This project's local stack is open to you: your shell may start the app on the ports in SHOGUN_PORTS (42010-42019; PORT holds the first) and reach it on this machine. The owner keeps the project's Docker services up on their usual ports. Docker itself is closed to you, so never start, stop or reset those services. Capture what the issue needs against the app, and stop every server you started before your last message.");
+    expect(mac).not.toContain("FOLLOW-UP");
+    const linux = stackText({ on: true, platform: "linux", ports: "42010-42019" }, "session");
+    expect(linux).toBe(`${mac} On this machine each shell command has its own network: start the app and capture it in one command. The owner's services are out of reach.`);
+    expect(stackText({ on: true, platform: "darwin", ports: "42010-42019" }, "card")).toBe("The project's local stack is open: the run can start the app on its own ports, so a missing capture is the run's to make.");
+  });
+});
+
+describe("the local stack's ports", () => {
+  it("takes the lowest slot no live run holds, never one holding the daemon's port, and none when every slot is held", () => {
+    expect(portRange([], 4700)).toBe("42000-42009");
+    expect(portRange(["42000-42009"], 4700)).toBe("42010-42019");
+    // A slot freed by a run that ended is taken again before a higher one.
+    expect(portRange(["42000-42009", "42020-42029"], 4700)).toBe("42010-42019");
+    // The daemon on a port of the first slot: that slot is skipped, for this run and every one.
+    expect(portRange([], 42003)).toBe("42010-42019");
+    expect(portRange(["42010-42019"], 42003)).toBe("42020-42029");
+    const all = Array.from({ length: STACK_SLOTS }, (_, i) => slotRange(i));
+    expect(all.at(-1)).toBe(`${STACK_PORT_BASE + (STACK_SLOTS - 1) * STACK_PORTS}-${STACK_PORT_BASE + STACK_SLOTS * STACK_PORTS - 1}`);
+    expect(portRange(all, 4700)).toBeNull();
+    expect(portRange(all.slice(1), 42005)).toBeNull();
+    expect(portRange(all.slice(0, -1), 4700)).toBe(all.at(-1));
+  });
+
+  it("starts a session on its range, its first port and the probe's flag", () => {
+    expect(stackEnv("42010-42019")).toEqual({ SHOGUN_PORTS: "42010-42019", PORT: "42010", SHOGUN_LOCAL_STACK: "1" });
+    expect(rangePorts("42010-42019")).toEqual({ from: 42010, to: 42019 });
+    expect(rangePorts("x")).toBeNull();
   });
 });
 
@@ -803,6 +836,11 @@ describe("guard", () => {
     expect(refusal("cat config/secrets.json.example", run)).toBeNull();
   });
 
+  it("lets a run name its own ports, and nothing else shogun-flow sets", () => {
+    for (const cmd of ["PORT=${SHOGUN_PORTS%-*} npm run dev", "echo $SHOGUN_PORTS", "npx vite --port $PORT"]) expect(refusal(cmd, run), cmd).toBeNull();
+    for (const cmd of ["echo $SHOGUN_PORTS_FILE", "echo $SHOGUN_PORT_FILE", "echo $SHOGUN_LOCAL_STACK", "cat ${SHOGUN_RUN_DIR}/secret"]) expect(refusal(cmd, run), cmd).toBe("reaching shogun-flow itself is refused");
+  });
+
   it("refuses every push from a session that only reads", () => {
     expect(refusal("git push -u origin shogun/1-x", { ...run, readOnly: true })).toContain("only reads");
     expect(refusal("gh pr review 4 --comment --body-file /tmp/shogun-run1/review.md", { ...run, readOnly: true })).toBeNull();
@@ -936,6 +974,22 @@ describe("adapters and config", () => {
     const hrSandbox = JSON.parse(hr.files["settings.json"]!).sandbox;
     expect(hrSandbox.excludedCommands).toContain("shogun-hr *");
     expect(hrSandbox.filesystem.denyWrite).toContain("/tmp/hr-1/bin/**");
+  });
+
+  it("lets a run with the local stack bind and reach local ports directly, and still nothing on this machine through the proxy", () => {
+    const req: LaunchRequest = { runId: "r1", name: "#1 x", runDir: "/tmp/r1", workdir: "/tmp/w", promptFile: "/tmp/r1/prompt.txt", permissions: "auto", model: null, env: {}, hookCommand: (e) => e, guardCommand: "guard", hosts: ["api.example.com", "localhost", "127.0.0.1"] };
+    const without = JSON.parse(new ClaudeAgent().launch(req).files["settings.json"]!).sandbox;
+    const sandbox = JSON.parse(new ClaudeAgent().launch({ ...req, localStack: { ports: "42010-42019" } }).files["settings.json"]!).sandbox;
+    expect(without.network.allowLocalBinding).toBe(false);
+    expect(sandbox.network).toMatchObject({ strictAllowlist: true, allowLocalBinding: true });
+    // The proxy still refuses this machine: agent.hosts naming a loopback name stays filtered out.
+    expect(sandbox.network.deniedDomains).toEqual(without.network.deniedDomains);
+    expect(sandbox.network.deniedDomains).toEqual(expect.arrayContaining(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]));
+    expect(sandbox.network.allowedDomains).toEqual(without.network.allowedDomains);
+    expect(sandbox.network.allowedDomains).not.toContain("localhost");
+    expect(sandbox.network.allowedDomains).not.toContain("127.0.0.1");
+    // Nothing else opens: the files and the commands outside are the same.
+    expect({ ...sandbox, network: null }).toEqual({ ...without, network: null });
   });
 
   it("keeps the run's secret out of a session's environment, in a file only its hooks read", () => {
@@ -1261,6 +1315,17 @@ describe("the Codex agent", () => {
     expect(profile).toContain(`"api.example.com"="allow"`);
     for (const h of ["localhost", "127.0.0.1", "[::1]"]) expect(profile).toContain(`"${h}"="deny"`);
     expect(profile).not.toContain(`"localhost"="allow"`);
+    expect(profile).not.toContain("allow_local_binding");
+  });
+
+  it("lets a run with the local stack bind local ports, its domains unchanged", () => {
+    const without = agent.launch(req({ hosts: ["api.example.com", "localhost"] })).files["permissions.toml"]!;
+    const profile = agent.launch(req({ hosts: ["api.example.com", "localhost"], localStack: { ports: "42010-42019" } })).files["permissions.toml"]!;
+    expect(profile.trimEnd().split("\n")).toHaveLength(1);
+    expect(profile).toContain(`network={enabled=true,allow_local_binding=true,domains={"github.com"="allow"`);
+    for (const h of ["localhost", "127.0.0.1", "[::1]"]) expect(profile).toContain(`"${h}"="deny"`);
+    expect(profile).not.toContain(`"localhost"="allow"`);
+    expect(profile.replace("allow_local_binding=true,", "")).toBe(without);
   });
 
   it("resumes a conversation by its session id", () => {

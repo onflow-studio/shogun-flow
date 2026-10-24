@@ -242,10 +242,10 @@ export type { Config };
 export type { Uncommitted } from "../uncommitted.ts";
 
 export interface ConfigView {
-  /** How agents may act and auto-merge as this machine chose them; the rest as the file has it. */
+  /** How agents may act, the local stack and auto-merge as this machine chose them; the rest as the file has it. */
   config: Config;
-  /** How agents may act and auto-merge as the committed file has them: a suggestion until chosen on this machine. */
-  shared: { permissions: "auto" | "ask" | null; autoMerge: boolean };
+  /** How agents may act, the local stack and auto-merge as the committed file has them: a suggestion until chosen on this machine. */
+  shared: { permissions: "auto" | "ask" | null; autoMerge: boolean; localStack: boolean };
   /** The owner said yes on this machine to auto-merge with no branch protection. */
   unprotectedAcknowledged: boolean;
   defaults: Config;
@@ -406,6 +406,8 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** Auto-merge is on in the shared config and not on this machine: `POST /api/p/:project/setup/auto-merge` `{ on }` turns it on here. */
   sharedAutoMerge: boolean;
+  /** The local stack is on in the shared config and not on this machine: `POST /api/p/:project/setup/local-stack` `{ on }` turns it on here. */
+  sharedLocalStack: boolean;
   /** The base branch has no protection: auto-merge needs the owner's say-so on this machine first. Null when protected. */
   unprotected: { acknowledged: boolean } | null;
   /** The phone is the machine's: `machine`, set up (a topic is set); `on`, for every project; `project`, this project's cards reach it. */

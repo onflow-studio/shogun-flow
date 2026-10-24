@@ -57,7 +57,9 @@ const pathOf = (p: string) => p.replace(/\/\*\*$/, "");
  * temp directories and the package caches (never the run's folder: it is closed with every run's);
  * the closed paths denied (gh's login aside), the ones closed to changing read only, the worktree's
  * `.codex/` among them; network through Codex's proxy
- * to GitHub, the registries and `hosts` only, which refuses this machine. It does not extend Codex's
+ * to GitHub, the registries and `hosts` only, which refuses this machine. A run with the project's
+ * local stack (`req.localStack`) may bind local ports too (`allow_local_binding`); the domains are
+ * the same. It does not extend Codex's
  * `:workspace`, which keeps a worktree's git folder read only, so a commit would fail.
  */
 export function permissionsConfig(req: LaunchRequest, closed: Pick<ClosedPaths, "read" | "write" | "tools">, gitDir: string | null, ownGitDir: string | null = null): string {
@@ -69,7 +71,7 @@ export function permissionsConfig(req: LaunchRequest, closed: Pick<ClosedPaths, 
   const hosts = [...new Set([...HOSTS, ...(req.hosts ?? [])])].filter((h) => !LOOPBACK.includes(h));
   const filesystem = [...rules].map(([p, access]) => `${toml(p)}=${toml(access)}`).join(",");
   const domains = [...hosts.map((h) => `${toml(h)}="allow"`), ...LOOPBACK.map((h) => `${toml(h)}="deny"`)].join(",");
-  return `permissions.${PROFILE}={filesystem={${filesystem}},network={enabled=true,domains={${domains}}}}`;
+  return `permissions.${PROFILE}={filesystem={${filesystem}},network={enabled=true,${req.localStack ? "allow_local_binding=true," : ""}domains={${domains}}}}`;
 }
 
 /**

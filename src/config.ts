@@ -91,6 +91,13 @@ export const ConfigSchema = z.object({
       /** Hosts a session's shell commands may reach beyond GitHub and the package registries (`api.example.com`, `*.example.com`); never this machine. */
       hosts: z.array(z.string().trim().min(1).max(253)).max(100).default([]),
       /**
+       * Whether the project's local stack is open to its runs: each run's shell may start the app on
+       * ports of its own (`src/core/ports.ts`) and reach it on this machine, so its sandbox binds and
+       * reaches every local port. Acts only once turned on on this machine too (`localStackHere`).
+       * Docker stays closed: the owner keeps the project's services up.
+       */
+      localStack: z.boolean().default(false),
+      /**
        * MCP servers a session may use, each named (`github`: `{ "command": "…", "args": […] }` or
        * `{ "type": "http", "url": "…" }`); none by default. Their tools run outside the sandbox and the
        * guard, with whatever login the server holds. Credentials come from the environment file, never here.

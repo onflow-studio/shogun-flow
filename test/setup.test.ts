@@ -14,7 +14,7 @@ import { CODEX_BOUNDARY } from "../src/trust.ts";
 import { secretStore } from "../src/secrets.ts";
 import { makeApi, type Served } from "../src/server/api.ts";
 import { PROBE_SETTING } from "../src/probe.ts";
-import { autoMergeHere, isStarted, permissionsHere, SANDBOX_ASK, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
+import { autoMergeHere, configHere, isStarted, localStackHere, permissionsHere, SANDBOX_ASK, setupView, type SetupInput, type SetupView } from "../src/setup.ts";
 
 // The checks shell out to git, gh and tmux: answered here, so the tests see what they set.
 vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn() }));
@@ -184,6 +184,36 @@ describe("what is chosen per machine", () => {
     expect(autoMergeHere(db, "acme/widgets", config)).toBe(true);
     db.setSetting("acme/widgets:merge.auto", "off");
     expect(autoMergeHere(db, "acme/widgets", config)).toBe(false);
+  });
+
+  it("opens the local stack only where the config says so and it was turned on here, a project that went live before keeping nothing", () => {
+    const db = new Db(":memory:");
+    const off = ConfigSchema.parse({ agent: { permissions: "auto" } });
+    const on = ConfigSchema.parse({ agent: { permissions: "auto", localStack: true } });
+    // The config off: closed, whatever this machine said.
+    expect(localStackHere(db, "acme/widgets", off)).toBe(false);
+    // The config on, not confirmed here: closed, though the project went live before.
+    expect(localStackHere(db, "acme/widgets", on)).toBe(false);
+    db.addEvent("acme/widgets", null, "owner", "mode", "went live");
+    expect(localStackHere(db, "acme/widgets", on)).toBe(false);
+    expect(configHere(db, "acme/widgets", on).agent.localStack).toBe(false);
+    // Confirmed here: open, and closed again with the shared config turning it off.
+    db.setSetting("acme/widgets:localStack", "on");
+    expect(localStackHere(db, "acme/widgets", on)).toBe(true);
+    expect(configHere(db, "acme/widgets", on).agent.localStack).toBe(true);
+    expect(localStackHere(db, "acme/widgets", off)).toBe(false);
+    db.setSetting("acme/widgets:localStack", "off");
+    expect(localStackHere(db, "acme/widgets", on)).toBe(false);
+  });
+
+  it("asks whether to open the local stack here when the shared config does, and says when it is open", () => {
+    const shared = { agent: { permissions: "auto", localStack: true } };
+    expect(setupView(input({ configIn: shared })).sharedLocalStack).toBe(true);
+    expect(section(setupView(input({ configIn: shared })), "agent").detail).toBe("claude code, prompts off");
+    const here = setupView(input({ configIn: shared, localStack: true }));
+    expect(here.sharedLocalStack).toBe(false);
+    expect(section(here, "agent").detail).toBe("claude code, prompts off, local stack open");
+    expect(setupView(input()).sharedLocalStack).toBe(false);
   });
 });
 
@@ -379,7 +409,7 @@ describe("the setup page through the API", () => {
     expect((await get(`${p}/state`)).body.settings.permissions).toBeNull();
     const config = (await get(`${p}/config`)).body;
     expect(config.config.agent.permissions).toBeUndefined();
-    expect(config.shared).toEqual({ permissions: "auto", autoMerge: false });
+    expect(config.shared).toEqual({ permissions: "auto", autoMerge: false, localStack: false });
     expect((await post(`${p}/setup/start`)).status).toBe(400);
     expect(mode()).toBe("dry");
 
@@ -405,6 +435,41 @@ describe("the setup page through the API", () => {
     expect((on.body as SetupView).sharedAutoMerge).toBe(false);
     expect((await get(`${p}/state`)).body.settings.autoMerge).toBe(true);
     expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: auto-merge on");
+  });
+
+  it("does not open the local stack on a fresh home until it is turned on here, and proves the opened sandbox when it is", async () => {
+    const asked: string[] = [];
+    const { db, get, post, p } = setup({ agent: { permissions: "auto", localStack: true } }, { probe: { running: () => false, now: (project) => void asked.push(project) } });
+    expect(((await get(`${p}/setup`)).body as SetupView).sharedLocalStack).toBe(true);
+    const view = (await get(`${p}/config`)).body;
+    expect(view.config.agent.localStack).toBe(false);
+    expect(view.shared.localStack).toBe(true);
+    // Started without it: still closed here, nothing is written for it.
+    expect((await post(`${p}/setup/start`)).status).toBe(200);
+    expect(localStackHere(db, "acme/widgets", ConfigSchema.parse({ agent: { localStack: true } }))).toBe(false);
+
+    const on = await post(`${p}/setup/local-stack`, { on: true });
+    expect(on.status).toBe(200);
+    expect((on.body as SetupView).sharedLocalStack).toBe(false);
+    expect(db.setting("acme/widgets:localStack")).toBe("on");
+    expect((await get(`${p}/config`)).body.config.agent.localStack).toBe(true);
+    expect(db.events(10, "acme/widgets").map((e) => [e.actor, e.type, e.summary])).toContainEqual(["owner", "settings", "on this machine: local stack on"]);
+    expect(asked).toContain("acme/widgets");
+  });
+
+  it("opens the local stack from settings on this machine, and closes it, the file following", async () => {
+    const { db, get, post, p } = setup();
+    // The setup page cannot open what the shared config keeps closed.
+    expect((await post(`${p}/setup/local-stack`, { on: true })).status).toBe(400);
+    expect(db.setting("acme/widgets:localStack")).toBeNull();
+    expect((await post(`${p}/config`, { patch: { agent: { localStack: true } } })).status).toBe(200);
+    expect(db.setting("acme/widgets:localStack")).toBe("on");
+    expect((await get(`${p}/config`)).body.config.agent.localStack).toBe(true);
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toEqual(expect.arrayContaining(["on this machine: local stack on", "agent.localStack=true"]));
+    expect((await post(`${p}/config`, { patch: { agent: { localStack: false } } })).status).toBe(200);
+    expect(db.setting("acme/widgets:localStack")).toBe("off");
+    expect((await get(`${p}/config`)).body.config.agent.localStack).toBe(false);
+    expect(db.events(10, "acme/widgets").map((e) => e.summary)).toContain("on this machine: local stack off");
   });
 
   it("turns auto-merge on with no branch protection only once the owner says yes", async () => {

@@ -20,6 +20,7 @@ import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, Ru
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 import { pipelineView } from "../src/pipeline.ts";
+import { slotRange, STACK_SLOTS } from "../src/core/ports.ts";
 
 /** A second issue, whose pull request is #42. */
 const OTHER: Issue = { id: "8", title: "Add a version endpoint", body: "GET /version returns the version", url: "https://github.com/acme/widgets/issues/8", labels: ["ready"] };
@@ -6412,5 +6413,119 @@ describe("the owner's own task", () => {
     await expect(runs.answer(card!.id, { option: 0 })).rejects.toThrow("HTTP 403");
     expect(db.getCard(card!.id)!.status).toBe("open");
     expect(labels()).toEqual([]);
+  });
+});
+
+describe("the local stack", () => {
+  /** Whether the project's local stack is on on this machine. */
+  let stack: boolean;
+  const settingsOf = (id: string) => JSON.parse(readFileSync(join(deps.dataDir, "runs", id, "settings.json"), "utf8")) as { sandbox: { network: { allowLocalBinding: boolean; deniedDomains: string[] } } };
+  const promptOf = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+  beforeEach(() => {
+    stack = true;
+    const settings = deps.settings;
+    deps.settings = () => ({ ...settings(), localStack: stack });
+    deps.daemonPort = () => 4700;
+    extraRoles = [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}\n\n{{stack}}", "built-in")];
+    runs = new RunManager(deps);
+  });
+
+  it("gives each live run a range of its own, and its session the range, the opened sandbox and the ports in its prompt", async () => {
+    const one = await runs.start(ISSUE, "dispatcher");
+    const two = await runs.start(OTHER, "dispatcher");
+    expect(db.getRun(one.id)!.ports).toBe("42000-42009");
+    expect(db.getRun(two.id)!.ports).toBe("42010-42019");
+    for (const v of ["SHOGUN_PORTS='42000-42009'", "PORT='42000'", "SHOGUN_LOCAL_STACK='1'"]) expect(launchScript(one.id)).toContain(v);
+    expect(launchScript(two.id)).toContain("SHOGUN_PORTS='42010-42019'");
+    expect(settingsOf(one.id).sandbox.network.allowLocalBinding).toBe(true);
+    // The proxy still refuses this machine.
+    expect(settingsOf(one.id).sandbox.network.deniedDomains).toEqual(expect.arrayContaining(["localhost", "127.0.0.1"]));
+    expect(promptOf(two.id)).toContain("your shell may start the app on the ports in SHOGUN_PORTS (42010-42019; PORT holds the first)");
+    expect(promptOf(two.id)).not.toContain("FOLLOW-UP");
+  });
+
+  it("never gives the daemon's port, counts every project's live runs, and takes a range an ended run let go", async () => {
+    deps.daemonPort = () => 42004;
+    const first = await runs.start(ISSUE, "dispatcher");
+    expect(db.getRun(first.id)!.ports).toBe("42010-42019");
+    // A live run of another project on this machine holds the next one.
+    db.insertRun({ ...db.getRun(first.id)!, id: "0ther001", project: "acme/gadgets", issue: "3", session: "sf-0ther001", ports: "42020-42029" });
+    const second = await runs.start(OTHER, "dispatcher");
+    expect(db.getRun(second.id)!.ports).toBe("42030-42039");
+    await runs.stop(first.id);
+    const third = await runs.start({ ...ISSUE, id: "9", title: "Add a metrics endpoint" }, "dispatcher");
+    expect(db.getRun(third.id)!.ports).toBe("42010-42019");
+  });
+
+  it("keeps a run's range when its session is resumed, and opens nothing once the stack is turned off here", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    expect(launchScript(run.id)).toContain("--resume 'abc'");
+    expect(launchScript(run.id)).toContain("SHOGUN_PORTS='42000-42009'");
+    expect(settingsOf(run.id).sandbox.network.allowLocalBinding).toBe(true);
+    stack = false;
+    sessions.alive.set(run.session, { dead: true, exitStatus: 1 });
+    await runs.monitor();
+    expect(db.getRun(run.id)!.resumes).toBe(2);
+    expect(launchScript(run.id)).not.toContain("SHOGUN_PORTS");
+    expect(settingsOf(run.id).sandbox.network.allowLocalBinding).toBe(false);
+  });
+
+  it("keeps a run's range when it moves to another account on its limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(2026, 9, 10, 12, 0, 0, 0));
+      const dirs = mkdtempSync(join(tmpdir(), "shogun-accounts-"));
+      deps.accounts = () => [
+        { name: "main", agent: "claude", configDir: join(dirs, "main") },
+        { name: "spare", agent: "claude", configDir: join(dirs, "spare") },
+      ];
+      runs = new RunManager(deps);
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "You've hit your limit · resets 3pm (Europe/Madrid)" });
+      expect(db.getRun(run.id)).toMatchObject({ account: "spare", ports: "42000-42009" });
+      expect(db.runEvents(run.id).map((e) => e.type)).toContain("run.rehome");
+      expect(launchScript(run.id)).toContain(`CLAUDE_CONFIG_DIR='${join(dirs, "spare")}'`);
+      expect(launchScript(run.id)).toContain("SHOGUN_PORTS='42000-42009'");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a run with the stack off, and says so after its start, when every range is held", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    const base = db.getRun(first.id)!;
+    for (let i = 1; i < STACK_SLOTS; i++) db.insertRun({ ...base, id: `f111${String(i).padStart(4, "0")}`, project: "acme/gadgets", issue: String(100 + i), session: `sf-fill${i}`, ports: slotRange(i) });
+    const run = await runs.start(OTHER, "dispatcher");
+    expect(db.getRun(run.id)!.ports).toBeNull();
+    const warn = db.runEvents(run.id).find((e) => e.type === "run.warn")!;
+    expect(warn.summary).toBe("no free port range: the local stack is off for this run");
+    expect(warn.id).toBeGreaterThan(db.runEvents(run.id).find((e) => e.type === "run.start")!.id);
+    expect(launchScript(run.id)).not.toContain("SHOGUN_PORTS");
+    expect(settingsOf(run.id).sandbox.network.allowLocalBinding).toBe(false);
+    expect(promptOf(run.id)).toContain("Your shell cannot start the app or reach localhost");
+  });
+
+  it("leaves a run today's sandbox while the stack is off here", async () => {
+    stack = false;
+    const run = await runs.start(ISSUE, "dispatcher");
+    expect(db.getRun(run.id)!.ports).toBeNull();
+    expect(launchScript(run.id)).not.toMatch(/SHOGUN_PORTS|SHOGUN_LOCAL_STACK|\bPORT='/);
+    expect(settingsOf(run.id).sandbox.network.allowLocalBinding).toBe(false);
+    expect(db.runEvents(run.id).map((e) => e.type)).not.toContain("run.warn");
+    expect(promptOf(run.id)).toContain("Your shell cannot start the app or reach localhost");
+  });
+
+  it("asks the probe for a run with the stack as one", async () => {
+    const asked: boolean[] = [];
+    deps.probe = (_id, _agent, _dir, localStack) => (asked.push(localStack), {});
+    runs = new RunManager(deps);
+    await runs.start(ISSUE, "dispatcher");
+    stack = false;
+    await runs.start(OTHER, "dispatcher");
+    expect(asked).toEqual([true, false]);
   });
 });

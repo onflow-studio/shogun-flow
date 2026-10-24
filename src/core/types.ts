@@ -302,6 +302,12 @@ export interface LaunchRequest {
   /** Hosts the session's shell may reach beyond GitHub and the package registries (`agent.hosts`). */
   hosts?: string[];
   /**
+   * The project's local stack, open to this session (`agent.localStack`, turned on on this machine):
+   * its shell may bind and reach local ports, and starts the app on `ports` (`42010-42019`). Left out,
+   * nothing on this machine is reachable. Only a run's session gets it.
+   */
+  localStack?: { ports: string };
+  /**
    * The MCP servers the session may use, by name (`agent.mcpServers`); left out, none. No other
    * server reaches it: not the owner's, the repository's or a plugin's.
    */
@@ -500,6 +506,8 @@ export interface Run {
   reverts?: number | null;
   /** The issue's tier the run started on (`src/core/tiers.ts`): what picked its model and effort; null on a run with no issue of its own. */
   tier?: "low" | "medium" | "high" | "xhigh" | null;
+  /** The ports the run's local stack may use (`42010-42019`, `src/core/ports.ts`), kept across its sessions; null when the stack is off for it. */
+  ports?: string | null;
 }
 
 /** A finished run with how often the owner stepped in on it. */

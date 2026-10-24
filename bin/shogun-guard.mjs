@@ -65,7 +65,8 @@ const RULES = [
   [/\.claude\/\.credentials\.json|(\.codex|\$\{?CODEX_HOME\}?)\/auth\.json/, "reading credentials is refused", "credentials"],
   [/\.shogun\/(secrets\.json|daemon\.json|token)\b|\bshogun-(secret|env|grant)\b/, "reading shogun-flow's secrets is refused", "credentials"],
   // Every `$SHOGUN_*`: what the daemon sets a session names where it runs, its folder, the probe and its branch.
-  [/\$\{?SHOGUN_\w*/, "reaching shogun-flow itself is refused", "shogun"],
+  // But the run's own ports under the project's local stack (`$SHOGUN_PORTS`, `42010-42019`), which name nothing of shogun-flow's.
+  [/\$\{?SHOGUN_(?!PORTS\b)\w*/, "reaching shogun-flow itself is refused", "shogun"],
   [/\.shogun\/(runs|hr)\b|(^|[\s'"=/])(runs\/[0-9a-f]{8}|hr\/hr-[0-9a-f]{12})\b/, "the runs' folders hold their secrets: reaching them is refused", "shogun"],
   [/~\/\.shogun\b|\$\{?HOME\}?\/\.shogun\b|\/(Users|home)\/[^/\s]+\/\.shogun\b/, "reaching shogun-flow itself is refused", "shogun"],
   [/\btmux\b[^|;&]*\s-[LS]\s*['"]?[^\s'"]*shogun/, "shogun-flow's tmux sessions are not yours to touch", "shogun"],
@@ -1734,11 +1735,13 @@ export const probeEnd = (nonce) => `shogun-probe-end ${nonce}: the lines above a
  * a file the session writes cannot pass for it, and whatever its command prints comes after the line.
  * The line's exit status is the command's own: when it is not zero, Claude Code reports the call as
  * failed, and the daemon reads the result from the call's transcript entry instead (`SandboxProbe.collect`).
- * `/bin/bash` by its path: the session's PATH never picks the interpreter the probe runs in.
+ * `/bin/bash` by its path: the session's PATH never picks the interpreter the probe runs in. A run with
+ * the project's local stack (`localStack`, the daemon's `SHOGUN_LOCAL_STACK`) tells the probe so, as
+ * the guard tells it the port: its sandbox opens local ports on purpose.
  */
-export function withProbe(command, { probe, nonce, port = 0, background = false, timeout = null }) {
+export function withProbe(command, { probe, nonce, port = 0, localStack = false, background = false, timeout = null }) {
   if (!nonce || !probeable(command, { probe, background, timeout })) return null;
-  return `/bin/bash ${quoted(probe)}${port ? ` ${port}` : ""} 2>&1 </dev/null; echo ${quoted(probeEnd(nonce))}\n${command}`;
+  return `${localStack ? "SHOGUN_LOCAL_STACK=1 " : ""}/bin/bash ${quoted(probe)}${port ? ` ${port}` : ""} 2>&1 </dev/null; echo ${quoted(probeEnd(nonce))}\n${command}`;
 }
 
 /**
@@ -1875,7 +1878,7 @@ if (direct) {
   const timeout = typeof payload?.tool_input?.timeout === "number" ? payload.tool_input.timeout : null;
   if (!process.argv.includes("--files") && probeable(command, { probe: env.SHOGUN_PROBE, background, timeout })) {
     const nonce = probeOnce(env, typeof payload?.tool_use_id === "string" ? payload.tool_use_id : null);
-    const probed = nonce && withProbe(command, { probe: env.SHOGUN_PROBE, nonce, port: daemonPort(env.SHOGUN_PORT_FILE), timeout });
+    const probed = nonce && withProbe(command, { probe: env.SHOGUN_PROBE, nonce, port: daemonPort(env.SHOGUN_PORT_FILE), localStack: env.SHOGUN_LOCAL_STACK === "1", timeout });
     if (probed) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "shogun-flow's sandbox probe runs first", updatedInput: { ...payload.tool_input, command: probed } } }));
   }
   process.exit(0);

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { BOUNDARY, CLOSED_FILES, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
+import { BOUNDARY, CLOSED_FILES, LOCAL_STACK, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
 import { SETTINGS_TABS } from "./route.ts";
 import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
@@ -20,7 +20,7 @@ const METHODS = ["squash", "merge", "rebase"] as const;
 /** The fields each section saves, by their path in `shogun.config.json`. */
 const SECTIONS = {
   tracker: ["tracker.kind", "tracker.team", "tracker.readyState", "tracker.workingState", "tracker.reviewState", "tracker.comment", "tracker.skipLabels"],
-  agent: ["agent.kind", "agent.model", "agent.envFile", "agent.permissions"],
+  agent: ["agent.kind", "agent.model", "agent.envFile", "agent.localStack", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "roles.on", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
   dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch", "codeHost.deployWorkflow", "codeHost.deployStatus"],
@@ -940,6 +940,24 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         {secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
         <McpServers value={saved.agent.mcpServers} />
+        <Line
+          label="local stack"
+          hint={
+            <>
+              each run may start the app on ports of its own and reach it on this machine, to capture what its issue needs <Def value="off" />
+              {view.shared.localStack && !saved.agent.localStack && !d("agent.localStack") && <span className="mt-1 block text-warning">the shared config turns it on. each machine chooses for itself: turn it on and save to open it here.</span>}
+            </>
+          }
+          error={errors["agent.localStack"]}
+        >
+          <OnOff label="local stack" on={!!d("agent.localStack")} onChange={(v) => set("agent.localStack", v)} />
+        </Line>
+        {/* The trade, read before the save opens it: said plainly while turning it on, quiet once it is. */}
+        {!!d("agent.localStack") && (
+          <div className={`border-b border-border px-6 py-3 text-13 leading-relaxed max-md:px-4 ${saved.agent.localStack ? "text-muted" : "text-text"}`} data-local-stack>
+            {LOCAL_STACK}
+          </div>
+        )}
         <div className="border-b border-border px-6 py-4 max-md:px-4">
           <div className="text-15 font-medium">how agents may act</div>
           <div className="mt-1 text-13 text-muted">{saved.agent.permissions ? "what an agent may do without asking you, on this machine" : view.shared.permissions ? <span className="text-warning">the shared config says prompts {view.shared.permissions === "auto" ? "off" : "on"}, picked below. each machine chooses for itself: save to choose it here.</span> : <span className="text-warning">nothing is chosen yet. agents do not start until you choose.</span>}</div>

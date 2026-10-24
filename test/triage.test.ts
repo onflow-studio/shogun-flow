@@ -967,3 +967,21 @@ describe("a card asking for a secret", () => {
     expect(JSON.stringify(db.events(200))).not.toContain(VALUE);
   });
 });
+
+describe("triage under the local stack", () => {
+  it("gets none of the run's ports, and is told a missing capture is the run's to make", async () => {
+    const seen: TriageSessionOptions[] = [];
+    deps.settings = () => ({ permissions: "auto", model: null, hosts, off: [...off, "reviewer", "ci-fixer"], merge: { auto: false, method: "squash" }, localStack: true });
+    deps.roles = () => [parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in"), parseRole("triage.md", "---\nname: triage\non: card\n---\nTriage {{issue}}\n\nSTACK {{stack}}", "built-in")];
+    deps.triageSession = (o) => (seen.push(o), Promise.resolve(json({ verdict: "note", line: "#7: blocked on main's red tests." })));
+    runs = new RunManager(deps);
+    const { run, card } = await blocked();
+    await triaged(card.id);
+    expect(db.getRun(run.id)!.ports).toBe("42000-42009");
+    expect(seen[0]!.prompt).toContain("STACK The project's local stack is open: the run can start the app on its own ports, so a missing capture is the run's to make.");
+    for (const v of ["SHOGUN_PORTS", "PORT", "SHOGUN_LOCAL_STACK"]) expect(seen[0]!.env[v], v).toBeUndefined();
+    // Its one-shot session is a triage session's: today's sandbox.
+    const launch = new ClaudeAgent().oneShotLaunch({ runId: run.id, name: "triage", runDir: deps.dataDir, workdir: run.workdir, promptFile: join(deps.dataDir, "p"), permissions: "auto", model: null, env: seen[0]!.env, hookCommand: () => "true", guardCommand: "guard" }, { maxTurns: 1, comment: "triage" });
+    expect(JSON.parse(launch.files["settings.json"]!).sandbox.network.allowLocalBinding).toBe(false);
+  });
+});
