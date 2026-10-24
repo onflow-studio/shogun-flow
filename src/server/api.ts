@@ -254,6 +254,12 @@ export function makeApi(d: ApiDeps): Hono {
     await next();
   });
 
+  // Clearing a project's kept secret is the secrets' own rule: a local Host.
+  app.use("/api/p/:project/grants/:name/forget", async (c, next) => {
+    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) return c.json({ error: NOT_ALLOWED }, 403);
+    await next();
+  });
+
   const served = (c: Context): Served => {
     const name = c.req.param("project");
     const p = d.projects().find((x) => x.project === name);
@@ -1140,7 +1146,7 @@ export function makeApi(d: ApiDeps): Hono {
    * with a `secret` event. What is still missing is answered (`missing`) and nothing is granted.
    * Errors name a secret, never its value.
    */
-  const grantSecrets = async (c: Context, p: Served, card: Card, values: Record<string, string>): Promise<{ ok: true } | { ok: false; missing: string[] }> => {
+  const grantSecrets = async (c: Context, p: Served, card: Card, values: Record<string, string>, always = false): Promise<{ ok: true } | { ok: false; missing: string[] }> => {
     const run = card.run_id ? db.getRun(card.run_id) : null;
     if (card.status !== "open") throw new Error("this card is no longer open");
     const asked = run ? p.runs.askedOn(card) : [];
@@ -1159,16 +1165,45 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const missing = p.runs.missingSecrets(card, typed.map(([name]) => name));
     if (missing.length) return { ok: false, missing };
-    await p.runs.grant(card.id);
+    await p.runs.grant(card.id, "owner", { always });
     return { ok: true };
   };
 
-  /** "Do it for me" on a card asking for a secret, with the values typed on it when the project keeps none. */
+  /** "Do it for me" on a card asking for a secret, with the values typed on it when the project keeps none; `always` makes the grant standing for the project. */
   app.post("/api/p/:project/cards/:id/grant", async (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
-    const { values } = z.object({ values: z.record(z.string(), z.string().max(20_000)).optional() }).parse(await c.req.json().catch(() => ({})));
-    return c.json(await grantSecrets(c, p, card, values ?? {}));
+    const { values, always } = z.object({ values: z.record(z.string(), z.string().max(20_000)).optional(), always: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));
+    return c.json(await grantSecrets(c, p, card, values ?? {}, always));
+  });
+
+  /** The project's secrets as Settings lists them: names only. */
+  const keptNames = (p: Served): string[] => {
+    try {
+      return d.secrets.keptFor(p.project);
+    } catch {
+      return [];
+    }
+  };
+  app.get("/api/p/:project/grants", (c) => {
+    const p = served(c);
+    return c.json({ grants: p.runs.grantList(keptNames(p)) });
+  });
+  /** A name off the standing list: later sessions start without it. Live ones keep what they have. */
+  app.post("/api/p/:project/grants/:name/revoke", (c) => {
+    const p = served(c);
+    const name = c.req.param("name");
+    if (!p.runs.revoke(name)) throw new NotFound(`${name} is not granted to every run of ${p.project}`);
+    return c.json({ grants: p.runs.grantList(keptNames(p)) });
+  });
+  /** The kept value cleared, and the standing grant with it. A local Host only (above). */
+  app.post("/api/p/:project/grants/:name/forget", (c) => {
+    const p = served(c);
+    const name = c.req.param("name");
+    if (envNameProblem(name) || !(keptNames(p).includes(name) || p.runs.standing().includes(name))) throw new NotFound(`${p.project} keeps no ${name.slice(0, 40)}`);
+    d.secrets.setFor(p.project, name, null);
+    p.runs.forget(name);
+    return c.json({ grants: p.runs.grantList(keptNames(p)) });
   });
 
   app.post("/api/p/:project/cards/:id/answer", async (c) => {

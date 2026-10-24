@@ -282,6 +282,7 @@ function setup() {
   const send = (host: Record<string, string>) => (path: string, body: unknown = {}) => app.request(path, { method: "POST", headers: { ...host, "x-shogun-token": "test-token", "content-type": "application/json" }, body: JSON.stringify(body) });
   const post = send({ host: "127.0.0.1:4700" });
   const remote = send({ host: REMOTE, "x-forwarded-user": "owner@example.com" });
+  const get = (path: string) => app.request(path, { headers: { host: "127.0.0.1:4700", "x-shogun-token": "test-token" } });
   const p = `/api/p/${encodeURIComponent(P)}`;
   /** A builder that ends blocked on Stripe's key: its run and its card. */
   const blocked = async (message = BLOCKED) => {
@@ -290,7 +291,7 @@ function setup() {
     await runs.onHook(run.id, "Stop", { last_assistant_message: message });
     return { run, card: db.openCards(run.id)[0]! };
   };
-  return { db, log, store, sessions, runs, post, remote, p, dataDir, blocked };
+  return { db, log, store, sessions, runs, get, post, remote, p, dataDir, blocked };
 }
 
 /** Every file under a folder, as text. */
@@ -403,5 +404,84 @@ describe("granting a secret from the card", () => {
     const kept = [JSON.stringify(s.db.events(500, P)), JSON.stringify(cards), JSON.stringify(runRow), ...s.log, ...filesUnder(join(s.dataDir, "runs", run.id)).map((f) => f.text)];
     expect(kept.filter((text) => text.includes(VALUE))).toEqual([]);
     expect(s.log.some((line) => line.includes("[STRIPE_API_KEY]"))).toBe(true);
+  });
+});
+
+describe("a grant for every run of the project", () => {
+  const GRANT_LINE = "'acme/widgets' 'STRIPE_API_KEY')\" || exit 1";
+  /** A card granted with the box checked; its run stopped, and the next one started. */
+  const standing = async () => {
+    const s = setup();
+    s.store.setFor(P, "STRIPE_API_KEY", VALUE);
+    const { run, card } = await s.blocked();
+    expect(await (await s.post(`${s.p}/cards/${card.id}/grant`, { always: true })).json()).toEqual({ ok: true });
+    await s.runs.stop(run.id);
+    const next = await s.runs.start(ISSUE, "dispatcher");
+    return { ...s, run, next };
+  };
+  const launchOf = (s: { dataDir: string }, run: Run) => readFileSync(join(s.dataDir, "runs", run.id, "launch.sh"), "utf8");
+  type Listed = { grants: Array<{ name: string; always: boolean; kept: boolean }> };
+
+  it("makes later runs start with the secret, and writes an event for the run and one for the project", async () => {
+    const s = await standing();
+    expect(s.runs.standing()).toEqual(["STRIPE_API_KEY"]);
+    expect(s.db.setting(`${P}:grants`)).toBe('["STRIPE_API_KEY"]');
+    expect(s.db.events(50, P).filter((e) => e.type === "secret.granted").map((e) => e.summary).reverse()).toEqual([`granted STRIPE_API_KEY to run ${s.run.id}`, "granted STRIPE_API_KEY to every run of acme/widgets"]);
+    // The new run was granted nothing, and its launch carries the name all the same: never the value.
+    expect(s.runs.grantedTo(s.next)).toEqual([]);
+    expect(launchOf(s, s.next)).toContain(GRANT_LINE);
+    expect(launchOf(s, s.next)).not.toContain(VALUE);
+    // Asked for again, the value was wrong: the card asks for a new one.
+    await s.runs.onSignal(s.next, { kind: "started", sessionId: "session-2" });
+    await s.runs.onHook(s.next.id, "Stop", { last_assistant_message: BLOCKED });
+    const again = s.db.openCards(s.next.id)[0]!;
+    expect(await (await s.post(`${s.p}/cards/${again.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
+    expect(JSON.stringify(s.db.events(500, P))).not.toContain(VALUE);
+  });
+
+  it("is made only with the box checked", async () => {
+    const s = setup();
+    s.store.setFor(P, "STRIPE_API_KEY", VALUE);
+    const { run, card } = await s.blocked();
+    await s.post(`${s.p}/cards/${card.id}/grant`);
+    expect(s.runs.standing()).toEqual([]);
+    expect(((await (await s.get(`${s.p}/grants`)).json()) as Listed).grants).toEqual([{ name: "STRIPE_API_KEY", always: false, kept: true }]);
+    await s.runs.stop(run.id);
+    expect(launchOf(s, await s.runs.start(ISSUE, "dispatcher"))).not.toContain("STRIPE_API_KEY");
+  });
+
+  it("is listed with the kept names, and revoked for later sessions only, from any board", async () => {
+    const s = await standing();
+    s.store.setFor(P, "SENTRY_TOKEN", "sentry_sample_5d1e9b03");
+    expect(((await (await s.get(`${s.p}/grants`)).json()) as Listed).grants).toEqual([{ name: "STRIPE_API_KEY", always: true, kept: true }, { name: "SENTRY_TOKEN", always: false, kept: true }]);
+    expect((await s.remote(`${s.p}/grants/SENTRY_TOKEN/revoke`)).status).toBe(404);
+    const revoked = await s.remote(`${s.p}/grants/STRIPE_API_KEY/revoke`);
+    expect(revoked.status).toBe(200);
+    expect(((await revoked.json()) as Listed).grants.map((g) => g.always)).toEqual([false, false]);
+    expect(s.db.events(50, P).find((e) => e.type === "secret.revoked")?.summary).toBe("revoked STRIPE_API_KEY for acme/widgets: later sessions start without it");
+    // The live run keeps the launch it has; the next start has no grant. The value stays kept.
+    expect(launchOf(s, s.next)).toContain(GRANT_LINE);
+    await s.runs.stop(s.next.id);
+    expect(launchOf(s, await s.runs.start(ISSUE, "dispatcher"))).not.toContain("STRIPE_API_KEY");
+    expect(s.store.getFor(P, "STRIPE_API_KEY")).toBe(VALUE);
+  });
+
+  it("is forgotten from this machine only: the value and the standing grant go, and Do it for me asks again", async () => {
+    const s = await standing();
+    expect((await s.remote(`${s.p}/grants/STRIPE_API_KEY/forget`)).status).toBe(403);
+    expect(s.store.getFor(P, "STRIPE_API_KEY")).toBe(VALUE);
+    expect(s.runs.standing()).toEqual(["STRIPE_API_KEY"]);
+    expect((await s.post(`${s.p}/grants/MAPS_KEY/forget`)).status).toBe(404);
+    const forgotten = await s.post(`${s.p}/grants/STRIPE_API_KEY/forget`);
+    expect(forgotten.status).toBe(200);
+    expect(((await forgotten.json()) as Listed).grants).toEqual([]);
+    expect(s.store.getFor(P, "STRIPE_API_KEY")).toBeUndefined();
+    expect(s.runs.standing()).toEqual([]);
+    expect(s.db.events(50, P).find((e) => e.type === "secret")?.summary).toBe("STRIPE_API_KEY cleared for acme/widgets on the board");
+    await s.runs.onSignal(s.next, { kind: "started", sessionId: "session-2" });
+    await s.runs.onHook(s.next.id, "Stop", { last_assistant_message: BLOCKED });
+    const again = s.db.openCards(s.next.id)[0]!;
+    expect(await (await s.post(`${s.p}/cards/${again.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
+    expect(JSON.stringify(s.db.events(500, P))).not.toContain(VALUE);
   });
 });

@@ -427,6 +427,13 @@ export interface SecretView {
   error: string | null;
 }
 
+/** A secret the project keeps for its runs, by name: `always` when every run starts with it, `kept` while a value is kept. */
+export interface GrantView {
+  name: string;
+  always: boolean;
+  kept: boolean;
+}
+
 /** An error the API answered with, and the fields of the config it names. */
 export class ApiError extends Error {
   constructor(

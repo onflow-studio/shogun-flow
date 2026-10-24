@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "../src/web/api.ts";
-import { PhoneLine, SkipLabels, UncommittedLine } from "../src/web/Settings.tsx";
+import { GrantedSecrets, PhoneLine, SkipLabels, UncommittedLine } from "../src/web/Settings.tsx";
 import { setupSteps } from "../src/web/Setup.tsx";
 
 const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
@@ -28,6 +28,20 @@ describe("the settings' own pieces", () => {
     const two = text(renderToStaticMarkup(h(UncommittedLine, { value: { keys: ["dispatch.intervalSec", "tracker.skipLabels"], roles: ["audit.md"] } })));
     expect(two).toContain("2 settings aren't committed: commit shogun.config.json to share them. dispatch.intervalSec tracker.skipLabels");
     expect(two).toContain("1 role file isn't committed: commit .shogun/roles/ to share it. audit.md");
+  });
+
+  it("lists the secrets granted to runs, revocable only while always, and says a live session keeps a revoked one", () => {
+    const html = renderToStaticMarkup(h(GrantedSecrets, { grants: [{ name: "STRIPE_API_KEY", always: true, kept: true }, { name: "SENTRY_TOKEN", always: false, kept: true }], onRevoke: () => {}, onForget: () => {} }));
+    expect(html).toContain('aria-label="revoke STRIPE_API_KEY"');
+    expect(html).not.toContain('aria-label="revoke SENTRY_TOKEN"');
+    expect(html).toContain('aria-label="forget STRIPE_API_KEY"');
+    expect(html).toContain('aria-label="forget SENTRY_TOKEN"');
+    const words = text(html);
+    expect(words).toContain("STRIPE_API_KEY");
+    expect(words).toContain("always");
+    expect(words).toContain("run by run");
+    expect(words).toContain("a live session keeps a revoked secret until it starts again");
+    expect(text(renderToStaticMarkup(h(GrantedSecrets, { grants: [], onRevoke: () => {}, onForget: () => {} })))).toContain("none yet");
   });
 
   it("sends a project's phone settings to the machine's, and says how the phone stands", () => {

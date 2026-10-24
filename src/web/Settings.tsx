@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { BOUNDARY, CLOSED_FILES, LOCAL_STACK, MCP_WARNING, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../trust.ts";
 import { SETTINGS_TABS } from "./route.ts";
-import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
+import { ApiError, type Check, type Config, type ConfigView, type EnvChange, type EnvFileView, get, type GrantView, link, post, type MachineView, type Role, scoped, type SecretView, type ServiceView, type State, type Uncommitted } from "./api.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 import { GoalEditor } from "./Goal.tsx";
 import { NotesEditor } from "./Notes.tsx";
@@ -416,6 +416,34 @@ function EnvVars({ env, rows, setRows, errors, path, onPath }: { env: EnvFileVie
   );
 }
 
+/** The secrets the project's owner granted to runs: always (every session starts with it) or run by run, each with a way to take it back. Names only. */
+export function GrantedSecrets({ grants, onRevoke, onForget }: { grants: GrantView[] | null; onRevoke(name: string): void; onForget(name: string): void }) {
+  return (
+    <Line
+      label="secrets granted to runs"
+      hint="what you gave a blocked run from its card. always: every session of this project starts with it. run by run: only the run you granted it to. a live session keeps a revoked secret until it starts again."
+    >
+      <div className="grid w-full gap-2">
+        {!grants?.length && <span className="text-13 text-muted">none yet</span>}
+        {grants?.map((g) => (
+          <div key={g.name} className="flex items-center gap-2 max-md:flex-wrap" data-grant={g.name}>
+            <span className="verbatim min-w-0 flex-1 truncate">{g.name}</span>
+            <span className={`text-12 ${g.always ? "text-accent" : "text-muted"}`}>{g.always ? "always" : "run by run"}</span>
+            {g.always && (
+              <Button variant="ghost" aria-label={`revoke ${g.name}`} onClick={() => onRevoke(g.name)}>
+                revoke
+              </Button>
+            )}
+            <Button variant="danger" aria-label={`forget ${g.name}`} onClick={() => onForget(g.name)}>
+              forget
+            </Button>
+          </div>
+        ))}
+      </div>
+    </Line>
+  );
+}
+
 /** The phone as the machine has it, in one line, and where it is set up: it is one for every project. */
 export function PhoneLine({ machine }: { machine: MachineView | null }) {
   const phone = machine?.phone;
@@ -661,6 +689,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
   const [env, setEnv] = useState<EnvRow[]>([]);
+  const [grants, setGrants] = useState<GrantView[] | null>(null);
   const [again, setAgain] = useState<"idle" | "confirm" | "sending">("idle");
   const [roles, setRoles] = useState<Role[]>([]);
   const [drift, setDrift] = useState<Uncommitted | null>(null);
@@ -685,6 +714,9 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
     get<{ roles: Role[] }>(scoped("/roles"))
       .then((r) => setRoles(r.roles))
       .catch(() => {});
+    get<{ grants: GrantView[] }>(scoped("/grants"))
+      .then((r) => setGrants(r.grants))
+      .catch(() => setGrants(null));
     get<MachineView>("/api/machine")
       .then(setMachine)
       .catch(() => setMachine(null));
@@ -939,6 +971,11 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <TriageLine roles={roles} agent={String(d("agent.kind"))} off={(d("roles.off") as string[] | undefined) ?? []} />
         {secret("OPENAI_API_KEY")}
         <EnvVars env={view.envFile} rows={env} setRows={setEnv} errors={errors} path={String(d("agent.envFile") ?? "")} onPath={(v) => set("agent.envFile", v)} />
+        <GrantedSecrets
+          grants={grants}
+          onRevoke={(name) => void post<{ grants: GrantView[] }>(scoped(`/grants/${encodeURIComponent(name)}/revoke`)).then((r) => setGrants(r.grants)).catch((e: Error) => onError(e.message))}
+          onForget={(name) => void post<{ grants: GrantView[] }>(scoped(`/grants/${encodeURIComponent(name)}/forget`)).then((r) => setGrants(r.grants)).catch((e: Error) => onError(e.message))}
+        />
         <McpServers value={saved.agent.mcpServers} />
         <Line
           label="local stack"
