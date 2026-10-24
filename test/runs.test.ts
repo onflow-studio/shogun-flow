@@ -2418,6 +2418,39 @@ describe("auto-merge", () => {
     }
   });
 
+  it("keeps a pull request with a follow-up for the owner, though reviewed, green and clean, and lists it on the report", async () => {
+    const followUp = "capture the help article's screenshot against the demo data";
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: `Everything else is done.\nFOLLOW-UP: ${followUp}\nREADY PR 41` });
+    expect(db.runEvents(builder.id).filter((e) => e.type === "run.followup").map((e) => e.summary)).toEqual([`follow-up for the owner: ${followUp}`]);
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
+    const why = `the builder left you a follow-up: ${followUp}`;
+    expect(merges()).toEqual([]);
+    expect(tracker.log).toContain("handOver 7 41");
+    expect(db.runEvents(reviewer.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    const card = db.openCards()[0]!;
+    expect(card.question).toContain(why);
+    expect(card.detail).toContain(`Follow-up for you:\n- ${followUp}`);
+    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, review: { verdict: "ok" }, checks: "green", auto: `auto-merge leaves it to you: ${why}`, refused: null }]);
+  });
+
+  it("lists a follow-up once on the report with auto-merge off", async () => {
+    merge = ConfigSchema.parse({}).merge;
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "FOLLOW-UP: record the walkthrough\nFOLLOW-UP: record the walkthrough\nREADY PR 41" });
+    expect(db.runEvents(builder.id).filter((e) => e.type === "run.followup")).toHaveLength(1);
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    expect(db.openCards()[0]!.detail).toMatch(/Follow-up for you:\n- record the walkthrough$/);
+  });
+
+  it("writes no follow-up event and no line on a report without one", async () => {
+    const run = await reviewed();
+    expect(db.runEvents(run.id).some((e) => e.type === "run.followup")).toBe(false);
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+  });
+
   it("hands one over at once in a repository that runs no checks, saying so", async () => {
     tracker.checks = "none";
     const run = await reviewed();
@@ -2617,6 +2650,10 @@ describe("auto-merge", () => {
     expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0")).toBe("it changed after the review");
     expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0", null, "new commits by ci-fixer")).toBe("it changed after the review: new commits by ci-fixer");
     expect(keptForOwner(pr, null)).toBe("the commit that was reviewed is not known");
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [])).toBeNull();
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], ["capture the screenshot", "record it"])).toBe("the builder left you a follow-up: capture the screenshot");
+    expect(keptForOwner({ ...pr, checks: "red" }, "1f3a9c0", null, null, undefined, [], ["capture the screenshot"])).toBe("the builder left you a follow-up: capture the screenshot");
+    expect(keptForOwner({ ...pr, held: true }, "1f3a9c0", null, null, undefined, [], ["capture the screenshot"])).toBe("it carries the hold label");
 
     // Without a role that fixes, a conflict is the owner's.
     ciFixer = false;
