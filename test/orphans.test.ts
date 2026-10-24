@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LoopHealth, loopLine, STUCK_AFTER } from "../src/core/loops.ts";
-import { runIn } from "../src/adapters/processes.ts";
-import { commandLine, leftAlone, ORPHAN_AFTER_MS, orphansOf, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
+import { markerIn, runIn } from "../src/adapters/processes.ts";
+import { commandLine, leftAlone, ORPHAN_AFTER_MS, orphansOf, OWNER_MARKER, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
 
 const ROOT = "/tmp/repo/.shogun/worktrees";
 const HOUR = 3_600_000;
@@ -50,6 +50,18 @@ describe("what counts as an orphan", () => {
       { pid: 200, command: "docker mcp gateway run", worktree: "issue-8" },
       { pid: 201, command: "chrome --type=renderer", worktree: "issue-5" },
     ]);
+  });
+
+  it("leaves the owner's session on a run, and what it started, to that run's cleanup", () => {
+    const procs = [
+      // Started while the run worked, in its worktree: the owner's session there, and a dev server it ran.
+      { ...proc(300, `${ROOT}/issue-8`, "claude --permission-mode default", null), owner: "r8", started: now - 150 * 60_000 },
+      { ...proc(301, `${ROOT}/issue-8`, "pnpm dev", null), ppid: 300, started: now - 140 * 60_000 },
+      { ...proc(302, `${ROOT}/issue-5`, "stripe listen", null), owner: "r5", started: now - 150 * 60_000 },
+    ];
+    expect(orphansOf(procs, trees, ROOT, now)).toEqual([]);
+    expect(leftAlone(procs, trees, ROOT).map((l) => l.pid)).toEqual([300, 301, 302]);
+    expect(markerIn(["PATH=/bin", `${OWNER_MARKER}=r8`], OWNER_MARKER)).toBe("r8");
   });
 
   it("reads the run off a process's environment", () => {

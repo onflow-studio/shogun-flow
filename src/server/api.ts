@@ -16,7 +16,7 @@ import { type PlanInput, planView } from "../plan.ts";
 import { whatsNextView } from "../whatsnext.ts";
 import { pullLine, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { parseWait } from "../core/park.ts";
-import { GRANT, namesText, SKIP_SECRET } from "../core/grants.ts";
+import { BY_HAND, GRANT, namesText, SKIP_SECRET } from "../core/grants.ts";
 import { allowable, allowLabel, closedHost, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
 import { exec } from "../adapters/exec.ts";
@@ -1171,12 +1171,28 @@ export function makeApi(d: ApiDeps): Hono {
     return c.json(await grantSecrets(c, p, card, values ?? {}));
   });
 
+  /**
+   * "I'll do it" on a card asking for a secret: the owner's own Claude Code session in the run's
+   * worktree (`RunManager.byHand`), from this machine only, since it runs as the owner and is
+   * reached through tmux. Answers the command that attaches to it.
+   */
+  const byHand = async (c: Context, p: Served, card: Card): Promise<{ attach: string }> => {
+    if (!LOCAL_HOST.test(c.req.header("host") ?? "")) throw new Forbidden("start your own session from the inbox on this machine");
+    return { attach: await p.runs.byHand(card.id) };
+  };
+
+  app.post("/api/p/:project/cards/:id/by-hand", async (c) => {
+    const p = served(c);
+    return c.json(await byHand(c, p, cardOf(p, c.req.param("id"))));
+  });
+
   app.post("/api/p/:project/cards/:id/answer", async (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
     const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
     // A card asking for a secret, answered by its choice (the keyboard, Jarvis): a grant takes only what is kept; a value is typed on the card in the inbox.
     const choice = body.option !== undefined ? card.choices[body.option]?.label : body.text?.trim();
+    if (card.kind === "blocked" && choice === BY_HAND && card.choices.some((x) => x.label === BY_HAND)) return c.json({ ok: true, ...(await byHand(c, p, card)) });
     const grantRun = card.kind === "blocked" && (choice === GRANT || choice === SKIP_SECRET) && card.choices.some((x) => x.label === GRANT) && card.run_id ? db.getRun(card.run_id) : null;
     if (grantRun) {
       if (choice === SKIP_SECRET) {

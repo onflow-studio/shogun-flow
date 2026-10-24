@@ -12,6 +12,7 @@ import { fetchHosts, LOOPBACK } from "../core/hosts.ts";
 export { LOOPBACK } from "../core/hosts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
 import { findPr } from "../core/outcome.ts";
+import { OWNER_MARKER } from "../core/orphans.ts";
 import { slotRange } from "../core/ports.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
 import { PKG_ROOT } from "../paths.ts";
@@ -494,6 +495,29 @@ export const WEB_TOOLS = ["WebFetch", "WebSearch"];
  * hooks and all, nor the owner's user settings, with their plugins), and no slash commands or skills.
  */
 export const LOADS_NOTHING = ["--setting-sources ''", "--disable-slash-commands"];
+
+/**
+ * The owner's own Claude Code session in a blocked run's worktree (`RunManager.byHand`), to do by
+ * hand the step the run cannot: the owner's login and user settings only, prompts on (it asks before
+ * every command), no sandbox, no hooks to the daemon. Never the worktree's `.claude/settings*.json`
+ * or `.mcp.json`, which the branch carries (`--setting-sources user`, `--strict-mcp-config` with no
+ * servers named). Nothing of the run's reaches it: the session and tmux markers and every `SHOGUN_*`
+ * variable are unset, and the run's secrets live in its launch script, which this never reads. It
+ * carries `OWNER_MARKER` alone, so the sweep leaves its processes to the run's cleanup.
+ */
+export function ownerScript(req: { runId: string; workdir: string; promptFile: string }): string {
+  return [
+    "#!/bin/bash",
+    `# the owner's own session for shogun-flow run ${req.runId}`,
+    `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
+    'for __shogun_var in $(compgen -v SHOGUN_); do unset "$__shogun_var"; done',
+    "unset __shogun_var",
+    `export ${OWNER_MARKER}=${shq(req.runId)}`,
+    ...workdirLines(req.workdir),
+    `exec claude --permission-mode default --setting-sources user --strict-mcp-config "$(cat ${shq(req.promptFile)})"`,
+    "",
+  ].join("\n");
+}
 
 /**
  * Claude Code shows a blocking "Do you trust this folder?" dialog the first time an interactive

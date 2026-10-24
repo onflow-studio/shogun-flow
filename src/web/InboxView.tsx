@@ -6,7 +6,7 @@
 
 import "./inbox.css";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { GRANT } from "../core/grants.ts";
+import { BY_HAND, GRANT } from "../core/grants.ts";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type InboxItem, inboxView } from "../inbox.ts";
 import { type BoardCard, issueRef, post, scoped } from "./api.ts";
@@ -216,11 +216,21 @@ function GrantForm({ names, project, busy, onGrant }: { names: string[]; project
   );
 }
 
+/** How to reach the owner's own session in the run's worktree: the attach command, selected whole in one click. */
+function AttachLine({ command }: { command: string }) {
+  return (
+    <div className="ix-attach" data-attach>
+      <span className="ix-explain">Your Claude Code session is open in the run's worktree. In a terminal on this machine:</span>
+      <span className="mono verbatim select-all">{command}</span>
+    </div>
+  );
+}
+
 /** An issue's description as markdown: one run together into a line split back at its section words, a written one as it is. */
 const sectioned = (text: string) => (text.includes("\n") ? text : inSections(text));
 
 /** The open item: where it comes from, what it is for, the ask, its own choices, and what the agent wrote. */
-function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, onGrant }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; onGrant(values?: Record<string, string>): Promise<unknown> }) {
+function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, onGrant, attached, onByHand }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; onGrant(values?: Record<string, string>): Promise<unknown>; attached: string | null; onByHand(): Promise<unknown> }) {
   const { card } = item;
   const run = card.run;
   const project = card.project;
@@ -242,10 +252,13 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
     const p = pressChoice(choiceArmed, card.choices, i);
     setChoiceArmed(p.armed);
     if (p.armed !== null) setMergeArmed(false);
-    // "Do it for me" grants what the project keeps; the values it lacks are typed below.
+    // "Do it for me" grants what the project keeps; the values it lacks are typed below. "I'll do it" opens the owner's session, shown below.
     if (p.act && card.choices[i]?.label === GRANT) act(onGrant());
+    else if (p.act && card.choices[i]?.label === BY_HAND) act(onByHand());
     else if (p.act) answer({ option: i });
   };
+  // The session's attach command: the card keeps it once its choices changed, the click's answer has it at once.
+  const attach = card.choices.find((c) => c.attach)?.attach ?? attached;
 
   const labels = issue?.labels ?? [];
   // A task card is the owner's own: its kind shows before the card endpoint answers with the labels.
@@ -398,6 +411,7 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
               Snooze 4 h
             </button>
           </div>
+          {attach && <AttachLine command={attach} />}
           {missing && missing.length > 0 && <GrantForm names={missing} project={project} busy={busy} onGrant={(values) => new Promise<void>((done) => act(onGrant(values).finally(done)))} />}
           {isMerge && merge && <p className="ix-explain">{mergeLine(merge)}</p>}
           {refused && merge && <p className="ix-explain ix-warn">Cannot merge: {refused}</p>}
@@ -484,6 +498,9 @@ export function InboxView({ project, projects, overview, state, id, search, tick
   const [needs, setNeeds] = useState<{ card: number; names: string[] } | null>(null);
   const grant = (card: BoardCard, values?: Record<string, string>) =>
     post<{ ok: boolean; missing?: string[] }>(scoped(`/cards/${card.id}/grant`, card.project), values ? { values } : {}).then((r) => setNeeds(r.ok ? null : { card: card.id, names: r.missing ?? [] }));
+  // "I'll do it": the owner's own session in the run's worktree, and how to attach to it.
+  const [attached, setAttached] = useState<{ card: number; command: string } | null>(null);
+  const byHand = (card: BoardCard) => post<{ attach: string }>(scoped(`/cards/${card.id}/by-hand`, card.project)).then((r) => setAttached({ card: card.id, command: r.attach }));
   const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
   const item = items[at];
   useEffect(() => {
@@ -533,6 +550,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
         setChoiceArmed(p.armed);
         if (p.armed !== null) setMergeArmed(false);
         if (p.act && card.choices[i]!.label === GRANT) grant(card).catch((err: Error) => onError(err.message));
+        else if (p.act && card.choices[i]!.label === BY_HAND) byHand(card).catch((err: Error) => onError(err.message));
         else if (p.act) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
       }
       e.preventDefault();
@@ -579,7 +597,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       </section>
       <section className="ix-detail" data-inbox-detail>
         {item ? (
-          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} onGrant={(values) => grant(item.card, values)} />
+          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} onGrant={(values) => grant(item.card, values)} attached={attached?.card === item.card.id ? attached.command : null} onByHand={() => byHand(item.card)} />
         ) : (
           <p className="ix-empty ix-empty-detail">{empty}</p>
         )}

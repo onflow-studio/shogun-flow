@@ -923,7 +923,7 @@ describe("a card asking for a secret", () => {
 
   it("is skipped: the agent goes on without it, and it is not offered again on the run", async () => {
     const { run, card } = await asking();
-    await runs.answer(card.id, { option: 1 });
+    await runs.answer(card.id, { option: 2 });
     expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "(skipped STRIPE_API_KEY)" });
     expect(events("secret.skipped").map((e) => [e.actor, e.summary])).toEqual([["owner", `skipped STRIPE_API_KEY on run ${run.id}: the builder goes on without it`]]);
     expect(sessions.sent).toEqual([`text:${skipText(["STRIPE_API_KEY"])}`]);

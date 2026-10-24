@@ -783,6 +783,11 @@ export class Db {
     this.db.prepare("UPDATE cards SET question = ?, detail = ? WHERE id = ? AND status = 'open'").run(question, detail, id);
   }
 
+  /** An open card's choices, written again (a secret card once the owner's session is open). */
+  setCardChoices(id: number, choices: Choice[]): void {
+    this.db.prepare("UPDATE cards SET choices = ? WHERE id = ? AND status = 'open'").run(JSON.stringify(choices), id);
+  }
+
   closeCard(id: number, status: "answered" | "dismissed", answer: string | null): void {
     this.db.prepare("UPDATE cards SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status IN ('open', 'pending')").run(status, answer, Date.now(), id);
   }

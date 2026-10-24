@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Confirmations, runTool, type ToolCtx } from "../src/jarvis-tools/index.ts";
+import { grantChoices } from "../src/core/grants.ts";
 import { MERGE_QUEUED, type Card, type Run } from "../src/core/types.ts";
 
 const run = (over: Partial<Run> = {}): Run =>
@@ -98,12 +99,14 @@ describe("Jarvis's inbox tools", () => {
     expect(posts()[0]!.body).toEqual({ text: "use the old API, it is stable" });
   });
 
-  it("refuses a merge, words on a permission, a choice out of range, and a missing card, sending nothing", async () => {
+  it("refuses a merge, the owner's own session, words on a permission, a choice out of range, and a missing card, sending nothing", async () => {
     const merge = card({ id: 8, kind: "report", question: "PR #108 is ready, reviewed, nothing must change", choices: [], run: run({ pr: 108, status: "done" }) });
     const permission = card({ id: 9, kind: "permission", question: "allow: rm -rf node_modules", choices: [{ label: "Yes" }, { label: "No" }] });
-    const { ctx, posts } = board([card(), merge, permission]);
+    const secret = card({ id: 10, kind: "blocked", question: "the payment test needs Stripe's test key", choices: grantChoices(["STRIPE_API_KEY"]) });
+    const { ctx, posts } = board([card(), merge, permission, secret]);
     const c = new Confirmations();
     expect((await runTool("answer_card", { card: "8", choice: 1 }, ctx, c)).text).toMatch(/merging is a separate step/);
+    expect((await runTool("answer_card", { card: "10", choice: 2 }, ctx, c)).text).toMatch(/pressed in the inbox, on this machine/);
     expect((await runTool("answer_card", { card: "9", text: "sure" }, ctx, c)).text).toMatch(/allow or deny is the choice/);
     expect((await runTool("answer_card", { card: "7", choice: 3 }, ctx, c)).text).toMatch(/choices 1 to 2/);
     expect((await runTool("answer_card", { card: "7" }, ctx, c)).text).toMatch(/Say which choice/);

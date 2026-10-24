@@ -7,8 +7,8 @@ import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { AGENT_KINDS, type AgentKind, agentsInUse, makeAgents } from "../adapters/agents.ts";
 import { agentKinds, baseAgent } from "../core/auto.ts";
-import { type ClaudeAgent, sandboxFingerprint } from "../adapters/claude.ts";
-import { shq } from "../adapters/exec.ts";
+import { type ClaudeAgent, ownerScript, sandboxFingerprint } from "../adapters/claude.ts";
+import { onPath, shq } from "../adapters/exec.ts";
 import { machineGauge } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
@@ -361,6 +361,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
         // The secrets the owner grants to one blocked run: the project's own entries in the store, or its environment file.
         grants: projectGrants(secrets, project, () => (config.agent.envFile ? envFilePath(config.agent.envFile, repo) : null), node),
+        // "I'll do it" on a secret card: the owner's own Claude Code in the run's worktree, whatever agent the run is.
+        ownerSession: { installed: () => onPath("claude"), script: ownerScript },
         env,
         hookSecret,
         probe: (id, agent, runDir, localStack) => probe.want(id, project, agent, runDir, localStack),

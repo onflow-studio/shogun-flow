@@ -2,6 +2,7 @@
 // an answer and a snooze. The cards come from `GET /api/inbox` and the answer goes through the very
 // endpoint the Inbox page's buttons post to, so triage's learning, the events and the run's resume
 // follow as they do for a click.
+import { BY_HAND } from "../core/grants.ts";
 import { HELD, MERGE_QUEUED, type Card, type Run } from "../core/types.ts";
 import { inboxItem, inboxView, words, type InboxItem } from "../inbox.ts";
 import { noProject, permissionWords, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
@@ -72,6 +73,8 @@ function answerOf(item: InboxItem, args: ToolArgs): { body: { option?: number; t
     if (!Number.isInteger(choice) || choice < 1 || choice > card.choices.length) {
       throw new Error(card.choices.length ? `Card ${card.id} has choices 1 to ${card.choices.length}.` : `Card ${card.id} has no choices${item.takesText ? ": answer it in words" : ""}.`);
     }
+    // A session that runs as the owner is started at this machine, from the inbox, never by voice.
+    if (card.choices[choice - 1]!.label === BY_HAND) throw new Error(`Card ${card.id}'s "${BY_HAND}" opens a terminal session of the owner's own: it is pressed in the inbox, on this machine.`);
     return { body: { option: choice - 1 }, words: spoken(card.choices[choice - 1]!.label, 120) };
   }
   if (said) {
