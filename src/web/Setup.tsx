@@ -4,6 +4,7 @@ import { IssuesPanel } from "./Issues.tsx";
 import { PhonePanel } from "./Machine.tsx";
 import { usePoll } from "./poll.ts";
 import { type Head, OnOff, Panel, type SectionControls, Settings, TAB_HUES, Unprotected } from "./Settings.tsx";
+import { LOCAL_STACK } from "../trust.ts";
 import { Button, HUES, Links, Orb } from "./ui.tsx";
 
 type Step = SetupSection["key"] | "start";
@@ -251,6 +252,15 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
       .finally(() => setConfirming(false));
   };
 
+  /** The owner's yes, on this machine, to the local stack the shared config opens. */
+  const confirmLocalStack = () => {
+    setConfirming(true);
+    post<SetupView>(scoped("/setup/local-stack"), { on: true })
+      .then(setView)
+      .catch((e: Error) => onError(e.message))
+      .finally(() => setConfirming(false));
+  };
+
   /** The owner's yes, on this machine, to auto-merge already on with no branch protection. */
   const acknowledgeUnprotected = () => {
     setConfirming(true);
@@ -425,6 +435,17 @@ export function Setup({ state, step, onError, onStarted }: { state: State; step:
                       {confirming ? "turning it on" : unprotectedAsk ? "turn it on anyway" : "turn it on here"}
                     </Button>
                   </span>
+                </div>
+              )}
+              {view?.sharedLocalStack && (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border px-6 py-3 max-md:px-4" data-local-stack>
+                  <span className="min-w-0 text-13">
+                    <span className="block text-warning">the local stack is on in the shared config: turn it on here too? until you do, runs can't start the app.</span>
+                    <span className="mt-1 block leading-relaxed text-muted">{LOCAL_STACK}</span>
+                  </span>
+                  <Button variant="secondary" disabled={confirming} onClick={confirmLocalStack}>
+                    {confirming ? "turning it on" : "turn it on here"}
+                  </Button>
                 </div>
               )}
               {view?.unprotected && state.settings.autoMerge && <Unprotected acknowledged={view.unprotected.acknowledged} busy={confirming} onAcknowledge={acknowledgeUnprotected} off={{ href: link("/settings/roles") }} />}

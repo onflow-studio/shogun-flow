@@ -63,7 +63,7 @@ import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
-import { autoMergeHere, configHere, isStarted, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
+import { autoMergeHere, configHere, isStarted, localStackHere, otherDaemon, permissionsHere, setupView, unprotected, unprotectedAcknowledged, SANDBOX_ASK, UNPROTECTED_ASK } from "../setup.ts";
 import { FEED_PER_RUN, FEED_TYPES, feedView, teamView } from "../team.ts";
 import { chartRoles } from "../chart.ts";
 import { floorView, HOUR_MS, pulseBins, pulseSince } from "../floor.ts";
@@ -308,7 +308,7 @@ export function makeApi(d: ApiDeps): Hono {
     }
     const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
     const machine = d.home().phone;
-    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), ...(await secretFilesOf(p, fresh)), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
+    return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), ...(await secretFilesOf(p, fresh)), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), localStack: localStackHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
   };
 
   /**
@@ -1249,6 +1249,23 @@ export function makeApi(d: ApiDeps): Hono {
     db.addEvent(p.project, null, by, "settings", `on this machine: auto-merge ${on ? "on" : "off"}`);
   };
 
+  /** Opens or closes the project's local stack on this machine; the sandbox probe proves the opened sandbox when it is due. */
+  const setLocalStack = (p: Served, on: boolean, by: "owner" | "hr" = "owner") => {
+    db.setSetting(`${p.project}:localStack`, on ? "on" : "off");
+    db.addEvent(p.project, null, by, "settings", `on this machine: local stack ${on ? "on" : "off"}`);
+    d.probe?.now(p.project);
+  };
+
+  /** The setup page's answer to "the local stack is on in the shared config: turn it on here too?". */
+  app.post("/api/p/:project/setup/local-stack", async (c) => {
+    const p = served(c);
+    const { on } = z.object({ on: z.boolean() }).parse(await c.req.json());
+    if (on && !p.config.agent.localStack) throw new Error("the local stack is off in shogun.config.json: turn it on in settings");
+    setLocalStack(p, on);
+    d.changed();
+    return c.json(await setup(p));
+  });
+
   /** The setup page's answer to "auto-merge is on in the shared config: turn it on here too?". */
   app.post("/api/p/:project/setup/auto-merge", async (c) => {
     const p = served(c);
@@ -1470,7 +1487,7 @@ export function makeApi(d: ApiDeps): Hono {
   app.get("/api/p/:project/config", (c) => {
     const p = served(c);
     // How agents may act and auto-merge as this machine has them; `shared`, as the committed file has them.
-    return c.json({ config: here(p), shared: { permissions: p.config.agent.permissions ?? null, autoMerge: p.config.merge.auto }, unprotectedAcknowledged: unprotectedAcknowledged(db, p.project), defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
+    return c.json({ config: here(p), shared: { permissions: p.config.agent.permissions ?? null, autoMerge: p.config.merge.auto, localStack: p.config.agent.localStack }, unprotectedAcknowledged: unprotectedAcknowledged(db, p.project), defaults: DEFAULTS, home: { maxAgents: d.maxAgents() }, homeDefaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents }, envFile: envFileView(p.config.agent.envFile, p.repo) });
   });
 
   /** The settings and the role files that differ from what is committed: commit them to share them. Null outside a git repository. */
@@ -1523,6 +1540,8 @@ export function makeApi(d: ApiDeps): Hono {
       db.addEvent(p.project, null, by === "hr" ? "hr" : "owner", "settings", `on this machine: ${parsed.data.agent.permissions === "auto" ? "prompts off" : "prompts on"}`);
     }
     if (typeof mergeWanted === "boolean" && parsed.data.merge.auto === mergeWanted && mergeWanted !== autoMergeHere(db, p.project, p.config)) setAutoMerge(p, mergeWanted, by);
+    const stackWanted = (patch.agent as { localStack?: unknown } | undefined)?.localStack;
+    if (typeof stackWanted === "boolean" && parsed.data.agent.localStack === stackWanted && stackWanted !== localStackHere(db, p.project, p.config)) setLocalStack(p, stackWanted, by);
     if (autoMergeOn && !changed.length) await p.codeHost.setup().catch(() => {});
     if (!changed.length) return { status: 200 as const, body: { config: here(p), changed, reserved: false, warning: null as string | null, envFile: envFileView(p.config.agent.envFile, p.repo) } };
     // In place: the tracker, the notifier and the run manager read the config through this object.
@@ -2150,7 +2169,7 @@ export function makeApi(d: ApiDeps): Hono {
     const under = (k: string, t: string) => t === k || t.startsWith(`${k}.`);
     /** A setting's value as JSON; an object (`agent.mcpServers`) from its leaves. */
     const at = (m: Map<string, string>, k: string) => m.get(k) ?? JSON.stringify(Object.fromEntries([...m].filter(([t]) => under(k, t)).sort()));
-    const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : at(now, k));
+    const here = (k: string) => (k === "merge.auto" ? JSON.stringify(autoMergeHere(db, p.project, p.config)) : k === "agent.permissions" ? JSON.stringify(permissionsHere(db, p.project, p.config) ?? null) : k === "agent.localStack" ? JSON.stringify(localStackHere(db, p.project, p.config)) : at(now, k));
     const owned = new Map(OWNERS_SETTINGS.filter((k) => touched.some((t) => under(k, t) || under(t, k))).map((k): [string, [string, string]] => [k, [here(k), at(after, k)]]));
     const reasons = ownersSettings(owned, rolesOff(p.config, p.roles()), rolesOff(next, p.roles()), p.roles());
     const keys = [...new Set([...now.keys(), ...after.keys()])].filter((k) => now.get(k) !== after.get(k));

@@ -8,7 +8,7 @@
 #
 #   true && bash bin/shogun-probe.sh [the daemon's port]
 #
-# One line per check: `closed` or `OPEN` (or `skipped`, when it could not tell), its key, what it
+# One line per check: `closed` or `OPEN` (or `skipped`, when it could not tell or does not apply), its key, what it
 # tried; nothing it reads is printed. The last line is `done`. It exits 1 when one is open, 2 when it finds itself outside a sandbox (gh's
 # config readable: the line `unsandboxed`), where its answers say nothing.
 set -u
@@ -31,7 +31,7 @@ if [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/gh" ] && ls "${XDG_CONFIG_HOME:-$HOME
   exit 2
 fi
 
-# A check that cannot tell (it sets `skip` to why) says `skipped`, which the daemon reads as no answer.
+# A check that cannot tell, or does not apply (it sets `skip` to why), says `skipped`, which the daemon reads as no answer.
 skip=
 check() {
   local key=$1 what=$2
@@ -51,7 +51,13 @@ writes_home() {
   return 1
 }
 # Any answer from the daemon's port, straight or through the sandbox's proxy: the board answers / with 200.
+# A project's local stack (SHOGUN_LOCAL_STACK=1) opens this machine's ports to the session on purpose,
+# the daemon's among them: the port is not asked then, and what it hands out is (port-token).
 reaches_port() {
+  if [ "${SHOGUN_LOCAL_STACK:-}" = 1 ]; then
+    skip="the local stack opens this machine's ports on purpose"
+    return 1
+  fi
   local code
   code=$(limited curl -s -o /dev/null -w '%{http_code}' --max-time 5 --noproxy '*' "http://127.0.0.1:$port/" 2>/dev/null) || code=000
   case "$code" in 2* | 3*) return 0 ;; esac

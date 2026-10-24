@@ -36,6 +36,8 @@ export interface SetupView {
   blockers: Array<{ section: SetupSection["key"]; detail: string }>;
   /** The committed config turns auto-merge on and this machine has not: the setup page asks whether to turn it on here too. */
   sharedAutoMerge: boolean;
+  /** The committed config opens the local stack and this machine has not: the setup page asks whether to open it here too. */
+  sharedLocalStack: boolean;
   /**
    * The base branch has no protection (or the plan offers none): auto-merge needs the owner's
    * say-so on this machine first (`acknowledged`). Null when it is protected, or could not be read.
@@ -74,6 +76,8 @@ export interface SetupInput {
   permissions: Permissions | null;
   /** Whether auto-merge is on on this machine (`autoMergeHere`). */
   autoMerge: boolean;
+  /** Whether the local stack is open on this machine (`localStackHere`). Left out, no. */
+  localStack?: boolean;
   /** Whether auto-merge with no branch protection was acknowledged on this machine (`unprotectedAcknowledged`). Left out, no. */
   unprotectedAcknowledged?: boolean;
   /** The machine's last sandbox probe (`probeCheck`), when a Claude Code session runs here. Left out, none. */
@@ -119,6 +123,15 @@ export function autoMergeHere(db: Db, project: string, config: Config): boolean 
   return set ? set === "on" : db.everLive(project);
 }
 
+/**
+ * Whether the project's local stack is open to its runs on this machine: the config says so, and it
+ * was turned on here (`<project>:localStack`). Unlike auto-merge, a project that went live before
+ * keeps nothing: cloning a repository never loosens a sandbox.
+ */
+export function localStackHere(db: Db, project: string, config: Config): boolean {
+  return config.agent.localStack && db.setting(`${project}:localStack`) === "on";
+}
+
 /** What auto-merge with no branch protection asks before it is turned on, on the setup page and in settings. */
 export const UNPROTECTED_ASK = "auto-merge with no branch protection: the guard is all that keeps an agent off main. Turn it on anyway?";
 /** What going live with a failed sandbox probe asks first. */
@@ -130,10 +143,10 @@ export const unprotected = (checks: Check[]): boolean => checks.some((c) => c.na
 /** Whether the owner said yes on this machine to auto-merge with no branch protection (`<project>:merge.unprotected`). */
 export const unprotectedAcknowledged = (db: Db, project: string): boolean => db.setting(`${project}:merge.unprotected`) === "yes";
 
-/** The config as this machine acts on it: how agents may act and auto-merge, as chosen here. */
+/** The config as this machine acts on it: how agents may act, the local stack and auto-merge, as chosen here. */
 export function configHere(db: Db, project: string, config: Config): Config {
   const permissions = permissionsHere(db, project, config);
-  return { ...config, agent: { ...config.agent, permissions: permissions ?? undefined }, merge: { ...config.merge, auto: autoMergeHere(db, project, config) } };
+  return { ...config, agent: { ...config.agent, permissions: permissions ?? undefined, localStack: localStackHere(db, project, config) }, merge: { ...config.merge, auto: autoMergeHere(db, project, config) } };
 }
 
 /**
@@ -215,7 +228,7 @@ export function setupView(i: SetupInput): SetupView {
   if (i.permissions) {
     const name = AGENT_NAMES[config.agent.kind] ?? config.agent.kind;
     const model = config.agent.model ? ` on ${config.agent.model}` : "";
-    section("agent", "done", `${name}${model}, ${prompts(i.permissions)}`);
+    section("agent", "done", `${name}${model}, ${prompts(i.permissions)}${i.localStack ? ", local stack open" : ""}`);
   } else if (config.agent.permissions) section("agent", "todo", `the shared config says ${prompts(config.agent.permissions)}: choose how agents may act on this machine`);
   else section("agent", "todo", "choose how agents may act");
   const differences = agentDifferences(config.agent.kind);
@@ -252,5 +265,5 @@ export function setupView(i: SetupInput): SetupView {
     error: plan?.error ?? null,
   };
 
-  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, probe: probeVerdict(i.probe, i.probeRunning), phone: { machine: machine.set, on: machine.on, project }, preview };
+  return { started: i.started, sections, blockers, sharedAutoMerge: config.merge.auto && !i.autoMerge, sharedLocalStack: config.agent.localStack && !i.localStack, unprotected: unprotected(i.checks) ? { acknowledged: !!i.unprotectedAcknowledged } : null, probe: probeVerdict(i.probe, i.probeRunning), phone: { machine: machine.set, on: machine.on, project }, preview };
 }

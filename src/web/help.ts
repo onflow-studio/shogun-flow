@@ -163,7 +163,7 @@ export const OUTCOMES: Array<{ line: string; means: string }> = [
 
 /** The boundary below the guard: every session's shell runs in its agent's own sandbox. */
 export const SANDBOX =
-  "every shell command runs in the agent's own sandbox: writes only in the worktree, no reads of those paths, no network but github, the package registries and agent.hosts, never this machine. gh, git's remote commands and git commit run outside it, behind the guard.";
+  "every shell command runs in the agent's own sandbox: writes only in the worktree, no reads of those paths, no network but github, the package registries and agent.hosts, never this machine (but its local ports, for a project whose local stack is turned on here). gh, git's remote commands and git commit run outside it, behind the guard.";
 
 export const GUARD: string[] = [
   "merging or approving a pull request: gh pr merge, gh pr review --approve, or the same through gh api",

@@ -27,6 +27,7 @@ import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
+import { NO_PORTS, portRange, stackEnv } from "./ports.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
 import { clearedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type WorkRef } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
@@ -62,8 +63,11 @@ export interface RunDeps {
   /**
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
+   * `localStack`: whether the project's local stack is open to its runs on this machine (`localStackHere`); left out, it is not.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[] }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string; localStack?: boolean };
+  /** The daemon's port, which no run's range of ports may hold (`portRange`); none without it. */
+  daemonPort?(): number;
   /**
    * Whether the monitor may start a run of its own now: false in a dry run, when live runs fill
    * the cap, or while the machine is held. Asked before each start.
@@ -94,8 +98,8 @@ export interface RunDeps {
   env(runId: string): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
-  /** What a run's first session gets when it is the one to run the sandbox probe (`SandboxProbe.want`); none without it. */
-  probe?(runId: string, agent: string, runDir: string): Record<string, string>;
+  /** What a run's first session gets when it is the one to run the sandbox probe (`SandboxProbe.want`); `localStack`: the session's sandbox opens local ports. None without it. */
+  probe?(runId: string, agent: string, runDir: string, localStack: boolean): Record<string, string>;
   /** What a shell command of a run's session printed, for the sandbox probe's result (`SandboxProbe.offer`). */
   probeOutput?(runId: string, text: string, toolUseId: string | null): void;
   /** Called after anything the board shows has changed. */
@@ -672,6 +676,8 @@ export class RunManager {
 
   /** Why each run went on its account, kept from the pick until its `run.start` event: `saveRun` sets it, `launch` (its one caller) reads and drops it, so nothing stays. */
   private accountWhy = new Map<string, string>();
+  /** The runs that wanted the local stack and found no free range of ports, kept the same way until their `run.start` event. */
+  private noPorts = new Set<string>();
 
   /** The account a run is on, as the pool has it now; null on the owner's own login or when it was removed. */
   private accountOf(run: Pick<Run, "account" | "agent">): Account | null {
@@ -959,6 +965,7 @@ export class RunManager {
     this.event(run, via, "run.start", `${issueRef(issue.id)} ${issue.title} · ${role.name}@${role.version} · ${this.d.settings().permissions === "auto" ? "prompts off" : "prompts on"}${why ? ` · ${why}` : ""}${onAgent}${pick ? ` · tier ${pick.why}` : ""}`);
     // Under `auto` the picked agent could not start in this checkout: the base agent took the run, and the warning says why.
     if (warn) this.event(run, "shogun", "run.warn", warn);
+    if (this.noPorts.delete(id)) this.event(run, "shogun", "run.warn", NO_PORTS);
     this.noteSubmodules(run, subs);
     // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
     if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
@@ -1013,8 +1020,12 @@ export class RunManager {
     makeRunDir(runDir);
 
     const { pick, kind } = picked;
+    // The run's own ports, picked over every project's live runs on this machine before it is saved as one of them.
+    const wantsStack = !!this.d.settings().localStack;
+    const ports = wantsStack ? portRange(db.liveRuns().flatMap((r) => (r.ports ? [r.ports] : [])), this.d.daemonPort?.() ?? 0) : null;
+    if (wantsStack && !ports) this.noPorts.add(id);
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
     const withNote = (prompt: string) => (after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
     // The prompt for each other agent the role may take (`kindsFor`, with that agent's way to ask), should the run move there on its limit (`rehome`).
@@ -1054,6 +1065,7 @@ export class RunManager {
       model: null,
       account: pick.account?.name ?? null,
       tier,
+      ports,
     };
     if (pick.ranked.length) this.accountWhy.set(id, pickLine(pick));
     db.insertRun(run);
@@ -1087,6 +1099,8 @@ export class RunManager {
     // The session's temp folder is its own: a file a command outside the sandbox reads is in it or in the worktree.
     const tmp = makeRunTmp(run.id, this.d.tmpRoot);
     const issues = this.issueBin(runDir);
+    // The run's own ports while the project's stack is still open here: a resumed or moved session keeps the range it started with.
+    const stack = run.ports && settings.localStack ? { ports: run.ports } : null;
     // The run's tier picks the model and the effort when the project has a tier table; a role's own model wins over it.
     const tiered = tierLaunch(settings.tiers, agent.kind, run.tier, account?.provider === "bedrock");
     const baseModel = agent === this.d.agent ? settings.model : null;
@@ -1113,7 +1127,7 @@ export class RunManager {
       // Claude always gets an explicit model; Codex uses its own default when none is named.
       model: launchModel,
       effort: tiered?.effort ?? null,
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...issues, ...accountEnv(account) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir, !!stack) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...issues, ...accountEnv(account), ...(stack ? stackEnv(stack.ports) : {}) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
@@ -1125,6 +1139,7 @@ export class RunManager {
       // Every run's folder, this one's among them: what the session needs from its own is passed to it.
       closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
       ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
+      ...(stack ? { localStack: stack } : {}),
       ...(Object.keys(settings.mcpServers ?? {}).length ? { mcpServers: settings.mcpServers } : {}),
       ...(attribution && Object.keys(attribution).length ? { attribution } : {}),
       ...(resume ? { resume } : {}),
@@ -2808,9 +2823,9 @@ export class RunManager {
     this.cleanup(run);
   }
 
-  /** What the project's local stack lets a run do: closed for every project until it can be opened. */
-  private stack(): Stack {
-    return { on: false, platform: process.platform };
+  /** What the project's local stack lets a run do: open on the run's own ports (`Run.ports`) while the stack is on on this machine, else closed. */
+  private stack(ports: string | null | undefined): Stack {
+    return ports && this.d.settings().localStack ? { on: true, platform: process.platform, ports } : { on: false, platform: process.platform };
   }
 
   /** What the builders on a pull request left to the owner (the `FOLLOW-UP:` lines of their last messages), each once. */
@@ -4553,7 +4568,7 @@ export class RunManager {
       ask: this.agentOf(role.agent ?? null).ask,
       lane: "",
       lanes: lanesText(this.lanes()),
-      stack: stackText(this.stack(), "card"),
+      stack: stackText(this.stack(fresh.ports), "card"),
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",

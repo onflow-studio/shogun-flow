@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { BOUNDARY, permissionsPrompt, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../src/trust.ts";
+import { BOUNDARY, LOCAL_STACK, permissionsPrompt, PROMPTS_OFF, PROMPTS_ON, SECOND_CHANGES, TRUST, TRUST_BREAKS } from "../src/trust.ts";
 import { Help } from "../src/web/Help.tsx";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -22,7 +22,10 @@ describe("one trust text", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: () => {} })).replace(/&#x27;/g, "'");
     for (const text of [TRUST, TRUST_BREAKS, BOUNDARY]) expect(html).toContain(text);
     const settings = read("../src/web/Settings.tsx");
-    for (const used of ["text: PROMPTS_OFF", "text: PROMPTS_ON", "{TRUST}", "{TRUST_BREAKS}", "{BOUNDARY}"]) expect(settings).toContain(used);
+    for (const used of ["text: PROMPTS_OFF", "text: PROMPTS_ON", "{TRUST}", "{TRUST_BREAKS}", "{BOUNDARY}", "{LOCAL_STACK}"]) expect(settings).toContain(used);
+    // The trade beside the stack's switch, and on the setup page when the shared config turns it on.
+    expect(read("../src/web/Setup.tsx")).toContain("{LOCAL_STACK}");
+    expect(TRUST_BREAKS).toContain(LOCAL_STACK);
     // The setup page's agent step is Settings' agent section.
     expect(read("../src/web/Setup.tsx")).toMatch(/<Settings\b/);
   });
@@ -30,7 +33,8 @@ describe("one trust text", () => {
   it("the README opens How agents may act with them, in two minutes", () => {
     for (const text of [PROMPTS_OFF.split(". ")[0]!, PROMPTS_ON, TRUST, TRUST_BREAKS, BOUNDARY.replace(/\.$/, "")]) expect(readme).toContain(text.toLowerCase());
     const section = read("../README.md").split("### What you trust\n")[1]!.split("\n### ")[0]!;
-    expect(section.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(270);
+    // Five things that break the boundary, the local stack the longest: under two minutes at an ordinary pace.
+    expect(section.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(380);
     expect(read("../README.md")).toContain("## How it was checked");
   });
 

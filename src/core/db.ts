@@ -100,6 +100,7 @@ export class Db {
     if (!columns.includes("model")) this.db.exec("ALTER TABLE runs ADD COLUMN model TEXT");
     if (!columns.includes("account")) this.db.exec("ALTER TABLE runs ADD COLUMN account TEXT");
     if (!columns.includes("tier")) this.db.exec("ALTER TABLE runs ADD COLUMN tier TEXT");
+    if (!columns.includes("ports")) this.db.exec("ALTER TABLE runs ADD COLUMN ports TEXT");
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
     for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
