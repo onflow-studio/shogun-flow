@@ -41,7 +41,7 @@ describe("what the agent asks for", () => {
 
   it("offers do it for me and skip, naming the secrets", () => {
     expect(grantChoices(["STRIPE_API_KEY"])).toEqual([
-      { label: GRANT, description: "grants STRIPE_API_KEY to this run only; its value is never shown" },
+      { label: GRANT, description: "grants STRIPE_API_KEY to this run only; its value is never shown", secretNames: ["STRIPE_API_KEY"] },
       { label: SKIP_SECRET, description: "the agent goes on without it, or ends blocked" },
     ]);
     expect(grantChoices(["STRIPE_API_KEY", "SENTRY_TOKEN"]).map((c) => c.description)).toEqual(["grants STRIPE_API_KEY and SENTRY_TOKEN to this run only; their values are never shown", "the agent goes on without them, or ends blocked"]);
@@ -103,6 +103,7 @@ describe("the store", () => {
     expect(grants.kept("constructor")).toBe(false);
     expect(grants.command([])).toBeNull();
     expect(grants.command(["STRIPE_API_KEY"])).toBe(`node '${GRANT_BIN}' '${store.file}' '${P}' 'STRIPE_API_KEY'`);
+    expect(grants.command(["MAPS_KEY"])).toBeNull();
     expect(grants.values(["STRIPE_API_KEY", "MAPS_KEY", "SENTRY_TOKEN"])).toEqual([{ name: "STRIPE_API_KEY", value: VALUE }, { name: "MAPS_KEY", value: "maps_sample_77c1a0e2" }]);
   });
 });
@@ -298,6 +299,34 @@ function filesUnder(dir: string): Array<{ file: string; text: string }> {
 }
 
 describe("granting a secret from the card", () => {
+  it("keeps a secret card's names after an unrelated answer, so skip cannot stop the run", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    await s.runs.reply(run.id, "carry on with the rest meanwhile");
+    await s.runs.onSignal(run, { kind: "ask", questions: [{ question: "Which part first?", options: [{ label: "Tests" }, { label: "Docs" }] }] });
+    const ask = s.db.openCards(run.id).find((item) => item.kind === "ask")!;
+    expect((await s.post(`${s.p}/cards/${ask.id}/answer`, { option: 0 })).status).toBe(200);
+    expect(s.runs.askedOn(card)).toEqual(["STRIPE_API_KEY"]);
+    expect(await (await s.post(`${s.p}/cards/${card.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
+    expect((await s.post(`${s.p}/cards/${card.id}/answer`, { option: 1 })).status).toBe(200);
+    expect(s.db.getCard(card.id)?.answer).toBe("(skipped STRIPE_API_KEY)");
+    expect(s.db.getRun(run.id)?.status).toBe("working");
+    expect(s.sessions.sent.at(-1)).toBe(`text:${skipText(["STRIPE_API_KEY"])}`);
+  });
+
+  it("grants from a secret card after another card on the run was answered", async () => {
+    const s = setup();
+    const { run, card } = await s.blocked();
+    await s.runs.onSignal(run, { kind: "ask", questions: [{ question: "Which part first?", options: [{ label: "Tests" }] }] });
+    const ask = s.db.openCards(run.id).find((item) => item.kind === "ask")!;
+    await s.post(`${s.p}/cards/${ask.id}/answer`, { option: 0 });
+    s.store.setFor(P, "STRIPE_API_KEY", VALUE);
+    expect((await s.post(`${s.p}/cards/${card.id}/answer`, { option: 0 })).status).toBe(200);
+    expect(s.db.getCard(card.id)?.answer).toBe("(granted STRIPE_API_KEY)");
+    expect(s.sessions.started).toHaveLength(2);
+    expect(s.db.getRun(run.id)?.resumes).toBe(0);
+  });
+
   it("asks for the value while the project keeps none, and takes it only from this machine", async () => {
     const { post, remote, p, card, store, db, sessions, run } = await (async () => {
       const s = setup();
@@ -311,7 +340,9 @@ describe("granting a secret from the card", () => {
     expect(byIndex.status).toBe(400);
     expect(((await byIndex.json()) as { error: string }).error).toMatch(/^type STRIPE_API_KEY's value on the card in the inbox, on this machine/);
     // A value from another machine is refused; only the names the card asks for are taken.
-    expect((await remote(`${p}/cards/${card.id}/grant`, { values: { STRIPE_API_KEY: VALUE } })).status).toBe(403);
+    const denied = await remote(`${p}/cards/${card.id}/grant`, { values: { STRIPE_API_KEY: VALUE } });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toMatch(/on this machine/);
     expect(await (await remote(`${p}/cards/${card.id}/grant`)).json()).toEqual({ ok: false, missing: ["STRIPE_API_KEY"] });
     const other = await post(`${p}/cards/${card.id}/grant`, { values: { OPENAI_API_KEY: VALUE } });
     expect(other.status).toBe(400);

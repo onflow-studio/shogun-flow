@@ -34,9 +34,14 @@ export function namesText(names: string[]): string {
 export function grantChoices(names: string[]): Choice[] {
   const one = names.length === 1;
   return [
-    { label: GRANT, description: `grants ${namesText(names)} to this run only; ${one ? "its value is" : "their values are"} never shown` },
+    { label: GRANT, description: `grants ${namesText(names)} to this run only; ${one ? "its value is" : "their values are"} never shown`, secretNames: names },
     { label: SKIP_SECRET, description: `the agent goes on without ${one ? "it" : "them"}, or ends blocked` },
   ];
+}
+
+/** The names fixed to this card when it opened, even if the run has answered another card since. */
+export function namesOnCard(choices: Choice[]): string[] {
+  return choices.find((choice) => choice.label === GRANT)?.secretNames ?? [];
 }
 
 /** What the resumed session is told: the names it has now, and how to use them. Never a value. */

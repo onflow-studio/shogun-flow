@@ -873,7 +873,7 @@ describe("a card asking for a secret", () => {
     const { run, card } = await asking();
     expect(card).toMatchObject({ kind: "blocked", status: "open", question: "the payment test needs Stripe's test key", choices: grantChoices(["STRIPE_API_KEY"]) });
     expect(events("secret.asked").map((e) => [e.actor, e.summary])).toEqual([["agent", "the builder asked for STRIPE_API_KEY"]]);
-    expect(runs.askedOn(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(runs.askedOn(card)).toEqual(["STRIPE_API_KEY"]);
     expect(db.getRun(run.id)?.status).toBe("idle");
     // Its pull request open and green: still the owner's card, not the checks' to read.
     Object.assign(tracker, { prForBranch: async () => 41 });
@@ -895,10 +895,10 @@ describe("a card asking for a secret", () => {
   it("is granted in one click once the value is kept: the run resumes with it, a resume that does not count, told the names only", async () => {
     const { run, card } = await asking();
     await expect(runs.grant(card.id)).rejects.toThrow("type STRIPE_API_KEY's value first");
-    expect(runs.missingSecrets(run)).toEqual(["STRIPE_API_KEY"]);
+    expect(runs.missingSecrets(card)).toEqual(["STRIPE_API_KEY"]);
     expect(db.getCard(card.id)?.status).toBe("open");
     kept.STRIPE_API_KEY = VALUE;
-    expect(runs.missingSecrets(run)).toEqual([]);
+    expect(runs.missingSecrets(card)).toEqual([]);
     await runs.answer(card.id, { option: 0 });
     expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "(granted STRIPE_API_KEY)" });
     expect(events("answer").map((e) => [e.actor, e.summary])).toEqual([["owner", "blocked: (granted STRIPE_API_KEY)"]]);
@@ -916,8 +916,9 @@ describe("a card asking for a secret", () => {
     expect(db.pastAnswers("acme/widgets", "blocked")).toEqual([]);
     // Asked again once granted: the value was wrong, so it is the owner's to type again.
     await runs.onHook(run.id, "Stop", { last_assistant_message: ASKS });
-    expect(runs.missingSecrets(run)).toEqual(["STRIPE_API_KEY"]);
-    expect(runs.missingSecrets(run, ["STRIPE_API_KEY"])).toEqual([]);
+    const again = db.openCards(run.id)[0]!;
+    expect(runs.missingSecrets(again)).toEqual(["STRIPE_API_KEY"]);
+    expect(runs.missingSecrets(again, ["STRIPE_API_KEY"])).toEqual([]);
   });
 
   it("is skipped: the agent goes on without it, and it is not offered again on the run", async () => {
@@ -929,7 +930,7 @@ describe("a card asking for a secret", () => {
     expect(db.getRun(run.id)?.status).toBe("working");
     await runs.onHook(run.id, "Stop", { last_assistant_message: ASKS });
     expect(db.openCards(run.id)[0]).toMatchObject({ kind: "blocked", choices: [] });
-    expect(runs.askedOn(run)).toEqual([]);
+    expect(runs.askedOn(db.openCards(run.id)[0]!)).toEqual([]);
     expect(db.pastAnswers("acme/widgets", "blocked")).toEqual([]);
   });
 

@@ -1143,11 +1143,11 @@ export function makeApi(d: ApiDeps): Hono {
   const grantSecrets = async (c: Context, p: Served, card: Card, values: Record<string, string>): Promise<{ ok: true } | { ok: false; missing: string[] }> => {
     const run = card.run_id ? db.getRun(card.run_id) : null;
     if (card.status !== "open") throw new Error("this card is no longer open");
-    const asked = run && card.kind === "blocked" && card.choices.some((choice) => choice.label === GRANT) ? p.runs.askedOn(run) : [];
+    const asked = run ? p.runs.askedOn(card) : [];
     if (!run || !asked.length) throw new Error("this card asks for no secret");
     if (!LIVE.includes(run.status)) throw new Error(`the ${run.role}'s run has ended: there is no session to grant a secret to`);
     const typed = Object.entries(values).map(([name, value]) => [name, value.trim()] as const).filter(([, value]) => value);
-    if (typed.length && !LOCAL_HOST.test(c.req.header("host") ?? "")) throw new Forbidden(NOT_ALLOWED);
+    if (typed.length && !LOCAL_HOST.test(c.req.header("host") ?? "")) throw new Forbidden("type the secret on the card in the inbox on this machine");
     for (const [name, value] of typed) {
       if (!asked.includes(name)) throw new Error(`${JSON.stringify(name.slice(0, 40))} is not a secret this card asks for`);
       const problem = envValueProblem(value);
@@ -1157,7 +1157,7 @@ export function makeApi(d: ApiDeps): Hono {
       d.secrets.setFor(p.project, name, value);
       db.addEvent(p.project, null, "owner", "secret", `${name} set for ${p.project} on the board`);
     }
-    const missing = p.runs.missingSecrets(run, typed.map(([name]) => name));
+    const missing = p.runs.missingSecrets(card, typed.map(([name]) => name));
     if (missing.length) return { ok: false, missing };
     await p.runs.grant(card.id);
     return { ok: true };
@@ -1178,7 +1178,7 @@ export function makeApi(d: ApiDeps): Hono {
     // A card asking for a secret, answered by its choice (the keyboard, Jarvis): a grant takes only what is kept; a value is typed on the card in the inbox.
     const choice = body.option !== undefined ? card.choices[body.option]?.label : body.text?.trim();
     const grantRun = card.kind === "blocked" && (choice === GRANT || choice === SKIP_SECRET) && card.choices.some((x) => x.label === GRANT) && card.run_id ? db.getRun(card.run_id) : null;
-    if (grantRun && p.runs.askedOn(grantRun).length) {
+    if (grantRun) {
       if (choice === SKIP_SECRET) {
         await p.runs.skipSecret(card.id);
         return c.json({ ok: true });

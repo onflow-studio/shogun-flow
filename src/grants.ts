@@ -32,7 +32,10 @@ export function projectGrants(store: SecretStore, project: string, envFile: () =
   return {
     refusal: (name) => envNameProblem(name) ?? (LOGINS.includes(name) ? `${name} would give agents your GitHub login inside the sandbox: it is never granted` : null),
     kept: (name) => !!own(name) || !!fromFile().get(name),
-    command: (names) => (names.length ? `${node} ${[GRANT_BIN, store.file, project, ...names].map(shq).join(" ")}` : null),
+    command: (names) => {
+      const stored = names.filter((name) => !!own(name));
+      return stored.length ? `${node} ${[GRANT_BIN, store.file, project, ...stored].map(shq).join(" ")}` : null;
+    },
     values: (names) => {
       const file = fromFile();
       return names.flatMap((name) => {

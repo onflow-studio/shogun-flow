@@ -22,7 +22,7 @@ import { type Account, type AccountPick, type AccountState, type AccountUsage, a
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
-import { GRANT, grantChoices, grantedNote, namesText, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
+import { GRANT, grantChoices, grantedNote, namesOnCard, namesText, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
@@ -1493,9 +1493,9 @@ export class RunManager {
     return [...new Set(found.reverse())];
   }
 
-  /** The secrets the run's open card asks for: its `secret.asked` events since its last answer. */
-  askedOn(run: Pick<Run, "id">): string[] {
-    return this.namesIn(run, "secret.asked", / asked for ([A-Z_][A-Z0-9_]*)$/, "answer");
+  /** The secrets this card asks for, kept with the card across other answers on the run. */
+  askedOn(card: Pick<Card, "kind" | "choices">): string[] {
+    return card.kind === "blocked" ? namesOnCard(card.choices) : [];
   }
 
   /** The secrets the owner granted to this run: its session starts with them (`launchScript`). */
@@ -1508,9 +1508,11 @@ export class RunManager {
    * value for, and those granted to this run before that the agent asks for again (the value was
    * wrong). `typed`: the ones the owner just typed, which are never missing.
    */
-  missingSecrets(run: Pick<Run, "id">, typed: string[] = []): string[] {
+  missingSecrets(card: Card, typed: string[] = []): string[] {
+    const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (!run) return [];
     const granted = this.grantedTo(run);
-    return this.askedOn(run).filter((name) => !typed.includes(name) && (!this.d.grants?.kept(name) || granted.includes(name)));
+    return this.askedOn(card).filter((name) => !typed.includes(name) && (!this.d.grants?.kept(name) || granted.includes(name)));
   }
 
   /**
@@ -1524,7 +1526,7 @@ export class RunManager {
     const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!card || card.status !== "open" || !run) throw new Error("this card is no longer open");
     if (!LIVE.includes(run.status)) throw new Error(`the ${run.role}'s run has ended: there is no session to grant a secret to`);
-    const names = this.askedOn(run);
+    const names = this.askedOn(card);
     if (!names.length) throw new Error("this card asks for no secret");
     const missing = names.filter((name) => !this.d.grants?.kept(name));
     if (missing.length) throw new Error(missing.length === 1 ? `type ${missing[0]}'s value first` : `type the values of ${namesText(missing)} first`);
@@ -1545,7 +1547,12 @@ export class RunManager {
     const card = this.d.db.getCard(cardId);
     const run = card?.run_id ? this.d.db.getRun(card.run_id) : null;
     if (!card || card.status !== "open" || !run) return;
-    const names = this.askedOn(run);
+    const names = this.askedOn(card);
+    if (!names.length) {
+      this.d.db.closeCard(card.id, "dismissed", "the secret request is no longer available");
+      this.d.changed();
+      return;
+    }
     const as = `(skipped ${namesText(names)})`;
     this.d.db.closeCard(card.id, "answered", as);
     this.event(run, by, "answer", `${card.kind}: ${as}`);
@@ -1655,6 +1662,7 @@ export class RunManager {
 
   /** The turn ended while the agent's own work runs on: no card, a line saying so, and the quiet clocks held. */
   private waitOnBackground(run: Run, what: string): void {
+    what = this.clean(run, what);
     const seen = this.background.get(run.id);
     if (!seen) this.event(run, "agent", "background", `${ON_BACKGROUND}: ${what}`);
     this.background.set(run.id, { what, since: seen?.since ?? Date.now(), stage: seen ? seen.stage : run.stage });
@@ -3117,7 +3125,12 @@ export class RunManager {
     if (!run) return;
     const label = a.option !== undefined ? (card.choices[a.option]?.label ?? (card.kind === "blocked" && !card.before ? BLOCKED_CHOICES[a.option]?.label : undefined) ?? `option ${a.option + 1}`) : (a.text ?? "acknowledged");
     // A card asking for a secret: granted or skipped by its own answer, never one triage learns from.
-    if (card.kind === "blocked" && (label === GRANT || label === SKIP_SECRET) && card.choices.some((c) => c.label === GRANT) && this.askedOn(run).length) return label === GRANT ? this.grant(card.id, by) : this.skipSecret(card.id, by);
+    if (card.kind === "blocked" && card.choices.some((c) => c.label === GRANT)) {
+      if (label === GRANT) return this.grant(card.id, by);
+      if (label === SKIP_SECRET) return this.skipSecret(card.id, by);
+      // A secret card's choices must never be interpreted as the ordinary blocked choices.
+      if (a.option !== undefined) throw new Error("this secret card has no such choice");
+    }
     const allowedHost = hostOfChoice(label);
     const cardHosts = card.choices.flatMap((choice) => {
       const host = hostOfChoice(choice.label);

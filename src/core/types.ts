@@ -580,6 +580,8 @@ export type ReportState = Pick<PrState, "head" | "checks" | "mergeable">;
 export interface Choice {
   label: string;
   description?: string;
+  /** Names requested by this secret card, independent of later answers on the same run. */
+  secretNames?: string[];
   /** The owner types the answer rather than clicking it: the inbox shows the text field with the choice's description as its hint. */
   takesText?: boolean;
   /** It starts a run or merges, so the inbox asks for a second press of its key or button before it acts (`pressChoice`). */
