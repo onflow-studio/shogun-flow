@@ -90,6 +90,7 @@ export function goShortcuts(many: boolean): Shortcut[] {
     { keys: "g l", does: "timeline" },
     { keys: "g w", does: "next: what is lined up, the backlog and what is waiting" },
     { keys: "g i", does: "inbox: every project's" },
+    { keys: "g b", does: "human inbox: your own human-task cards, every project's" },
     { keys: "g c", does: "plan: talk to the product manager, and sort the intake backlog with it" },
     { keys: "g p", does: "planning" },
     { keys: "g d", does: "development" },

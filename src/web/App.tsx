@@ -53,6 +53,7 @@ function useRoute(): Route {
 /** `g` then a letter: the four views first, then the pages Setup reaches. */
 const KEYS: Array<{ key: string; view: View }> = [
   { key: "i", view: "inbox" },
+  { key: "b", view: "tasks" },
   { key: "c", view: "plan" },
   { key: "w", view: "next" },
   { key: "h", view: "now" },
@@ -223,7 +224,8 @@ export function App() {
   );
   const helpOverlay = help && <Help many={many} ready={state?.settings.readyLabel ?? "ready"} hold={state?.settings.holdLabel ?? "shogun:hold"} {...(typeof help === "string" ? { at: help } : {})} onClose={() => setHelp(false)} />;
 
-  const needs = overview?.cards.length ?? state?.cards.length ?? 0;
+  // The tab's count is what needs an answer; the owner's own `human task` cards live in the Human Inbox and don't count here.
+  const needs = (overview?.cards ?? state?.cards ?? []).filter((c) => c.kind !== "task").length;
   useEffect(() => {
     document.title = needs ? `(${needs}) shogun-flow` : "shogun-flow";
   }, [needs]);
@@ -332,7 +334,8 @@ export function App() {
                 </p>
               )}
               {view === "now" && <NowView {...props} />}
-              {view === "inbox" && <InboxView {...props} />}
+              {view === "inbox" && <InboxView {...props} only="needs" />}
+              {view === "tasks" && <InboxView {...props} only="tasks" />}
               {view === "plan" && <PlanView {...props} />}
               {view === "next" && <NextView {...props} />}
               {view === "done" && <DoneView {...props} />}
@@ -396,7 +399,7 @@ function NoProject({ project, projects, many }: { project: string; projects: str
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", plan: "Plan", next: "Next", inbox: "Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", plan: "Plan", next: "Next", inbox: "Inbox", tasks: "Human Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

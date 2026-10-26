@@ -63,6 +63,12 @@ const PATHS: Record<BoardView | "setup", ReactNode> = {
     </>
   ),
   done: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  tasks: (
+    <>
+      <circle cx="12" cy="8" r="3.2" />
+      <path d="M5.5 19c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6" />
+    </>
+  ),
   setup: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -81,6 +87,7 @@ function PlaceIcon({ place }: { place: BoardView | "setup" }) {
 
 const PLACES: Array<{ view: BoardView; label: string }> = [
   { view: "inbox", label: "Inbox" },
+  { view: "tasks", label: "Human Inbox" },
   { view: "plan", label: "Plan" },
   { view: "next", label: "Next" },
   { view: "now", label: "Now" },
@@ -112,7 +119,10 @@ export interface NavProps {
 /** The two columns: the places (Inbox, Next, Now, Done; Jarvis and Setup at the foot) and the projects. */
 export function Nav({ view, id, project, projects, overview, folded, onFold, foot }: NavProps) {
   const signals = projectSignals(overview);
-  const needs = overview?.cards.length ?? 0;
+  const everyCard = overview?.cards ?? [];
+  // The Inbox counts the cards that need an answer; the owner's own `human task` cards count in the Human Inbox instead.
+  const needs = everyCard.filter((c) => c.kind !== "task").length;
+  const tasks = everyCard.filter((c) => c.kind === "task").length;
   const live = overview?.runs.length ?? 0;
   const { questions, active, quiet } = splitProjects(projects, signals, project);
   const started = (p: string) => overview?.projects.find((r) => r.project === p)?.started ?? true;
@@ -147,6 +157,7 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
             <PlaceIcon place={p.view} />
             <span className="label">{p.label}</span>
             {p.view === "inbox" && needs > 0 && <span className="n signal" aria-label={`${needs} need you`}>{needs}</span>}
+            {p.view === "tasks" && tasks > 0 && <span className="n" aria-label={`${tasks} your tasks`}>{tasks}</span>}
             {p.view === "now" && live > 0 && <span className="n" aria-label={`${live} agents at work`}>{live}</span>}
           </a>
         ))}

@@ -78,7 +78,7 @@ it("shows the owner's task as their own, with the issue's description, and close
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
-  await act(async () => root.render(h(InboxView, props)));
+  await act(async () => root.render(h(InboxView, { ...props, only: "tasks" })));
   const detail = el.querySelector("[data-open-card]")!;
   expect(detail.querySelector(".ix-kind")!.textContent).toBe("Your task");
   expect(detail.querySelector(".ix-kind")!.getAttribute("data-task")).toBe("true");

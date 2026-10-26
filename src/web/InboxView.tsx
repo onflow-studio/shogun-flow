@@ -475,14 +475,21 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
   );
 }
 
-/** The Inbox: the list and the open decision, filtered to the project picked and the search. */
-export function InboxView({ project, projects, overview, state, id, search, tick, onError }: BoardViewProps) {
+/**
+ * The Inbox and the Human Inbox: the list and the open decision, filtered to the project picked and the search.
+ * `only` splits the two: `needs` shows the cards that need an answer, `tasks` the owner's own `human task` cards.
+ * Either view can still open any card by its `#/inbox/<id>` or `#/tasks/<id>` address, even one the other view lists.
+ */
+export function InboxView({ project, projects, overview, state, id, search, tick, onError, only = "needs" }: BoardViewProps & { only?: "needs" | "tasks" }) {
   const every = overview?.cards ?? state?.cards ?? [];
   const everySnoozed = overview?.snoozed ?? state?.snoozed ?? [];
   const cards = useMemo(() => (project ? every.filter((c) => c.project === project) : every), [every, project]);
-  const snoozed = project ? everySnoozed.filter((c) => c.project === project) : everySnoozed;
+  const isTask = only === "tasks";
+  const snoozed = (project ? everySnoozed.filter((c) => c.project === project) : everySnoozed).filter((c) => (isTask ? c.kind === "task" : c.kind !== "task"));
+  // Every card as an item, so a deep link opens one this view does not list; the list itself keeps only this view's cards.
   const all = useMemo(() => inboxView(cards).flatMap((g) => g.items), [cards]);
-  const items = useMemo(() => all.filter((i) => matches(i, search.query)), [all, search.query]);
+  const mine = useMemo(() => all.filter((i) => (isTask ? i.group === "tasks" : i.group !== "tasks")), [all, isTask]);
+  const items = useMemo(() => mine.filter((i) => matches(i, search.query)), [mine, search.query]);
   const issues = useIssueCards(all);
   const facts = useMergeFacts(all);
   const named = !project && projects.length > 1;
@@ -509,8 +516,10 @@ export function InboxView({ project, projects, overview, state, id, search, tick
   // "I'll do it": the owner's own session in the run's worktree, and how to attach to it.
   const [attached, setAttached] = useState<{ card: number; command: string } | null>(null);
   const byHand = (card: BoardCard) => post<{ attach: string }>(scoped(`/cards/${card.id}/by-hand`, card.project)).then((r) => setAttached({ card: card.id, command: r.attach }));
-  const at = Math.max(0, items.findIndex((i) => i.card.id === selectedId));
-  const item = items[at];
+  const inList = items.findIndex((i) => i.card.id === selectedId);
+  const at = Math.max(0, inList);
+  // A card this view does not list, reached by its address, still opens; the list's own card otherwise.
+  const item = (selectedId != null && inList < 0 ? all.find((i) => i.card.id === selectedId) : undefined) ?? items[at];
   useEffect(() => {
     setMergeArmed(false);
     setChoiceArmed(null);
@@ -568,14 +577,15 @@ export function InboxView({ project, projects, overview, state, id, search, tick
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const empty = search.query.trim() && all.length ? `Nothing matches “${search.query.trim()}”.` : "Nothing needs you.";
+  const empty = search.query.trim() && mine.length ? `Nothing matches “${search.query.trim()}”.` : isTask ? "No tasks for you." : "Nothing needs you.";
   return (
     <div className="ix" data-opened={(opened && !!item) || undefined}>
       <section className="ix-list" data-inbox-list>
         <PageHeader
           title={
             <>
-              Inbox{all.length > 0 && <span className="ix-count">{all.length}</span>}
+              {isTask ? "Human Inbox" : "Inbox"}
+              {mine.length > 0 && <span className="ix-count">{mine.length}</span>}
             </>
           }
           search={search}

@@ -2,11 +2,11 @@
 // `?role=<name>` after History's to filter it by a role, and `?project=<owner>/<name>` after one of the five
 // board-wide views (Now, Inbox, Plan, Next, Done) to filter it to one project.
 
-export const VIEW_KEYS = ["now", "jarvis", "overview", "status", "timeline", "plan", "next", "inbox", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
+export const VIEW_KEYS = ["now", "jarvis", "overview", "status", "timeline", "plan", "next", "inbox", "tasks", "planning", "development", "merge", "done", "history", "activity", "team", "settings", "setup", "add", "machine"] as const;
 export type View = (typeof VIEW_KEYS)[number];
 
-/** The five views the navigation shows, each across every project and filtered by `?project=`: `#/` is Now. */
-export const BOARD_VIEWS = ["inbox", "plan", "next", "now", "done"] as const;
+/** The board-wide views the navigation shows, each across every project and filtered by `?project=`: `#/` is Now. `tasks` is the Human Inbox, the owner's own `human task` cards. */
+export const BOARD_VIEWS = ["inbox", "tasks", "plan", "next", "now", "done"] as const;
 export type BoardView = (typeof BOARD_VIEWS)[number];
 
 export function isBoardView(view: View | null): view is BoardView {
