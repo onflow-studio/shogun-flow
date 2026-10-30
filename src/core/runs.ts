@@ -25,7 +25,7 @@ import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { BY_HAND, byHandChoices, byHandPrompt, DONE_BY_HAND, doneText, GRANT, grantChoices, grantedNote, namesOnCard, namesText, ownerSessionName, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, transientApiError, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { planWords } from "./plan-words.ts";
@@ -257,8 +257,13 @@ const MAX_NUDGES = 2;
 const MAX_RESUMES = 2;
 /** A session resumed from a conversation that dies this soon never found it: the next one starts fresh. */
 const RESUME_LOST_MS = 30_000;
-/** Sent once to a session that stopped on an API error, when the API answers again. */
+/** Sent to a session that stopped on an API error, when the API answers again. */
 const CARRY_ON = "The connection to the API is back. Carry on where you left off.";
+/** How often a session is carried on from a provider's passing failure before the owner is asked, and the first wait. */
+export const CARRY_ON_MAX = 5;
+export const CARRY_ON_BACKOFF_MS = 60_000;
+/** The wait before the next carry-on: none the first time, then 1, 2, 4, 8 minutes. */
+export const carryOnDelay = (tries: number) => (tries === 0 ? 0 : CARRY_ON_BACKOFF_MS * 2 ** (tries - 1));
 /** Sent once to an after-build role whose turn ended without its verdict, with nothing running behind it. */
 const VERDICT_NUDGE = "Your turn ended without a verdict. Finish the review: if you started a command in the background, read its output file first. Then end with REVIEW OK or REVIEW CHANGES: <one sentence>.";
 /** Why a pull request is handed over as it is: an after-build role ended without a verdict, even once nudged. */
@@ -553,7 +558,7 @@ export class RunManager {
   /** Runs on a trigger being started (`role@pr`, `role` for a schedule), so two passes of the monitor never start two. */
   private triggering = new Set<string>();
   /** Runs stopped on an API error: told to carry on once when the API answers, a card if the same error stops them again. */
-  private apiErrors = new Map<string, { error: string; carriedOn: boolean }>();
+  private apiErrors = new Map<string, { error: string; carriedOn: boolean; tries: number; at: number }>();
   /** Runs stopped on their agent's usage limit: the limit, since when, and the line it replaced. */
   private limited = new Map<string, { limit: AgentLimit; since: number; stage: string | null }>();
   /** Starts preparing their workspace, not yet saved as live runs. */
@@ -2122,26 +2127,37 @@ export class RunManager {
 
   /**
    * A network outage is not the owner's to answer: the monitor tells the session to carry on once
-   * the API answers again. The same error after that is a card.
+   * the API answers again. A provider's passing failure (`transientApiError`: a 503 whose retries ran
+   * out) is carried on from again, `CARRY_ON_MAX` times with a wait that doubles (`carryOnDelay`); any
+   * other error after a carry-on, or a passing one past them, is a card.
    */
   private async stoppedOnApiError(run: Run, error: string, detail: string): Promise<void> {
     const seen = this.apiErrors.get(run.id);
+    const now = Date.now();
     this.setStatus(run, "idle");
-    this.idleSince.set(run.id, Date.now());
-    if (seen?.carriedOn && seen.error === error) {
+    this.idleSince.set(run.id, now);
+    const passing = transientApiError(error) && (!seen || transientApiError(seen.error));
+    if (seen?.carriedOn && passing && seen.tries < CARRY_ON_MAX) {
+      this.apiErrors.set(run.id, { error, carriedOn: false, tries: seen.tries, at: now });
+      this.event(run, "agent", "api.error", `${error} · again; it carries on in ${span(carryOnDelay(seen.tries))}`.slice(0, 300));
+      return;
+    }
+    if (seen?.carriedOn && (seen.error === error || passing)) {
       this.apiErrors.delete(run.id);
       await this.openCard(run, "idle", `the session stopped again on: ${error}`, { detail });
       return;
     }
-    this.apiErrors.set(run.id, { error, carriedOn: false });
+    this.apiErrors.set(run.id, { error, carriedOn: false, tries: 0, at: now });
     this.event(run, "agent", "api.error", `${error} · it carries on once the API answers`);
   }
 
-  /** Tells a session stopped on an API error to carry on, once the API answers. */
+  /** Tells a session stopped on an API error to carry on, once its wait is over and the API answers. */
   private async carryOn(run: Run): Promise<void> {
     const seen = this.apiErrors.get(run.id)!;
+    if (Date.now() - seen.at < carryOnDelay(seen.tries)) return;
     if (!(await this.agentOf(run.agent).reachable())) return;
     seen.carriedOn = true;
+    seen.tries++;
     await this.d.sessions.sendText(run.session, CARRY_ON, this.agentOf(run.agent).typing);
     this.event(run, "shogun", "carry.on", `the API answers again after: ${seen.error}`);
     this.idleSince.delete(run.id);
@@ -4534,7 +4550,8 @@ export class RunManager {
         await this.openCard(run, "idle", firstLine(text) || "the agent stopped without saying it is done", { detail: messageTail(text) || null });
       } else if (!open.length && ((run.status === "starting" && now - run.started_at >= START_QUIET_MS) || (run.status === "working" && now - run.last_event_at >= WORK_QUIET_MS))) {
         const screen = await this.d.sessions.capture(run.session, 40);
-        const choices = screenChoices(screen);
+        // A session at work (a spinner, a request retried) is held on nothing, whatever its screen shows.
+        const choices = this.agentOf(run.agent).busy(screen) ? [] : screenChoices(screen);
         const consent = this.d.settings().permissions === "auto" ? (this.agentOf(run.agent).consent?.(screen) ?? null) : null;
         if (trustPrompt(screen)) {
           await this.safetyStop(run, screen);

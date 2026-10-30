@@ -170,17 +170,26 @@ function numberedChoices(lines: string[]): Choice[] | null {
   return sawCursor && choices.length >= 2 ? choices : null;
 }
 
-/** The items of an unnumbered menu start in the cursor line's text column, one per line, below it. */
+/** A horizontal rule across the screen: the input box's top and bottom border. */
+const RULE = /^\s*─{3,}/;
+
+/**
+ * The items of an unnumbered menu start in the cursor line's text column, one per line, below it. Text typed
+ * into the input box (`❯ ` with its wrapped lines, closed by a rule) is no menu.
+ */
 function menuChoices(lines: string[]): Choice[] {
   for (let i = lines.length - 1; i >= 0 && lines.length - i <= 25; i--) {
     const m = lines[i]!.match(/^(\s*❯\s+)(\S.*)$/);
     if (!m) continue;
     const choices: Choice[] = [{ label: m[2]!.trim() }];
+    let end = i + 1;
     for (const line of lines.slice(i + 1)) {
       const item = line.match(/^(\s*)(\S.*)$/);
       if (!item || item[1]!.length !== m[1]!.length) break;
       choices.push({ label: item[2]!.trim() });
+      end++;
     }
+    if (RULE.test(lines[end] ?? "")) return [];
     return choices.length >= 2 ? choices : [];
   }
   return [];
@@ -228,6 +237,14 @@ export function textQuestion(text: string): AskQuestion | null {
   }
   const question = above.join(" ").replace(/\*\*/g, "").trim() || "the agent asks a question";
   return { question, options: options.map((label) => ({ label })) };
+}
+
+/**
+ * An API error that passes on its own: the provider overloaded or briefly down (a 5xx, 429 or 529 status,
+ * "overloaded", "temporary"), as opposed to one about the request itself (a 400, a refused key).
+ */
+export function transientApiError(error: string): boolean {
+  return /\b(5\d\d|429)\b|overloaded|temporar|unable to process|unavailable|timed out|ECONNRESET/i.test(error);
 }
 
 /** A screen asking whether to trust a folder: Claude Code's and Codex's first-run question about where they were started. */

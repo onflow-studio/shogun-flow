@@ -12,12 +12,12 @@ import { ConfigSchema, deploySource } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
-import { endingOf } from "../src/core/outcome.ts";
+import { endingOf, screenChoices } from "../src/core/outcome.ts";
 import { WORK_PROBE_MS } from "../src/core/park.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { agentSetupFiles, CARRY_ON_MAX, carryOnDelay, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 import { pipelineView } from "../src/pipeline.ts";
@@ -1114,6 +1114,47 @@ describe("a network error", () => {
     expect(status(run.id)).toBe("idle");
     await runs.monitor();
     expect(carryOns()).toHaveLength(1);
+  });
+
+  const OVERLOADED = "API Error: 503 Bedrock is unable to process your request. This is a server-side issue, usually temporary — try again in a moment.";
+
+  it("carries on from a provider's passing failure again and again with a wait that doubles, then asks the owner", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: OVERLOADED });
+      await runs.monitor();
+      expect(carryOns()).toHaveLength(1);
+      for (let tries = 1; tries < CARRY_ON_MAX; tries++) {
+        await runs.onHook(run.id, "Stop", { last_assistant_message: OVERLOADED });
+        expect(db.openCards()).toEqual([]);
+        vi.setSystemTime(Date.now() + carryOnDelay(tries) - 1_000);
+        await runs.monitor();
+        expect(carryOns()).toHaveLength(tries);
+        vi.setSystemTime(Date.now() + 1_000);
+        await runs.monitor();
+        expect(carryOns()).toHaveLength(tries + 1);
+      }
+      expect(db.runEvents(run.id).find((e) => e.type === "api.error")!.summary).toContain("again; it carries on in 8 min");
+      await runs.onHook(run.id, "Stop", { last_assistant_message: OVERLOADED });
+      expect(db.openCards()).toMatchObject([{ kind: "idle", question: `the session stopped again on: ${OVERLOADED}` }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens no card while the session still retries a refused request, and reads no prompt in the owner's text in its input box", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    const rule = "─".repeat(60);
+    sessions.screen = `⏺ API Error: 503 Bedrock is unable to process your request.\n❯ The pair is already in the repo: the owner commented that the statutes are at\n  engine/tests/fixtures/estatutos. Fixed in 5146fd6 on main.\n  Check main for 5146fd6.\n✻ 503 Bedrock is unable to process your request. · Retrying in 25s · attempt 8/10\n${rule}\n❯\n${rule}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`;
+    db.updateRun(run.id, { last_event_at: Date.now() - 200_000 });
+    await runs.monitor();
+    expect(db.openCards()).toEqual([]);
+    expect(status(run.id)).toBe("working");
+    // The owner's text typed into the box, wrapped, is not a menu either.
+    expect(screenChoices(`${rule}\n❯ The pair is already in the repo, at\n  engine/tests/fixtures. Fixed in 5146fd6.\n${rule}\n  ⏵⏵ bypass permissions on\n`)).toEqual([]);
+    expect(screenChoices("  WARNING: Claude Code running in Bypass Permissions mode\n  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel\n")).toEqual([{ label: "No, exit" }, { label: "Yes, I accept" }]);
   });
 });
 

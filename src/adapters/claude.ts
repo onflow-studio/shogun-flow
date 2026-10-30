@@ -1031,8 +1031,13 @@ export class ClaudeAgent implements Agent {
   /**
    * Claude Code shows a spinner line while it works, a word and a duration in brackets that may
    * say what runs: `✳ Sautéing… (4m 41s · ↓ 4.5k tokens)`, `✢ Hatching… (running Stop hook · 6m 41s)`.
+   * Retrying a request the API refused is work too (`✻ 503 … · Retrying in 9s · attempt 10/10`), until an
+   * `API Error` line below it says the retries ran out.
    */
   busy(screen: string): boolean {
+    const lines = screen.split("\n");
+    const retrying = lines.findLastIndex((l) => /\bRetrying in \d+\s*[smh]\b.*\battempt \d+\/\d+/i.test(l));
+    if (retrying >= 0 && retrying > lines.findLastIndex((l) => /^\W*API Error\b/.test(l))) return true;
     return /esc to interrupt/i.test(screen) || /^\s*\S\s+\S+…\s*\([^)\n]*\b\d+[smh]\b/m.test(screen);
   }
 
