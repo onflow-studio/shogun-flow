@@ -18,6 +18,7 @@ import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.
 import { stackText, type Stack } from "./stack.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
+import { takesRecommended } from "./rules.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
 import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
@@ -3031,6 +3032,23 @@ export class RunManager {
   }
 
   /**
+   * A planner's question the owner left unanswered for `RECOMMENDED_AFTER_MS` goes on with the planner's
+   * own recommendation (`takesRecommended`), answered by shogun with an `ask.recommended` event; the
+   * owner changes it on the plan.
+   */
+  async takeRecommended(now: number): Promise<void> {
+    const rules = this.d.db.triageRules(this.d.project);
+    for (const card of this.d.db.openCards(undefined, this.d.project).filter((c) => c.kind === "ask" && c.run_id)) {
+      const run = this.d.db.getRun(card.run_id!);
+      if (!run || run.status !== "waiting") continue;
+      const option = takesRecommended(card, this.placeOfRun(run), rules, now);
+      if (option === null) continue;
+      this.event(run, "shogun", "ask.recommended", `took the ${run.role}'s recommendation after ${span(now - card.ts)} without an answer: ${card.choices[option]!.label}`.slice(0, 300));
+      await this.answer(card.id, { option }, "shogun");
+    }
+  }
+
+  /**
    * A role on the project as a whole (a schedule, an event) ends its report with `QUEUE TO PLAN: #12, #34`:
    * the daemon queues those issues to plan through the tracker (never the session: the guard keeps
    * shogun-flow's labels out of its hands), at most `QUEUE_A_DAY` a day per role, the rest noted. A
@@ -4536,6 +4554,7 @@ export class RunManager {
       await this.probes(now);
       await this.followDeploys(now);
       await this.autoAcceptProposals(now);
+      await this.takeRecommended(now);
     }
     const inLine = this.mergeLine()[0];
     if (inLine) await this.land(inLine);

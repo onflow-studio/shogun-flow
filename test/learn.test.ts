@@ -6,7 +6,7 @@ import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { loadRoles } from "../src/core/roles.ts";
-import { confirmedRules, normal, overridden, proposalText, RULE_CHOICES, ruleLine, ruleRefusal, RULES_HEADING, rulesText, rulesView, withoutRule, withRule } from "../src/core/rules.ts";
+import { confirmedRules, normal, overridden, proposalText, RECOMMENDED_AFTER_MS, RULE_CHOICES, ruleLine, ruleRefusal, RULES_HEADING, rulesText, rulesView, takesRecommended, withoutRule, withRule } from "../src/core/rules.ts";
 import { RunManager, type RunDeps } from "../src/core/runs.ts";
 import type { TriageSessionOptions, TriageSessionResult } from "../src/core/triage.ts";
 import type { Card, CodeHost, Issue, PrState, Sessions, Tracker, TriageRule, Workspace } from "../src/core/types.ts";
@@ -73,6 +73,18 @@ describe("what the prompt and the card say", () => {
     expect(ruleRefusal({ verdict: "question", pattern: PATTERN }, rows)).toBeNull();
     expect(ruleRefusal({ verdict: "handled", pattern: "something else" }, rows)).toBeNull();
     expect(ruleRefusal({ verdict: "handled", pattern: PATTERN }, [row({ status: "counting" })])).toBeNull();
+  });
+
+  it("a planner's question takes its recommendation after an hour, never another role's, an unmarked one or a pattern asked every time", () => {
+    const now = 10 * RECOMMENDED_AFTER_MS;
+    const card = { kind: "ask" as const, recommended: 0, choices: [{ label: "Selector only (Recommended)" }, { label: "End to end" }], pattern: PATTERN, ts: now - RECOMMENDED_AFTER_MS };
+    expect(takesRecommended(card, "plan", [], now)).toBe(0);
+    expect(takesRecommended({ ...card, ts: now - RECOMMENDED_AFTER_MS + 1 }, "plan", [], now)).toBeNull();
+    expect(takesRecommended(card, "build", [], now)).toBeNull();
+    expect(takesRecommended({ ...card, recommended: null }, "plan", [], now)).toBeNull();
+    expect(takesRecommended({ ...card, choices: [{ label: "Selector only" }, { label: "End to end" }] }, "plan", [], now)).toBeNull();
+    expect(takesRecommended(card, "plan", [row({ kind: "ask", status: "ask" })], now)).toBeNull();
+    expect(takesRecommended(card, "plan", [row({ kind: "ask", status: "counting" })], now)).toBe(0);
   });
 
   it("the proposal asks in the owner's words, with the three choices", () => {

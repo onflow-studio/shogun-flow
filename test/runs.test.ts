@@ -14,6 +14,7 @@ import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { endingOf } from "../src/core/outcome.ts";
 import { WORK_PROBE_MS } from "../src/core/park.ts";
+import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
 import { agentSetupFiles, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
@@ -2108,6 +2109,21 @@ describe("a planner", () => {
     expect(db.openCards()).toEqual([]);
     // Nothing is built until the dispatcher picks the ready issue up.
     expect(db.liveRuns()).toEqual([]);
+  });
+
+  it("goes on with its own recommendation once its question waited an hour, with an event; answered before, the owner's answer stands", async () => {
+    const run = await runs.plan(OTHER, "dispatcher");
+    const ask = { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "How much scope?", options: [{ label: "Selector only (Recommended)" }, { label: "End to end" }] }] } };
+    await runs.onHook(run.id, "PreToolUse", ask);
+    const [card] = db.openCards();
+    await runs.monitor(card!.ts + RECOMMENDED_AFTER_MS - 1);
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    await runs.monitor(card!.ts + RECOMMENDED_AFTER_MS);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "Selector only (Recommended)" });
+    expect(sessions.sent).toEqual(["keys:Enter"]);
+    expect(status(run.id)).toBe("working");
+    expect(db.runEvents(run.id).find((e) => e.type === "ask.recommended")!.summary).toContain("took the planner's recommendation after 1 h");
+    expect(db.runEvents(run.id).find((e) => e.type === "answer")!.actor).toBe("shogun");
   });
 
   it("keeps a long plan whole on its card, from its start", async () => {

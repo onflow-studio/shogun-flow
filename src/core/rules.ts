@@ -106,6 +106,23 @@ export function ruleRefusal(v: Pick<Verdict, "verdict" | "pattern">, rows: Triag
   return ask ? `handled on a pattern you want asked every time: ${ask.pattern}` : null;
 }
 
+/** How long a planner's question waits for the owner before the planner's own recommendation is taken. */
+export const RECOMMENDED_AFTER_MS = 3_600_000;
+
+/**
+ * The choice a planner's question goes on with when the owner has not answered it in
+ * `RECOMMENDED_AFTER_MS`: the one the planner marked `(Recommended)`. A plan is the owner's to read and
+ * change before it is built, so the choice can be undone; a question on a pattern the owner wants asked
+ * every time never goes on its own. Null otherwise.
+ */
+export function takesRecommended(card: Pick<Card, "kind" | "recommended" | "choices" | "pattern" | "ts">, place: string | null, rows: TriageRule[], now: number): number | null {
+  if (card.kind !== "ask" || place !== "plan" || card.recommended === null) return null;
+  if (!/\(recommended\)/i.test(card.choices[card.recommended]?.label ?? "")) return null;
+  if (now - card.ts < RECOMMENDED_AFTER_MS) return null;
+  if (card.pattern && rows.some((r) => r.status === "ask" && normal(r.pattern) === normal(card.pattern!))) return null;
+  return card.recommended;
+}
+
 /** The confirmed rule on the card's pattern, or null. */
 export function ruleOn(card: Pick<Card, "kind" | "pattern">, rows: TriageRule[]): TriageRule | null {
   if (!card.pattern) return null;
