@@ -274,6 +274,12 @@ export class GithubTracker extends Gh implements Tracker {
     await this.gh(["issue", "close", issue, "--reason", "completed", "--comment", note]);
   }
 
+  /** The label on the issue, made first when the repository has none of that name; the note as its comment. */
+  async label(issue: string, label: string, note: string): Promise<void> {
+    await this.labelsMissing([[label, "E6FBFF", "Yours: no agent takes it"]]).catch(() => []);
+    await this.relabel(issue, label, [], note, true);
+  }
+
   async unlabel(issue: string, label: string, note: string): Promise<void> {
     await this.relabel(issue, null, [label], note);
   }

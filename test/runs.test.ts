@@ -88,6 +88,8 @@ class FakeTracker implements Tracker, CodeHost {
   /** The owner's task done, or not theirs: a test may take either power away. */
   complete?: (n: string, note: string) => Promise<void> = async (n) => void this.log.push(`complete ${n}`);
   unlabel?: (n: string, label: string, note: string) => Promise<void> = async (n, label) => void this.log.push(`unlabel ${n} ${label}`);
+  /** Puts a label on, when a test gives the tracker the power to: unset, it cannot. */
+  label?: (n: string, label: string, note: string) => Promise<void>;
   /** Files a new issue, when a test gives the tracker the power to: unset, it cannot. */
   create?: (title: string, body: string) => Promise<Issue>;
   prForBranch: (branch: string) => Promise<number | null> = async () => null;
@@ -296,18 +298,53 @@ describe("a run", () => {
     }
   });
 
-  it("ends a builder done without a pull request: released with its sentence, its last message on a report card", async () => {
+  it("ends a builder done without a pull request: released with its sentence, the issue closed as done with its words, no card", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     let note = "";
+    let comment = "";
     tracker.release = async (n: string, why?: string) => void (tracker.log.push(`release ${n}`), (note = why ?? ""));
-    await runs.onHook(run.id, "Stop", { last_assistant_message: "The findings are posted on the issue.\n\nDONE: the spike found the cache is the slow part" });
+    tracker.complete = async (n: string, why: string) => void (tracker.log.push(`complete ${n}`), (comment = why));
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "PR #8 already points POOL_URL at the pool.\n\nDONE: the work is already on main" });
     expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "no-pr", pr: null });
-    expect(tracker.log).toEqual(["claim 7", "release 7"]);
-    expect(note).toBe("the spike found the cache is the slow part");
+    expect(tracker.log).toEqual(["claim 7", "release 7", "complete 7"]);
+    expect(note).toBe("the work is already on main");
+    expect(comment).toContain("PR #8 already points POOL_URL at the pool.");
+    expect(comment).toContain(`run ${run.id}, done without a pull request`);
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(run.id).find((e) => e.type === "issues.done")!.summary).toBe("#7 done without a pull request, closed in the tracker: the work is already on main");
+    expect(db.runEvents(run.id).find((e) => e.type === "turn.end")!.summary).toBe("DONE: the work is already on main");
+  });
+
+  it("keeps the report card for a builder done without a pull request when the tracker cannot close the issue", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    tracker.complete = async () => {
+      throw new Error("gh: issue is locked");
+    };
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "The findings are posted on the issue.\n\nDONE: the spike found the cache is the slow part" });
     const [card] = db.openCards();
     expect(card).toMatchObject({ kind: "report", question: "#7 Add a health endpoint: done without a pull request, the spike found the cache is the slow part" });
     expect(card!.detail).toContain("The findings are posted on the issue.");
-    expect(db.runEvents(run.id).find((e) => e.type === "turn.end")!.summary).toBe("DONE: the spike found the cache is the slow part");
+    expect(db.runEvents(run.id).find((e) => e.type === "tracker.warn")!.summary).toBe("closing it failed: gh: issue is locked");
+  });
+
+  it("makes the issue the owner's task when a builder done without a pull request leaves only a check of the running app", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    let comment = "";
+    const labelled = new Set<string>();
+    tracker.label = async (n: string, label: string, why: string) => void (tracker.log.push(`label ${n} ${label}`), labelled.add(n), (comment = why));
+    tracker.issue = async (id: string) => (id === ISSUE.id ? { ...ISSUE, labels: labelled.has(id) ? ["human task"] : [] } : null);
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Both parts are merged in #90 and #93.\n\nFOLLOW-UP: On the seeded demo database, check one person across the three accounts.\nDONE: both parts are merged" });
+    expect(tracker.log).toEqual(["claim 7", "release 7", "label 7 human task"]);
+    expect(comment).toContain("What is left is yours:\n- On the seeded demo database, check one person across the three accounts.");
+    expect(db.openCards().filter((c) => c.kind === "report")).toEqual([]);
+    const [task] = db.taskCards("acme/widgets");
+    expect(task).toMatchObject({ kind: "task", run_id: null, issue: "7", question: "#7 Add a health endpoint\nis yours: the code is done; a check of the running app is left for you." });
+    expect(task!.detail).toBe("https://github.com/acme/widgets/issues/7\n\nLeft for you by the builder:\n- On the seeded demo database, check one person across the three accounts.\n\nGET /health returns ok");
+    expect(db.runEvents(run.id).find((e) => e.type === "issues.task")!.summary).toBe("#7 is yours: the code is done, a check is left for you");
+    // Done on the card closes the issue and forgets what was left.
+    await runs.answer(task!.id, { option: 0 });
+    expect(tracker.log.at(-1)).toBe("complete 7");
+    expect(db.setting("acme/widgets:task.left:7")).toBeNull();
   });
 
   it("reads a pull request found on the branch when a builder says DONE without naming it", async () => {

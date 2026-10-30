@@ -15,12 +15,20 @@ export function isHumanTask(labels: readonly string[] | null | undefined): boole
   return !!labels?.some((l) => l.trim().toLowerCase() === HUMAN_TASK);
 }
 
-/** The card's words: the issue on the first line, what it is on the second; the issue's address, then its description. */
-export function taskText(issue: Pick<Issue, "id" | "title" | "body" | "url">): { question: string; detail: string } {
-  const question = `${issueRef(issue.id)} ${issue.title}\nis yours: an issue labelled ${HUMAN_TASK}, which no agent takes.`.slice(0, 600);
+/** The setting that keeps what a builder left the owner on an issue it made their task (`FOLLOW-UP:` lines, a JSON list). */
+export const taskLeftKey = (project: string, issue: string) => `${project}:task.left:${issue}`;
+
+/**
+ * The card's words: the issue on the first line, what it is on the second; the issue's address, what a builder
+ * left the owner on it (`left`), then its description.
+ */
+export function taskText(issue: Pick<Issue, "id" | "title" | "body" | "url">, left: string[] = []): { question: string; detail: string } {
+  const why = left.length ? "the code is done; a check of the running app is left for you." : `an issue labelled ${HUMAN_TASK}, which no agent takes.`;
+  const question = `${issueRef(issue.id)} ${issue.title}\nis yours: ${why}`.slice(0, 600);
   const body = issue.body.trim();
   const cut = body.length > TASK_BODY_MAX ? `${body.slice(0, TASK_BODY_MAX)}…` : body;
-  return { question, detail: cut ? `${issue.url}\n\n${cut}` : issue.url };
+  const parts = [issue.url, ...(left.length ? [`Left for you by the builder:\n${left.map((l) => `- ${l}`).join("\n")}`] : []), ...(cut ? [cut] : [])];
+  return { question, detail: parts.join("\n\n") };
 }
 
 /** Done, while the tracker can close an issue as done; Not mine, while it can take a label off. Done asks for a second press. */
@@ -42,7 +50,7 @@ export interface TaskSync {
 }
 
 /** What the open `task` cards (snoozed ones too) need, against the tracker's open issues. */
-export function taskSync(issues: Issue[], cards: Card[]): TaskSync {
+export function taskSync(issues: Issue[], cards: Card[], leftOn: (issue: string) => string[] = () => []): TaskSync {
   const tasks = new Map(issues.filter((i) => !i.closed && isHumanTask(i.labels)).map((i) => [i.id, i]));
   const carded = new Set(cards.map((c) => c.issue));
   const update: TaskSync["update"] = [];
@@ -53,7 +61,7 @@ export function taskSync(issues: Issue[], cards: Card[]): TaskSync {
       gone.push(card);
       continue;
     }
-    const text = taskText(issue);
+    const text = taskText(issue, leftOn(issue.id));
     if (text.question !== card.question || text.detail !== card.detail) update.push({ card: card.id, ...text });
   }
   return { open: [...tasks.values()].filter((i) => !carded.has(i.id)), update, gone };

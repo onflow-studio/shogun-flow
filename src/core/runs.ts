@@ -37,7 +37,7 @@ import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLau
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
-import { HUMAN_TASK, isHumanTask, taskChoices, taskSync, taskText } from "./tasks.ts";
+import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
 import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
@@ -3133,11 +3133,33 @@ export class RunManager {
   }
 
   /** A builder whose issue asked for no change to the code ended on `DONE: <sentence>`: the issue is released with it, the owner reads its last message. */
+  /**
+   * A builder done without a pull request (a spike, or work already on the base). With nothing left, the
+   * issue is closed as done with the builder's words as its comment (`Tracker.complete`, an `issues.done`
+   * event) and no card. With `FOLLOW-UP:` lines, the owner's hands-on check is all that is left: the issue
+   * becomes their task (`Tracker.label` with `HUMAN_TASK`, an `issues.task` event, the lines kept for its
+   * card, `taskLeftKey`) in the Human Inbox. A tracker that cannot leaves a report card, as before.
+   */
   private async finishNoPr(run: Run, note: string, message: string): Promise<void> {
+    const { tracker, db, project } = this.d;
     this.setStatus(run, "done", { outcome: "no-pr" });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
-    await this.track(run, this.d.tracker.release(run.issue, note), `released ${issueRef(run.issue)}: done without a pull request`, "release failed");
-    await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: done without a pull request, ${note}`, { detail: messageTail(message) });
+    await this.track(run, tracker.release(run.issue, note), `released ${issueRef(run.issue)}: done without a pull request`, "release failed");
+    const left = followUps(message);
+    const words = `${messageTail(message, 3000)}\n\n(shogun-flow's ${run.role} run ${run.id}, done without a pull request)`;
+    const settled = left.length
+      ? tracker.label && (await this.track(run, tracker.label(run.issue, HUMAN_TASK, `The code for this issue is done: ${note}\n\nWhat is left is yours:\n${left.map((l) => `- ${l}`).join("\n")}\n\n${words}`), `made ${issueRef(run.issue)} your task: ${left[0]}`.slice(0, 300), "making it your task failed"))
+      : tracker.complete && (await this.track(run, tracker.complete(run.issue, words), `closed ${issueRef(run.issue)} as done: ${note}`.slice(0, 300), "closing it failed"));
+    if (settled && left.length) {
+      db.setSetting(taskLeftKey(project, run.issue), JSON.stringify(left));
+      this.event(run, "shogun", "issues.task", `${issueRef(run.issue)} is yours: the code is done, ${left.length === 1 ? "a check is" : `${left.length} checks are`} left for you`);
+      const issue = await tracker.issue(run.issue).catch(() => null);
+      if (issue) await this.syncTasks([{ ...issue, labels: [...issue.labels.filter((l) => !isHumanTask([l])), HUMAN_TASK] }], [issue.id]);
+    } else if (settled) {
+      this.event(run, "shogun", "issues.done", `${issueRef(run.issue)} done without a pull request, closed in the tracker: ${note}`.slice(0, 300));
+    } else {
+      await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: done without a pull request, ${note}`, { detail: messageTail(message) });
+    }
     this.cleanup(run);
   }
 
@@ -4304,13 +4326,20 @@ export class RunManager {
    * the label off. One past the list's end, or one the tracker cannot read, keeps its card. No notifier is told and
    * no triage reads one: no agent waits on it.
    */
-  private async syncTasks(issues: Issue[]): Promise<void> {
+  private async syncTasks(issues: Issue[], only?: string[]): Promise<void> {
     const { db, project, tracker } = this.d;
-    const sync = taskSync(issues, db.taskCards(project));
+    const leftOn = (issue: string): string[] => {
+      try {
+        return JSON.parse(db.setting(taskLeftKey(project, issue)) ?? "[]") as string[];
+      } catch {
+        return [];
+      }
+    };
+    const sync = taskSync(issues, db.taskCards(project).filter((c) => !only || only.includes(c.issue ?? "")), leftOn);
     const can = { complete: !!tracker.complete, unlabel: !!tracker.unlabel };
     let moved = false;
     for (const issue of sync.open) {
-      const text = taskText(issue);
+      const text = taskText(issue, leftOn(issue.id));
       db.openCard({ project, run_id: null, issue: issue.id, kind: "task", ...text, choices: taskChoices(issue, can) });
       db.addEvent(project, null, "shogun", "card", `task: ${firstLine(text.question)}`.slice(0, 300));
       moved = true;
@@ -4324,6 +4353,7 @@ export class RunManager {
       const why = !issue ? null : issue.closed ? "the issue is closed" : !isHumanTask(issue.labels) ? `the ${HUMAN_TASK} label is off` : null;
       if (!why) continue;
       db.closeCard(card.id, "dismissed", why);
+      db.deleteSetting(taskLeftKey(project, card.issue!));
       db.addEvent(project, null, "shogun", "card.closed", `${issueRef(card.issue!)} is no longer your task: ${why}`);
       moved = true;
     }
@@ -5215,6 +5245,7 @@ export class RunManager {
       for (const label of labels) await tracker.unlabel(issue, label, `The owner took the ${HUMAN_TASK} label off from shogun-flow's inbox: the issue is back in the backlog.`);
       if (labels.length) db.addEvent(project, null, by, "issues.unlabel", `took ${HUMAN_TASK} off ${ref}: back to the backlog`);
     } else return;
+    db.deleteSetting(taskLeftKey(project, issue));
     db.closeCard(card.id, "answered", choice.label);
     db.addEvent(project, null, by, "answer", `task: ${choice.label}`);
     this.d.changed();

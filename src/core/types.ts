@@ -104,6 +104,8 @@ export interface Tracker {
   close?(issue: string, note: string, of?: string): Promise<void>;
   /** Closes the issue as done, the note always its comment: the owner did their own task. Left out, a task card offers no Done. */
   complete?(issue: string, note: string): Promise<void>;
+  /** Puts one label on the issue (made first where the tracker needs it), the note always its comment. Left out, a builder's follow-up stays a report card. */
+  label?(issue: string, label: string, note: string): Promise<void>;
   /** Takes one label off the issue, commenting when issue comments are on. Left out, a task card offers no Not mine. */
   unlabel?(issue: string, label: string, note: string): Promise<void>;
   /** The run ended on a pull request for the owner to review. */

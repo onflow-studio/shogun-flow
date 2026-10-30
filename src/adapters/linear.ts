@@ -485,6 +485,11 @@ export class LinearTracker implements Tracker {
     await this.update(issue, { state: done.name }, note, true);
   }
 
+  /** The team's label of that name on the issue, the note always said; a team without one refuses. */
+  async label(issue: string, label: string, note: string): Promise<void> {
+    await this.update(issue, { add: label }, note, true);
+  }
+
   async unlabel(issue: string, label: string, note: string): Promise<void> {
     await this.update(issue, { remove: [label] }, note);
   }
