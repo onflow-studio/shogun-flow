@@ -1905,6 +1905,39 @@ describe("a start", () => {
     expect(db.openCards()).toMatchObject([{ kind: "failed", question: expect.stringContaining("safety stop") }]);
   });
 
+  it("dismisses the cards of runs on the issue that ended before a newer run's card, never another issue's", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: the checks went red again; fix it in this PR or carry on" });
+    const [old] = db.openCards();
+    expect(old).toMatchObject({ kind: "blocked", run_id: first.id });
+    db.updateRun(first.id, { status: "done", ended_at: Date.now() - 60_000 });
+    // A card of another issue's ended run stays.
+    const other = await runs.start(OTHER, "dispatcher");
+    await runs.onHook(other.id, "Stop", { last_assistant_message: "BLOCKED: needs the owner's call" });
+    db.updateRun(other.id, { status: "done", ended_at: Date.now() - 60_000 });
+    const second = await runs.start(ISSUE, "dispatcher");
+    // A screen card is the session's start, no news about the work.
+    db.updateRun(second.id, { started_at: Date.now() - 30_000 });
+    sessions.screen = "Pick one\n❯ 1. Yes\n  2. No\n";
+    await runs.monitor();
+    expect(db.getCard(old!.id)!.status).toBe("open");
+    await runs.onHook(second.id, "Stop", { last_assistant_message: "BLOCKED: the migration needs the owner's database" });
+    expect(db.getCard(old!.id)).toMatchObject({ status: "dismissed", answer: `superseded by the builder's run ${second.id}` });
+    expect(db.runEvents(first.id).find((e) => e.type === "card.superseded")!.summary).toContain(`the builder's run ${second.id} carries #7 on`);
+    expect(db.openCards().filter((c) => c.kind === "blocked").map((c) => c.run_id).sort()).toEqual([other.id, second.id].sort());
+  });
+
+  it("leaves the card of a run that was still at work when the newer one started", async () => {
+    const first = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: the checks went red again" });
+    const [old] = db.openCards();
+    db.updateRun(first.id, { status: "done", ended_at: Date.now() });
+    const second = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(second.id, { started_at: Date.now() - 60_000 });
+    await runs.onHook(second.id, "Stop", { last_assistant_message: "BLOCKED: the migration needs the owner's database" });
+    expect(db.getCard(old!.id)!.status).toBe("open");
+  });
+
   const BYPASS_SCREEN = "  WARNING: Claude Code running in Bypass Permissions mode\n\n  In Bypass Permissions mode, Claude Code will not ask for your approval.\n\n  ❯ 1. No, exit\n    2. Yes, I accept\n";
 
   it("starts a session with prompts off past the agent's bypass warning, on whatever account: the yes is in its own settings", async () => {

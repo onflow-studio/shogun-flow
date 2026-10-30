@@ -257,6 +257,8 @@ const MAX_NUDGES = 2;
 const MAX_RESUMES = 2;
 /** A session resumed from a conversation that dies this soon never found it: the next one starts fresh. */
 const RESUME_LOST_MS = 30_000;
+/** The cards of an ended run that a newer run's card on the same issue supersedes. */
+const SUPERSEDED: CardKind[] = ["report", "blocked", "failed"];
 /** Sent to a session that stopped on an API error, when the API answers again. */
 const CARRY_ON = "The connection to the API is back. Carry on where you left off.";
 /** How often a session is carried on from a provider's passing failure before the owner is asked, and the first wait. */
@@ -4780,6 +4782,7 @@ export class RunManager {
     // A new hand-over of a pull request the owner already clicked merge on is no question: folded under queued at once.
     if (kind === "report" && !triage && run.pr != null && this.ownerMerges().has(run.pr)) this.d.db.queueReports([run.id], true);
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
+    if (kind !== "screen" && kind !== "permission") this.supersede(run);
     this.d.changed();
     // Not awaited: neither triage nor a slow send holds the run or the hook that reported.
     if (triage) void this.triage(card, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
@@ -4796,6 +4799,22 @@ export class RunManager {
     const account = pick.account;
     if (account?.provider !== "bedrock" || pick.taken) return null;
     return (await this.notReady(account, workdir, this.bedrockModelFor(role.model, null))) ? null : account;
+  }
+
+  /**
+   * A run's card on an issue makes the reports, blocked and failed cards of the runs on it that ended
+   * before it started old news: the newest run carries the work. Each is dismissed with a
+   * `card.superseded` event; one asking for a secret, held, queued or snoozed is left.
+   */
+  private supersede(run: Run): void {
+    if (this.onProject(run)) return;
+    for (const c of this.d.db.openCards(undefined, this.d.project, true)) {
+      if (!c.run_id || c.run_id === run.id || !SUPERSEDED.includes(c.kind) || c.choices.some((x) => x.label === GRANT)) continue;
+      const old = this.d.db.getRun(c.run_id);
+      if (!old || old.issue !== run.issue || LIVE.includes(old.status) || old.ended_at === null || old.ended_at > run.started_at) continue;
+      this.d.db.closeCard(c.id, "dismissed", `superseded by the ${run.role}'s run ${run.id}`);
+      this.event(old, "shogun", "card.superseded", `${c.kind}: ${firstLine(c.question, 120)} · the ${run.role}'s run ${run.id} carries ${issueRef(run.issue)} on`.slice(0, 300));
+    }
   }
 
   /** The notifiers get an open card; a failed send is an event, never an error. */
