@@ -1825,6 +1825,39 @@ describe("a start", () => {
     expect(sessions.alive.has(run.session)).toBe(false);
     expect(db.openCards()).toMatchObject([{ kind: "failed", question: expect.stringContaining("safety stop") }]);
   });
+
+  const BYPASS_SCREEN = "  WARNING: Claude Code running in Bypass Permissions mode\n\n  In Bypass Permissions mode, Claude Code will not ask for your approval.\n\n  ❯ 1. No, exit\n    2. Yes, I accept\n";
+
+  it("starts a session with prompts off past the agent's bypass warning, on whatever account: the yes is in its own settings", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    const settings = JSON.parse(readFileSync(join(deps.dataDir, "runs", run.id, "settings.json"), "utf8"));
+    expect(settings.skipDangerousModePermissionPrompt).toBe(true);
+    deps.settings = () => ({ permissions: "ask", model: null, off: off(), merge, review: { rounds: reviewRounds }, lanes });
+    const asking = await runs.start(OTHER, "dispatcher");
+    expect(JSON.parse(readFileSync(join(deps.dataDir, "runs", asking.id, "settings.json"), "utf8")).skipDangerousModePermissionPrompt).toBeUndefined();
+  });
+
+  it("goes past the bypass warning on screen with prompts off, with an event and no card", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { started_at: Date.now() - 30_000 });
+    sessions.screen = BYPASS_SCREEN;
+    await runs.monitor();
+    expect(sessions.sent).toEqual(["keys:Down,Enter"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(run.id).find((e) => e.type === "screen.consent")!.summary).toBe("went past the agent's prompts-off warning: Yes, I accept");
+    expect(status(run.id)).toBe("starting");
+  });
+
+  it("leaves the bypass warning to the owner with prompts on, and any other prompt too", async () => {
+    deps.settings = () => ({ permissions: "ask", model: null, off: off(), merge, review: { rounds: reviewRounds }, lanes });
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { started_at: Date.now() - 30_000 });
+    sessions.screen = BYPASS_SCREEN;
+    await runs.monitor();
+    expect(sessions.sent).toEqual([]);
+    expect(db.openCards()).toMatchObject([{ kind: "screen" }]);
+    expect(new ClaudeAgent().consent("Allow this command?\n❯ 1. Yes, I accept\n  2. No\n")).toBeNull();
+  });
 });
 
 describe("a review", () => {

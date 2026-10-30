@@ -4487,8 +4487,13 @@ export class RunManager {
       } else if (!open.length && ((run.status === "starting" && now - run.started_at >= START_QUIET_MS) || (run.status === "working" && now - run.last_event_at >= WORK_QUIET_MS))) {
         const screen = await this.d.sessions.capture(run.session, 40);
         const choices = screenChoices(screen);
+        const consent = this.d.settings().permissions === "auto" ? (this.agentOf(run.agent).consent?.(screen) ?? null) : null;
         if (trustPrompt(screen)) {
           await this.safetyStop(run, screen);
+        } else if (consent !== null) {
+          // The agent's warning about prompts off, the mode the owner chose: never theirs to answer again.
+          await this.d.sessions.sendKeys(run.session, this.agentOf(run.agent).selectKeys(consent));
+          this.event(run, "shogun", "screen.consent", `went past the agent's prompts-off warning: ${choices[consent]?.label ?? "yes"}`);
         } else if (choices.length) {
           this.setStatus(run, "waiting");
           await this.openCard(run, "screen", "the session is held on a prompt", { detail: screenExcerpt(screen), choices });

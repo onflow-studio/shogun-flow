@@ -374,6 +374,11 @@ export interface Agent {
   busy(screen: string): boolean;
   /** The agent's own background work the screen shows running (`1 shell, 1 monitor`); null when none runs. */
   background?(screen: string): string | null;
+  /**
+   * The agent's own warning about the mode a session with prompts off was launched in, which it goes
+   * past on its own: the index of the choice that goes on; null for any other screen.
+   */
+  consent?(screen: string): number | null;
   /** The error a turn stopped on when the agent could not reach its model's API (a message or a screen); null otherwise. */
   apiError(text: string): string | null;
   /** The usage limit a session stopped on (a message or a screen), with the reset time when one is given; null otherwise. */

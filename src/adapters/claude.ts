@@ -11,7 +11,7 @@ import { DEFAULT_TIERS } from "../core/tiers.ts";
 import { fetchHosts, LOOPBACK } from "../core/hosts.ts";
 export { LOOPBACK } from "../core/hosts.ts";
 import { type AgentLimit, readLimit } from "../core/limit.ts";
-import { findPr } from "../core/outcome.ts";
+import { findPr, screenChoices } from "../core/outcome.ts";
 import { OWNER_MARKER } from "../core/orphans.ts";
 import { slotRange } from "../core/ports.ts";
 import type { Agent, AgentSignal, AskQuestion, LaunchRequest, McpServer, SessionUsage } from "../core/types.ts";
@@ -600,6 +600,17 @@ export function repoInstructions(workdir: string): string | null {
   return parts.length ? `The repository's instructions, from ${parts.length > 1 ? "these files" : "this file"} at the worktree's root:\n\n${parts.join("\n\n")}\n` : null;
 }
 
+/**
+ * The yes to Claude Code's "Bypass Permissions mode" warning. Claude Code (2.1.x) reads it from user,
+ * local, policy or `--settings` settings; the older `bypassPermissionsModeAccepted` in `.claude.json`
+ * is migrated into user settings, which a session does not load.
+ */
+export const BYPASS_ACCEPTED = { skipDangerousModePermissionPrompt: true };
+
+/** The bypass-mode warning on a screen: its title, and the yes among its choices. */
+const BYPASS_WARNING = /Claude Code running in Bypass Permissions mode/i;
+const BYPASS_YES = /^yes,? i accept$/i;
+
 /** Keeps claude.ai's connectors out of the session, a second layer under `--strict-mcp-config`. */
 export const NO_CLAUDEAI_MCP = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
@@ -825,6 +836,9 @@ export class ClaudeAgent implements Agent {
       // The repository's own settings load nothing, so its attribution is carried here.
       ...req.attribution,
       ...(req.statusCommand ? { statusLine: { type: "command", command: req.statusCommand, padding: 0 } } : {}),
+      // Prompts off launches in bypass mode, whose one-time warning parks a new session: its yes lives in
+      // user settings, which a session never loads (`LOADS_NOTHING`) whatever config dir its account has.
+      ...(req.permissions === "auto" ? BYPASS_ACCEPTED : {}),
       hooks: {
         ...Object.fromEntries(EVENTS.map((e) => [e, [hook(e)]])),
         // With prompts on, every tool is noted so a permission card can say what is being asked.
@@ -1045,6 +1059,16 @@ export class ClaudeAgent implements Agent {
 
   cancelKeys(): string[] {
     return ["Escape"];
+  }
+
+  /**
+   * The bypass-mode warning, on a session that did not see the yes (`BYPASS_ACCEPTED`): the index of
+   * "Yes, I accept". Nothing else on a screen is ever answered.
+   */
+  consent(screen: string): number | null {
+    if (!BYPASS_WARNING.test(screen)) return null;
+    const i = screenChoices(screen).findIndex((c) => BYPASS_YES.test(c.label));
+    return i >= 0 ? i : null;
   }
 
   /** Claude Code ends a turn it could not finish on a line such as `API Error: Can't reach the API server`. */
