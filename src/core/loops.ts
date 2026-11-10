@@ -31,6 +31,11 @@ export class LoopHealth {
     l.running = true;
   }
 
+  /** Whether a pass of the loop is still at work: the next tick waits for it instead of running beside it. */
+  busy(name: string): boolean {
+    return this.loops.get(name)?.running ?? false;
+  }
+
   done(name: string, now: number): void {
     const l = this.loops.get(name);
     if (!l) return;

@@ -42,6 +42,8 @@ export interface ServiceEnv {
   cli: string;
   /** The PATH the daemon gets: login agents start with a bare one, and runs need git, gh, tmux and the agent's CLI. */
   path: string;
+  /** The daemon's locale: a login agent starts with none, and tmux without a UTF-8 one mangles what it prints (`_` for a tab, for any non-ASCII letter). */
+  lang?: string;
 }
 
 export function serviceEnv(env: NodeJS.ProcessEnv = process.env): ServiceEnv {
@@ -56,7 +58,14 @@ export function serviceEnv(env: NodeJS.ProcessEnv = process.env): ServiceEnv {
     node: process.execPath,
     cli: existsSync(built) ? realpathSync(built) : built,
     path: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    lang: utf8Lang(env),
   };
+}
+
+/** The shell's locale when it is a UTF-8 one, else `en_US.UTF-8`. */
+export function utf8Lang(env: NodeJS.ProcessEnv): string {
+  const lang = env.LC_ALL || env.LC_CTYPE || env.LANG;
+  return lang && /utf-?8/i.test(lang) ? lang : "en_US.UTF-8";
 }
 
 export function serviceKind(platform: NodeJS.Platform): ServiceKind | null {
@@ -79,7 +88,7 @@ export function logFile(e: ServiceEnv): string {
 export const SERVICE_ENV = "SHOGUN_SERVICE";
 
 function environment(e: ServiceEnv): Array<[string, string]> {
-  return [["PATH", e.path], [SERVICE_ENV, "1"], ...(e.shogunHomeEnv ? ([["SHOGUN_HOME", e.shogunHomeEnv]] as Array<[string, string]>) : [])];
+  return [["PATH", e.path], ["LANG", e.lang ?? "en_US.UTF-8"], [SERVICE_ENV, "1"], ...(e.shogunHomeEnv ? ([["SHOGUN_HOME", e.shogunHomeEnv]] as Array<[string, string]>) : [])];
 }
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

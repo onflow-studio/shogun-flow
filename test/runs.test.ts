@@ -592,6 +592,26 @@ describe("a run", () => {
     expect(db.runEvents(run.id).find((e) => e.type === "run.resume")!.summary).toContain("the session is gone · resume 1 of 2 · fresh start");
   });
 
+  it("asks tmux again before calling a session gone: one started after the pass read its list is left alone", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    // The pass's first read was taken before the session started; tmux has it by the time the run is judged.
+    let reads = 0;
+    sessions.list = async () => (reads++ === 0 ? new Map() : sessions.alive);
+    await runs.monitor();
+    expect(reads).toBe(2);
+    expect(db.getRun(run.id)).toMatchObject({ status: "starting", resumes: 0 });
+    expect(db.runEvents(run.id).some((e) => e.type === "run.resume")).toBe(false);
+  });
+
+  it("asks tmux again before calling a session dead: one restarted since the pass read its list is left alone", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
+    let reads = 0;
+    sessions.list = async () => (reads++ === 0 ? new Map([[run.session, { dead: true, exitStatus: 1 }]]) : sessions.alive);
+    await runs.monitor();
+    expect(db.getRun(run.id)).toMatchObject({ status: "working", resumes: 0 });
+  });
+
   it("starts fresh when the resumed conversation dies at once, and fails when the fresh start dies too", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "SessionStart", { session_id: "abc" });

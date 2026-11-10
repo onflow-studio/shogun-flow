@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { homePaths } from "../src/home.ts";
-import { installService, LABEL, launchdPlist, serviceLine, serviceStatus, systemdUnit, uninstallService, type ServiceEnv, type ServiceRun } from "../src/service.ts";
+import { installService, LABEL, launchdPlist, serviceLine, serviceStatus, systemdUnit, uninstallService, utf8Lang, type ServiceEnv, type ServiceRun } from "../src/service.ts";
 
 function env(platform: NodeJS.Platform, extra: Partial<ServiceEnv> = {}): ServiceEnv {
   const userHome = mkdtempSync(join(tmpdir(), "shogun-user-"));
@@ -42,6 +42,12 @@ describe("the launchd agent", () => {
     // The one log: the file the daemon writes itself (`homePaths().log`), which the service's output goes to as well.
     expect(join(e.shogunHome, "daemon.log")).toBe(homePaths(e.shogunHome).log);
     expect(plist).toMatch(/<key>SHOGUN_SERVICE<\/key>\s*<string>1<\/string>/);
+    // A login agent has no locale, and tmux without a UTF-8 one prints a tab as `_`.
+    expect(plist).toMatch(/<key>LANG<\/key>\s*<string>en_US\.UTF-8<\/string>/);
+    expect(systemdUnit(env("linux", { lang: "es_ES.UTF-8" }))).toContain('Environment="LANG=es_ES.UTF-8"');
+    expect(utf8Lang({ LANG: "C" })).toBe("en_US.UTF-8");
+    expect(utf8Lang({ LANG: "es_ES.UTF-8" })).toBe("es_ES.UTF-8");
+    expect(utf8Lang({ LANG: "C", LC_ALL: "fr_FR.utf8" })).toBe("fr_FR.utf8");
     expect(systemdUnit(env("linux"))).toContain('Environment="SHOGUN_SERVICE=1"');
   });
 

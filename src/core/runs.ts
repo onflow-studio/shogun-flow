@@ -4499,11 +4499,13 @@ export class RunManager {
       }
       // A reviewer waiting in the merge line has finished its turn: the line looks after it below.
       if (run.status === "checking" && this.placeOfRun(run) === "after-build") continue;
-      const session = sessions.get(run.session);
+      const onList = sessions.get(run.session);
+      // The list is the pass's first read, seconds old by now: a session started or restarted since (a launch, a resume) is not on it, so tmux is asked again before it is judged gone or dead.
+      const session = !onList || onList.dead ? (await this.d.sessions.list()).get(run.session) : onList;
       if (!session || session.dead) {
+        if (this.resuming.has(run.id) || this.launching.has(run.id)) continue;
         const screen = session ? screenExcerpt(await this.d.sessions.capture(run.session, 40)) : "";
         const why = session ? `the session ended${session.exitStatus === null ? "" : ` (exit ${session.exitStatus})`}` : "the session is gone";
-        if (this.resuming.has(run.id)) continue;
         if (run.resumes < MAX_RESUMES) await this.resume(run, why);
         else await this.fail(run, `${why}, after ${MAX_RESUMES} resumes`, screen || undefined);
         continue;

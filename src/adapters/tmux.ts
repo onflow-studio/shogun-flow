@@ -16,6 +16,23 @@ export function typedText(text: string, typing?: Typing): string {
   return typing?.trailingSpace && !/\s$/.test(text) ? `${text} ` : text;
 }
 
+/**
+ * What `list` asks tmux for: printable separators only, and the name last, so a name with a `|` still reads whole.
+ * Without a UTF-8 locale (a launchd agent's bare environment) tmux prints a tab in a format as `_`, and every
+ * session's name came back as `sf-…_0_`: each run read as gone seconds after it started.
+ */
+export const LIST_FORMAT = "#{pane_dead}|#{pane_dead_status}|#{session_name}";
+
+/** `list-panes` output in `LIST_FORMAT`: each session's name, whether its pane is dead, and its exit status. */
+export function parsePanes(out: string): Map<string, { dead: boolean; exitStatus: number | null }> {
+  const m = new Map<string, { dead: boolean; exitStatus: number | null }>();
+  for (const line of out.split("\n").filter(Boolean)) {
+    const [dead, status, ...name] = line.split("|");
+    m.set(name.join("|"), { dead: dead === "1", exitStatus: status ? Number(status) : null });
+  }
+  return m;
+}
+
 export class Tmux implements Sessions {
   constructor(readonly socket: string) {}
 
@@ -38,16 +55,11 @@ export class Tmux implements Sessions {
 
   /** No server on the socket means no sessions; any other failure throws, so it is never read as every session gone. */
   async list(): Promise<Map<string, { dead: boolean; exitStatus: number | null }>> {
-    const out = await this.t(["list-panes", "-a", "-F", "#{session_name}\t#{pane_dead}\t#{pane_dead_status}"]).catch((e: { stderr?: string }) => {
+    const out = await this.t(["list-panes", "-a", "-F", LIST_FORMAT]).catch((e: { stderr?: string }) => {
       if (/no server running|error connecting to/i.test(e.stderr ?? "")) return "";
       throw e;
     });
-    const m = new Map<string, { dead: boolean; exitStatus: number | null }>();
-    for (const line of out.split("\n").filter(Boolean)) {
-      const [name, dead, status] = line.split("\t");
-      m.set(name!, { dead: dead === "1", exitStatus: status ? Number(status) : null });
-    }
-    return m;
+    return parsePanes(out);
   }
 
   async capture(name: string, lines = 40): Promise<string> {

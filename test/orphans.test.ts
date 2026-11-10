@@ -121,6 +121,19 @@ describe("the loops' health", () => {
     expect(h.stuck(100_000)).toEqual([]);
   });
 
+  it("is busy while a pass runs, so the next tick waits, and free again once it ends or the watchdog restarts it", () => {
+    const h = new LoopHealth();
+    h.add("monitor", 1000);
+    expect(h.busy("monitor")).toBe(false);
+    h.tick("monitor", 0);
+    expect(h.busy("monitor")).toBe(true);
+    h.done("monitor", 500);
+    expect(h.busy("monitor")).toBe(false);
+    h.tick("monitor", 1000);
+    h.restarted("monitor", 4000);
+    expect(h.busy("monitor")).toBe(false);
+  });
+
   it("says each loop's last tick in words", () => {
     const h = new LoopHealth();
     h.add("dispatch", 5000);

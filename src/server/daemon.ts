@@ -723,6 +723,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     timers.set(
       name,
       setInterval(() => {
+        // One pass at a time: two monitors side by side judge one session from lists read at different moments. A pass stuck for good is the watchdog's.
+        if (health.busy(name)) return;
         health.tick(name, Date.now());
         void loopWork[name]!()
           .catch(() => {})
