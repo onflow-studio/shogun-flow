@@ -409,11 +409,10 @@ export function agentSetupFiles(files: string[], allow: readonly string[] = []):
  * `setup`, what the reviewers said of the instruction files it touches. One the code host cannot
  * yet say merges cleanly is tried: the code host refuses the merge if it does not. `none`: why one
  * without checks is kept; `allow`, the setup the project lets merge on its own (`merge.allowSetup`);
- * `followUp`, what the builders left to the owner (`followUps`): a pull request with one is the owner's.
  * `submodules`, the paths of the submodules the base declares: one that moves a gitlink there waits
  * for the submodule's own pull request, which only the owner can see merged first.
  */
-export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = [], followUp: readonly string[] = [], submodules: readonly string[] = []): string | null {
+export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupDocs | null = null, changed: string | null = null, none = "it has no checks", allow: readonly string[] = [], submodules: readonly string[] = []): string | null {
   if (!pr.branch.startsWith(RUN_BRANCH)) return `its branch \`${pr.branch}\` is not a run's`;
   if (!reviewed) return "the commit that was reviewed is not known";
   if (pr.head !== reviewed) return `it changed after the review${changed ? `: ${changed}` : ""}`;
@@ -428,7 +427,6 @@ export function keptForOwner(pr: PrState, reviewed: string | null, setup: SetupD
   if (docs.length && setup?.kind !== "docs") return `it changes the agents' own setup: ${names(docs)}`;
   const moved = submodules.filter((p) => pr.files!.includes(p));
   if (moved.length) return moved.length === 1 ? `it moves the submodule ${moved[0]}: its own pull request merges first` : `it moves the submodules ${names(moved)}: their own pull requests merge first`;
-  if (followUp.length) return `the builder left you a follow-up: ${followUp[0]}`;
   if (pr.checks !== "green") return pr.checks === "none" ? none : `its checks are ${pr.checks}`;
   if (pr.mergeable === false) return CONFLICTS;
   return null;
@@ -2632,12 +2630,12 @@ export class RunManager {
     const changed = this.changedSince(run, state);
     let none: string | undefined;
     // No checks yet is not no checks: where pull requests get them, a runner may take a while to start them.
-    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup(), this.followUpsOf(pr), submodules)) {
+    if (state.checks === "none" && state.head === run.head && !keptForOwner({ ...state, checks: "green" }, run.head, setup, changed, undefined, this.allowSetup(), submodules)) {
       if (!(await this.checksExpected())) none = NO_CHECKS_HERE;
       else if (this.waitedForChecks(run) < NO_CHECKS_MS) return this.queue(run, WAITS.started);
       else none = NO_CHECKS_LATE;
     }
-    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup(), this.followUpsOf(pr), submodules);
+    const kept = keptForOwner(state, run.head, setup, changed, none, this.allowSetup(), submodules);
     if (kept) {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
@@ -3110,12 +3108,22 @@ export class RunManager {
     }
   }
 
-  /** The daemon merged the pull request: nothing is asked of the owner, so no card; the event and the Done page say so. */
+  /**
+   * The daemon merged the pull request: the event and the Done page say so. A builder's `FOLLOW-UP:` lines
+   * (a check of the running app it could not make) never hold the merge: they are what is left for the owner
+   * once it is in, on a report card of their own.
+   */
   private async finishMerged(run: Run, pr: number, method: MergeMethod, why: string): Promise<void> {
     this.setStatus(run, "done", { outcome: "ready", pr, merged_at: Date.now() });
     this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
     this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): ${why}, green, no conflicts`);
     await this.trackMerged(run, pr, `Pull request #${pr} was merged by shogun-flow (${why}).`);
+    const left = this.followUpsOf(pr);
+    if (left.length) {
+      await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is merged; ${left.length === 1 ? "a check is" : `${left.length} checks are`} left for you`, {
+        detail: `Follow-up for you:\n${left.map((f) => `- ${f}`).join("\n")}`,
+      });
+    }
     this.cleanup(run);
   }
 
@@ -3675,7 +3683,7 @@ export class RunManager {
         // The base merged in by an update that touched none of its files: the review holds on the new head.
         const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
         const review = { ...verdict, updated, changed };
-        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), this.followUpsOf(run.pr!), submodules) : null;
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), submodules) : null;
         const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
         const noChecks = pr ? await this.ownerNoChecks(pr) : null;
         const why = pr && mergeRefused(pr, noChecks);

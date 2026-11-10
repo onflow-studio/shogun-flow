@@ -2611,21 +2611,19 @@ describe("auto-merge", () => {
     }
   });
 
-  it("keeps a pull request with a follow-up for the owner, though reviewed, green and clean, and lists it on the report", async () => {
+  it("merges a pull request with a follow-up for the owner, and leaves the follow-up on a card after the merge", async () => {
     const followUp = "capture the help article's screenshot against the demo data";
     const builder = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(builder.id, "Stop", { last_assistant_message: `Everything else is done.\nFOLLOW-UP: ${followUp}\nREADY PR 41` });
     expect(db.runEvents(builder.id).filter((e) => e.type === "run.followup").map((e) => e.summary)).toEqual([`follow-up for the owner: ${followUp}`]);
     const reviewer = db.liveRuns()[0]!;
     await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
-    const why = `the builder left you a follow-up: ${followUp}`;
-    expect(merges()).toEqual([]);
-    expect(tracker.log).toContain("handOver 7 41");
-    expect(db.runEvents(reviewer.id).find((e) => e.type === "merge.held")!.summary).toBe(`pull request #41 is left to the owner: ${why}`);
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "merge.held")).toBe(false);
     const card = db.openCards()[0]!;
-    expect(card.question).toContain(why);
-    expect(card.detail).toContain(`Follow-up for you:\n- ${followUp}`);
-    expect(await runs.mergeQueue()).toMatchObject([{ pr: 41, review: { verdict: "ok" }, checks: "green", auto: `auto-merge leaves it to you: ${why}`, refused: null }]);
+    expect(card.kind).toBe("report");
+    expect(card.question).toContain("pull request #41 is merged; a check is left for you");
+    expect(card.detail).toBe(`Follow-up for you:\n- ${followUp}`);
   });
 
   it("lists a follow-up once on the report with auto-merge off", async () => {
@@ -2744,10 +2742,10 @@ describe("auto-merge", () => {
   it("keeps a pull request that moves a declared submodule's gitlink for the owner: the submodule's own pull request merges first", async () => {
     const pr: PrState = { number: 41, url: "", state: "open", checks: "green", branch: "shogun/7-x", head: "1f3a9c0", mergeable: true, held: false, files: ["src/a.ts", "vendor/plugin"] };
     const why = "it moves the submodule vendor/plugin: its own pull request merges first";
-    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [], ["vendor/plugin"])).toBe(why);
-    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, ["**", "*"], [], ["vendor/lib", "vendor/plugin"])).toBe(why);
-    expect(keptForOwner({ ...pr, files: ["vendor/lib", "vendor/plugin"] }, "1f3a9c0", null, null, undefined, [], [], ["vendor/lib", "vendor/plugin"])).toBe("it moves the submodules vendor/lib, vendor/plugin: their own pull requests merge first");
-    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [], ["vendor/lib"])).toBeNull();
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], ["vendor/plugin"])).toBe(why);
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, ["**", "*"], ["vendor/lib", "vendor/plugin"])).toBe(why);
+    expect(keptForOwner({ ...pr, files: ["vendor/lib", "vendor/plugin"] }, "1f3a9c0", null, null, undefined, [], ["vendor/lib", "vendor/plugin"])).toBe("it moves the submodules vendor/lib, vendor/plugin: their own pull requests merge first");
+    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], ["vendor/lib"])).toBeNull();
     expect(keptForOwner(pr, "1f3a9c0")).toBeNull();
 
     // The paths are what the base declares, read through the workspace.
@@ -2889,9 +2887,8 @@ describe("auto-merge", () => {
     expect(keptForOwner({ ...pr, head: "9b2e7d4" }, "1f3a9c0", null, "new commits by ci-fixer")).toBe("it changed after the review: new commits by ci-fixer");
     expect(keptForOwner(pr, null)).toBe("the commit that was reviewed is not known");
     expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], [])).toBeNull();
-    expect(keptForOwner(pr, "1f3a9c0", null, null, undefined, [], ["capture the screenshot", "record it"])).toBe("the builder left you a follow-up: capture the screenshot");
-    expect(keptForOwner({ ...pr, checks: "red" }, "1f3a9c0", null, null, undefined, [], ["capture the screenshot"])).toBe("the builder left you a follow-up: capture the screenshot");
-    expect(keptForOwner({ ...pr, held: true }, "1f3a9c0", null, null, undefined, [], ["capture the screenshot"])).toBe("it carries the hold label");
+    expect(keptForOwner({ ...pr, checks: "red" }, "1f3a9c0")).toBe("its checks are red");
+    expect(keptForOwner({ ...pr, held: true }, "1f3a9c0")).toBe("it carries the hold label");
 
     // Without a role that fixes, a conflict is the owner's.
     ciFixer = false;
