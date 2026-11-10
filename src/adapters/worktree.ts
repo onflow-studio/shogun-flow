@@ -1,9 +1,10 @@
 // One git worktree per issue, under the repository's `.shogun/worktrees/`, on the run's branch
 // from the base branch's tip on origin.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { submoduleConfigRefusal } from "../../bin/shogun-guard.mjs";
-import type { Workspace } from "../core/types.ts";
+import { DEPS_LENT, type Workspace } from "../core/types.ts";
+import { lendDeps, lendsFrom } from "./deps.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
 import { type CheckedOut, checkedOut, configuredUrls, declaredAt, firstError, gitDirThere, NO_REPLACE, submoduleUrl, withoutHooks } from "./submodules.ts";
 
@@ -145,6 +146,35 @@ export class WorktreeWorkspace implements Workspace {
     return r.code === 0 ? r.stdout.trim() || null : null;
   }
 
+  /**
+   * Lends a read-only checkout the issue's own checkout's `node_modules` where the lockfiles match
+   * (`lendDeps`); a package folder whose lent `node_modules` git would show as untracked is taken
+   * back, so `git status` there stays clean.
+   */
+  async lendDeps(issue: string, dir: string): Promise<string[]> {
+    const from = this.dirOf(issue);
+    if (resolve(from) === resolve(dir) || !existsSync(join(from, ".git")) || !existsSync(dir)) return [];
+    const lent = lendDeps(from, dir);
+    if (!lent.length) return [];
+    const paths = lent.map((rel) => (rel === "." ? "node_modules" : join(rel, "node_modules")));
+    const shown = (await git(["status", "--porcelain", "--untracked-files=normal", "--", ...paths], dir)).stdout;
+    return lent.filter((rel, i) => {
+      if (!shown.split("\n").some((line) => line.slice(3).replace(/\/$/, "").startsWith(paths[i]!))) return true;
+      rmSync(join(dir, paths[i]!), { recursive: true, force: true });
+      return false;
+    });
+  }
+
+  /** The issue's read-only checkouts (`issue-<n>-review…`) holding links into `dir`. */
+  async lentTo(dir: string): Promise<string[]> {
+    if (!existsSync(this.root)) return [];
+    const prefix = `${basename(dir)}-review`;
+    return readdirSync(this.root)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => join(this.root, name))
+      .filter((d) => lendsFrom(d, dir));
+  }
+
   /** Every folder under the root, checkout or not: what a run left is listed too. */
   async list(): Promise<Array<{ name: string; dir: string }>> {
     if (!existsSync(this.root)) return [];
@@ -181,6 +211,7 @@ export class WorktreeWorkspace implements Workspace {
     }
     const dirty = (await git(["status", "--porcelain"], dir)).stdout.trim();
     if (dirty) return `kept ${at}: uncommitted changes`;
+    if ((await this.lentTo(dir)).length) return `kept ${at}: ${DEPS_LENT}`;
     const subs = checkedOut(dir);
     const kept = await keptFor(dir, subs);
     if (kept) return `kept ${at}: ${kept}`;

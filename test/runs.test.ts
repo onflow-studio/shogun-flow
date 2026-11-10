@@ -17,8 +17,8 @@ import { WORK_PROBE_MS } from "../src/core/park.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, CARRY_ON_MAX, carryOnDelay, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
-import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Run, Sessions, Tracker, Typing, Workspace } from "../src/core/types.ts";
+import { agentSetupFiles, CARRY_ON_MAX, carryOnDelay, depsLine, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { type BaseChecks, type Checks, type CodeHost, DEPS_LENT, type DeployRun, type Issue, type MergeMethod, type PrState, type Run, type Sessions, type Tracker, type Typing, type Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 import { pipelineView } from "../src/pipeline.ts";
 import { slotRange, STACK_SLOTS } from "../src/core/ports.ts";
@@ -159,6 +159,7 @@ class FakeWorkspace implements Workspace {
   release = async (n: string, readOnly = false) => (this.log.push(`release ${n}${readOnly ? " review" : ""}`), "removed");
   submodules?: (dir: string) => Promise<string[]>;
   submodulePaths?: () => Promise<string[]>;
+  lendDeps?: (issue: string, dir: string) => Promise<string[]>;
 }
 
 class FakeSessions implements Sessions {
@@ -2071,6 +2072,50 @@ describe("a review", () => {
     expect(workspace.log).toContain("release 7 review");
   });
 
+  it("is lent the builder's installed dependencies, and its prompt and an event say where", async () => {
+    const lent: string[] = [];
+    workspace.lendDeps = async (issue, dir) => (lent.push(`${issue} ${dir}`), ["frontend", "."]);
+    const { builder, next: reviewer } = await built();
+    expect(lent).toEqual([`7 ${reviewer!.workdir}`]);
+    expect(db.runEvents(reviewer!.id).find((e) => e.type === "workspace.deps")!.summary).toBe("linked node_modules from the builder's worktree: frontend, the root");
+    expect(prompt(reviewer!.id)).toBe(`Review pull request #41 for #7 on shogun/7-add-a-health-endpoint\n\n${depsLine(["frontend", "."])}\n`);
+    expect(prompt(reviewer!.id)).toContain("node_modules in frontend, the root");
+    // The builder writes and installs on its own: nothing is lent to it.
+    expect(lent.some((l) => l.endsWith(builder.workdir))).toBe(false);
+    expect(db.runEvents(builder.id).some((e) => e.type === "workspace.deps")).toBe(false);
+  });
+
+  it("says nothing of dependencies when none were lent", async () => {
+    workspace.lendDeps = async () => [];
+    const reviewer = (await built()).next!;
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "workspace.deps")).toBe(false);
+    expect(prompt(reviewer.id)).toBe("Review pull request #41 for #7 on shogun/7-add-a-health-endpoint");
+  });
+
+  it("releases the builder's checkout it kept for the lent dependencies once the review is over", async () => {
+    workspace.lendDeps = async () => ["frontend"];
+    let lending = true;
+    workspace.release = async (n, readOnly = false) => {
+      workspace.log.push(`release ${n}${readOnly ? " review" : ""}`);
+      return readOnly ? "removed" : lending ? `kept .shogun/worktrees/issue-${n}: ${DEPS_LENT}` : `removed .shogun/worktrees/issue-${n}`;
+    };
+    const { builder, next: reviewer } = await built();
+    const cleanup = () => db.runEvents(builder.id).find((e) => e.type === "cleanup")?.summary;
+    await vi.waitFor(() => expect(cleanup()).toBe(`kept .shogun/worktrees/issue-7: ${DEPS_LENT}`));
+    lending = false;
+    await says(reviewer!.id, "The change does what the issue asks.\n\nREVIEW OK");
+    await vi.waitFor(() => expect(cleanup()).toBe("removed .shogun/worktrees/issue-7: no read-only checkout uses its node_modules any more"));
+    expect(workspace.log).toEqual(["prepare 7 review shogun/7-add-a-health-endpoint", "release 7", "release 7 review", "release 7"]);
+  });
+
+  it("leaves the builder's checkout alone at a review's end when it was not kept for lent dependencies", async () => {
+    const reviewer = (await built()).next!;
+    await says(reviewer.id, "The change does what the issue asks.\n\nREVIEW OK");
+    await vi.waitFor(() => expect(db.runEvents(reviewer.id).some((e) => e.type === "cleanup")).toBe(true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(workspace.log).toEqual(["prepare 7 review shogun/7-add-a-health-endpoint", "release 7", "release 7 review"]);
+  });
+
   it("that ends a turn without a verdict waits on its background shell, is nudged once, then hands over as no verdict, never as reviewed", async () => {
     const reviewer = (await built()).next!;
     // The suite it started runs behind the turn: the run waits on it, as Claude Code wakes the session when it ends.
@@ -3297,6 +3342,27 @@ describe("a finished run", () => {
     await expect(kept.removeWorktree("issue-404")).rejects.toThrow(/no worktree/);
     expect(await kept.removeWorktree("issue-99")).toBe("removed .shogun/worktrees/issue-99");
     expect(removed).toEqual(["issue-8", "issue-99"]);
+  });
+
+  it("leaves a stale worktree in the sweep while a live run's checkout holds dependencies lent from it", async () => {
+    const live = await runs.start(ISSUE, "dispatcher");
+    const over = await runs.start({ ...ISSUE, id: "8", title: "Add a version endpoint" }, "dispatcher");
+    await runs.onHook(over.id, "Stop", { last_assistant_message: "READY PR 42" });
+    db.updateRun(over.id, { ended_at: Date.now() - 7_200_000 });
+    const removed: string[] = [];
+    let borrowers = [live.workdir];
+    const ws = Object.assign(workspace, {
+      list: async () => [{ name: "issue-8", dir: over.workdir }],
+      remove: async (name: string) => (removed.push(name), `removed .shogun/worktrees/${name}`),
+      lentTo: async (dir: string) => (dir === over.workdir ? borrowers : []),
+    });
+    const sweep = new RunManager({ ...deps, workspace: ws });
+    await sweep.housekeep(Date.now());
+    expect(removed).toEqual([]);
+    // Lent only to checkouts no live run works in: swept as any other.
+    borrowers = [join(workspace.root, "issue-8-review-gone")];
+    await sweep.housekeep(Date.now());
+    expect(removed).toEqual(["issue-8"]);
   });
 
   it("keeps the worktree a retry works in", async () => {

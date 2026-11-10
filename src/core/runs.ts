@@ -40,7 +40,7 @@ import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, parseBriefing, 
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
-import { LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { DEPS_LENT, LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -233,6 +233,11 @@ const NO_DESCRIPTION = "the planner said PLAN READY without the new description"
 const NOT_DESCRIBED = "the plan could not be written into the issue: the tracker refused it, see the run's events";
 /** Why a session is not started: it would start somewhere else. */
 const WORKTREE_MISSING = "its worktree is missing";
+/** How a package folder lent dependencies is named: `the root` for the worktree's own. */
+const depsName = (rel: string) => (rel === "." ? "the root" : rel);
+/** What a read-only run's prompt says of the dependencies lent to its checkout (`Workspace.lendDeps`). */
+export const depsLine = (deps: string[]) =>
+  `The builder's installed dependencies are linked into this worktree where the lockfiles match (node_modules in ${deps.map(depsName).join(", ")}), so you can run the tests without installing them first.`;
 /** A session asking whether to trust a folder is never answered: yes could hand the agent a folder outside its worktree. */
 const TRUST_STOP = "safety stop: the session asked whether to trust a folder, which shogun-flow never answers";
 /** A turn that ended without an outcome becomes a card once the session has stayed quiet this long. */
@@ -969,9 +974,10 @@ export class RunManager {
     const branch = after?.branch ?? (readOnly ? this.d.baseBranch : branchFor(issue.id, issue.title));
     // Held from the checkout until the run is saved as live, so the cleanup of an ended run on the issue cannot remove it meanwhile.
     this.preparing++;
-    const { run, pick, warn, subs } = await this.withIssue(issue.id, async () => {
+    const { run, pick, warn, subs, deps } = await this.withIssue(issue.id, async () => {
       let workdir: string;
       let subs: string[];
+      let deps: string[] = [];
       // The commit a reviewer reads is the one its checkout is at, whatever the code host says the head is.
       let head: string | null = null;
       let lane = "";
@@ -987,13 +993,14 @@ export class RunManager {
         workdir = await this.d.workspace.prepare(issue.id, branch, readOnly, id);
         // Before the launch, which closes the git setup of what is checked out by then.
         subs = await this.submodules(workdir);
+        if (readOnly) deps = await this.lendDeps(issue.id, workdir);
         if (placeOf(role) === "after-build") head = await this.d.workspace.head(workdir).catch(() => null);
         // The agent and its account, once the checkout exists: an agent that cannot load its config there is passed over.
         picked = await this.pickFor(role, tier?.tier ?? null, workdir);
       } finally {
         this.preparing--;
       }
-      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments), pick: tier, warn: picked.warn, subs };
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments, deps), pick: tier, warn: picked.warn, subs, deps };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
@@ -1007,6 +1014,7 @@ export class RunManager {
     if (warn) this.event(run, "shogun", "run.warn", warn);
     if (this.noPorts.delete(id)) this.event(run, "shogun", "run.warn", NO_PORTS);
     this.noteSubmodules(run, subs);
+    this.noteDeps(run, deps);
     // Each step up is its own event: the last builder on the issue ended blocked or failed, this one gets more.
     if (pick?.steppedFrom) this.event(run, "shogun", "run.tier", `${issueRef(issue.id)}: tier ${pick.why}`);
     // The issue is claimed once: a run that follows another works on what is already taken.
@@ -1054,7 +1062,7 @@ export class RunManager {
   }
 
   /** Writes the run's prompt (the role's Codex section when the run landed on Codex, `promptFor`) and saves it, starting, on the agent and account `picked`. */
-  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, picked: { pick: AccountPick; kind: string }, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string): Run {
+  private saveRun(id: string, issue: Issue, role: Role, branch: string, workdir: string, head: string | null, picked: { pick: AccountPick; kind: string }, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, lane = "", tier: Tier | null = null, comments?: string, deps: string[] = []): Run {
     const { db, project } = this.d;
     const runDir = join(this.d.dataDir, "runs", id);
     makeRunDir(runDir);
@@ -1066,7 +1074,8 @@ export class RunManager {
     if (wantsStack && !ports) this.noPorts.add(id);
     const promptFile = join(runDir, "prompt.txt");
     const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
-    const withNote = (prompt: string) => (after?.note ? `${prompt.trimEnd()}\n\n${after.note}\n` : prompt);
+    const notes = [...(deps.length ? [depsLine(deps)] : []), ...(after?.note ? [after.note] : [])];
+    const withNote = (prompt: string) => (notes.length ? `${prompt.trimEnd()}\n\n${notes.join("\n\n")}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
     // The prompt for each other agent the role may take (`kindsFor`, with that agent's way to ask), should the run move there on its limit (`rehome`).
     for (const other of this.kindsFor(role).filter((k) => k !== kind)) writePrivate(join(runDir, `prompt.${other}.txt`), withNote(fillPrompt(promptFor(role, other), { ...vars, ask: this.agentOf(other).ask })));
@@ -1200,14 +1209,16 @@ export class RunManager {
     const readOnly = this.readOnly(run.role);
     if (readOnly && existsSync(run.workdir)) return run;
     const gone = !existsSync(run.workdir);
-    const { workdir, subs } = await this.withIssue(run.issue, async () => {
+    const { workdir, subs, deps } = await this.withIssue(run.issue, async () => {
       const dir = await this.d.workspace.prepare(run.issue, run.branch, readOnly, this.reviewCheckout(run));
-      return { workdir: dir, subs: await this.submodules(dir) };
+      const subs = await this.submodules(dir);
+      return { workdir: dir, subs, deps: readOnly ? await this.lendDeps(run.issue, dir) : [] };
     }).catch((e: Error) => {
       throw new Error(`${WORKTREE_MISSING}: ${e.message}`);
     });
     if (gone) this.event(run, "shogun", "run.worktree", `made the worktree again from ${run.branch}`);
     this.noteSubmodules(run, subs);
+    this.noteDeps(run, deps);
     if (workdir === run.workdir) return run;
     this.d.db.updateRun(run.id, { workdir });
     return { ...run, workdir };
@@ -1221,6 +1232,16 @@ export class RunManager {
   /** Each submodule checked out is a `run.worktree` event, each one that could not be a `run.warn`. */
   private noteSubmodules(run: Run, lines: string[]): void {
     for (const line of lines) this.event(run, "shogun", line.startsWith("checked out ") ? "run.worktree" : "run.warn", line);
+  }
+
+  /** The dependencies the issue's own checkout installed, lent to a read-only one (`Workspace.lendDeps`): what fails there never fails the run. */
+  private async lendDeps(issue: string, workdir: string): Promise<string[]> {
+    return (await this.d.workspace.lendDeps?.(issue, workdir).catch(() => [])) ?? [];
+  }
+
+  /** One `workspace.deps` event naming the package folders lent to. */
+  private noteDeps(run: Run, deps: string[]): void {
+    if (deps.length) this.event(run, "shogun", "workspace.deps", `linked node_modules from the builder's worktree: ${deps.map(depsName).join(", ")}`);
   }
 
   /** Older read-only runs used one checkout per issue; keep their saved path on resume and cleanup. */
@@ -3319,6 +3340,9 @@ export class RunManager {
     for (const w of staleWorktrees(states)) {
       // A folder no run of the database names is the owner's to remove: it is listed, not swept.
       if (!w.run || w.run.ended_at === null || now - w.run.ended_at < 3_600_000 || !this.d.workspace.remove) continue;
+      // A live read-only run reads the dependencies it lent.
+      const borrowers = (await this.d.workspace.lentTo?.(w.dir).catch(() => [])) ?? [];
+      if (borrowers.length && this.d.db.liveRuns(this.d.project).some((r) => borrowers.includes(r.workdir))) continue;
       const note = await this.d.workspace.remove(w.name).catch((e) => `kept: ${(e as Error).message}`);
       this.d.db.addEvent(this.d.project, w.run.id, "shogun", "worktree.removed", `${w.name}: ${note} (left behind by run ${w.run.id})`);
     }
@@ -3355,6 +3379,20 @@ export class RunManager {
         : await this.d.workspace.release(run.issue, readOnly, readOnly ? this.reviewCheckout(run) : undefined).catch((e) => `kept: ${(e as Error).message}`),
     );
     this.event(run, "shogun", "cleanup", note);
+    if (readOnly) await this.releaseLender(run);
+  }
+
+  /**
+   * The issue's own checkout, kept at its run's cleanup only because a read-only checkout used its
+   * `node_modules` (`DEPS_LENT`), released once the last such run is over and no run works in it.
+   */
+  private async releaseLender(run: Run): Promise<void> {
+    const owner = this.d.db.issueRuns(this.d.project, run.issue).filter((r) => !this.readOnly(r.role) && r.ended_at !== null && r.cleaned_at !== null).at(-1);
+    if (!owner || !existsSync(owner.workdir)) return;
+    const kept = this.d.db.runEvents(owner.id, 50).find((e) => e.type === "cleanup");
+    if (!kept?.summary.endsWith(DEPS_LENT)) return;
+    const note = await this.withIssue(run.issue, async () => (this.d.db.liveRuns(this.d.project).some((r) => r.workdir === owner.workdir) ? null : await this.d.workspace.release(run.issue).catch(() => null)));
+    if (note?.startsWith("removed")) this.event(owner, "shogun", "cleanup", `${note}: no read-only checkout uses its node_modules any more`);
   }
 
   // ---- what the owner does ----

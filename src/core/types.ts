@@ -210,6 +210,13 @@ export interface Workspace {
   head(dir: string): Promise<string | null>;
   /** Drops the checkout once the run is over; one holding uncommitted work stays. */
   release(issue: string, readOnly?: boolean, runId?: string): Promise<string>;
+  /**
+   * Lends a read-only checkout the dependencies the issue's own checkout installed, where their
+   * lockfiles match; the package folders lent to (`.` for the root). Nothing when that checkout is gone.
+   */
+  lendDeps?(issue: string, dir: string): Promise<string[]>;
+  /** The read-only checkouts that hold dependencies lent from this one: it stays while they are there. */
+  lentTo?(dir: string): Promise<string[]>;
   /** The checkouts under its root, whatever made them: for the sweep and the Machine page. */
   list?(): Promise<Array<{ name: string; dir: string }>>;
   /** Drops a checkout by its name, whatever it holds; the note says what happened. */
@@ -466,7 +473,10 @@ export const NO_CHECKS_MS = 15 * 60_000;
 /** The `checks.wait` line of a run whose pull request the code host could not be asked about. */
 export const noAnswer = (pr: number | null) => `pull request #${pr}: the code host did not answer`;
 
-export const LIVE: RunStatus[] = ["starting", "working", "waiting", "idle", "checking"];
+/** Why `Workspace.release` keeps an issue's checkout: a read-only checkout holds dependencies lent from it (`lendDeps`). */
+export const DEPS_LENT = "a read-only checkout uses its node_modules";
+
+export const LIVE: RunStatus[] =["starting", "working", "waiting", "idle", "checking"];
 
 export interface Run {
   id: string;

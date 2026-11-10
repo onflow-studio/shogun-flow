@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -7,9 +7,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { submoduleConfigRefusal } from "../bin/shogun-guard.mjs";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { CodexAgent } from "../src/adapters/codex.ts";
+import { lendDeps } from "../src/adapters/deps.ts";
 import { checkedOut, submoduleUrl } from "../src/adapters/submodules.ts";
 import { WorktreeWorkspace } from "../src/adapters/worktree.ts";
-import type { Agent } from "../src/core/types.ts";
+import { type Agent, DEPS_LENT } from "../src/core/types.ts";
 
 const BRANCH = "shogun/7-add-a-health-endpoint";
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Alex Rivera", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
@@ -478,4 +479,127 @@ describe("a launch script", () => {
       expect(existsSync(mark)).toBe(false);
     });
   }
+});
+
+describe("dependencies lent to a read-only checkout", () => {
+  let repo: string;
+  let workspace: WorktreeWorkspace;
+  const LOCK = '{ "name": "widgets", "lockfileVersion": 3 }\n';
+
+  /** A package folder with a lockfile and an installed `node_modules`, as `npm ci` leaves one. */
+  const install = (dir: string, rel: string) => {
+    const modules = join(dir, rel, "node_modules");
+    mkdirSync(join(modules, "left-pad"), { recursive: true });
+    writeFileSync(join(modules, "left-pad", "package.json"), '{ "name": "left-pad", "main": "index.js" }\n');
+    writeFileSync(join(modules, "left-pad", "index.js"), "module.exports = (s) => ` ${s}`;\n");
+    mkdirSync(join(modules, "@types", "node"), { recursive: true });
+    writeFileSync(join(modules, "@types", "node", "index.d.ts"), "export {};\n");
+    mkdirSync(join(modules, ".vite"), { recursive: true });
+    mkdirSync(join(modules, ".bin"), { recursive: true });
+    symlinkSync("../left-pad/index.js", join(modules, ".bin", "left-pad"));
+    // A workspace package, as npm links one: back into the repository, out of node_modules.
+    symlinkSync(`../${"../".repeat(rel === "." ? 0 : rel.split("/").length)}packages/shared`, join(modules, "shared"));
+  };
+
+  beforeEach(async () => {
+    repo = realpathSync(mkdtempSync(join(tmpdir(), "shogun-repo-")));
+    git(repo, "init", "--quiet", "-b", "main");
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+    for (const rel of [".", "frontend", "backend"]) {
+      mkdirSync(join(repo, rel), { recursive: true });
+      writeFileSync(join(repo, rel, "package.json"), '{ "name": "widgets" }\n');
+      writeFileSync(join(repo, rel, "package-lock.json"), LOCK);
+    }
+    mkdirSync(join(repo, "packages", "shared"), { recursive: true });
+    writeFileSync(join(repo, "packages", "shared", "index.js"), "module.exports = 'shared';\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "first");
+    // The pull request's branch on origin, as a review checkout reads it.
+    git(repo, "branch", BRANCH);
+    git(repo, "update-ref", `refs/remotes/origin/${BRANCH}`, BRANCH);
+    workspace = new WorktreeWorkspace(repo, "main", join(repo, ".shogun", "worktrees"));
+  });
+
+  it("links each node_modules whose lockfile is the same, and git status stays clean", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    for (const rel of [".", "frontend", "backend"]) install(builder, rel);
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    expect(await workspace.lendDeps("7", reviewer)).toEqual([".", "backend", "frontend"]);
+    expect(git(reviewer, "status", "--porcelain")).toBe("");
+    const lent = join(reviewer, "frontend", "node_modules");
+    expect(realpathSync(join(lent, "left-pad"))).toBe(join(builder, "frontend", "node_modules", "left-pad"));
+    expect(realpathSync(join(lent, "@types", "node"))).toBe(join(builder, "frontend", "node_modules", "@types", "node"));
+    expect(readFileSync(join(lent, ".bin", "left-pad"), "utf8")).toContain("module.exports");
+    // A tool's cache is the checkout's own, and a workspace package is the checkout's own code.
+    expect(existsSync(join(lent, ".vite"))).toBe(false);
+    expect(realpathSync(join(lent, "shared"))).toBe(join(reviewer, "packages", "shared"));
+    const run = spawnSync("node", ["-e", "process.stdout.write(require('left-pad')('x'))"], { cwd: join(reviewer, "frontend"), encoding: "utf8" });
+    expect(run.stdout).toBe(" x");
+    expect(await workspace.lentTo(builder)).toEqual([reviewer]);
+  });
+
+  it("links nothing where the lockfile differs", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    for (const rel of [".", "frontend"]) install(builder, rel);
+    writeFileSync(join(builder, "frontend", "package-lock.json"), `${LOCK}\n`);
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    expect(await workspace.lendDeps("7", reviewer)).toEqual(["."]);
+    expect(existsSync(join(reviewer, "frontend", "node_modules"))).toBe(false);
+  });
+
+  it("links nothing when the builder's checkout is gone", async () => {
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    expect(await workspace.lendDeps("7", reviewer)).toEqual([]);
+    expect(readdirSync(reviewer)).not.toContain("node_modules");
+  });
+
+  it("leaves a node_modules already in the checkout as it is", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    for (const rel of [".", "frontend"]) install(builder, rel);
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    mkdirSync(join(reviewer, "frontend", "node_modules", "own"), { recursive: true });
+    symlinkSync(join(builder, "README.md"), join(reviewer, "node_modules"));
+    expect(await workspace.lendDeps("7", reviewer)).toEqual([]);
+    expect(readdirSync(join(reviewer, "frontend", "node_modules"))).toEqual(["own"]);
+    expect(readlinkSync(join(reviewer, "node_modules"))).toBe(join(builder, "README.md"));
+  });
+
+  it("takes a link back that git would show, where node_modules is not ignored", async () => {
+    git(repo, "rm", "--quiet", "--cached", ".gitignore");
+    rmSync(join(repo, ".gitignore"));
+    git(repo, "commit", "--quiet", "-m", "no ignore");
+    git(repo, "branch", "--force", BRANCH);
+    git(repo, "update-ref", `refs/remotes/origin/${BRANCH}`, BRANCH);
+    const builder = await workspace.prepare("7", BRANCH);
+    install(builder, "frontend");
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    expect(await workspace.lendDeps("7", reviewer)).toEqual([]);
+    expect(git(reviewer, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps the builder's checkout while a review checkout links into it, and its removal never reaches through the links", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    install(builder, "frontend");
+    const reviewer = await workspace.prepare("7", BRANCH, true, "reviewer-run");
+    expect(await workspace.lendDeps("7", reviewer)).toEqual(["frontend"]);
+    expect(await workspace.release("7")).toBe(`kept .shogun/worktrees/issue-7: ${DEPS_LENT}`);
+    expect(await workspace.release("7", true, "reviewer-run")).toBe("removed .shogun/worktrees/issue-7-review-reviewer-run");
+    expect(existsSync(reviewer)).toBe(false);
+    expect(readFileSync(join(builder, "frontend", "node_modules", "left-pad", "index.js"), "utf8")).toContain("module.exports");
+    expect(existsSync(join(builder, "frontend", "node_modules", "@types", "node", "index.d.ts"))).toBe(true);
+    expect(await workspace.release("7")).toBe("removed .shogun/worktrees/issue-7");
+  });
+
+  it("is never reached through by a folder removed as a folder", async () => {
+    const builder = await workspace.prepare("7", BRANCH);
+    install(builder, "frontend");
+    // A folder git does not know as a checkout, with links lent into it: removed as a folder.
+    const left = join(repo, ".shogun", "worktrees", "issue-7-review-left");
+    mkdirSync(join(left, "frontend"), { recursive: true });
+    for (const f of ["package.json", "package-lock.json"]) cpSync(join(builder, "frontend", f), join(left, "frontend", f));
+    expect(lendDeps(builder, left)).toEqual(["frontend"]);
+    expect(await workspace.remove("issue-7-review-left")).toBe("removed .shogun/worktrees/issue-7-review-left (a folder, not a checkout the repository knew)");
+    expect(existsSync(left)).toBe(false);
+    expect(readFileSync(join(builder, "frontend", "node_modules", "left-pad", "index.js"), "utf8")).toContain("module.exports");
+  });
 });
