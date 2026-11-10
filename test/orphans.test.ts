@@ -134,6 +134,20 @@ describe("the loops' health", () => {
     expect(h.busy("monitor")).toBe(false);
   });
 
+  it("gives a loop its own stuck time, counts its restarts and hands back the stuck ones as they stood", () => {
+    const h = new LoopHealth();
+    h.add("dispatch", 5000, 600_000);
+    h.tick("dispatch", 0);
+    expect(h.stuck(15_000)).toEqual([]);
+    const [stuck] = h.stuck(600_000);
+    expect(stuck).toMatchObject({ name: "dispatch", lastTick: 0, lastDone: null });
+    expect(h.restartsOf("dispatch")).toBe(0);
+    h.restarted("dispatch", 600_000);
+    expect(h.restartsOf("dispatch")).toBe(1);
+    // What the watchdog says of the stuck pass is read from before the restart.
+    expect(stuck!.lastDone).toBeNull();
+  });
+
   it("says each loop's last tick in words", () => {
     const h = new LoopHealth();
     h.add("dispatch", 5000);

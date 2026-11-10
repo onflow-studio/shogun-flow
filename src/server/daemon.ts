@@ -57,6 +57,8 @@ const MONITOR_SEC = 15;
 const MEASURE_SEC = 10;
 /** How often the dispatcher asks whether a project's interval has passed. */
 const TICK_SEC = 5;
+/** A dispatch pass running this long is stuck; its starts are awaited one after the other. */
+const DISPATCH_STUCK_MS = 10 * 60_000;
 /** How often an account's windows are read from its agent's CLI (Codex) between turns. */
 const WINDOWS_EVERY_MS = 5 * 60_000;
 /** The tmux socket sessions live on; tests point it elsewhere. */
@@ -269,6 +271,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
   const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0) + unserved();
   let dispatching = false;
+  /** The latest dispatch pass: one the watchdog gave up on never clears the guard of the pass after it. */
+  let dispatchPass = 0;
   /** The machine's last wake from a sleep, for the status line. */
   let woke: { at: number; ms: number } | null = null;
   /** The last dispatch pass's line in the log: a pass that found the same writes nothing. */
@@ -520,6 +524,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     const projects = [...served.values()];
     if (!projects.some(due)) return;
     dispatching = true;
+    const pass = ++dispatchPass;
     try {
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
@@ -530,10 +535,12 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         try {
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length ? await p.tracker.toPlan() : [];
-          const starting = p.runs.startsInProgress();
+          // A start still preparing on an issue holds that issue as a live run does; the other starts hold only a place.
+          const claimed = p.runs.issuesStarting();
+          const starting = Math.max(0, p.runs.startsInProgress() - claimed.length);
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: db.liveRuns(p.project).map((r) => r.issue), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
           // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
           if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
@@ -589,7 +596,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       log.error("dispatch", e);
       throw e;
     } finally {
-      dispatching = false;
+      if (pass === dispatchPass) dispatching = false;
       changed();
     }
   }
@@ -695,7 +702,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   // Each loop says when it ticked and when its work finished; the watchdog starts one again whose work never did.
   const health = new LoopHealth();
-  health.add("dispatch", TICK_SEC * 1000);
+  // A dispatch pass awaits its starts (a worktree, the agent's readiness, the claim), which take far longer than three ticks.
+  health.add("dispatch", TICK_SEC * 1000, DISPATCH_STUCK_MS);
   health.add("monitor", MONITOR_SEC * 1000);
   health.add("gauge", MEASURE_SEC * 1000);
   const timers = new Map<string, NodeJS.Timeout>();
@@ -726,9 +734,13 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         // One pass at a time: two monitors side by side judge one session from lists read at different moments. A pass stuck for good is the watchdog's.
         if (health.busy(name)) return;
         health.tick(name, Date.now());
+        const restarts = health.restartsOf(name);
         void loopWork[name]!()
           .catch(() => {})
-          .finally(() => health.done(name, Date.now()));
+          .finally(() => {
+            // A pass the watchdog gave up on that ends later says nothing of the loop started since.
+            if (health.restartsOf(name) === restarts) health.done(name, Date.now());
+          });
       }, everyMs[name]),
     );
   };

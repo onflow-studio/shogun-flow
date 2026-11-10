@@ -12,6 +12,8 @@ export interface LoopState {
   /** Whether a tick's work is still running. */
   running: boolean;
   restarts: number;
+  /** How long its work may run before it counts as stuck; `STUCK_AFTER` intervals unless given. */
+  stuckMs?: number;
 }
 
 /** A loop is stuck once its work has run this many intervals without finishing. */
@@ -20,8 +22,13 @@ export const STUCK_AFTER = 3;
 export class LoopHealth {
   private loops = new Map<string, LoopState>();
 
-  add(name: string, everyMs: number): void {
-    this.loops.set(name, { name, everyMs, lastTick: null, lastDone: null, running: false, restarts: 0 });
+  add(name: string, everyMs: number, stuckMs = STUCK_AFTER * everyMs): void {
+    this.loops.set(name, { name, everyMs, lastTick: null, lastDone: null, running: false, restarts: 0, stuckMs });
+  }
+
+  /** How many times the loop was started again: a pass from before a restart checks it, so its end never marks the new one done. */
+  restartsOf(name: string): number {
+    return this.loops.get(name)?.restarts ?? 0;
   }
 
   tick(name: string, now: number): void {
@@ -43,9 +50,9 @@ export class LoopHealth {
     l.running = false;
   }
 
-  /** The loops whose work started and has not finished in `STUCK_AFTER` intervals. */
+  /** The loops whose work started and has not finished in their `stuckMs`, as they stood. */
   stuck(now: number): LoopState[] {
-    return [...this.loops.values()].filter((l) => l.running && l.lastTick !== null && now - (l.lastDone ?? l.lastTick) >= STUCK_AFTER * l.everyMs);
+    return [...this.loops.values()].filter((l) => l.running && l.lastTick !== null && now - (l.lastDone ?? l.lastTick) >= (l.stuckMs ?? STUCK_AFTER * l.everyMs)).map((l) => ({ ...l }));
   }
 
   /** Marks a loop restarted: its work is no longer counted as running. */

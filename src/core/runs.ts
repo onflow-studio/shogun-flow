@@ -565,6 +565,8 @@ export class RunManager {
   private limited = new Map<string, { limit: AgentLimit; since: number; stage: string | null }>();
   /** Starts preparing their workspace, not yet saved as live runs. */
   private preparing = 0;
+  /** The issues a start or a plan is being launched on, before its run is saved as live. */
+  private claims = new Set<string>();
   private followedAt = 0;
   /** The ids of the signals delivered so far, oldest first. */
   private heard = new Set<string>();
@@ -907,12 +909,27 @@ export class RunManager {
 
   /** Starts on a ready issue: its before-build roles first, one after the other, then the builder. */
   async start(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     const role = this.nextBeforeBuild(issue.id) ?? this.roleAt("build");
     if (!role) throw new Error("no role builds: give one role on: build");
-    // The plan's question is answered by the start itself.
-    this.closeIssueCards(issue.id, ["plan"], "the issue was queued");
-    return this.launch(issue, role.name, via);
+    return this.claimed(issue, () => {
+      // The plan's question is answered by the start itself.
+      this.closeIssueCards(issue.id, ["plan"], "the issue was queued");
+      return this.launch(issue, role.name, via);
+    });
+  }
+
+  /**
+   * Starts on an issue no live run holds and no other start is preparing: the claim is taken before the first await, so two
+   * starts side by side (two dispatch passes, a pass and the owner's click) never put two runs on one issue.
+   */
+  private async claimed(issue: Issue, go: () => Promise<Run>): Promise<Run> {
+    if (this.claims.has(issue.id) || this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
+    this.claims.add(issue.id);
+    try {
+      return await go();
+    } finally {
+      this.claims.delete(issue.id);
+    }
   }
 
   /** The next before-build role that has not yet reported on the issue, other than the one reporting now. */
@@ -924,15 +941,19 @@ export class RunManager {
 
   /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
   async plan(issue: Issue, via: string): Promise<Run> {
-    if (this.d.db.liveRuns(this.d.project).some((r) => r.issue === issue.id)) throw new Error(`${issueRef(issue.id)} already has a run`);
     const role = this.roleAt("plan");
     if (!role) throw new Error("no role plans: give one role on: plan, or turn it on");
-    return this.launch(issue, role.name, via);
+    return this.claimed(issue, () => this.launch(issue, role.name, via));
   }
 
   /** Starts that have not yet become live runs: they hold a place under the cap all the same. */
   startsInProgress(): number {
     return this.preparing;
+  }
+
+  /** The issues a start is being launched on: the next dispatch pass counts them as taken. */
+  issuesStarting(): string[] {
+    return [...this.claims];
   }
 
   /**

@@ -255,6 +255,17 @@ describe("a run", () => {
     await expect(runs.start(ISSUE, "owner")).rejects.toThrow("already has a run");
   });
 
+  it("starts one run when two starts on the issue run side by side, and holds the issue for the next pass meanwhile", async () => {
+    const first = runs.start(ISSUE, "dispatcher");
+    expect(runs.issuesStarting()).toEqual([ISSUE.id]);
+    const second = runs.start(ISSUE, "dispatcher");
+    await expect(second).rejects.toThrow("already has a run");
+    await first;
+    expect(runs.issuesStarting()).toEqual([]);
+    expect(db.liveRuns().filter((r) => r.issue === ISSUE.id)).toHaveLength(1);
+    expect(tracker.log).toEqual(["claim 7"]);
+  });
+
   it("writes the prompts it is given, but not Claude Code's own task notifications", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "UserPromptSubmit", { prompt: "go on" });
