@@ -352,6 +352,12 @@ const KEEP_UP = "keep.up:";
 const KEEP_FIX = "keep.fix:";
 /** The setting (`<project>:keep.read:<pr>`) on a pull request waiting for the owner that an update touched: its readers start once there is a free place. */
 const KEEP_READ = "keep.read:";
+/**
+ * How long a pull request waiting for the owner waits for a free place to be read again: past it, it
+ * starts like a reviewer that follows its builder. Those never wait for a place, so on a busy project
+ * they kept the places full and a reading owed to the owner never started.
+ */
+export const REREAD_WAIT_MS = 30 * 60_000;
 /** Why the code host cannot merge a pull request that conflicts with its base. */
 const CONFLICTS = "it conflicts with its base branch";
 export { NO_CHECKS_MS };
@@ -536,6 +542,8 @@ export class RunManager {
 
   /** Runs saved but whose session is not started yet: the monitor must not take them for dead. */
   private launching = new Set<string>();
+  /** When each pull request waiting to be read again first found no free place (`REREAD_WAIT_MS`). */
+  private rereadSince = new Map<number, number>();
   /** Runs whose reviewer is being started, so a second look at the checks never starts two. */
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
@@ -4246,11 +4254,18 @@ export class RunManager {
       this.d.changed();
       return false;
     }
-    if (!this.d.mayStart()) {
+    // Across a restart, the wait counts from the event that first said it waits.
+    const said = this.d.db.latestEvent(run.id, ["merge.reread.place", "review.start"]);
+    const since = this.rereadSince.get(pr) ?? (said?.summary === `pull request #${pr} is read again once a place is free` ? said.ts : Date.now());
+    this.rereadSince.set(pr, since);
+    const starved = Date.now() - since >= REREAD_WAIT_MS;
+    if (!this.d.mayStart() && !starved) {
       const summary = `pull request #${pr} is read again once a place is free`;
       if (this.d.db.latestEvent(run.id, ["merge.reread.place"])?.summary !== summary) this.event(run, "shogun", "merge.reread.place", summary);
       return true;
     }
+    if (starved && !this.d.mayStart()) this.event(run, "shogun", "merge.reread.place", `pull request #${pr} waited ${Math.round((Date.now() - since) / 60_000)} min for a free place: it is read again now, as a reviewer that follows its builder is`);
+    this.rereadSince.delete(pr);
     this.d.db.deleteSetting(key);
     await this.startReaders(run, pr, roles, `updated with ${this.d.baseBranch}`);
     this.d.changed();

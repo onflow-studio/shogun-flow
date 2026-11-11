@@ -17,7 +17,7 @@ import { WORK_PROBE_MS } from "../src/core/park.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { agentSetupFiles, CARRY_ON_MAX, carryOnDelay, depsLine, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
+import { REREAD_WAIT_MS, agentSetupFiles, CARRY_ON_MAX, carryOnDelay, depsLine, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import { type BaseChecks, type Checks, type CodeHost, DEPS_LENT, type DeployRun, type Issue, type MergeMethod, type PrState, type Run, type Sessions, type Tracker, type Typing, type Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
 import { pipelineView } from "../src/pipeline.ts";
@@ -4758,6 +4758,30 @@ describe("a pull request waiting for the owner", () => {
     await runs.onHook(again.id, "Stop", { last_assistant_message: "REVIEW OK" });
     await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 5a6b7c8"]);
+  });
+
+  it("is read again without a free place once it has waited too long for one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const reviewer = await kept();
+      tracker.behindBase.add(41);
+      tracker.touches = ["src/health.ts"];
+      await runs.monitor();
+      workspace.at = "5a6b7c8";
+      deps.mayStart = () => false;
+      await runs.monitor();
+      expect(db.liveRuns()).toEqual([]);
+      vi.setSystemTime(Date.now() + REREAD_WAIT_MS - 60_000);
+      await runs.monitor();
+      expect(db.liveRuns()).toEqual([]);
+      vi.setSystemTime(Date.now() + 120_000);
+      await runs.monitor();
+      expect(db.liveRuns()[0]).toMatchObject({ role: "reviewer", pr: 41, head: "5a6b7c8" });
+      expect(db.events(200).filter((e) => e.type === "merge.reread.place").map((e) => e.summary)).toContain("pull request #41 waited 31 min for a free place: it is read again now, as a reviewer that follows its builder is");
+      void reviewer;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is left alone in a dry run", async () => {
