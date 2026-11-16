@@ -13,7 +13,8 @@ import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
 import { endingOf, screenChoices } from "../src/core/outcome.ts";
-import { WORK_PROBE_MS } from "../src/core/park.ts";
+import { landedText, WORK_PROBE_MS } from "../src/core/park.ts";
+import { grantChoices } from "../src/core/grants.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
@@ -2070,6 +2071,21 @@ describe("a review", () => {
     expect(card!.question).toContain("pull request #41 is ready, reviewed, nothing must change");
     expect(card!.detail).toContain("https://github.com/acme/widgets/pull/41");
     expect(workspace.log).toContain("release 7 review");
+  });
+
+  it.each(["The change does what the issue asks.\n\nREVIEW OK", "REVIEW CHANGES: the endpoint returns 500"])("that ends on a pull request merged meanwhile sends nothing back, hands nothing over and says the merge once (%s)", async (verdict) => {
+    const { builder, next: reviewer } = await built();
+    tracker.mergedPrs.add(41);
+    tracker.mergedAt = Date.now();
+    await says(reviewer!.id, verdict);
+    expect(db.getRun(reviewer!.id)).toMatchObject({ status: "done", pr: 41, merged_at: tracker.mergedAt });
+    expect(db.liveRuns()).toEqual([]);
+    expect(tracker.log).toEqual(["claim 7", "merged 7 41"]);
+    expect(db.openCards(undefined, undefined, true)).toEqual([]);
+    // The follow reads it merged too, and says nothing more.
+    await runs.monitor();
+    expect(tracker.log).toEqual(["claim 7", "merged 7 41"]);
+    expect([builder, reviewer!].flatMap((r) => db.runEvents(r.id)).filter((e) => e.type === "pr.merged").map((e) => e.summary)).toEqual(["pull request #41 was merged before the run ended"]);
   });
 
   it("is lent the builder's installed dependencies, and its prompt and an event say where", async () => {
@@ -6006,6 +6022,130 @@ describe("a builder that only waits for other work of the project", () => {
       expect(runs.parks()).toEqual([]);
       await runs.stop(run.id);
     }
+  });
+
+  it("parks a line whose explanation names only its own issue", async () => {
+    const run = await block("waits for PR #42: it adds the column #7 needs");
+    expect(db.openCards(run.id, undefined, true)).toEqual([]);
+    expect(db.getRun(run.id)).toMatchObject({ status: "stopped", outcome: "parked: waits for pull request #42" });
+    expect(runs.parks().map((p) => p.what)).toEqual(["pull request #42"]);
+  });
+
+  describe("a line that waits and asks more", () => {
+    const ASKS = "waits for PR #42: you could merge it first";
+    const watchOf = (id: string) => db.setting(`acme/widgets:watch:${id}`);
+    const landed = `text:${landedText({ kind: "work-pr", pr: 42 }, "main")}`;
+
+    it("keeps its card and its session, and tells the session to carry on once the work lands", async () => {
+      const run = await block(ASKS);
+      const [card] = db.openCards(run.id);
+      expect(card).toMatchObject({ kind: "blocked", question: ASKS });
+      expect(types(run.id)).not.toContain("park.wait");
+      expect(runs.parks()).toEqual([]);
+      expect(status(run.id)).toBe("idle");
+      expect(db.runEvents(run.id).filter((e) => e.type === "wait.watch").map((e) => [e.actor, e.summary])).toEqual([["shogun", "the builder waits for pull request #42 and asks more: its card stays, and its session is told to carry on once that lands"]]);
+      expect(JSON.parse(watchOf(run.id)!)).toMatchObject({ probe: { kind: "work-pr", pr: 42 } });
+      // Before it merges, nothing changes.
+      const now = Date.now();
+      await runs.probes(now);
+      await runs.watches(now);
+      expect(sessions.sent).toEqual([]);
+      expect(db.openCards(run.id).map((c) => c.id)).toEqual([card!.id]);
+      expect(status(run.id)).toBe("idle");
+      tracker.mergedPrs.add(42);
+      await runs.watches(now + 60_000);
+      expect(sessions.sent).toEqual([]);
+      await runs.watches(now + WORK_PROBE_MS);
+      expect(db.openCards(run.id, undefined, true)).toEqual([]);
+      expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "pull request #42 landed" });
+      expect(sessions.sent.at(-1)).toBe(landed);
+      expect(status(run.id)).toBe("working");
+      expect(db.runEvents(run.id).filter((e) => e.type === "wait.landed").map((e) => e.summary)).toEqual(["pull request #42 landed: the builder's session is told to carry on"]);
+      expect(watchOf(run.id)).toBeNull();
+      await runs.watches(now + 2 * WORK_PROBE_MS);
+      expect(sessions.sent).toEqual([landed]);
+    });
+
+    it("leaves a run the owner replied to, drops a stopped run's watch, and a later turn's end clears it", async () => {
+      const replied = await block(ASKS);
+      await runs.reply(replied.id, "go on without it");
+      tracker.mergedPrs.add(42);
+      await runs.watches(Date.now() + WORK_PROBE_MS);
+      expect(sessions.sent).toEqual(["text:go on without it"]);
+      expect(types(replied.id)).not.toContain("wait.landed");
+      await runs.stop(replied.id);
+      tracker.mergedPrs.delete(42);
+
+      const stopped = await block(ASKS);
+      await runs.stop(stopped.id);
+      expect(watchOf(stopped.id)).not.toBeNull();
+      await runs.watches(Date.now());
+      expect(watchOf(stopped.id)).toBeNull();
+
+      const later = await block(ASKS);
+      expect(watchOf(later.id)).not.toBeNull();
+      await runs.onHook(later.id, "UserPromptSubmit", { prompt: "carry on" });
+      await runs.onHook(later.id, "Stop", { last_assistant_message: "READY PR 41" });
+      expect(watchOf(later.id)).toBeNull();
+    });
+
+    it("says why a line that opens with a wait did not park, when that is not open work of the project", async () => {
+      tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "7" ? ISSUE : null);
+      const run = await block("waits for #8: you could reopen it");
+      expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["blocked"]);
+      expect(db.runEvents(run.id).filter((e) => e.type === "park.skipped").map((e) => e.summary)).toEqual(["#8 is not open work of this project: the card is the owner's"]);
+      expect(watchOf(run.id)).toBeNull();
+    });
+
+    /** PR 43 is the run's own here: open on its branch, green. */
+    const ownPr43 = () => {
+      const pr = tracker.pr;
+      tracker.pr = async (n) => {
+        const state = await pr(n);
+        return state && n === 43 ? { ...state, branch: tracker.branch } : state;
+      };
+    };
+    /** The owner types into the idle session, and the builder finishes. */
+    const byHand = async (id: string) => {
+      await runs.onHook(id, "UserPromptSubmit", { prompt: "PR #42 is merged, carry on" });
+      await runs.onHook(id, "Stop", { last_assistant_message: "I merged main in and pushed.\n\nREADY PR 43" });
+    };
+
+    it("reads a turn the owner typed by hand as any READY: the card closes and the after-build roles start", async () => {
+      review = true;
+      ownPr43();
+      const run = await block(ASKS);
+      const [card] = db.openCards(run.id);
+      await byHand(run.id);
+      expect(db.getCard(card!.id)!.status).not.toBe("open");
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "review", pr: 43 });
+      expect(db.liveRuns().map((r) => [r.role, r.pr])).toEqual([["reviewer", 43]]);
+      expect(watchOf(run.id)).toBeNull();
+    });
+
+    it("hands it over when no role reads it, and the same after triage's note closed the card first", async () => {
+      ownPr43();
+      const run = await block(ASKS);
+      const [card] = db.openCards(run.id);
+      db.triageCard(card!.id, { triage: "note" });
+      db.closeCard(card!.id, "dismissed", "#7 waits for #42, which the owner may merge first.");
+      expect(status(run.id)).toBe("idle");
+      await byHand(run.id);
+      expect(db.getRun(run.id)).toMatchObject({ status: "done", outcome: "ready", pr: 43 });
+      expect(tracker.log).toContain("handOver 7 43");
+      expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["report"]);
+    });
+  });
+
+  it("closes a blocked card when the owner replies in the run, but not one asking for a secret", async () => {
+    const run = await block("the issue does not say which port");
+    const [card] = db.openCards(run.id);
+    await runs.reply(run.id, "use 8080");
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "(replied in the run)" });
+    expect(status(run.id)).toBe("working");
+    const secret = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "blocked", question: "needs the payment key", choices: grantChoices(["STRIPE_API_KEY"]) });
+    await runs.reply(run.id, "carry on");
+    expect(db.getCard(secret.id)!.status).toBe("open");
   });
 
   it("opens the card as it would have when the tracker refuses the park", async () => {

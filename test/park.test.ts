@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearedText, PARK_ASK_MS, PARK_WORK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, WORK_PROBE_MS, workRef, type Park } from "../src/core/park.ts";
+import { clearedText, landedText, PARK_ASK_MS, PARK_WORK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitHead, waitOf, WORK_PROBE_MS, workRef, type Park, type WorkRef } from "../src/core/park.ts";
 
 const NOW = new Date(2026, 9, 13, 12, 0).getTime();
 const DAY = 86_400_000;
@@ -47,7 +47,46 @@ describe("what the owner types on a card", () => {
     expect(clearedText({ kind: "base", branch: "main" })).toBe("main's checks are green again");
     expect(clearedText({ kind: "url", url: "https://x" })).toBe("what it waited for came: https://x");
   });
+
+  it("tells a watched builder that the work it waited for landed, and what to do now", () => {
+    expect(landedText({ kind: "work-pr", pr: 794 }, "main")).toBe(
+      "pull request #794 has merged into main. Bring main into your branch (git fetch origin, then merge origin/main), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again.",
+    );
+    expect(landedText({ kind: "work", issue: "41" }, "trunk")).toBe(
+      "#41 has landed on trunk. Bring trunk into your branch (git fetch origin, then merge origin/trunk), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again.",
+    );
+    expect(landedText({ kind: "work", issue: "ENG-12" }, "main")).toMatch(/^ENG-12 has landed on main\. /);
+  });
 });
+
+/** BLOCKED lines that are no wait on one piece of the project's work alone. */
+const NONE = [
+  "waits for #41 and #42",
+  "waits for #41 and the owner's answer on the port",
+  "waits for #41: which port should it use?",
+  "waits for #41; also needs the API key",
+  "waits for #41, or carry the fix in this PR",
+  "waits for #41: you could merge it first",
+  "waits for base",
+  "after 3 days",
+  "until 2026-10-20",
+  "needs an API key",
+  "the vendor's API is down until their fix ships",
+  "waits for #41 merges lands",
+  "waits for #41, #42",
+  "waits for #41, #42 and #43",
+  "waits for #41; #42 has to merge first",
+  "waits for #41. Then #42",
+  "waits for #41, 42",
+  "waits for #41 - PR #42 moves the router",
+  "waits for #41: issue 42 renames the module",
+  "after ENG-12 merges: ENG-13 adds the endpoint",
+  "waits for PR #41: #41 is its issue",
+  "waits for #41: please confirm the schema",
+  "waits for #41: should I carry it in instead",
+  "blocked by 403: the API refuses the token",
+  "needs 2: the second key is missing",
+];
 
 describe("the project's own work, named", () => {
   it("reads a bare reference: an issue, a pull request or the base; anything else is none", () => {
@@ -76,33 +115,31 @@ describe("the project's own work, named", () => {
   });
 
   it("is none for two references, more joined on, another ask, the base, or anything else", () => {
-    for (const no of [
-      "waits for #41 and #42",
-      "waits for #41 and the owner's answer on the port",
-      "waits for #41: which port should it use?",
-      "waits for #41; also needs the API key",
-      "waits for #41, or carry the fix in this PR",
-      "waits for #41: you could merge it first",
-      "waits for base",
-      "after 3 days",
-      "until 2026-10-20",
-      "needs an API key",
-      "the vendor's API is down until their fix ships",
-      "waits for #41 merges lands",
-      "waits for #41, #42",
-      "waits for #41, #42 and #43",
-      "waits for #41; #42 has to merge first",
-      "waits for #41. Then #42",
-      "waits for #41, 42",
-      "waits for #41 - PR #42 moves the router",
-      "waits for #41: issue 42 renames the module",
-      "after ENG-12 merges: ENG-13 adds the endpoint",
-      "waits for PR #41: #41 is its issue",
-      "waits for #41: please confirm the schema",
-      "waits for #41: should I carry it in instead",
-      "blocked by 403: the API refuses the token",
-      "needs 2: the second key is missing",
-    ]) expect(waitOf(no)).toBeNull();
+    for (const no of NONE) expect(waitOf(no)).toBeNull();
+  });
+
+  it("does not count the run's own issue as more work", () => {
+    expect(waitOf("waits for PR #41: it adds the column #7 needs", "7")).toEqual({ kind: "pr", pr: 41 });
+    expect(waitOf("waits for PR #41: it adds the column #7 needs")).toBeNull();
+    expect(waitOf("waits for #41: it adds the column #7 needs", "7")).toEqual({ kind: "issue", id: "41" });
+    expect(waitOf("waits for #41: issue 7 reads its column", "7")).toEqual({ kind: "issue", id: "41" });
+    // Only the run's own issue: another one, a pull request of the same number or another ask stays the owner's.
+    expect(waitOf("waits for PR #41: it adds the column #8 needs", "7")).toBeNull();
+    expect(waitOf("waits for #41: PR #7 moves the router", "7")).toBeNull();
+    expect(waitOf("waits for PR #41: you could merge it first, #7 needs it", "7")).toBeNull();
+    for (const no of NONE) expect(waitOf(no, "7")).toBeNull();
+  });
+
+  it("reads the wait a line opens with, whatever follows, never the base", () => {
+    /** The reference each line of the list opens with: its issue, its pull request or its key. */
+    const opens = (line: string): WorkRef | null =>
+      line.startsWith("waits for #41") ? { kind: "issue", id: "41" } : line.startsWith("waits for PR #41") ? { kind: "pr", pr: 41 } : line.startsWith("after ENG-12") ? { kind: "issue", id: "ENG-12" } : null;
+    for (const line of NONE) expect(waitHead(line)).toEqual(opens(line));
+    expect(NONE.filter((line) => opens(line) === null)).toEqual(["waits for base", "after 3 days", "until 2026-10-20", "needs an API key", "the vendor's API is down until their fix ships", "blocked by 403: the API refuses the token", "needs 2: the second key is missing"]);
+    expect(waitHead("waits for PR #794: you could merge it first")).toEqual({ kind: "pr", pr: 794 });
+    expect(waitHead("**blocked by PR #41**, and which port?")).toEqual({ kind: "pr", pr: 41 });
+    expect(waitHead("waits for #8: it adds the table this reads")).toEqual(waitOf("waits for #8: it adds the table this reads"));
+    expect(waitHead("the tests fail; waits for #41")).toBeNull();
   });
 });
 

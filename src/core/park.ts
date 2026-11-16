@@ -4,7 +4,9 @@
 // from a stuck or blocked card ("wait until 2026-10-20", "wait for pkg@1.2.3", "wait for #41"); a
 // builder blocked only on the project's own work (`waitOf`) or triage's `waits` parks it with no
 // card. The daemon probes it (read only, no shell) and puts the issue back on its queue when the
-// probe clears. Everything here is pure: the run manager fetches and keeps the setting.
+// probe clears. A builder whose line opens with such a wait but asks more keeps its card and its
+// live session, watched on the same probe (`waitHead`, `Watch`): once the work lands the session is
+// told to carry on. Everything here is pure: the run manager fetches and keeps the setting.
 import { issueRef } from "./outcome.ts";
 import type { Checks } from "./types.ts";
 
@@ -50,6 +52,19 @@ export interface Park {
   url?: string;
 }
 
+/**
+ * A watch, as the setting keeps it (`<project>:watch:<run>`): a live builder held on its blocked card,
+ * whose line opened with a wait on open work of the project and asked more. Once the work lands its
+ * session is told to carry on (`landedText`). Reset on every turn's end of the run.
+ */
+export interface Watch {
+  probe: Probe;
+  /** When the builder's turn ended on the line. */
+  since: number;
+  /** The last probe's time; absent before the first. */
+  probed?: number;
+}
+
 /** How often a probe runs. */
 export const PROBE_EVERY_MS = 60 * 60_000;
 /** How often a probe on the project's own work runs: every pass of the follow. */
@@ -92,37 +107,57 @@ const MORE = /\?|^(?:and|or|but|unless)\b|\b(?:also|too|as well|meanwhile|in the
 /** Work an explanation names: `#42`, `issue 42`, `PR 42`, `pull request #42`, `ENG-12`. */
 const NAMED = /(?:\b(?:[Pp][Rr]|[Pp]ull [Rr]equest|[Ii]ssue)\s*#?\d+|#\d+|\b[A-Z][A-Z0-9]*-\d+)\b/g;
 
-/** Whether an explanation names work besides `ref` (another issue or pull request, or a bare `42` opening it, as in `#41, 42`): the wait is on more than one. */
-function namesMore(why: string, ref: WorkRef): boolean {
+/**
+ * Whether an explanation names work besides `ref` (another issue or pull request, or a bare `42` opening it, as in `#41, 42`): the wait is on more than one.
+ * The run's own issue (`own`) is no more work: `waits for PR #41: it adds the column #7 needs`, said on #7.
+ */
+function namesMore(why: string, ref: WorkRef, own?: string): boolean {
   if (/^\d+\b/.test(why)) return true;
   return [...why.matchAll(NAMED)].some((m) => {
     const named = workRef(m[0].replace(/^issue\s*/i, ""));
+    if (named?.kind === "issue" && own != null && named.id === own) return false;
     if (named?.kind === "issue" && ref.kind === "issue") return named.id !== ref.id;
     if (named?.kind === "pr" && ref.kind === "pr") return named.pr !== ref.pr;
     return true;
   });
 }
 
-/**
- * A builder's `BLOCKED` sentence as the one piece of the project's work it waits for (an issue or a
- * pull request, never the base), or null. The sentence must say only that: `waits for #41`, `after
- * ENG-12 merges`, `blocked by PR #41`, `needs #41 first`, then at most an explanation after `:`,
- * `;`, `,`, ` - `, ` — ` or a full stop that names no other work. Two references (`#41, #42`, `#41;
- * #42 has to merge first`), more joined with `and`, or a line that also asks for something are null:
- * they go to the owner as a card.
- */
-export function waitOf(reason: string): WorkRef | null {
+/** The wait a `BLOCKED` sentence opens with, and what follows it; null when it opens with none, or with the base. */
+function opening(reason: string): { ref: Exclude<WorkRef, { kind: "base" }>; rest: string } | null {
   const text = reason.trim().replace(/^[*_`\s]+|[*_`\s]+$/g, "");
   const m = WAIT_LINE.exec(text);
   if (!m) return null;
   const ref = workRef(m[1]!.replace(/^issue\s+/i, ""));
   if (!ref || ref.kind === "base") return null;
-  const rest = text.slice(m[0].length);
+  return { ref, rest: text.slice(m[0].length) };
+}
+
+/**
+ * The issue or pull request of the project a builder's `BLOCKED` sentence opens with (`waits for
+ * PR #41`, `after ENG-12 merges`), whatever follows: another ask, more work. Never the base; null
+ * when the sentence opens with no wait.
+ */
+export function waitHead(reason: string): WorkRef | null {
+  return opening(reason)?.ref ?? null;
+}
+
+/**
+ * A builder's `BLOCKED` sentence as the one piece of the project's work it waits for (an issue or a
+ * pull request, never the base), or null. The sentence must say only that: `waits for #41`, `after
+ * ENG-12 merges`, `blocked by PR #41`, `needs #41 first`, then at most an explanation after `:`,
+ * `;`, `,`, ` - `, ` — ` or a full stop that names no other work (the run's own issue, `own`, is
+ * none). Two references (`#41, #42`, `#41; #42 has to merge first`), more joined with `and`, or a
+ * line that also asks for something are null: they go to the owner as a card.
+ */
+export function waitOf(reason: string, own?: string): WorkRef | null {
+  const open = opening(reason);
+  if (!open) return null;
+  const { ref, rest } = open;
   if (rest === "" || rest === ".") return ref;
   const sep = WHY.exec(rest);
   if (!sep) return null;
   const why = rest.slice(sep[0].length);
-  return MORE.test(why) || namesMore(why, ref) ? null : ref;
+  return MORE.test(why) || namesMore(why, ref, own) ? null : ref;
 }
 
 /**
@@ -182,6 +217,15 @@ export function clearedText(p: Probe): string {
   return `what it waited for came: ${probeText(p)}`;
 }
 
+/**
+ * What a live builder held on its blocked card is told once the work its line opened with landed
+ * (a watch): bring the base in, finish, and end as any builder does.
+ */
+export function landedText(probe: Probe, base: string): string {
+  const what = probe.kind === "work-pr" ? `${probeText(probe)} has merged into ${base}` : probe.kind === "work" ? `${probeText(probe)} has landed on ${base}` : clearedText(probe);
+  return `${what}. Bring ${base} into your branch (git fetch origin, then merge origin/${base}), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again.`;
+}
+
 /** What the probe needs read, so the run manager fetches only that. */
 export type ProbeInput = { status?: number; versions?: string[]; issueState?: "open" | "closed"; prState?: "open" | "closed" | "merged"; work?: "open" | "closed" | "merged"; base?: Checks };
 
@@ -196,8 +240,8 @@ export function probeResult(p: Probe, input: ProbeInput, now = Date.now()): bool
   return input.prState === "merged";
 }
 
-/** Whether the probe is due: never run, or an hour since the last (the project's own work: every pass of the follow). A date needs no read: it is due when it passes. */
-export function probeDue(park: Park, now = Date.now()): boolean {
+/** Whether the probe is due: never run, or an hour since the last (the project's own work: every pass of the follow). A date needs no read: it is due when it passes. A watch's too. */
+export function probeDue(park: Pick<Park, "probe" | "probed">, now = Date.now()): boolean {
   if (park.probe.kind === "date") return now >= park.probe.until;
   return park.probed == null || now - park.probed >= (onWork(park.probe) ? WORK_PROBE_MS : PROBE_EVERY_MS);
 }
