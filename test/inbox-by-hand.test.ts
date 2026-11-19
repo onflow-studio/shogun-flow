@@ -4,12 +4,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { byHandChoices, grantChoices } from "../src/core/grants.ts";
 import type { Run } from "../src/core/types.ts";
+import { resetAnswering } from "../src/web/answering.ts";
 import type { BoardCard, Overview } from "../src/web/api.ts";
 import { InboxView } from "../src/web/InboxView.tsx";
 import type { BoardViewProps } from "../src/web/Shell.tsx";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetAnswering();
   document.body.replaceChildren();
 });
 
