@@ -8,7 +8,7 @@
 import type { ReactNode } from "react";
 import type { Overview, State } from "./api.ts";
 import { projectHue, shortProject } from "./cards.tsx";
-import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects } from "./rail.ts";
+import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects, splitByCount, railCountOf, RAIL_COUNT_WORDS } from "./rail.ts";
 import { boardHref, type BoardView, type View } from "./route.ts";
 
 /** The search box's state: the query typed, how to change it, and the project it searches (null for all). */
@@ -125,14 +125,26 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
   const tasks = everyCard.filter((c) => c.kind === "task").length;
   const live = overview?.runs.length ?? 0;
   const { questions, active, quiet } = splitProjects(projects, signals, project);
+  // The column answers the page open: each project's share of what the page lists, and on the Human Inbox its groups too.
+  const counting = railCountOf(view);
+  const countOf = (p: string) => {
+    if (counting === "tasks") return everyCard.filter((c) => c.project === p && c.kind === "task").length;
+    const signal = signals.find((s) => s.project === p);
+    return counting === "needs" ? (signal?.needs ?? 0) : counting === "live" ? (signal?.live ?? 0) : 0;
+  };
+  const byTasks = counting === "tasks" ? splitByCount(projects, countOf) : null;
   const started = (p: string) => overview?.projects.find((r) => r.project === p)?.started ?? true;
   const row = (p: string | null) => {
-    const dot = p ? projectDot(signals.find((s) => s.project === p)) : null;
+    const n = p && counting ? countOf(p) : 0;
+    const said = p ? projectDot(signals.find((s) => s.project === p)) : null;
+    // A count that says what the dot would say stands in for it.
+    const dot = n > 0 && said === counting ? null : said;
     return (
       <li key={p ?? "all"}>
         <a href={pickTarget(p, view, id, p ? started(p) : true)} className="nav-project" data-project={p ?? ""} aria-current={p === project ? "true" : undefined} title={p ?? "every project"}>
           {p && <span className="sq" aria-hidden="true" style={{ background: projectHue(p) }} />}
           <span className="name">{p ? shortProject(p) : "All projects"}</span>
+          {n > 0 && counting && <span className={counting === "needs" ? "n signal" : "n"} aria-label={`${n} ${RAIL_COUNT_WORDS[counting]}`}>{n}</span>}
           {dot && <span className={`nav-dot ${dot}`} role="img" aria-label={dot === "needs" ? "needs you" : "agents at work"} />}
         </a>
       </li>
@@ -173,22 +185,41 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
       </div>
       <div className="nav-projects">
         <ul>{row(null)}</ul>
-        {questions.length > 0 && (
+        {byTasks ? (
           <>
-            <div className="section-label nav-group">Questions</div>
-            <ul>{questions.map(row)}</ul>
+            {byTasks.holds.length > 0 && (
+              <>
+                <div className="section-label nav-group">Your tasks</div>
+                <ul>{byTasks.holds.map(row)}</ul>
+              </>
+            )}
+            {byTasks.none.length > 0 && (
+              <>
+                <div className="section-label nav-group">No tasks</div>
+                <ul className="nav-none">{byTasks.none.map(row)}</ul>
+              </>
+            )}
           </>
-        )}
-        {active.length > 0 && (
+        ) : (
           <>
-            <div className="section-label nav-group">Active</div>
-            <ul>{active.map(row)}</ul>
-          </>
-        )}
-        {quiet.length > 0 && (
-          <>
-            <div className="section-label nav-group">Quiet</div>
-            <ul>{quiet.map(row)}</ul>
+          {questions.length > 0 && (
+            <>
+              <div className="section-label nav-group">Questions</div>
+              <ul>{questions.map(row)}</ul>
+            </>
+          )}
+          {active.length > 0 && (
+            <>
+              <div className="section-label nav-group">Active</div>
+              <ul>{active.map(row)}</ul>
+            </>
+          )}
+          {quiet.length > 0 && (
+            <>
+              <div className="section-label nav-group">Quiet</div>
+              <ul>{quiet.map(row)}</ul>
+            </>
+          )}
           </>
         )}
         {foot && <div className="nav-foot">{foot}</div>}
