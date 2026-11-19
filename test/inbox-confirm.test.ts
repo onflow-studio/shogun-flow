@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { taskChoices, taskText } from "../src/core/tasks.ts";
 import type { Run } from "../src/core/types.ts";
+import { resetAnswering } from "../src/web/answering.ts";
 import type { BoardCard, Overview } from "../src/web/api.ts";
 import { pressChoice } from "../src/web/arm.ts";
 import { InboxView } from "../src/web/InboxView.tsx";
@@ -12,6 +13,7 @@ import type { BoardViewProps } from "../src/web/Shell.tsx";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetAnswering();
   document.body.replaceChildren();
 });
 
@@ -59,7 +61,9 @@ it("never merges, starts a builder or starts readers from a report card on one k
   await act(async () => button("Yes, send it back to a builder")!.click());
   expect(answers()).toHaveLength(1);
   expect(answers()[0]![1]).toMatchObject({ body: JSON.stringify({ option: 0 }) });
-  // The same letter twice acts.
+  // The same letter twice acts. (This view is given a fixed overview, so the card the first answer took off the board is
+  // listed again; the store that holds it back is the board's, and starts over here.)
+  resetAnswering();
   await key("c");
   await key("c");
   expect(answers()).toHaveLength(2);

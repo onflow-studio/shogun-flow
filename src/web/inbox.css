@@ -112,6 +112,14 @@ button.ix-item[aria-current="true"]:hover {
   white-space: nowrap;
   padding-left: 8px;
 }
+/* A card whose answer did not go through came back: its row says so in the warning hue, its detail says why. */
+.ix-meta .ix-failed {
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+.ix-item[data-failed] {
+  box-shadow: inset 2px 0 0 var(--color-warning);
+}
 .ix-empty {
   color: var(--color-muted);
   font-size: 15px;

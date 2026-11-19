@@ -11,6 +11,7 @@ import type { LineItem, MergeItem } from "../core/runs.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { slugHash } from "../hues.ts";
 import { NOT_ALLOWED } from "../remote.ts";
+import { useAnswered } from "./answering.ts";
 import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
@@ -643,7 +644,9 @@ export function useBoard(wanted: string | null): { state: State | null; overview
       await reload.current();
     }
   }).current;
-  return { state, overview, projects, offline, locked, empty, outdated, tick, reload: again, reorder, setTeam };
+  // A card answered at a click is out of every view and count at once, whatever the last read still lists.
+  const shown = useAnswered(overview, state);
+  return { state: shown.state, overview: shown.overview, projects, offline, locked, empty, outdated, tick, reload: again, reorder, setTeam };
 }
 
 export function ago(ts: number, now = Date.now()): string {

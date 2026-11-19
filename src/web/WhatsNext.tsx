@@ -3,6 +3,7 @@
 // line per live run, its stage and how long), what is lined up after it (each with what it waits for).
 // The conversation with the product manager is on Plan; a link leads there.
 import { useState } from "react";
+import { answering, type Failure, useAnswering } from "./answering.ts";
 import { get, issueRef, type LinedUp, type LinedUpIssue, link, type NowItem, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
 import { Explain } from "./Explain.tsx";
 import { GoalEditor } from "./Goal.tsx";
@@ -26,7 +27,7 @@ export function TalkOnPlan({ project, className = "" }: { project: string | null
 }
 
 /** One suggestion: the issue's title, the move in plain words, why under it, and accept / reject. */
-function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; onAnswer(card: number, accept: boolean): void }) {
+function SuggestionRow({ s, busy, failure, onAnswer }: { s: Suggestion; busy: boolean; failure?: Failure | undefined; onAnswer(card: number, accept: boolean): void }) {
   return (
     <li className="flex items-start gap-3 border-b border-border px-page py-2.5 last:border-b-0 max-md:flex-wrap" data-suggestion={s.card}>
       <div className="min-w-0 flex-1 max-md:basis-full">
@@ -48,6 +49,11 @@ function SuggestionRow({ s, busy, onAnswer }: { s: Suggestion; busy: boolean; on
         <div className="verbatim mt-0.5 text-12 text-muted">
           {s.why} · <Ago ts={s.ts} />
         </div>
+        {failure ? (
+          <div className="verbatim mt-0.5 text-12 text-warning" role="alert" data-failure>
+            did not go through: {failure.error}
+          </div>
+        ) : null}
         {s.refused ? (
           <div className="verbatim mt-0.5 text-12 text-danger" data-refused>
             cannot be filed as written: {s.refused}
@@ -150,7 +156,7 @@ function LinedUpList({ lined, after }: { lined: LinedUp; after: boolean }) {
 }
 
 /** The page's blocks from its view: the goal, the suggestions, what is being worked on now, what is lined up. Pure, for the page and its tests. */
-export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { project: string; view: WhatsNextView; busy: number | null; onAnswer(card: number, accept: boolean): void; onError(e: string): void }) {
+export function WhatsNextBlocks({ project, view, busy, failures, onAnswer, onError }: { project: string; view: WhatsNextView; busy: number | null; failures?: ReadonlyMap<number, Failure>; onAnswer(card: number, accept: boolean): void; onError(e: string): void }) {
   const n = view.suggestions.length;
   const live = view.now.length;
   const lined = view.linedUp;
@@ -166,7 +172,7 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
         {n ? (
           <ul aria-label="suggestions">
             {view.suggestions.map((s) => (
-              <SuggestionRow key={s.card} s={s} busy={busy === s.card} onAnswer={onAnswer} />
+              <SuggestionRow key={s.card} s={s} busy={busy === s.card} failure={failures?.get(s.card)} onAnswer={onAnswer} />
             ))}
           </ul>
         ) : (
@@ -206,7 +212,6 @@ export function WhatsNextBlocks({ project, view, busy, onAnswer, onError }: { pr
 export function WhatsNext({ project, tick, onError }: { project: string; tick: number; onError(e: string): void }) {
   const [view, setView] = useState<WhatsNextView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
 
   usePoll(
     project,
@@ -219,21 +224,21 @@ export function WhatsNext({ project, tick, onError }: { project: string; tick: n
     [tick],
   );
 
+  // A suggestion leaves at the click and comes back with its reason if the daemon refuses it (a new issue that cannot be filed as written).
+  // It is in no list of cards, so only the clock releases it; the answer's own view no longer lists it.
+  const { leaving, failures } = useAnswering();
   const answer = (card: number, accept: boolean) => {
-    setBusy(card);
-    post<WhatsNextView>(scoped(`/suggestions/${card}/${accept ? "accept" : "reject"}`, project))
-      .then(setView)
-      .catch((e: Error) => onError(e.message))
-      .finally(() => setBusy(null));
+    void answering(card, () => post<WhatsNextView>(scoped(`/suggestions/${card}/${accept ? "accept" : "reject"}`, project)).then(setView), { by: "time" });
   };
+  const shown = view && leaving.size ? { ...view, suggestions: view.suggestions.filter((s) => !leaving.has(s.card)) } : view;
 
   return (
     <div className="h-full min-h-0 overflow-auto pt-2">
       <div className="px-page pb-2">
         <TalkOnPlan project={project} />
       </div>
-      {view ? (
-        <WhatsNextBlocks project={project} view={view} busy={busy} onAnswer={answer} onError={onError} />
+      {shown ? (
+        <WhatsNextBlocks project={project} view={shown} busy={null} failures={failures} onAnswer={answer} onError={onError} />
       ) : failed ? (
         <div className="verbatim px-page py-3 text-danger">could not read what's next: {failed}</div>
       ) : (

@@ -9,6 +9,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { BY_HAND, GRANT } from "../core/grants.ts";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type InboxItem, inboxView } from "../inbox.ts";
+import { answering, type Failure, isLeaving, useAnswering } from "./answering.ts";
 import { type BoardCard, issueRef, post, scoped } from "./api.ts";
 import { pressChoice } from "./arm.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
@@ -128,7 +129,7 @@ function Aside({ cards, named, query }: { cards: BoardCard[]; named: boolean; qu
 }
 
 /** One item in the list: its kind, the issue's title, then the project, the reference and the age. */
-function ItemRow({ item, labels, selected, named, now, onSelect }: { item: InboxItem; labels: string[] | undefined; selected: boolean; named: boolean; now: number; onSelect(): void }) {
+function ItemRow({ item, labels, selected, named, now, failed, onSelect }: { item: InboxItem; labels: string[] | undefined; selected: boolean; named: boolean; now: number; failed: boolean; onSelect(): void }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
@@ -136,7 +137,7 @@ function ItemRow({ item, labels, selected, named, now, onSelect }: { item: Inbox
   const { card } = item;
   const task = card.kind === "task" || isHumanTask(labels);
   return (
-    <button ref={ref} type="button" className="ix-item" aria-current={selected ? "true" : undefined} onClick={onSelect} data-card={card.id}>
+    <button ref={ref} type="button" className="ix-item" aria-current={selected ? "true" : undefined} onClick={onSelect} data-card={card.id} data-failed={failed || undefined}>
       <span className="ix-kind" data-task={task || undefined}>
         {kindLabel(item.verb, labels)}
       </span>
@@ -150,6 +151,11 @@ function ItemRow({ item, labels, selected, named, now, onSelect }: { item: Inbox
         )}
         {named && item.issue && <span aria-hidden="true">·</span>}
         {item.issue && <IssueRef project={card.project} issue={item.issue.id} className="ref" />}
+        {failed && (
+          <span className="ix-failed" data-failed-mark>
+            did not go through
+          </span>
+        )}
         <span className="age">{shortAge(now - card.ts)}</span>
       </span>
     </button>
@@ -230,23 +236,25 @@ function AttachLine({ command }: { command: string }) {
 const sectioned = (text: string) => (text.includes("\n") ? text : inSections(text));
 
 /** The open item: where it comes from, what it is for, the ask, its own choices, and what the agent wrote. */
-function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, always, setAlways, onGrant, attached, onByHand }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; onBack(): void; onError(e: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; always: boolean; setAlways(on: boolean): void; onGrant(values?: Record<string, string>): Promise<unknown>; attached: string | null; onByHand(): Promise<unknown> }) {
+function ItemDetail({ item, issue, merge, now, failure, onBack, onError, onSend, mergeArmed, setMergeArmed, choiceArmed, setChoiceArmed, missing, always, setAlways, onGrant, attached, onByHand }: { item: InboxItem; issue: IssueCardData | undefined; merge: MergeFact | undefined; now: number; failure: Failure | undefined; onBack(): void; onError(e: string): void; onSend(run: () => Promise<unknown>, draft?: string): void; mergeArmed: boolean; setMergeArmed(on: boolean): void; choiceArmed: number | null; setChoiceArmed(i: number | null): void; missing: string[] | null; always: boolean; setAlways(on: boolean): void; onGrant(values?: Record<string, string>): Promise<unknown>; attached: string | null; onByHand(): Promise<unknown> }) {
   const { card } = item;
   const run = card.run;
   const project = card.project;
-  const [text, setText] = useState("");
+  // A reply that did not go through comes back with the card, as it was typed.
+  const [text, setText] = useState(failure?.text ?? "");
   const field = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const act = (p: Promise<unknown>) => {
     setBusy(true);
     p.catch((e: Error) => onError(e.message)).finally(() => setBusy(false));
   };
-  const answer = (body: { option?: number; text?: string }) => act(post(scoped(`/cards/${card.id}/answer`, project), body));
-  const dismiss = () => act(card.kind === "report" ? post(scoped(`/cards/${card.id}/answer`, project), {}) : post(scoped(`/cards/${card.id}/dismiss`, project)));
-  const snooze = () => act(post(scoped(`/cards/${card.id}/snooze`, project)));
+  // Answering, dismissing, snoozing and merging take the card off the board at the click; the request goes meanwhile.
+  const answer = (body: { option?: number; text?: string }) => onSend(() => post(scoped(`/cards/${card.id}/answer`, project), body), body.text);
+  const dismiss = () => onSend(() => (card.kind === "report" ? post(scoped(`/cards/${card.id}/answer`, project), {}) : post(scoped(`/cards/${card.id}/dismiss`, project))));
+  const snooze = () => onSend(() => post(scoped(`/cards/${card.id}/snooze`, project)));
   const doMerge = () => {
     setMergeArmed(false);
-    if (run?.pr) act(post(scoped(`/merge/${run.pr}`, project)));
+    if (run?.pr) onSend(() => post(scoped(`/merge/${run.pr}`, project)));
   };
   const press = (i: number) => {
     const p = pressChoice(choiceArmed, card.choices, i);
@@ -353,6 +361,11 @@ function ItemDetail({ item, issue, merge, now, onBack, onError, mergeArmed, setM
         </div>
 
         <div className="ix-acts">
+          {failure && (
+            <p className="ix-explain ix-warn verbatim" role="alert" data-failure>
+              <b>Did not go through.</b> {failure.error}
+            </p>
+          )}
           <div className="ix-row" data-actions>
             {isMerge &&
               (refused ? (
@@ -529,6 +542,29 @@ export function InboxView({ project, projects, overview, state, id, search, tick
     const next = items[Math.max(0, Math.min(items.length - 1, i))];
     if (next) setSelectedId(next.card.id);
   };
+  // An answer takes the card off the board at the click and focus moves to the next card, the one below it, else the one above;
+  // the request goes meanwhile. A request that fails brings the card back with its error, and the focus with it unless the
+  // owner has moved on to another card by then (its row says so).
+  const { failures } = useAnswering();
+  const selected = useRef<number | null>(null);
+  selected.current = item?.card.id ?? null;
+  const moved = useRef(new Map<number, number | null>());
+  const send = (card: BoardCard, run: () => Promise<unknown>, draft?: string) => {
+    if (isLeaving(card.id)) return;
+    const k = items.findIndex((i) => i.card.id === card.id);
+    const next = k < 0 ? items[0] : (items[k + 1] ?? items[k - 1]);
+    moved.current.set(card.id, next?.card.id ?? null);
+    if (selected.current === card.id) setSelectedId(next?.card.id ?? null);
+    void answering(card.id, run, draft ? { draft } : {}).then((r) => {
+      const to = moved.current.get(card.id);
+      moved.current.delete(card.id);
+      if (r !== "failed") return;
+      if (selected.current === (to ?? null)) {
+        setSelectedId(card.id);
+        setOpened(true);
+      }
+    });
+  };
   const mergeOf = (i: InboxItem | undefined) => (i?.card.run?.pr ? facts.get(factKey(i.card.project, i.card.run.pr)) : undefined);
   const issueOf = (i: InboxItem) => {
     const k = issueKey(i);
@@ -551,7 +587,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
         if (!url) return;
         window.open(url, "_blank", "noopener,noreferrer");
       } else if (e.key === "z") {
-        post(scoped(`/cards/${card.id}/snooze`, card.project)).catch((err: Error) => onError(err.message));
+        send(card, () => post(scoped(`/cards/${card.id}/snooze`, card.project)));
       } else if (e.key === "m" && item.verb === "MERGE") {
         const merge = mergeOf(item);
         if (!merge || merge.item.refused || merge.item.queued || !card.run?.pr) return;
@@ -559,7 +595,8 @@ export function InboxView({ project, projects, overview, state, id, search, tick
         if (!mergeArmed) setMergeArmed(true);
         else {
           setMergeArmed(false);
-          post(scoped(`/merge/${card.run.pr}`, card.project)).catch((err: Error) => onError(err.message));
+          const pr = card.run.pr;
+          send(card, () => post(scoped(`/merge/${pr}`, card.project)));
         }
       } else {
         const i = LETTERS.indexOf(e.key);
@@ -569,7 +606,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
         if (p.armed !== null) setMergeArmed(false);
         if (p.act && card.choices[i]!.label === GRANT) grant(card).catch((err: Error) => onError(err.message));
         else if (p.act && card.choices[i]!.label === BY_HAND) byHand(card).catch((err: Error) => onError(err.message));
-        else if (p.act) post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }).catch((err: Error) => onError(err.message));
+        else if (p.act) send(card, () => post(scoped(`/cards/${card.id}/answer`, card.project), { option: i }));
       }
       e.preventDefault();
     };
@@ -600,6 +637,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
                 selected={i.card.id === item?.card.id}
                 named={named}
                 now={now}
+                failed={failures.has(i.card.id)}
                 onSelect={() => {
                   setSelectedId(i.card.id);
                   setOpened(true);
@@ -616,7 +654,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
       </section>
       <section className="ix-detail" data-inbox-detail>
         {item ? (
-          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} onBack={() => setOpened(false)} onError={onError} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} always={always} setAlways={setAlways} onGrant={(values) => grant(item.card, values)} attached={attached?.card === item.card.id ? attached.command : null} onByHand={() => byHand(item.card)} />
+          <ItemDetail key={item.card.id} item={item} issue={issueOf(item)} merge={mergeOf(item)} now={now} failure={failures.get(item.card.id)} onBack={() => setOpened(false)} onError={onError} onSend={(run, draft) => send(item.card, run, draft)} mergeArmed={mergeArmed} setMergeArmed={setMergeArmed} choiceArmed={choiceArmed} setChoiceArmed={setChoiceArmed} missing={needs?.card === item.card.id ? needs.names : null} always={always} setAlways={setAlways} onGrant={(values) => grant(item.card, values)} attached={attached?.card === item.card.id ? attached.command : null} onByHand={() => byHand(item.card)} />
         ) : (
           <p className="ix-empty ix-empty-detail">{empty}</p>
         )}
