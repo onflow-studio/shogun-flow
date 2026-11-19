@@ -4796,6 +4796,202 @@ describe("a pull request waiting for the owner", () => {
   });
 });
 
+describe("auto-merge takes a handed-over pull request back", () => {
+  /** Pull request 41 passed by the reviewer and handed over all the same: the hold label keeps it from auto-merge at the review. */
+  const handedOver = async (verdict = "REVIEW OK") => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+    tracker.held = true;
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+    const reviewer = db.liveRuns()[0]!;
+    await runs.onHook(reviewer.id, "Stop", { last_assistant_message: `Read the diff.\n\n${verdict}` });
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: reviewer.id }]);
+    return db.getRun(reviewer.id)!;
+  };
+  const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+  const prompt = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+
+  it("merges one that is green and has nothing left to decide, closes its cards and says auto-merge took it back", async () => {
+    const reviewer = await handedOver();
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    // The owner lifts the hold: nothing is kept for them any more.
+    tracker.held = false;
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.getRun(reviewer.id)!.merged_at).toBeTypeOf("number");
+    expect(db.openCards()).toEqual([]);
+    expect(db.runEvents(reviewer.id).find((e) => e.type === "pr.merged")).toMatchObject({ actor: "shogun", summary: "pull request #41 merged (squash): auto-merge took it back after it was handed over; reviewed, nothing must change, green, no conflicts" });
+    expect(tracker.log).toContain("merged 7 41");
+    expect(db.mergedPrs()).toMatchObject([{ pr: 41, auto: true }]);
+    expect(await runs.mergeQueue()).toEqual([]);
+  });
+
+  it("writes the card of the checks a builder could not make when it merges", async () => {
+    review = true;
+    merge = { auto: true, method: "squash" };
+    tracker.held = true;
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(builder.id, "Stop", { last_assistant_message: "FOLLOW-UP: record the walkthrough\nREADY PR 41" });
+    await runs.onHook(db.liveRuns()[0]!.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    tracker.held = false;
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+    // The card is written as a merge's own is (`finishMerged`); the follow's sweep of settled reports closes it in the same pass today.
+    expect(db.events(100).some((e) => e.type === "card" && e.summary.includes("pull request #41 is merged; a check is left for you"))).toBe(true);
+  });
+
+  describe("keeps with the owner", () => {
+    const cases: Array<[string, () => void | Promise<void>]> = [
+      ["auto-merge is off", () => void (merge = { auto: false, method: "squash" })],
+      ["it carries the hold label: the owner's pin", () => void (tracker.held = true)],
+      ["its checks are red", () => void (tracker.checks = "red")],
+      ["its checks are still running", () => void (tracker.checks = "pending")],
+      ["it has no checks", () => void (tracker.checks = "none")],
+      ["it conflicts with its base", () => void (tracker.mergeable = false)],
+      ["a commit was pushed after the review", () => void tracker.heads.set(41, "7d8e9f0")],
+      ["it changes the agents' own setup", () => void (tracker.files = ["src/health.ts", ".github/workflows/ci.yml"])],
+      ["it moves a submodule", () => void (tracker.files = ["src/health.ts", "vendor/lib"])],
+      ["a run is at work on it", async () => void (await runs.start(ISSUE, "owner"))],
+      ["the project is a dry run", () => void ((live = false), (deps.live = () => false))],
+    ];
+    it.each(cases)("when %s", async (_why, change) => {
+      workspace.submodulePaths = async () => ["vendor/lib"];
+      const reviewer = await handedOver();
+      tracker.held = false;
+      await change();
+      await runs.monitor();
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.merged_at).toBeNull();
+      expect(db.runEvents(reviewer.id).some((e) => e.type === "pr.merged")).toBe(false);
+    });
+
+    it("while another pull request is landing: one merge at a time, as the merge line does", async () => {
+      const reviewer = await handedOver();
+      tracker.held = false;
+      const line = runs as unknown as { landing: number | null };
+      line.landing = 99;
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.merged_at).toBeNull();
+      line.landing = null;
+      await runs.monitor();
+      expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+      // The line is free again once it merged.
+      expect(line.landing).toBeNull();
+    });
+
+    it("when the review rounds ran out with changes still asked, however green it turns", async () => {
+      reviewRounds = 0;
+      const reviewer = await handedOver("REVIEW CHANGES: the test is missing");
+      tracker.held = false;
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.merged_at).toBeNull();
+      expect(await runs.mergeQueue()).toMatchObject([{ review: { verdict: "changes" }, auto: "auto-merge takes only what a reviewer passed: a reviewer asks for changes" }]);
+    });
+
+    it("when no reviewer passed it, and the merge page says so", async () => {
+      review = false;
+      const builder = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+      merge = { auto: true, method: "squash" };
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(await runs.mergeQueue()).toMatchObject([{ review: { verdict: "none" }, auto: "auto-merge takes only what a reviewer passed" }]);
+    });
+
+    it("when it is the base's own fix: no reviewer reads it", async () => {
+      review = true;
+      merge = { auto: true, method: "squash" };
+      tracker.base = { head: "deadbeef1234", checks: "red", failed: ["test"], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+      const builder = await runs.start(ISSUE, "dispatcher");
+      tracker.checks = "red";
+      tracker.failed = ["test"];
+      await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+      const fixer = db.liveRuns().find((r) => r.role === "ci-fixer")!;
+      tracker.checks = "green";
+      await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Fixed the flaky test.\n\nREADY PR 44" });
+      await runs.monitor();
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(db.liveRuns().filter((r) => r.pr === 44)).toEqual([]);
+      expect(db.getRun(fixer.id)).toMatchObject({ outcome: "ready", merged_at: null });
+    });
+  });
+
+  it("says on the Merge page what is still missing, never that it does not come back", async () => {
+    await handedOver();
+    expect((await runs.mergeQueue())[0]!.auto).toBe("auto-merge leaves it to you: it carries the hold label");
+    tracker.held = false;
+    tracker.checks = "pending";
+    expect((await runs.mergeQueue())[0]!.auto).toBe("auto-merge merges it once its checks pass");
+    tracker.checks = "green";
+    expect((await runs.mergeQueue())[0]!.auto).toBe("auto-merge takes it back on its next look");
+    const live = await runs.start(ISSUE, "owner");
+    expect((await runs.mergeQueue())[0]!.auto).toBe("auto-merge merges it once the run on it is done");
+    await runs.stop(live.id);
+  });
+
+  it("reads a ci-fixer's push over a passed review, and merges it once the reviewer passes the new head", async () => {
+    const reviewer = await handedOver();
+    tracker.checks = "red";
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer).toMatchObject({ role: "ci-fixer", pr: 41 });
+    workspace.at = "9c8b7a6";
+    tracker.heads.set(41, "9c8b7a6");
+    tracker.checks = "green";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Fixed the test.\n\nREADY PR 41" });
+    // Handed over again by the fixer only after a reviewer read what it pushed.
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "review" });
+    const reader = db.liveRuns()[0]!;
+    expect(reader).toMatchObject({ role: "reviewer", pr: 41 });
+    expect(prompt(reader.id)).toContain("Review pull request #41");
+    await runs.onHook(reader.id, "Stop", { last_assistant_message: "REVIEW OK" });
+    // Passed on the new head; only the hold label keeps it. The owner lifts it.
+    expect(merges()).toEqual([]);
+    tracker.held = false;
+    await runs.monitor();
+    expect(merges()).toEqual(["merge 41 squash 9c8b7a6"]);
+    expect(db.openCards()).toEqual([]);
+    expect(db.getRun(reviewer.id)!.merged_at).toBeTypeOf("number");
+  });
+
+  it("does not read a ci-fixer's push when the review last asked for changes: the owner asks for a new one", async () => {
+    reviewRounds = 0;
+    await handedOver("REVIEW CHANGES: the test is missing");
+    tracker.checks = "red";
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    expect(fixer.role).toBe("ci-fixer");
+    tracker.heads.set(41, "9c8b7a6");
+    tracker.checks = "green";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Fixed the test.\n\nREADY PR 41" });
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "ready" });
+    expect(db.liveRuns()).toEqual([]);
+    tracker.held = false;
+    await runs.monitor();
+    expect(merges()).toEqual([]);
+    expect(db.openCards()).toMatchObject([{ kind: "report", run_id: fixer.id }]);
+  });
+
+  it("does not read a ci-fixer's push with auto-merge off: the owner reads it", async () => {
+    await handedOver();
+    merge = { auto: false, method: "squash" };
+    tracker.checks = "red";
+    await runs.monitor();
+    const fixer = db.liveRuns()[0]!;
+    tracker.heads.set(41, "9c8b7a6");
+    tracker.checks = "green";
+    await runs.onHook(fixer.id, "Stop", { last_assistant_message: "Fixed the test.\n\nREADY PR 41" });
+    expect(db.getRun(fixer.id)).toMatchObject({ status: "done", outcome: "ready" });
+    expect(db.liveRuns()).toEqual([]);
+  });
+});
+
 describe("a revert", () => {
   /** Pull request 41, reviewed and merged on its own; returns the run that merged it. */
   const mergedOnItsOwn = async () => {
