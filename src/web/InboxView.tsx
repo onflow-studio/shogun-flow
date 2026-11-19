@@ -5,7 +5,7 @@
 // Its CSS is `inbox.css`.
 
 import "./inbox.css";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { BY_HAND, GRANT } from "../core/grants.ts";
 import { HELD, MERGE_QUEUED } from "../core/types.ts";
 import { type InboxItem, inboxView } from "../inbox.ts";
@@ -20,7 +20,7 @@ import { Markdown } from "./Markdown.tsx";
 import { CHECKS, reviewLabel } from "./Merge.tsx";
 import { MicButton } from "./MicButton.tsx";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
-import { roleHue, typing } from "./ui.tsx";
+import { PanelEdge, roleHue, typing, usePanelWidth } from "./ui.tsx";
 
 const LETTERS = "abcdefgh";
 
@@ -488,6 +488,10 @@ function ItemDetail({ item, issue, merge, now, failure, onBack, onError, onSend,
   );
 }
 
+/** The list's width until its edge is dragged, and how far it goes. */
+export const LIST_DEFAULT = 380;
+export const LIST_BOUNDS = { min: 300, max: 560 };
+
 /**
  * The Inbox and the Human Inbox: the list and the open decision, filtered to the project picked and the search.
  * `only` splits the two: `needs` shows the cards that need an answer, `tasks` the owner's own `human task` cards.
@@ -614,9 +618,14 @@ export function InboxView({ project, projects, overview, state, id, search, tick
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // One width for every page that is a list beside its detail (the Inbox, the Human Inbox), kept in this browser.
+  const list = usePanelWidth("list", LIST_BOUNDS);
   const empty = search.query.trim() && mine.length ? `Nothing matches “${search.query.trim()}”.` : isTask ? "No tasks for you." : "Nothing needs you.";
   return (
-    <div className="ix" data-opened={(opened && !!item) || undefined}>
+    <div className="ix" data-opened={(opened && !!item) || undefined} style={list.width !== null ? ({ "--panel-list": `${list.width}px` } as CSSProperties) : undefined}>
+      <div className="edge-at" data-edge="list">
+        <PanelEdge side="right" label="resize the list" width={list.width} fallback={LIST_DEFAULT} bounds={LIST_BOUNDS} onWidth={list.set} onReset={list.reset} />
+      </div>
       <section className="ix-list" data-inbox-list>
         <PageHeader
           title={

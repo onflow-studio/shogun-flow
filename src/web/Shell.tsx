@@ -5,10 +5,11 @@
 // already polls, the open item's id from the address, and the search box's query. It renders `<PageHeader>` itself,
 // passing `search` through, so the box follows the project filter and ⌘K focuses it.
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Overview, State } from "./api.ts";
 import { projectHue, shortProject } from "./cards.tsx";
 import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects, splitByCount, railCountOf, RAIL_COUNT_WORDS } from "./rail.ts";
+import { PanelEdge, usePanelWidth } from "./ui.tsx";
 import { boardHref, type BoardView, type View } from "./route.ts";
 
 /** The search box's state: the query typed, how to change it, and the project it searches (null for all). */
@@ -116,9 +117,19 @@ export interface NavProps {
   foot?: ReactNode;
 }
 
+/** The two columns' widths until their edges are dragged, and how far each goes. */
+export const PLACES_DEFAULT = 220;
+export const PLACES_BOUNDS = { min: 180, max: 300 };
+export const PROJECTS_DEFAULT = 236;
+export const PROJECTS_BOUNDS = { min: 180, max: 360 };
+
 /** The two columns: the places (Inbox, Next, Now, Done; Jarvis and Setup at the foot) and the projects. */
 export function Nav({ view, id, project, projects, overview, folded, onFold, foot }: NavProps) {
   const signals = projectSignals(overview);
+  const places = usePanelWidth("places", PLACES_BOUNDS);
+  const side = usePanelWidth("projects", PROJECTS_BOUNDS);
+  // A kept width is a variable the columns read; nothing kept leaves the styles' own widths.
+  const widths = { ...(places.width !== null && { "--panel-places": `${places.width}px` }), ...(side.width !== null && { "--panel-projects": `${side.width}px` }) } as CSSProperties;
   const everyCard = overview?.cards ?? [];
   // The Inbox counts the cards that need an answer; the owner's own `human task` cards count in the Human Inbox instead.
   const needs = everyCard.filter((c) => c.kind !== "task").length;
@@ -151,7 +162,7 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
     );
   };
   return (
-    <nav className="nav normal-case" data-folded={folded || undefined} aria-label="menu">
+    <nav className="nav normal-case" data-folded={folded || undefined} aria-label="menu" style={widths}>
       <div className="nav-brand">
         <button type="button" className="mark" onClick={() => folded && onFold(false)} aria-label={folded ? "show the menu's names" : "shogun-flow"} tabIndex={folded ? 0 : -1}>
           &gt;_
@@ -223,6 +234,14 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
           </>
         )}
         {foot && <div className="nav-foot">{foot}</div>}
+      </div>
+      {!folded && (
+        <div className="edge-at" data-edge="places">
+          <PanelEdge side="right" label="resize the menu" width={places.width} fallback={PLACES_DEFAULT} bounds={PLACES_BOUNDS} onWidth={places.set} onReset={places.reset} />
+        </div>
+      )}
+      <div className="edge-at" data-edge="projects">
+        <PanelEdge side="right" label="resize the projects column" width={side.width} fallback={PROJECTS_DEFAULT} bounds={PROJECTS_BOUNDS} onWidth={side.set} onReset={side.reset} />
       </div>
     </nav>
   );

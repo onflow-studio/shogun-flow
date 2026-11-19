@@ -1,4 +1,5 @@
-// Resizable panels, remembered per browser: Home's feed column, the Inbox list and the run panel. Each has
+// Resizable panels, remembered per browser: the menu and the projects column, a page's list beside its detail
+// (the Inbox and the Human Inbox share one width), Home's feed column and the run panel. Each has
 // a name, a range and a default; a width dragged from its edge is kept in this browser under the name,
 // and nothing kept means the panel's own default (a CSS clamp, a fixed number) applies. The rail keeps
 // its own width in `rail.ts`, since folding to icons is its alone. Pure: the hook and the edge are in `ui.tsx`.

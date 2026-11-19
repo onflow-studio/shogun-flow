@@ -194,6 +194,19 @@ describe("the navigation's two columns", () => {
     expect(plan).not.toContain('aria-label="2 your tasks"');
   });
 
+  it("gives the menu and the projects column an edge to resize them by, and none to the menu folded to its icons", () => {
+    const nav = (folded: boolean) => renderToStaticMarkup(createElement(Nav, { view: "now", id: null, project: null, projects: ["acme/widgets"], overview: null, folded, onFold: () => {} }));
+    const open = nav(false);
+    expect(open).toContain('aria-label="resize the menu"');
+    expect(open).toContain('aria-label="resize the projects column"');
+    expect(open).toContain('aria-valuemin="180"');
+    // Nothing kept: the columns keep the widths their styles give them.
+    expect(open).not.toContain("--panel-places");
+    const folded = nav(true);
+    expect(folded).not.toContain('aria-label="resize the menu"');
+    expect(folded).toContain('aria-label="resize the projects column"');
+  });
+
   it("leaves the owner's own tasks out of a project's signal: a task alone never makes its dot ask for the owner", () => {
     const overview = { projects: [{ project: "acme/widgets" }, { project: "acme/tools" }], cards: [{ project: "acme/widgets", kind: "task" }, { project: "acme/tools", kind: "task" }, { project: "acme/tools", kind: "ask" }], runs: [{ project: "acme/widgets" }] } as unknown as Overview;
     const signals = projectSignals(overview);
