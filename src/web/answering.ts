@@ -123,7 +123,7 @@ export function useAnswering(): AnsweringView {
 
 /** `x` without the cards that left; `x` itself when none of its cards did, so memoised readers keep their identity. */
 export function withoutLeaving<T extends { cards: Array<{ id: number }> }>(x: T | null, leaving: ReadonlySet<number>): T | null {
-  if (!x || !leaving.size || !x.cards.some((c) => leaving.has(c.id))) return x;
+  if (!x || !leaving.size || !x.cards?.some((c) => leaving.has(c.id))) return x;
   return { ...x, cards: x.cards.filter((c) => !leaving.has(c.id)) };
 }
 
@@ -135,7 +135,8 @@ export function useAnswered<O extends { cards: Array<{ id: number }> }, S extend
   const { leaving } = useAnswering();
   // A read has landed: what it lists decides which answered cards stay hidden.
   useEffect(() => {
-    if (overview) settle(overview.cards.map((c) => c.id));
+    // A read of a changed shape (no cards) settles nothing.
+    if (overview?.cards) settle(overview.cards.map((c) => c.id));
   }, [overview]);
   return useMemo(() => ({ overview: withoutLeaving(overview, leaving), state: withoutLeaving(state, leaving) }), [overview, state, leaving]);
 }
