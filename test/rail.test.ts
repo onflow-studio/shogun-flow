@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, setupHref, splitProjects } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, railCountOf, setupHref, splitByCount, splitProjects } from "../src/web/rail.ts";
 import { boardHref, parseRoute } from "../src/web/route.ts";
 import type { Overview } from "../src/web/api.ts";
-import { projectSignals } from "../src/web/Shell.tsx";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Nav, projectSignals } from "../src/web/Shell.tsx";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -141,6 +143,55 @@ describe("the navigation's two columns", () => {
     expect(projectDot(signals[0])).toBe("needs");
     expect(projectDot(signals[1])).toBe("live");
     expect(projectDot(signals[2])).toBeNull();
+  });
+
+  it("counts per project what the page open lists: tasks on the Human Inbox, cards on the Inbox, agents on Now, nothing elsewhere", () => {
+    expect(railCountOf("tasks")).toBe("tasks");
+    expect(railCountOf("inbox")).toBe("needs");
+    expect(railCountOf("now")).toBe("live");
+    expect(railCountOf("plan")).toBeNull();
+    expect(railCountOf("done")).toBeNull();
+  });
+
+  it("groups the Human Inbox's projects by the tasks they hold: most first, ties in the owner's order, the empty ones after", () => {
+    const tasks: Record<string, number> = { "acme/widgets": 2, "acme/gadgets": 0, "acme/tools": 9, "acme/labs": 2 };
+    const split = splitByCount(["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs", "acme/new"], (p) => tasks[p] ?? 0);
+    expect(split).toEqual({ holds: ["acme/tools", "acme/widgets", "acme/labs"], none: ["acme/gadgets", "acme/new"] });
+    expect(splitByCount([], () => 3)).toEqual({ holds: [], none: [] });
+  });
+
+  it("shows on the Human Inbox where the tasks are, and keeps the agents' groups on the other pages", () => {
+    const projects = ["acme/widgets", "acme/gadgets", "acme/tools"];
+    const overview = {
+      projects: projects.map((project) => ({ project, started: true })),
+      cards: [
+        { project: "acme/tools", kind: "task" },
+        { project: "acme/tools", kind: "task" },
+        { project: "acme/gadgets", kind: "task" },
+        { project: "acme/widgets", kind: "ask" },
+      ],
+      runs: [{ project: "acme/gadgets" }],
+    } as unknown as Overview;
+    const nav = (view: "tasks" | "inbox" | "now" | "plan") => renderToStaticMarkup(createElement(Nav, { view, id: null, project: null, projects, overview, folded: false, onFold: () => {} }));
+    const tasks = nav("tasks");
+    expect(tasks).toContain("Your tasks");
+    expect(tasks).toContain("No tasks");
+    expect(tasks).not.toContain(">Quiet<");
+    expect(tasks.indexOf('data-project="acme/tools"')).toBeLessThan(tasks.indexOf('data-project="acme/gadgets"'));
+    expect(tasks.indexOf('data-project="acme/gadgets"')).toBeLessThan(tasks.indexOf(">No tasks<"));
+    expect(tasks.indexOf(">No tasks<")).toBeLessThan(tasks.indexOf('data-project="acme/widgets"'));
+    expect(tasks).toContain('aria-label="2 your tasks"');
+    // The dot stays on the Human Inbox: it says what the agents do there, which the count does not.
+    expect(tasks).toContain('aria-label="agents at work"');
+    const inbox = nav("inbox");
+    expect(inbox).toContain(">Questions<");
+    expect(inbox).toContain('aria-label="1 need you"');
+    expect(inbox).not.toContain('aria-label="needs you"');
+    expect(nav("now")).toContain('aria-label="1 agents at work"');
+    const plan = nav("plan");
+    expect(plan).toContain(">Quiet<");
+    // Only the places column counts there (its Human Inbox says 3); no project carries a count.
+    expect(plan).not.toContain('aria-label="2 your tasks"');
   });
 
   it("leaves the owner's own tasks out of a project's signal: a task alone never makes its dot ask for the owner", () => {

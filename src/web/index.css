@@ -2132,6 +2132,19 @@ main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-project .n {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+}
+.nav-project .n.signal {
+  color: var(--color-signal);
+}
+.nav-none .nav-project:not([aria-current="true"]) {
+  color: var(--color-muted);
+}
 .nav-dot {
   width: 7px;
   height: 7px;
