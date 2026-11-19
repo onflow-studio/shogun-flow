@@ -2034,11 +2034,24 @@ export class RunManager {
     if (pr.checks === "green" || pr.checks === "none") {
       const why = pr.checks === "none" ? (this.d.db.latestEvent(run.id, [CHECKS_WAIT]) && !this.unanswered(run) ? NO_CHECKS_LATE : "it has no checks") : "its checks are green";
       // What a ci-fixer brought back was reviewed before it was first handed over, but for a conflict it resolved before an auto-merge, or a pull request red on its builder's push.
-      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE, FIX_FRESH]) != null;
+      // With auto-merge on, a push over a passed review is read too: the merge is the daemon's, and it takes only what a reviewer passed on the current head.
+      const reread = !fixer || this.d.db.latestEvent(run.id, [FIX_CONFLICT, FIX_UPDATE, FIX_FRESH]) != null || (this.d.settings().merge.auto && !this.onProject(run) && this.passedBefore(run));
       return reread && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
     if (!fixer) return this.fixFresh(run, pr);
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
+  }
+
+  /**
+   * Whether the after-build roles passed this run's pull request just before it started: the readers
+   * directly before it, one saying REVIEW OK and none asking for changes. A pull request handed over with
+   * changes still asked, or never reviewed, has no passed review for a ci-fixer's push to be read against.
+   */
+  private passedBefore(run: Run): boolean {
+    const earlier = this.d.db.prRuns(this.d.project, run.pr!).filter((r) => r.started_at < run.started_at && r.id !== run.id);
+    const said: Array<ReturnType<typeof classifyReview>> = [];
+    for (let i = earlier.length - 1; i >= 0 && this.placeOfRun(earlier[i]!) === "after-build"; i--) said.push(classifyReview(earlier[i]!.last_message ?? ""));
+    return said.some((v) => v?.kind === "ok") && !said.some((v) => v?.kind === "changes");
   }
 
   /** The run waits for its pull request's checks, live in `checking`; the wait for late ones is counted from the first time, or from the code host's first answer after it did not. */
@@ -3739,8 +3752,27 @@ export class RunManager {
         // The base merged in by an update that touched none of its files: the review holds on the new head.
         const updated = verdict.verdict === "ok" && !verdict.reread && !changed && this.d.db.latestEvent(run.id, ["merge.updated"]) ? this.d.baseBranch : null;
         const review = { ...verdict, updated, changed };
-        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), submodules) : null;
-        const auto = run.reverts ? REVERT_AUTO : !merge.auto ? "auto-merge is off" : review.verdict !== "ok" ? "auto-merge takes only what a reviewer passed" : kept ? `auto-merge leaves it to you: ${kept}` : "auto-merge does not come back to a pull request already handed over";
+        // Checks still running are no reason to leave it to the owner: it merges once they pass, and the line says so.
+        const kept = pr && review.verdict === "ok" && !review.reread ? keptForOwner(pr.checks === "pending" ? { ...pr, checks: "green" } : pr, run.head, this.setupSaid(run.pr!), changed, undefined, this.allowSetup(), submodules) : null;
+        const auto = run.reverts
+          ? REVERT_AUTO
+          : !merge.auto
+            ? "auto-merge is off"
+            : review.verdict === "changes"
+              ? "auto-merge takes only what a reviewer passed: a reviewer asks for changes"
+              : review.verdict !== "ok"
+                ? "auto-merge takes only what a reviewer passed"
+                : review.reread
+                  ? "auto-merge merges it once the review that reads it again passes"
+                  : kept
+                    ? `auto-merge leaves it to you: ${kept}`
+                    : !pr
+                      ? "auto-merge waits: the code host did not answer"
+                      : this.d.db.liveRuns(this.d.project).some((r) => r.pr === run.pr || r.issue === run.issue)
+                        ? "auto-merge merges it once the run on it is done"
+                        : pr.checks === "pending"
+                          ? "auto-merge merges it once its checks pass"
+                          : "auto-merge takes it back on its next look";
         const noChecks = pr ? await this.ownerNoChecks(pr) : null;
         const why = pr && mergeRefused(pr, noChecks);
         // What is not up to date or green yet is queued by the click, not refused.
@@ -4015,6 +4047,74 @@ export class RunManager {
   }
 
   /**
+   * With `merge.auto` on, a pull request handed to the owner is merged by the daemon once nothing is
+   * left to decide on its current head: the reviewers passed it and no re-read is pending, its checks
+   * are green, the code host says it merges cleanly, and `keptForOwner` names nothing (no setup file
+   * outside `merge.allowSetup`, no submodule move, no hold label, nothing pushed since the review). Never a
+   * revert, nor the base's own fix (no reviewer reads it), nor one a run, the owner's queued merge or a
+   * re-read is at. A pull request handed over with changes still asked, or never reviewed, stays the owner's
+   * until a review passes it: a ci-fixer's push is read again (`verify`), and the owner's "read it again" too.
+   * The hold label is the owner's pin. True when it merged.
+   */
+  private async takeBack(group: Run[], run: Run, state: PrState): Promise<boolean> {
+    const pr = state.number;
+    const { merge } = this.d.settings();
+    if (!merge.auto || run.reverts || this.onProject(run) || !(this.d.live?.() ?? true)) return false;
+    if (this.ownerMerges().has(pr) || this.rereads().has(pr) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr || r.issue === run.issue)) return false;
+    // One merge at a time per project, as the merge line does: never while a pull request is landing or
+    // waits in the line (it merges first, on checks that ran against the base before this one joins it).
+    if (this.landing !== null || this.mergeLine().length > 0) return false;
+    const review = this.verdict(pr);
+    if (review.verdict !== "ok" || review.reread || state.checks !== "green" || state.mergeable === false) return false;
+    // Taken before the first await, so the merge line's `land` queues behind this merge while it is made.
+    this.landing = pr;
+    try {
+      const submodules = await this.submodulePaths();
+      if (submodules === null) return false;
+      const kept = keptForOwner(state, run.head, this.setupSaid(pr), this.changedSince(run, state), undefined, this.allowSetup(), submodules);
+      if (kept) return false;
+      // Behind its base, it is updated and read on the update, as the owner's own pull requests are (`keepUp`).
+      if ((await this.d.codeHost.behind(pr, state.head).catch(() => null)) !== false) return false;
+      try {
+        await this.undraft(run, state, "shogun");
+        await this.d.codeHost.merge(pr, merge.method, state.head);
+      } catch (e) {
+        const summary = `pull request #${pr} was not taken back by auto-merge: ${(e as Error).message}`;
+        if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) {
+          this.event(run, "shogun", "merge.failed", summary);
+          this.d.changed();
+        }
+        return false;
+      }
+      await this.mergedByAuto(group, pr, merge.method);
+      return true;
+    } finally {
+      this.landing = null;
+    }
+  }
+
+  /** Auto-merge took a handed-over pull request back and merged it: its runs' cards close as on any merge, and the event says so. */
+  private async mergedByAuto(group: Run[], pr: number, method: MergeMethod): Promise<void> {
+    const run = group.at(-1)!;
+    const now = Date.now();
+    this.d.db.queueReports(group.map((r) => r.id), false);
+    this.d.db.holdReports(group.map((r) => r.id), false);
+    for (const r of group) {
+      this.d.db.updateRun(r.id, { merged_at: now });
+      this.closeCards(r, ["idle", "blocked", "screen", "ask", "permission", "report", "failed"], "answered", "merged by auto-merge");
+    }
+    this.event(run, "shogun", "pr.merged", `pull request #${pr} merged (${method}): auto-merge took it back after it was handed over; ${REVIEWED}, green, no conflicts`);
+    await this.trackMerged(run, pr, `Pull request #${pr} was merged by shogun-flow (auto-merge took it back after the hand-over).`);
+    const left = this.followUpsOf(pr);
+    if (left.length) {
+      await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is merged; ${left.length === 1 ? "a check is" : `${left.length} checks are`} left for you`, {
+        detail: `Follow-up for you:\n${left.map((f) => `- ${f}`).join("\n")}`,
+      });
+    }
+    this.d.changed();
+  }
+
+  /**
    * The owner reverted a merged pull request: the code host opens a revert pull request, kept under
    * a run of the `revert` role so it lands on Merge for the owner's click (auto-merge and the
    * ci-fixer never take it), and the issue is opened again with a comment. A revert that conflicts
@@ -4129,6 +4229,8 @@ export class RunManager {
         this.event(run, "shogun", busy || pr.checks === "pending" ? "card.held" : "card.back", busy || pr.checks === "pending" ? `pull request #${pr.number} is being checked: its card waits until it can be merged` : `pull request #${pr.number} can be merged again: its card is back`);
         this.d.changed();
       }
+      // Reviewed on its current head, green and nothing kept for the owner: auto-merge takes it back.
+      if (!busy && pr.checks !== "pending" && (await this.takeBack(group, run, pr))) return;
       if (!busy && pr.checks !== "pending") this.refreshReports(group, pr);
       if (busy) return;
       return this.mend(run, pr);
