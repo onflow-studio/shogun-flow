@@ -31,7 +31,7 @@ import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, re
 import { planWords } from "./plan-words.ts";
 import { NO_PORTS, portRange, stackEnv } from "./ports.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
-import { clearedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type WorkRef } from "./park.ts";
+import { clearedText, landedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitHead, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type Watch, type WorkRef } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
@@ -216,6 +216,8 @@ const UNBLOCK = "unblock:";
 const PARTS = "parts:";
 /** A parked issue, `<project>:park:<issue>`: what it waits for and since when (`Park`). */
 const PARK = "park:";
+/** A live builder held on its blocked card, told to carry on once the work its line opened with lands: `<project>:watch:<run>` (`Watch`). */
+const WATCH = "watch:";
 /** An issue a park shogun-flow made waits for, which the run manager queued, or chose not to: `<project>:blocker:<id>`. */
 const BLOCKER = "blocker:";
 /** The stuck card's last choice: the owner types what to wait for. */
@@ -1807,6 +1809,8 @@ export class RunManager {
   }
 
   private async onTurnEnd(run: Run, message: string): Promise<void> {
+    // Each turn's end decides afresh whether the run waits on work landing: a watch describes only the last BLOCKED.
+    this.d.db.deleteSetting(`${this.d.project}:${WATCH}${run.id}`);
     // What the agent wrote is kept without a value granted to it, whatever it echoed.
     message = this.clean(run, message);
     this.d.db.updateRun(run.id, { last_message: message.slice(-LAST_MESSAGE_MAX) });
@@ -1849,6 +1853,9 @@ export class RunManager {
     } else if (outcome.kind === "blocked") {
       this.setStatus(run, "idle");
       const refused = this.refusedOn(run);
+      // A line that opens with a wait on the project's work but did not park: the card stays, and the session is told to carry on once it lands.
+      // Before the card, so a triage verdict that parks the run leaves only a watch on a run no longer live.
+      if (place === "build" && !this.onProject(run)) await this.watchWait(run, outcome.reason);
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message), ...(refused.length ? { choices: [...refused.map((host) => ({ label: allowLabel(host) })), { label: ANOTHER_SOURCE }, { label: "stop the run" }] } : {}) });
     } else if (outcome.kind === "done" && place === "build" && !this.onProject(run)) {
       const pr = run.pr ?? (await this.ownPr(run));
@@ -2460,6 +2467,9 @@ export class RunManager {
       this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
       return this.cleanup(run);
     }
+    // Merged meanwhile (the owner on the code host, before the review ended): the issue is done, nothing goes back or is handed over.
+    const state = await this.d.codeHost.pr(pr).catch(() => null);
+    if (state?.state === "merged") return this.finishMergedOutside(run, state);
     const round = this.round(pr);
     const roundIds = new Set(round.map((r) => r.id));
     const reasonOf = (r: Run): string => {
@@ -2496,7 +2506,6 @@ export class RunManager {
         this.event(run, "shogun", "review.warn", `no builder started on the review's findings: ${(e as Error).message}`);
       }
     }
-    const state = await this.d.codeHost.pr(pr).catch(() => null);
     const url = state?.url ?? "";
     if (asks.length) {
       const findings = asks.map((a) => `the ${a.role} asks for changes: ${a.reason}`).join("; ");
@@ -3701,7 +3710,8 @@ export class RunManager {
     await this.d.sessions.sendText(run.session, text, this.agentOf(run.agent).typing);
     this.event(run, by, "reply", firstLine(text));
     this.idleSince.delete(run.id);
-    this.closeCards(run, ["idle"], "answered", "(replied in the run)");
+    // The run panel's reply resumes a blocked run too: its card goes with it, but one asking for a secret, which is still the owner's to give.
+    this.closeCards(run, ["idle", "blocked"], "answered", "(replied in the run)", (c) => c.kind === "blocked" && c.choices.some((x) => x.label === GRANT));
     if (run.status === "idle") this.setStatus(run, "working");
   }
 
@@ -4787,6 +4797,7 @@ export class RunManager {
         if (open) await this.syncTasks(open);
       }
       await this.probes(now);
+      await this.watches(now);
       await this.followDeploys(now);
       await this.autoAcceptProposals(now);
       await this.takeRecommended(now);
@@ -5138,9 +5149,9 @@ export class RunManager {
     };
   }
 
-  /** Closes the run's open cards of these kinds, those triage still reads too; true when there was one. */
-  private closeCards(run: Run, kinds: CardKind[], status: "answered" | "dismissed", note: string): boolean {
-    const cards = this.d.db.openCards(run.id, undefined, true).filter((c) => kinds.includes(c.kind));
+  /** Closes the run's open cards of these kinds, those triage still reads too, but those `keep` keeps; true when there was one. */
+  private closeCards(run: Run, kinds: CardKind[], status: "answered" | "dismissed", note: string, keep?: (c: Card) => boolean): boolean {
+    const cards = this.d.db.openCards(run.id, undefined, true).filter((c) => kinds.includes(c.kind) && !keep?.(c));
     for (const c of cards) this.d.db.closeCard(c.id, status, note);
     if (cards.length) this.d.changed();
     return cards.length > 0;
@@ -5553,9 +5564,71 @@ export class RunManager {
 
   /** A builder's `BLOCKED` line naming only open work of the project (`waitOf`, `resolveWait`): its issue is parked on it. False when it names none, or the park did not go through. */
   private async parkOnWait(run: Run, reason: string): Promise<boolean> {
-    const ref = waitOf(reason);
+    const ref = waitOf(reason, run.issue);
     const probe = ref ? await this.resolveWait(run, ref) : null;
     return probe ? this.parkRun(run, probe, "shogun") : false;
+  }
+
+  /**
+   * A builder's `BLOCKED` line that opens with a wait (`waitHead`) but did not park: its card stays,
+   * and when the wait is on open work of the project the run is watched on it (`<project>:watch:<run>`),
+   * its session told to carry on once that lands (`watches`). Else an event says why it did not park.
+   */
+  private async watchWait(run: Run, reason: string): Promise<void> {
+    const head = waitHead(reason);
+    if (!head || head.kind === "base") return;
+    const probe = await this.resolveWait(run, head);
+    if (!probe) {
+      const what = head.kind === "pr" ? `pull request #${head.pr}` : issueRef(head.id);
+      this.event(run, "shogun", "park.skipped", `${what} is not open work of this project: the card is the owner's`);
+      return;
+    }
+    this.d.db.setSetting(`${this.d.project}:${WATCH}${run.id}`, JSON.stringify({ probe, since: Date.now() } satisfies Watch));
+    const asks = waitOf(reason, run.issue) ? "" : " and asks more";
+    this.event(run, "shogun", "wait.watch", `the ${run.role} waits for ${probeText(probe)}${asks}: its card stays, and its session is told to carry on once that lands`);
+  }
+
+  /**
+   * From the follow, after the parks' probes: each watched builder's probe, read as a park's is. A run
+   * no longer live drops its watch; one not idle (resumed by someone, or on a screen or a question) is
+   * left to its next turn's end. Once the work lands, an idle one's blocked and idle cards close (never
+   * one asking for a secret) and its session is told to carry on (`landedText`).
+   */
+  async watches(now = Date.now()): Promise<void> {
+    const { db, project } = this.d;
+    const prefix = `${project}:${WATCH}`;
+    for (const s of db.settingsLike(prefix)) {
+      const run = db.getRun(s.key.slice(prefix.length));
+      if (!run || !LIVE.includes(run.status)) {
+        db.deleteSetting(s.key);
+        continue;
+      }
+      if (run.status !== "idle") continue;
+      const watch = JSON.parse(s.value) as Watch;
+      if (!probeDue(watch, now)) continue;
+      const input = watch.probe.kind === "date" ? {} : await this.probeRead(watch.probe);
+      if (!probeResult(watch.probe, input, now)) {
+        db.setSetting(s.key, JSON.stringify({ ...watch, probed: now } satisfies Watch));
+        continue;
+      }
+      // Read again after the probe's await: a reply, a stop or a new turn's end in between wins.
+      if (db.getRun(run.id)?.status !== "idle" || db.setting(s.key) == null) continue;
+      const what = probeText(watch.probe);
+      try {
+        await this.d.sessions.sendText(run.session, landedText(watch.probe, this.d.baseBranch), this.agentOf(run.agent).typing);
+      } catch (e) {
+        this.event(run, "shogun", "run.warn", `${what} landed, but the ${run.role}'s session was not told: ${(e as Error).message}`.slice(0, 300));
+        db.setSetting(s.key, JSON.stringify({ ...watch, probed: now } satisfies Watch));
+        continue;
+      }
+      this.closeCards(run, ["blocked", "idle"], "dismissed", `${what} landed`, (c) => c.choices.some((x) => x.label === GRANT));
+      db.deleteSetting(s.key);
+      this.idleSince.delete(run.id);
+      this.nudges.delete(run.id);
+      this.setStatus(run, "working");
+      this.event(run, "shogun", "wait.landed", `${what} landed: the ${run.role}'s session is told to carry on`);
+      this.d.changed();
+    }
   }
 
   /**

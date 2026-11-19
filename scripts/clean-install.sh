@@ -47,7 +47,7 @@ bin="$tmp/global/bin/shogun-flow"
 
 repo="$tmp/repo"
 git init -q "$repo"
-git -C "$repo" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m init
+git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -q --allow-empty -m init
 cd "$repo"
 
 step "shogun-flow --version"
