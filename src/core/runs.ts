@@ -4051,27 +4051,36 @@ export class RunManager {
     const { merge } = this.d.settings();
     if (!merge.auto || run.reverts || this.onProject(run) || !(this.d.live?.() ?? true)) return false;
     if (this.ownerMerges().has(pr) || this.rereads().has(pr) || this.d.db.liveRuns(this.d.project).some((r) => r.pr === pr || r.issue === run.issue)) return false;
+    // One merge at a time per project, as the merge line does: never while a pull request is landing or
+    // waits in the line (it merges first, on checks that ran against the base before this one joins it).
+    if (this.landing !== null || this.mergeLine().length > 0) return false;
     const review = this.verdict(pr);
     if (review.verdict !== "ok" || review.reread || state.checks !== "green" || state.mergeable === false) return false;
-    const submodules = await this.submodulePaths();
-    if (submodules === null) return false;
-    const kept = keptForOwner(state, run.head, this.setupSaid(pr), this.changedSince(run, state), undefined, this.allowSetup(), submodules);
-    if (kept) return false;
-    // Behind its base, it is updated and read on the update, as the owner's own pull requests are (`keepUp`).
-    if ((await this.d.codeHost.behind(pr, state.head).catch(() => null)) !== false) return false;
+    // Taken before the first await, so the merge line's `land` queues behind this merge while it is made.
+    this.landing = pr;
     try {
-      await this.undraft(run, state, "shogun");
-      await this.d.codeHost.merge(pr, merge.method, state.head);
-    } catch (e) {
-      const summary = `pull request #${pr} was not taken back by auto-merge: ${(e as Error).message}`;
-      if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) {
-        this.event(run, "shogun", "merge.failed", summary);
-        this.d.changed();
+      const submodules = await this.submodulePaths();
+      if (submodules === null) return false;
+      const kept = keptForOwner(state, run.head, this.setupSaid(pr), this.changedSince(run, state), undefined, this.allowSetup(), submodules);
+      if (kept) return false;
+      // Behind its base, it is updated and read on the update, as the owner's own pull requests are (`keepUp`).
+      if ((await this.d.codeHost.behind(pr, state.head).catch(() => null)) !== false) return false;
+      try {
+        await this.undraft(run, state, "shogun");
+        await this.d.codeHost.merge(pr, merge.method, state.head);
+      } catch (e) {
+        const summary = `pull request #${pr} was not taken back by auto-merge: ${(e as Error).message}`;
+        if (this.d.db.latestEvent(run.id, ["merge.failed"])?.summary !== summary) {
+          this.event(run, "shogun", "merge.failed", summary);
+          this.d.changed();
+        }
+        return false;
       }
-      return false;
+      await this.mergedByAuto(group, pr, merge.method);
+      return true;
+    } finally {
+      this.landing = null;
     }
-    await this.mergedByAuto(group, pr, merge.method);
-    return true;
   }
 
   /** Auto-merge took a handed-over pull request back and merged it: its runs' cards close as on any merge, and the event says so. */

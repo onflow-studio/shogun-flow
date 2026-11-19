@@ -4868,6 +4868,21 @@ describe("auto-merge takes a handed-over pull request back", () => {
       expect(db.runEvents(reviewer.id).some((e) => e.type === "pr.merged")).toBe(false);
     });
 
+    it("while another pull request is landing: one merge at a time, as the merge line does", async () => {
+      const reviewer = await handedOver();
+      tracker.held = false;
+      const line = runs as unknown as { landing: number | null };
+      line.landing = 99;
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.merged_at).toBeNull();
+      line.landing = null;
+      await runs.monitor();
+      expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
+      // The line is free again once it merged.
+      expect(line.landing).toBeNull();
+    });
+
     it("when the review rounds ran out with changes still asked, however green it turns", async () => {
       reviewRounds = 0;
       const reviewer = await handedOver("REVIEW CHANGES: the test is missing");
