@@ -1,7 +1,8 @@
 // Deploys (pure): what a merged pull request's deploy did, from the runs of the deploy workflow
 // on the base branch. A deploy run carries every merge made before it started: the merge is
-// live once such a run finished green, deploying while one runs, and its deploy failed when the
-// latest run after it ended red and none since went green. What the daemon already told is kept
+// live once such a run finished green, or red with its deploy job passed and only a later job failed
+// (`DeployRun.afterDeploy`), deploying while one runs, and its deploy failed when the latest run after
+// it ended red otherwise and none since went live. What the daemon already told is kept
 // per run id, so each change is one event.
 import type { DeployJob, DeployRun } from "./types.ts";
 
@@ -16,32 +17,38 @@ export interface Merge {
 
 export type ShipState = "live" | "deploying" | "failed" | "waiting";
 
-/** Where one merge stands: live at `liveAt` on `run`, deploying on `run`, failed on `run`, or waiting for a deploy to start. */
+/**
+ * Where one merge stands: live at `liveAt` on `run`, deploying on `run`, failed on `run`, or waiting for a deploy to start.
+ * `after`: on a live merge whose run went red after its deploy job passed, the jobs that failed; null otherwise.
+ */
 export interface Shipped {
   pr: number;
   mergedAt: number;
   state: ShipState;
   liveAt: number | null;
   run: DeployRun | null;
+  after?: string[] | null;
 }
 
 const green = (r: DeployRun) => r.status === "completed" && r.conclusion === "success";
 const red = (r: DeployRun) => r.status === "completed" && r.conclusion !== null && r.conclusion !== "success" && r.conclusion !== "cancelled" && r.conclusion !== "skipped";
 const running = (r: DeployRun) => r.status !== "completed";
+/** A run that took the release live: green, or red with its deploy job passed and only a later job failed. */
+const deployed = (r: DeployRun) => green(r) || (red(r) && !!r.afterDeploy?.length);
 
 /** Each merge's state from the deploy runs, oldest run first. */
 export function shippedView(merges: Merge[], runs: DeployRun[]): Shipped[] {
   const sorted = [...runs].sort((a, b) => a.startedAt - b.startedAt);
   return merges.map((m) => {
     const after = sorted.filter((r) => r.startedAt >= m.mergedAt);
-    const live = after.find(green);
-    if (live) return { pr: m.pr, mergedAt: m.mergedAt, state: "live", liveAt: live.finishedAt ?? live.startedAt, run: live };
+    const live = after.find(deployed);
+    if (live) return { pr: m.pr, mergedAt: m.mergedAt, state: "live", liveAt: live.finishedAt ?? live.startedAt, run: live, after: green(live) ? null : live.afterDeploy! };
     const last = after.at(-1);
-    if (!last) return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null };
-    if (running(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "deploying", liveAt: null, run: last };
-    if (red(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "failed", liveAt: null, run: last };
+    if (!last) return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null, after: null };
+    if (running(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "deploying", liveAt: null, run: last, after: null };
+    if (red(last)) return { pr: m.pr, mergedAt: m.mergedAt, state: "failed", liveAt: null, run: last, after: null };
     // Cancelled or skipped after the merge: nothing carried it yet.
-    return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null };
+    return { pr: m.pr, mergedAt: m.mergedAt, state: "waiting", liveAt: null, run: null, after: null };
   });
 }
 
@@ -55,9 +62,9 @@ export interface DeployChange {
   carries: number[];
 }
 
-/** The word a run stands at; null while queued. */
+/** The word a run stands at; null while queued. A red run whose deploy job passed is live. */
 export function deployWord(r: DeployRun): DeployWord | null {
-  if (green(r)) return "live";
+  if (deployed(r)) return "live";
   if (red(r)) return "failed";
   if (r.status === "in_progress") return "started";
   return null;
@@ -79,7 +86,7 @@ export function deployChanges(runs: DeployRun[], merges: Merge[], known: Record<
     if (known[String(r.id)] === word) continue;
     // A run told live is not told again; a started one is told once more when it ends.
     if (known[String(r.id)] && word === "started") continue;
-    const earlierGreen = sorted.filter((o) => green(o) && o.id !== r.id && o.startedAt < r.startedAt);
+    const earlierGreen = sorted.filter((o) => deployed(o) && o.id !== r.id && o.startedAt < r.startedAt);
     const carries = merges.filter((m) => m.mergedAt <= r.startedAt && !earlierGreen.some((o) => o.startedAt >= m.mergedAt)).map((m) => m.pr);
     changes.push({ run: r, word, carries });
   }

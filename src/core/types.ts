@@ -64,6 +64,8 @@ export interface DeployRun {
   startedAt: number;
   finishedAt: number | null;
   url: string;
+  /** On a red workflow run whose deploy job passed: the later jobs that failed (`failedAfterDeploy`); the release is live. */
+  afterDeploy?: string[] | null;
 }
 
 /** One job of a workflow run: its name and, once it completed, its conclusion in lower case. */

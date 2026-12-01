@@ -548,6 +548,8 @@ export class RunManager {
   private launching = new Set<string>();
   /** When each pull request waiting to be read again first found no free place (`REREAD_WAIT_MS`). */
   private rereadSince = new Map<number, number>();
+  /** The jobs that failed after the deploy job passed, per red deploy run and finish (`failedAfterDeploy`), read once. */
+  private afterDeploy = new Map<string, string[] | null>();
   /** Runs whose reviewer is being started, so a second look at the checks never starts two. */
   private reviewing = new Set<string>();
   /** Pull requests whose ci-fixer is being started, so two passes of the monitor never start two. */
@@ -5463,7 +5465,9 @@ export class RunManager {
     if (source.kind === "workflow" ? !codeHost.deploys : !codeHost.deployStatuses) return;
     const merged = db.mergedRuns(now - DEPLOY_WINDOW_MS, project);
     if (!merged.length) return;
-    const live = new Set(db.shipped(project).filter((s) => s.state === "live").map((s) => s.pr));
+    // A merge live on a run whose later jobs failed is read again while that deploy's card is open, so it closes once they pass.
+    const carded = new Set(db.openCards(undefined, project).flatMap((c) => (c.kind === "stuck" && !c.run_id ? [db.setting(`${project}:deploy.card:${c.id}`)] : [])).filter((id): id is string => id !== null));
+    const live = new Set(db.shipped(project).filter((s) => s.state === "live" && !carded.has(String(s.deploy_run))).map((s) => s.pr));
     const all = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
     const merges = all.filter((m) => !live.has(m.pr));
     // A status costs a call per commit: it is read from the oldest merge still waiting, else from the newest one.
@@ -5475,6 +5479,7 @@ export class RunManager {
       db.addEvent(project, null, "code-host", "deploy.warn", `the deploys could not be read: ${(e as Error).message}`.slice(0, 300));
       return;
     }
+    if (source.kind === "workflow") runs = await this.withAfterDeploy(runs);
     const key = `${project}:deploys`;
     const known = JSON.parse(db.setting(key) ?? "{}") as Record<string, DeployWord>;
     const { changes, known: next } = deployChanges(runs, merges, known);
@@ -5490,6 +5495,11 @@ export class RunManager {
           db.addEvent(project, r?.id ?? null, "code-host", "deploy.live", `pull request #${pr} is live: deploy ${c.run.id} finished ${spanWords((c.run.finishedAt ?? now) - (r?.merged_at ?? c.run.startedAt))} after the merge`);
         }
         if (!c.carries.length) db.addEvent(project, null, "code-host", "deploy.live", `deploy ${c.run.id} finished, carrying nothing merged by a run`);
+        // Live, but a job after the deploy failed: said as a failure too, and the card offers to rerun only those jobs.
+        if (c.run.afterDeploy?.length) {
+          db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} is live, but ${c.run.afterDeploy.join(", ")} failed after it${carrying}: ${c.run.url}`);
+          if (first) await this.deployFailedCard(first, c.run.id, c.run.url, c.run.afterDeploy);
+        }
       } else {
         db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} failed${carrying}: ${c.run.url}`);
         if (first) await this.deployFailedCard(first, c.run.id, c.run.url);
@@ -5497,8 +5507,9 @@ export class RunManager {
     }
     for (const s of shippedView(merges, runs)) {
       db.setShipped({ project, pr: s.pr, merged_at: s.mergedAt, state: s.state, live_at: s.liveAt, deploy_run: s.run?.id ?? null, deploy_url: s.run?.url ?? null }, now);
-      // A merge that went live after its deploy failed: the card asking about that deploy is done with.
-      if (s.state === "live") {
+      // A merge that went live after its deploy failed: the card asking about that deploy is done with,
+      // but not while a job after the deploy still fails: that card is open until those jobs pass.
+      if (s.state === "live" && !s.after) {
         const issue = runOf(s.pr)?.issue;
         for (const c of db.openCards(undefined, project).filter((c) => c.kind === "stuck" && !c.run_id && c.issue === issue && db.setting(`${project}:deploy.card:${c.id}`) !== null)) {
           db.closeCard(c.id, "dismissed", `pull request #${s.pr} is live`);
@@ -5512,25 +5523,46 @@ export class RunManager {
   }
 
   /**
+   * Each red deploy run with the jobs that failed after its deploy job passed (`DeployRun.afterDeploy`), so the
+   * release counts as live; read once per run and finish through `CodeHost.deployJobs`. A read that fails is
+   * tried again on the next pass and leaves the run red meanwhile.
+   */
+  private async withAfterDeploy(runs: DeployRun[]): Promise<DeployRun[]> {
+    const jobs = this.d.codeHost.deployJobs?.bind(this.d.codeHost);
+    if (!jobs) return runs;
+    const out: DeployRun[] = [];
+    for (const r of runs) {
+      if (r.status !== "completed" || !r.conclusion || ["success", "cancelled", "skipped"].includes(r.conclusion)) {
+        out.push(r);
+        continue;
+      }
+      const key = `${r.id}:${r.finishedAt}`;
+      if (!this.afterDeploy.has(key)) {
+        try {
+          this.afterDeploy.set(key, failedAfterDeploy(await jobs(r.id)));
+        } catch {
+          out.push(r);
+          continue;
+        }
+      }
+      out.push({ ...r, afterDeploy: this.afterDeploy.get(key) ?? null });
+    }
+    return out;
+  }
+
+  /**
    * One card for a failed deploy, on the merged run's issue: retry the deploy (a workflow only: a commit status
    * cannot be run again), or a ci-fixer on the base. When the run's deploy job passed and only another job
    * failed (`failedAfterDeploy` over `CodeHost.deployJobs`), the card says the release is live and its retry
    * reruns only the failed jobs. With neither choice no card opens; the `deploy.failed`
    * event and Home's stopped item say it. A card already open for the issue is kept.
    */
-  private async deployFailedCard(merged: Run, runId: number, url: string): Promise<void> {
+  private async deployFailedCard(merged: Run, runId: number, url: string, afterDeploy: string[] | null = null): Promise<void> {
     const { db, project } = this.d;
     if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
     const workflow = this.d.deploySource?.()?.kind === "workflow";
     // The deploy job passed and only a later one failed: the release is live, and only the failed jobs run again.
-    let after: string[] | null = null;
-    if (workflow && this.d.codeHost.deployJobs) {
-      try {
-        after = failedAfterDeploy(await this.d.codeHost.deployJobs(runId));
-      } catch {
-        after = null;
-      }
-    }
+    const after = workflow && afterDeploy?.length ? afterDeploy : null;
     const retry = workflow && !after;
     const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
     const choices: Choice[] = [
