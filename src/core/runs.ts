@@ -921,13 +921,13 @@ export class RunManager {
   // ---- start ----
 
   /** Starts on a ready issue: its before-build roles first, one after the other, then the builder. */
-  async start(issue: Issue, via: string): Promise<Run> {
+  async start(issue: Issue, via: string, note?: string): Promise<Run> {
     const role = this.nextBeforeBuild(issue.id) ?? this.roleAt("build");
     if (!role) throw new Error("no role builds: give one role on: build");
     return this.claimed(issue, () => {
       // The plan's question is answered by the start itself.
       this.closeIssueCards(issue.id, ["plan"], "the issue was queued");
-      return this.launch(issue, role.name, via);
+      return this.launch(issue, role.name, via, undefined, note);
     });
   }
 
@@ -953,10 +953,10 @@ export class RunManager {
   }
 
   /** Starts a planner on a rough issue: it writes the plan into the issue, and the owner decides whether to build it. */
-  async plan(issue: Issue, via: string): Promise<Run> {
+  async plan(issue: Issue, via: string, note?: string): Promise<Run> {
     const role = this.roleAt("plan");
     if (!role) throw new Error("no role plans: give one role on: plan, or turn it on");
-    return this.claimed(issue, () => this.launch(issue, role.name, via));
+    return this.claimed(issue, () => this.launch(issue, role.name, via, undefined, note));
   }
 
   /** Starts that have not yet become live runs: they hold a place under the cap all the same. */
@@ -972,8 +972,9 @@ export class RunManager {
   /**
    * Starts a run in a role. `after` is set when it follows another run on the same issue or pull
    * request, or works on what no run claimed (a merged pull request, the project): the issue is not claimed again.
+   * `note` goes into the prompt of a run that starts fresh all the same (the owner's answer to the card its last run ended on).
    */
-  private async launch(issue: Issue, roleName: string, via: string, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }): Promise<Run> {
+  private async launch(issue: Issue, roleName: string, via: string, after?: { branch?: string; pr?: number; note?: string; vars?: Partial<Record<"event" | "issues", string>> }, note?: string): Promise<Run> {
     const { db, project } = this.d;
     const role = this.d.roles().find((r) => r.name === roleName);
     if (!role) throw new Error(`no ${roleName} role`);
@@ -1010,7 +1011,8 @@ export class RunManager {
       } finally {
         this.preparing--;
       }
-      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, after, lane, tier?.tier ?? null, comments, deps), pick: tier, warn: picked.warn, subs, deps };
+      const told = note ? { ...after, note: [after?.note, note].filter(Boolean).join("\n\n") } : after;
+      return { run: this.saveRun(id, issue, role, branch, workdir, head, picked, told, lane, tier?.tier ?? null, comments, deps), pick: tier, warn: picked.warn, subs, deps };
     });
     const { workdir } = run;
     // A builder in a lane holds it from its start, so the next issue in the lane waits for it before any pull request exists.
@@ -3501,6 +3503,8 @@ export class RunManager {
     }
     // A blocked card of a run that has ended (a reviewer's, a ci-fixer's) about its open pull request: "fix it in this PR" starts a builder on it.
     if (card.kind === "blocked" && !LIVE.includes(run.status) && run.pr != null && asked && !DECLINES.test(asked)) return this.answerBroken(card, run, asked, a.option === undefined, by, close);
+    // The same with no pull request: the run starts again, told the card and the owner's answer.
+    if (card.kind === "blocked" && !LIVE.includes(run.status) && asked && !DECLINES.test(asked)) return this.answerEnded(card, run, asked, by, close);
     if (!LIVE.includes(run.status)) return close();
     if ((card.kind === "blocked" || card.kind === "ask") && label === ANOTHER_SOURCE && cardHosts.length) {
       close();
@@ -3544,22 +3548,22 @@ export class RunManager {
    * issue whose plan the owner has not answered. A role on a merged pull request or on a schedule
    * runs again as it was; anything else starts on the issue again.
    */
-  private async retry(run: Run): Promise<void> {
+  private async retry(run: Run, note?: string): Promise<void> {
     const place = this.placeOfRun(run);
     if (this.onProject(run) || place === "after-merge") {
       const role = this.d.roles().find((r) => r.name === run.role);
       if (!role) throw new Error(`the ${run.role} role is gone`);
       // A run on the base branch's red commit starts again as it was: its own branch, its own issue.
       if (run.issue.startsWith(BASE_FIX)) {
-        await this.launch({ id: run.issue, title: run.title, body: "", url: run.url, labels: [] }, role.name, "retry", { branch: run.branch, ...(run.pr ? { pr: run.pr } : {}) });
+        await this.launch({ id: run.issue, title: run.title, body: "", url: run.url, labels: [] }, role.name, "retry", { branch: run.branch, ...(run.pr ? { pr: run.pr } : {}) }, note);
         return;
       }
-      await this.launch(this.onProject(run) ? scheduledIssue(role) : await this.issueOf(run), role.name, "retry", { branch: this.d.baseBranch, ...(run.pr ? { pr: run.pr } : {}) });
+      await this.launch(this.onProject(run) ? scheduledIssue(role) : await this.issueOf(run), role.name, "retry", { branch: this.d.baseBranch, ...(run.pr ? { pr: run.pr } : {}) }, note);
       return;
     }
     const issue = await this.d.tracker.issue(run.issue);
     if (!issue) throw new Error(`${issueRef(run.issue)} was not found`);
-    await (place === "plan" ? this.plan(issue, "retry") : this.start(issue, "retry"));
+    await (place === "plan" ? this.plan(issue, "retry", note) : this.start(issue, "retry", note));
   }
 
   /**
@@ -3584,6 +3588,37 @@ export class RunManager {
     const builder = await this.launch(await this.issueOf(run), builderRole.name, by, { branch: run.branch, pr, note });
     this.event(run, by, "blocked.fix", `pull request #${pr} goes to a builder: ${firstLine(card.question)} · run ${builder.id}`.slice(0, 300));
     close("sent to a builder");
+  }
+
+  /**
+   * The owner answered a blocked card of a run that has ended with no pull request (a choice triage
+   * wrote, or words): the run starts again as `retry` starts it, with the card and the answer in its
+   * prompt, a `blocked.again` event. A run already on the issue is a refusal that keeps the card.
+   */
+  private async answerEnded(card: Card, run: Run, asked: string, by: string, close: (as: string) => void): Promise<void> {
+    const busy = this.d.db.liveRuns(this.d.project).find((r) => r.issue === run.issue);
+    if (busy) throw new Error(`${issueRef(run.issue)} was not started again: a ${busy.role} run is working on it`);
+    const note = `The last ${run.role} run on this issue ended blocked: ${card.question}\n\nThe owner read that and answered: ${asked}\n\nStart from the owner's answer.`;
+    await this.retry(run, note);
+    this.event(run, by, "blocked.again", `${issueRef(run.issue)} starts again with the owner's answer: ${firstLine(asked)}`.slice(0, 300));
+    close(`started again: ${asked}`.slice(0, 200));
+  }
+
+  /**
+   * The changes the last round of review asked for on a pull request, in the words the first round's
+   * builder is given: each reader that asked since the last builder pushed, with its reason and findings.
+   */
+  private lastFindings(pr: number): string[] {
+    const runs = this.d.db.prRuns(this.d.project, pr);
+    let from = 0;
+    runs.forEach((r, i) => {
+      if (this.placeOfRun(r) === "build") from = i + 1;
+    });
+    // The reader that handed the pull request over with changes left ends `ready`: its last message says what it asked.
+    return runs.slice(from).flatMap((r) => {
+      const v = this.placeOfRun(r) === "after-build" ? classifyReview(r.last_message ?? "") : null;
+      return v?.kind === "changes" ? [`The ${r.role} role read pull request #${pr} and asks for changes: ${v.reason}\n\nIts findings:\n\n${(r.last_message ?? "").trim()}`] : [];
+    });
   }
 
   /**
@@ -3628,9 +3663,13 @@ export class RunManager {
     try {
       for (const action of actions) {
         if (action === "back") {
-          const note = typed
-            ? `The owner read pull request #${pr}'s report and answered: ${asked}\n\nThe pull request is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Do what the owner asks, push, wait for the checks, then end with READY PR ${pr}.`
-            : `The owner sent pull request #${pr} back to a builder from its report card. It is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Read it, fix what is wrong, push, wait for the checks, then end with READY PR ${pr}.`;
+          const findings = this.lastFindings(pr);
+          const note = [
+            ...findings,
+            typed
+              ? `The owner read pull request #${pr}'s report and answered: ${asked}\n\nThe pull request is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Do what the owner asks, push, wait for the checks, then end with READY PR ${pr}.`
+              : `The owner sent pull request #${pr} back to a builder from its report card. It is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). ${findings.length ? "Fix what the review asks" : "Read it, fix what is wrong"}, push, wait for the checks, then end with READY PR ${pr}.`,
+          ].join("\n\n");
           const builder = await this.launch(await this.issueOf(run), builderRole!.name, by, { branch: run.branch, pr, note });
           this.event(run, by, "report.back", `pull request #${pr} goes back to a builder${typed ? `: ${firstLine(asked)}` : ""} · run ${builder.id}`.slice(0, 300));
           done.push("sent back to a builder");

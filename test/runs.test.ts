@@ -12,7 +12,7 @@ import { ConfigSchema, deploySource } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
-import { endingOf, screenChoices } from "../src/core/outcome.ts";
+import { endingOf, screenChoices, trustPrompt } from "../src/core/outcome.ts";
 import { landedText, WORK_PROBE_MS } from "../src/core/park.ts";
 import { grantChoices } from "../src/core/grants.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
@@ -1938,6 +1938,36 @@ describe("a start", () => {
     expect(db.openCards()).toMatchObject([{ kind: "failed", question: expect.stringContaining("safety stop") }]);
   });
 
+  it("reads a diff about the trust dialog over a permission prompt as a permission, never a safety stop", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "Edit", tool_input: { file_path: "src/core/outcome.ts" } });
+    sessions.screen = [
+      "⏺ Update(src/core/outcome.ts)",
+      "  ⎿  Updated src/core/outcome.ts with 2 additions",
+      "       248  /**",
+      "       249 +  * Claude Code shows a blocking \"Do you trust this folder?\" dialog on first run,",
+      "       250 +  * with Yes, proceed and No, exit under it.",
+      "       251    */",
+      "",
+      "╭──────────────────────────────────────────────────────╮",
+      "│ Edit file                                            │",
+      "│   12 - // trust the files in this folder? never asked │",
+      "│   12 + // Do you trust the files in this folder?      │",
+      "│ Do you want to make this edit to outcome.ts?         │",
+      "│ ❯ 1. Yes                                             │",
+      "│   2. Yes, allow all edits during this session        │",
+      "│   3. No, and tell Claude what to do differently (esc)│",
+      "╰──────────────────────────────────────────────────────╯",
+      "",
+    ].join("\n");
+    await runs.onHook(run.id, "Notification", { message: "Claude needs your permission to use Edit" });
+    expect(status(run.id)).toBe("waiting");
+    expect(db.openCards()).toMatchObject([{ kind: "permission" }]);
+    // The same words in a diff above a trust dialog's own choices never stand in for its question.
+    expect(trustPrompt("+ Do you trust this folder?\n 12 + i trust this folder\n\nPick one\n❯ 1. Yes, proceed\n  2. No, exit\n")).toBe(false);
+    expect(trustPrompt("Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n")).toBe(true);
+  });
+
   it("dismisses the cards of runs on the issue that ended before a newer run's card, never another issue's", async () => {
     const first = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(first.id, "Stop", { last_assistant_message: "BLOCKED: the checks went red again; fix it in this PR or carry on" });
@@ -2189,6 +2219,15 @@ describe("a review", () => {
     expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body; review rounds used up (1 of 1)");
     expect(card!.detail).toContain("The test is there but asserts nothing.");
     expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+
+    // Sent back from the report card, the builder is given the last round's findings, as the first round's builder was.
+    await runs.answer(card!.id, { option: 0 });
+    const [third] = db.liveRuns();
+    expect(third).toMatchObject({ role: "builder", pr: 41 });
+    expect(prompt(third!.id)).toContain("The reviewer role read pull request #41 and asks for changes: make the test assert the body");
+    expect(prompt(third!.id)).toContain("The test is there but asserts nothing.");
+    expect(prompt(third!.id)).not.toContain("add a test for GET /health");
+    expect(prompt(third!.id)).toContain("Fix what the review asks");
   });
 
   it("verifies a builder's existing pull request after DONE instead of releasing the issue", async () => {
